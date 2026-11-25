@@ -347,3 +347,45 @@ fn collapsing_the_scrolled_file_shows_its_header(cx: &mut TestAppContext) {
     });
     assert_eq!(top, header, "the collapsed file's header tops the viewport");
 }
+
+/// A split diff whose horizontal scrollbar always shows.
+struct AlwaysHost {
+    state: Entity<DiffState>,
+}
+
+impl Render for AlwaysHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(400.)).h(px(200.)).child(
+            Diff::new(&self.state)
+                .horizontal_scrollbar_mode(crate::scroll::ScrollbarMode::Always)
+                .size_full(),
+        )
+    }
+}
+
+#[gpui::test]
+fn an_always_shown_split_scrollbar_takes_a_press_without_a_hover(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    // Three lines that overflow their columns.
+    let wide = |tag: &str, ix: usize| format!("{tag} {ix} {}\n", "x".repeat(200));
+    let original = (0..3).map(|ix| wide("old", ix)).collect::<String>();
+    let modified = (0..3).map(|ix| wide("new", ix)).collect::<String>();
+    let state = cx.new(|cx| {
+        let mut state = DiffState::new([fixture::modified("wide.txt", &original, &modified)], cx);
+        state.set_mode(super::DiffMode::Split, cx);
+        state
+    });
+    let (_, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| AlwaysHost { state }
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    // No hover first: an always-shown scrollbar takes the press on its track,
+    // near the right end, and moves the code there.
+    cx.simulate_click(point(px(380.), px(195.)), Default::default());
+    draw(cx);
+    let offset = cx.update(|_, cx| state.read(cx).horizontal_scroll().offset().x);
+    assert!(offset < px(0.), "offset {offset:?}");
+}
