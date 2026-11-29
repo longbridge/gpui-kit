@@ -45,7 +45,8 @@ speech = [
     "windows/Foundation_Collections",
     "windows/Globalization",
     "windows/Media_SpeechRecognition",
-    "windows/implement",
+    "dep:windows-collections",
+    "dep:windows-future",
 ]
 
 # For syntax highlighting in Markdown and CodeEditor.
@@ -149,7 +150,7 @@ log.workspace = true
 markdown = { version = "1.0.0", features = ["serde"] }
 
 enum-iterator = "2.1.0"
-itertools = "0.13.0"
+itertools = "0.14.0"
 once_cell = "1.19.0"
 paste = "1"
 uuid = "1.10"
@@ -264,6 +265,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-collections = { version = "0.3", optional = true }
+windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
