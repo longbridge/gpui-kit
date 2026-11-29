@@ -42,9 +42,9 @@ pub use gpui_base::input::{
     RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
-    Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection, TextareaState,
-    ToggleCodeActions, Undo, WrappingIndent, highlight_characters, highlight_contains,
-    highlight_prefix,
+    ShowHover, Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection,
+    TextareaState, ToggleCodeActions, Undo, WrappingIndent, highlight_characters,
+    highlight_contains, highlight_prefix,
 };
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
