@@ -922,4 +922,111 @@ mod tests {
         assert!(tooltip.title_for_test().is_none());
         assert!(tooltip.rows_for_test().is_empty());
     }
+
+    /// Painting all candles in one layer keeps them clipped by the reveal mask,
+    /// above the axis and grid, wick-before-body within each candle, and below
+    /// the hover highlight and tooltip.
+    #[gpui::test]
+    fn candlestick_layer_stays_above_grid_and_below_tooltip_under_reveal(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        use gpui::{
+            Background, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+        };
+
+        use crate::{ActiveTheme as _, chart::CandlestickChart};
+
+        struct View;
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    CandlestickChart::new(0..6usize)
+                        .id("layer-order")
+                        .x(|i| SharedString::from(format!("d{i}")))
+                        .open(|i| 10. + *i as f64)
+                        .high(|i| 14. + *i as f64)
+                        .low(|i| 7. + *i as f64)
+                        .close(|i| 10. + *i as f64 + if i % 2 == 0 { 2. } else { -2. })
+                        .bullish(green())
+                        .bearish(red())
+                        .tooltip_content(|_, _, _| div().size(px(12.)).bg(blue())),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::Theme::global_mut(cx).plot = gpui_base::PlotTheme::new().with_motion(
+                gpui_base::PlotMotion::default().with_appear(
+                    gpui_base::motion::Transition::new(Duration::from_millis(400))
+                        .easing(gpui_base::motion::Easing::Linear),
+                ),
+            );
+        });
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        let bull: Background = green().into();
+        let bear: Background = red().into();
+        let tip: Background = blue().into();
+        let is_candle = |bg: &Background| *bg == bull || *bg == bear;
+
+        // Prime the appear transition, then sample halfway through it.
+        cx.update(crate::test_redraw);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            crate::test_redraw(window, cx);
+            let candle_quads = window
+                .painted_quads()
+                .iter()
+                .filter(|q| is_candle(&q.background))
+                .count();
+            assert!(
+                (1..12).contains(&candle_quads),
+                "halfway reveal clips the candle layer (got {candle_quads} of 12 quads)"
+            );
+        });
+
+        // Finish appearing and hover a candle: grid precedes candles, each wick
+        // precedes its body, and the tooltip overlay follows all candles.
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.simulate_mouse_move(point(px(200.), px(100.)), None, Default::default());
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            crate::test_redraw(window, cx);
+            let border: Background = cx.theme().border.into();
+            let quads = window.painted_quads();
+            let last_grid = quads
+                .iter()
+                .rposition(|q| q.background == border)
+                .expect("axis and grid quads");
+            let candle_ixs: Vec<usize> = quads
+                .iter()
+                .enumerate()
+                .filter_map(|(i, q)| is_candle(&q.background).then_some(i))
+                .collect();
+            assert_eq!(candle_ixs.len(), 12, "all 6 wicks and 6 bodies paint");
+            assert!(last_grid < candle_ixs[0], "candles paint above the grid");
+
+            for (candle, pair) in candle_ixs.chunks_exact(2).enumerate() {
+                let (wick, body) = (&quads[pair[0]], &quads[pair[1]]);
+                let expected = if candle % 2 == 0 { bull } else { bear };
+                assert_eq!(wick.background, expected);
+                assert_eq!(body.background, expected);
+                assert!(
+                    wick.bounds.size.width < body.bounds.size.width
+                        && wick.bounds.size.height > body.bounds.size.height,
+                    "wick paints before body for candle {candle}"
+                );
+            }
+
+            let tip_ix = quads
+                .iter()
+                .position(|q| q.background == tip)
+                .expect("hovered tooltip content paints");
+            assert!(
+                *candle_ixs.last().unwrap() < tip_ix,
+                "tooltip paints above the candle layer"
+            );
+        });
+    }
 }
