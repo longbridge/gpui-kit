@@ -221,6 +221,9 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.hide_context_menu(cx);
+        // The popover belongs to the text and caret it was asked about, so the
+        // edits, caret moves and blur that close the menus close it too.
+        state.dismiss_hover_popover(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -293,6 +296,7 @@ impl InputModeKind for EditorMode {
             .key_context("Input mode=editor")
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
     }
 }
