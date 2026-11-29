@@ -128,6 +128,7 @@ actions!(
         Escape,
         ToggleCodeActions,
         ShowCompletions,
+        ShowHover,
         Search,
         Replace,
         GoToDefinition,
@@ -2642,8 +2643,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        let hover_open = self.extras.hover_symbol_range().is_some();
         // Escape also dismisses a request whose popup has not arrived yet.
         M::hide_context_menu(self, cx);
+        // An open hover popover is the topmost surface; closing it is all
+        // this Escape does.
+        if hover_open {
+            return;
+        }
 
         // Collapse extra cursors back to the active one first.
         if !self.selections.is_single() {

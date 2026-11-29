@@ -11,6 +11,8 @@ mod editing;
 mod editor;
 #[path = "input/history.rs"]
 mod history;
+#[path = "input/hover.rs"]
+mod hover;
 #[path = "input/lifecycle.rs"]
 mod lifecycle;
 #[path = "input/textarea.rs"]

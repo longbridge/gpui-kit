@@ -165,6 +165,22 @@ editor.update(cx, |state, cx| state.show_completions(window, cx));
 
 补全菜单已打开时，命令保留当前选择。否则，它会取消上一轮浮层请求和 inline suggestion，并关闭 code action 菜单，再请求补全。编辑、移动光标、关闭菜单或失去焦点后，迟到的结果不会重新打开补全。
 
+## 用键盘打开悬停提示
+
+`ShowHover` 向 `HoverProvider` 查询光标处的信息，打开与鼠标悬停时相同的悬停浮层，让键盘和读屏用户也能看到。和 `ShowCompletions` 一样，它**没有默认快捷键**。
+
+```rust
+use gpui_kit::component::input::ShowHover;
+
+// 从应用命令分发给当前聚焦的 Editor。
+window.dispatch_action(Box::new(ShowHover), cx);
+
+// 也可以指定 Editor；此方法同时将焦点交给它。
+editor.update(cx, |state, cx| state.show_hover(window, cx));
+```
+
+浮层不等待鼠标悬停的延迟，锚定在光标所在的单词，或 provider 返回的范围上。按 Escape、编辑、移动光标或失去焦点都会关闭它；发生过这些操作后，迟到的结果会被丢弃。禁用、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。
