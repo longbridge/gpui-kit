@@ -66,6 +66,16 @@ impl Switch {
         self
     }
 
+    /// Set which side of the switch track the label appears on.
+    ///
+    /// Defaults to [`Side::Right`]. In right-to-left layouts, placement mirrors
+    /// logically so [`Side::Right`] remains after the track and [`Side::Left`]
+    /// remains before it.
+    pub fn label_side(mut self, side: Side) -> Self {
+        self.label_side = side;
+        self
+    }
+
     /// Set the name a screen reader announces, when the visible label is not
     /// it.
     ///
@@ -602,5 +612,48 @@ mod tests {
             .debug_bounds("switch-label")
             .expect("the Switch label must participate in prepaint");
         assert_eq!(bar.origin.y, label.origin.y);
+    }
+
+    #[gpui::test]
+    fn label_side_places_label_before_or_after_track(cx: &mut TestAppContext) {
+        struct LabelSideHarness {
+            side: Side,
+        }
+
+        impl Render for LabelSideHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .label_side(self.side),
+                )
+            }
+        }
+
+        assert_eq!(Switch::new("default").label_side, Side::Right);
+        assert_eq!(
+            Switch::new("left").label_side(Side::Left).label_side,
+            Side::Left
+        );
+
+        cx.update(crate::init);
+
+        let (_, cx_right) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Right });
+        cx_right.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_right = cx_right.debug_bounds("switch-bar").unwrap();
+        let label_right = cx_right.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_right.left() >= bar_right.right(),
+            "Side::Right must place the label to the right of the track in LTR"
+        );
+
+        let (_, cx_left) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Left });
+        cx_left.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_left = cx_left.debug_bounds("switch-bar").unwrap();
+        let label_left = cx_left.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_left.right() <= bar_left.left(),
+            "Side::Left must place the label to the left of the track in LTR"
+        );
     }
 }

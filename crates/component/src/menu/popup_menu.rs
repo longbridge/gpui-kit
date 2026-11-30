@@ -47,6 +47,8 @@ pub enum PopupMenuItem {
         label: SharedString,
         disabled: bool,
         checked: bool,
+        /// Destructive command: the label, icon, and highlight use the theme danger color.
+        danger: bool,
         is_link: bool,
         action: Option<Box<dyn Action>>,
         // For link item
@@ -83,6 +85,7 @@ impl PopupMenuItem {
             label: label.into(),
             disabled: false,
             checked: false,
+            danger: false,
             action: None,
             is_link: false,
             handler: None,
@@ -217,6 +220,19 @@ impl PopupMenuItem {
         self
     }
 
+    /// Mark the item as a destructive action such as delete, stop, or close.
+    ///
+    /// Uses the theme danger color for the label, icon, and hover/selection highlight;
+    /// a disabled destructive item falls back to `muted_foreground`.
+    ///
+    /// Only works for [`PopupMenuItem::Item`].
+    pub fn danger(mut self) -> Self {
+        if let PopupMenuItem::Item { danger, .. } = &mut self {
+            *danger = true;
+        }
+        self
+    }
+
     /// Add a click handler for the menu item.
     ///
     /// Only works for [`PopupMenuItem::Item`] and [`PopupMenuItem::ElementItem`].
@@ -245,6 +261,7 @@ impl PopupMenuItem {
             label: label.into(),
             disabled: false,
             checked: false,
+            danger: false,
             action: None,
             is_link: true,
             handler: Some(Rc::new(move |_, _, cx| cx.open_url(&href))),
@@ -1471,11 +1488,17 @@ impl PopupMenu {
                 action,
                 disabled,
                 is_link,
+                danger,
                 ..
             } => {
                 let show_link_icon = *is_link && self.external_link_icon;
                 let action = action.as_ref().map(|action| action.boxed_clone());
                 let key = self.render_key_binding(action, window, cx);
+                let danger_text = danger_text_color(*danger, *disabled, cx.theme());
+                let icon = icon.clone().map(|icon| match danger_text {
+                    Some(color) => icon.text_color(color),
+                    None => icon,
+                });
 
                 this.when(!disabled, |this| {
                     this.on_click(cx.listener(move |this, event, window, cx| {
@@ -1483,35 +1506,57 @@ impl PopupMenu {
                     }))
                 })
                 .disabled(*disabled)
+                .danger(*danger)
                 .h(item_height)
                 .gap_x_1()
                 .children(Self::render_icon(
                     has_left_icon,
                     is_left_check,
-                    icon.clone(),
+                    icon,
                     window,
                     cx,
                 ))
                 .child(
                     h_flex()
                         .flex_row_dir(cx)
-                        .w_full()
+                        .flex_1()
+                        .min_w(px(0.))
                         .gap_3()
                         .items_center()
                         .justify_between()
-                        .when(!show_link_icon, |this| this.child(label.clone()))
+                        .when(!show_link_icon, |this| {
+                            this.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(label.clone()),
+                            )
+                        })
                         .children(right_check_icon)
                         .when(show_link_icon, |this| {
                             this.child(
                                 h_flex()
                                     .flex_row_dir(cx)
-                                    .w_full()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .justify_between()
                                     .gap_1p5()
-                                    .child(label.clone())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(label.clone()),
+                                    )
                                     .child(
                                         Icon::new(IconName::ExternalLink)
                                             .xsmall()
+                                            .flex_shrink_0()
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
@@ -1606,6 +1651,16 @@ struct RenderOptions {
     has_left_icon: bool,
     check_side: Side,
     radius: Pixels,
+}
+
+fn danger_text_color(danger: bool, disabled: bool, theme: &crate::Theme) -> Option<gpui::Hsla> {
+    danger.then(|| {
+        if disabled {
+            theme.muted_foreground
+        } else {
+            theme.danger
+        }
+    })
 }
 
 impl Render for PopupMenu {
@@ -1836,6 +1891,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn danger_items_use_theme_danger_color_only_when_actionable(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (danger, muted) = cx.update(|cx| (cx.theme().danger, cx.theme().muted_foreground));
+
+        cx.update(|cx| {
+            assert_eq!(danger_text_color(false, false, cx.theme()), None);
+            assert_eq!(danger_text_color(true, false, cx.theme()), Some(danger));
+            assert_eq!(danger_text_color(true, true, cx.theme()), Some(muted));
+        });
+
+        assert!(matches!(
+            PopupMenuItem::new("Delete").danger(),
+            PopupMenuItem::Item { danger: true, .. }
+        ));
+        assert!(matches!(
+            PopupMenuItem::new("Open"),
+            PopupMenuItem::Item { danger: false, .. }
+        ));
+        assert!(matches!(
+            PopupMenuItem::link("Danger docs", "https://example.com").danger(),
+            PopupMenuItem::Item {
+                danger: true,
+                is_link: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            PopupMenuItem::separator().danger(),
+            PopupMenuItem::Separator
+        ));
+    }
+
+    #[gpui::test]
     fn scrollable_menu_that_fits_has_nothing_to_scroll(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let (menu, cx) = cx.add_window_view(|_, cx| {
@@ -1849,6 +1937,54 @@ mod tests {
 
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.scroll_handle.max_offset(), gpui::Point::default());
+        });
+    }
+
+    #[gpui::test]
+    fn long_menu_item_labels_stay_within_max_width(cx: &mut gpui::TestAppContext) {
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let menu = cx.new(|cx| {
+                PopupMenu::new(cx)
+                    .max_w(px(160.))
+                    .item(
+                        PopupMenuItem::new(
+                            "A very long menu item label that should truncate with an ellipsis",
+                        )
+                        .icon(IconName::Delete),
+                    )
+                    .item(PopupMenuItem::link(
+                        "A very long external link label that should also truncate cleanly",
+                        "https://example.com",
+                    ))
+            });
+            MenuHost { menu }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        menu.read_with(cx, |menu, _| {
+            assert!(
+                menu.bounds.size.width > px(0.) && menu.bounds.size.width <= px(162.),
+                "popup menu width {:?} must stay within max_w(160px) plus border",
+                menu.bounds.size.width
+            );
+            // Two single-line items (~26px each) plus padding/border stay compact without wrapping.
+            assert!(
+                menu.bounds.size.height < px(80.),
+                "long labels should truncate to a single line instead of wrapping (height: {:?})",
+                menu.bounds.size.height
+            );
         });
     }
 }

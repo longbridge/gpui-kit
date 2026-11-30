@@ -1551,6 +1551,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         !self.disabled && !self.readonly
     }
 
+    /// Returns true if an IME composition is currently in progress.
+    pub fn is_composing(&self) -> bool {
+        self.ime_marked_range.is_some()
+    }
+
     /// Set true to clear the input by pressing Escape key.
     ///
     /// Not on Android, where Escape is also the back button.
@@ -5038,7 +5043,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.ime_marked_range = None;
+        let had_marked_range = self.ime_marked_range.take().is_some();
         self.undo_manager.commit_transaction();
         // Unmarking keeps the preedit as committed text, which marked edits
         // never reported. Android keyboards compose every word and often end
@@ -5047,6 +5052,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.ime_original_text = None;
         } else if self.ime_original_text.is_some() && self.emit_events {
             self.emit_change(cx);
+        }
+        if had_marked_range {
+            cx.notify();
         }
     }
 
@@ -10224,6 +10232,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_unmark_text_notifies_when_clearing_marked_range(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let input_view = InputView::build(cx, |state| state.default_value("hello"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        let notify_count = Rc::new(Cell::new(0usize));
+        let change_count = Rc::new(Cell::new(0usize));
+        let _subscriptions = cx.update(|_window, cx| {
+            let notify_count = notify_count.clone();
+            let observe = cx.observe(&input, move |_, _| {
+                notify_count.set(notify_count.get() + 1);
+            });
+            let change_count = change_count.clone();
+            let subscribe = cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    change_count.set(change_count.get() + 1);
+                }
+            });
+            (observe, subscribe)
+        });
+
+        // Case 1: marked range covers existing text (text unchanged from ime_original_text).
+        // unmark_text must still notify so the composition underline is cleared.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(Some(0..5), "hello", None, window, cx);
+                assert!(state.marked_text_range(window, cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        notify_count.set(0);
+        change_count.set(0);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+                assert!(state.marked_text_range(window, cx).is_none());
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(notify_count.get(), 1);
+        assert_eq!(change_count.get(), 0);
+
+        // Calling unmark_text again without a marked range should not emit a redundant notify.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(notify_count.get(), 1);
+
+        // Case 2: marked text changed the content; unmark_text emits Change and notifies.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "!", Some(1..1), window, cx);
+                assert!(state.marked_text_range(window, cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        notify_count.set(0);
+        change_count.set(0);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+                assert!(state.marked_text_range(window, cx).is_none());
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(notify_count.get(), 1);
+        assert_eq!(change_count.get(), 1);
+    }
+
+    #[gpui::test]
     fn test_set_selected_range_clips_to_utf8_boundaries(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state.default_value("éx"));
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -10237,6 +10323,41 @@ mod tests {
 
                 state.set_selected_range(1..1, cx);
                 assert_eq!(state.selected_range(), 0..0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_is_composing_lifecycle(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state.default_value("hello"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(!state.is_composing());
+
+                state.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                assert!(state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_some());
+
+                // Committing the composition clears the marked range.
+                state.replace_text_in_range(None, "你", window, cx);
+                assert!(!state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_none());
+
+                // Starting another composition and ending it with unmark_text.
+                state.replace_and_mark_text_in_range(None, "hao", Some(3..3), window, cx);
+                assert!(state.is_composing());
+                state.unmark_text(window, cx);
+                assert!(!state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_none());
+
+                // Replacing the marked range with empty text also ends composition.
+                state.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
+                assert!(state.is_composing());
+                state.replace_and_mark_text_in_range(None, "", None, window, cx);
+                assert!(!state.is_composing());
             });
         });
     }
