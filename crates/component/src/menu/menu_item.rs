@@ -1,7 +1,7 @@
 use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    AnyElement, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window, accesskit::Toggled, prelude::FluentBuilder as _,
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
@@ -17,6 +17,7 @@ pub(crate) struct MenuItemElement {
     position: Option<(usize, usize)>,
     style: StyleRefinement,
     disabled: bool,
+    danger: bool,
     selected: bool,
     checked: Option<bool>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
@@ -35,6 +36,7 @@ impl MenuItemElement {
             position: None,
             style: StyleRefinement::default(),
             disabled: false,
+            danger: false,
             selected: false,
             checked: None,
             on_click: None,
@@ -46,6 +48,12 @@ impl MenuItemElement {
     /// Set ListItem as the selected item style.
     pub(crate) fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Style the item as a destructive action using danger colors on hover and selection.
+    pub(crate) fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
         self
     }
 
@@ -151,23 +159,28 @@ impl RenderOnce for MenuItemElement {
                 this.on_hover(move |hovered, window, cx| (on_hover)(hovered, window, cx))
             })
             .when(!self.disabled, |this| {
+                let (highlight_bg, highlight_fg): (Background, _) = if self.danger {
+                    (cx.theme().danger.opacity(0.12).into(), cx.theme().danger)
+                } else {
+                    (
+                        cx.theme().tokens.accent.into(),
+                        cx.theme().accent_foreground,
+                    )
+                };
                 // Not `group_hover` on the item's own group: GPUI styles an
                 // element before registering its group, and that fallback keeps
                 // the pointer's item lit after a key moves the highlight away.
-                this.hover(|this| {
-                    this.bg(cx.theme().tokens.accent)
-                        .text_color(cx.theme().accent_foreground)
-                })
-                .when(self.selected, |this| {
-                    this.bg(cx.theme().tokens.accent)
-                        .text_color(cx.theme().accent_foreground)
-                })
-                .when_some(self.on_click, |this, on_click| {
-                    this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
+                this.when(self.danger, |this| this.text_color(cx.theme().danger))
+                    .hover(|this| this.bg(highlight_bg).text_color(highlight_fg))
+                    .when(self.selected, |this| {
+                        this.bg(highlight_bg).text_color(highlight_fg)
                     })
-                    .on_click(on_click)
-                })
+                    .when_some(self.on_click, |this, on_click| {
+                        this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(on_click)
+                    })
             })
             .when(self.disabled, |this| {
                 this.text_color(cx.theme().muted_foreground)
@@ -230,5 +243,14 @@ mod tests {
         for (disabled, node) in nodes.iter() {
             assert_eq!(node.is_disabled(), *disabled, "disabled {disabled}");
         }
+    }
+
+    #[gpui::test]
+    fn danger_item_sets_danger_flag(_cx: &mut gpui::TestAppContext) {
+        let normal = MenuItemElement::new("open");
+        let danger = MenuItemElement::new("delete").danger(true);
+
+        assert!(!normal.danger);
+        assert!(danger.danger);
     }
 }
