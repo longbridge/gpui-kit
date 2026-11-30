@@ -759,6 +759,7 @@ impl StoryState {
             "ShimmerStory" => story!(ShimmerStory),
             "PopoverStory" => story!(PopoverStory),
             "ProgressStory" => story!(ProgressStory),
+            "PropertyGridStory" => story!(PropertyGridStory),
             "ResizableStory" => story!(ResizableStory),
             "ScrollbarStory" => story!(ScrollbarStory),
             "SwitchStory" => story!(SwitchStory),
