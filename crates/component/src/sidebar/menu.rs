@@ -258,7 +258,7 @@ impl SidebarItem for SidebarMenu {
             .collect();
 
         v_flex()
-            .id(id.clone())
+            .id(id)
             .test_support()
             .role(Role::Tree)
             .gap_2()
