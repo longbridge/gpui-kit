@@ -1,22 +1,33 @@
 use gpui_kit::component::{
-    ActiveTheme as _, Size, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, IndexPath, Size, StyledExt as _, h_flex,
     hidden_sides_pane::{HiddenSidesPane, PaneSide},
+    input::{InputEvent, InputState, NumberInput},
+    select::{Select, SelectEvent, SelectState},
     switch::Switch,
     v_flex,
 };
 use gpui_kit::*;
 
+use std::time::Duration;
+
 use crate::{section, story_toolbar};
 
-/// Interactive example of the [`HiddenSidesPane`]: one content, four hidden
-/// side nodes, and the pointer sliding them over it. The caller owns the
-/// pinned side — the switch writes it, the pane reports it back.
+/// Interactive example of the [`HiddenSidesPane`] with a live control
+/// panel: the edge Select pins a side (None hands the strip back to the
+/// mouse rules), the trigger switch and the two number fields drive the
+/// other builder options while the pane runs. The caller owns the pinned
+/// side — the Select writes it, the pane reports it back.
 pub struct HiddenSidesPaneStory {
     focus_handle: FocusHandle,
-    pin_drawer: bool,
+    pinned: Option<PaneSide>,
+    mouse_trigger: bool,
+    trigger_px: f64,
+    duration_ms: f64,
+    side_select: Entity<SelectState<Vec<&'static str>>>,
+    trigger_input: Entity<InputState>,
+    duration_input: Entity<InputState>,
     last_event: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl super::Story for HiddenSidesPaneStory {
@@ -40,11 +51,47 @@ impl Focusable for HiddenSidesPaneStory {
 }
 
 impl HiddenSidesPaneStory {
-    pub fn view(_window: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self {
-            focus_handle: cx.focus_handle(),
-            pin_drawer: false,
-            last_event: None,
+    pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let side_select = cx.new(|cx| {
+            SelectState::new(
+                vec!["None", "Top", "Right", "Bottom", "Left"],
+                Some(IndexPath::default().row(0)),
+                window,
+                cx,
+            )
+        });
+        let trigger_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("px")
+                .default_value("16")
+                .min(0.)
+        });
+        let duration_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ms")
+                .default_value("200")
+                .min(0.)
+        });
+
+        cx.new(|cx| {
+            let _subscriptions = vec![
+                cx.subscribe_in(&side_select, window, Self::on_side_select_event),
+                cx.subscribe_in(&trigger_input, window, Self::on_trigger_input_event),
+                cx.subscribe_in(&duration_input, window, Self::on_duration_input_event),
+            ];
+
+            Self {
+                focus_handle: cx.focus_handle(),
+                pinned: None,
+                mouse_trigger: true,
+                trigger_px: 16.,
+                duration_ms: 200.,
+                side_select,
+                trigger_input,
+                duration_input,
+                last_event: None,
+                _subscriptions,
+            }
         })
     }
 
@@ -52,6 +99,53 @@ impl HiddenSidesPaneStory {
         self.last_event
             .clone()
             .unwrap_or_else(|| "No pin change yet.".into())
+    }
+
+    /// The edge Select drives the caller-owned pinned side.
+    fn on_side_select_event(
+        &mut self,
+        _: &Entity<SelectState<Vec<&'static str>>>,
+        event: &SelectEvent<Vec<&'static str>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let SelectEvent::Confirm(Some(value)) = event {
+            self.pinned = match *value {
+                "Top" => Some(PaneSide::Top),
+                "Right" => Some(PaneSide::Right),
+                "Bottom" => Some(PaneSide::Bottom),
+                "Left" => Some(PaneSide::Left),
+                _ => None,
+            };
+            cx.notify();
+        }
+    }
+
+    /// Live builder options: the pane reads these fields every render.
+    fn on_trigger_input_event(
+        &mut self,
+        state: &Entity<InputState>,
+        _: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(value) = state.read(cx).value().parse::<f64>() {
+            self.trigger_px = value;
+            cx.notify();
+        }
+    }
+
+    fn on_duration_input_event(
+        &mut self,
+        state: &Entity<InputState>,
+        _: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(value) = state.read(cx).value().parse::<f64>() {
+            self.duration_ms = value;
+            cx.notify();
+        }
     }
 }
 
@@ -68,11 +162,21 @@ impl Render for HiddenSidesPaneStory {
                 .bg(theme.tokens.tab_active)
                 .child(text)
         };
-        let top_band = band("Toolbar — slides from the top");
-        let right_band = band("Palette — pinned, mouse rules off");
+        let field = |label: &'static str, input: NumberInput| {
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(input)
+        };
         let event_label = self.event_label();
 
-        let left_panel = v_flex()
+        let toolbar_band = band("Toolbar — slides from the top");
+        let outline_panel = v_flex()
             .w(rems(8.))
             .h_full()
             .gap_2()
@@ -84,124 +188,140 @@ impl Render for HiddenSidesPaneStory {
             .child(div().child("Introduction"))
             .child(div().child("Setup"))
             .child(div().child("Usage"));
-
         let drawer = h_flex()
             .w_full()
             .h(rems(6.))
             .items_center()
-            .justify_between()
             .px_3()
             .text_sm()
             .text_color(theme.tab_foreground)
             .bg(theme.tokens.tab_active)
-            .child(div().child("Settings drawer — slides from the bottom"))
-            .child(Button::new("drawer-done").secondary().label("Done"));
-
-        // AnyElement is not cloneable, so the demo content is built per pane.
-        let content = || {
+            .child(div().child("Settings drawer — slides from the bottom"));
+        let palette = v_flex()
+            .w(rems(5.))
+            .h_full()
+            .justify_center()
+            .gap_2()
+            .p_2()
+            .text_sm()
+            .text_color(theme.tab_foreground)
+            .bg(theme.tokens.tab_active)
+            .child(div().child("Palette"));
+        let content =
             v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .child("Move the pointer within 16px of an edge; leave to auto-hide."),
-                )
+                .child(div().text_sm().child(
+                    "Approach an edge to slide its node in; leave the pane to hide it again.",
+                ))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child("Side nodes overlay the content; they never push it."),
-                )
-                .into_any_element()
-        };
-
-        let pinned = self.pin_drawer.then_some(PaneSide::Bottom);
+                );
 
         v_flex()
             .w_full()
             .gap_3()
             .child(story_toolbar(Size::default()))
             .child(
-                section("Default")
+                section("Controls")
                     .description(
-                        "Top and left side nodes, the 16px trigger and the 200ms slide of the reference.",
+                        "The edge Select pins a side (None hands the pane back to the mouse rules); the switch and the fields are live.",
                     )
                     .w_full()
                     .child(
-                        HiddenSidesPane::new("hidden-sides-default")
-                            .content(content())
-                            .top(top_band)
-                            .left(left_panel)
-                            .h(px(220.)),
+                        h_flex()
+                            .items_end()
+                            .flex_wrap()
+                            .gap_4()
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Pinned edge"),
+                                    )
+                                    .child(Select::new(&self.side_select)),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Mouse trigger"),
+                                    )
+                                    .child(
+                                        Switch::new("mouse-trigger")
+                                            .checked(self.mouse_trigger)
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                this.mouse_trigger = *checked;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(field(
+                                "Trigger distance (px)",
+                                NumberInput::new(&self.trigger_input)
+                                    .suffix(div().text_xs().child("px"))
+                                    .stepper(true),
+                            ))
+                            .child(field(
+                                "Animation (ms)",
+                                NumberInput::new(&self.duration_input)
+                                    .suffix(div().text_xs().child("ms"))
+                                    .stepper(true),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(event_label),
+                            ),
                     ),
             )
             .child(
-                section("Pinned drawer")
+                section("Live pane")
                     .description(
-                        "The caller owns the pinned side: the switch pins the bottom drawer, the pane reports it back without the animation delay.",
+                        "One pane driven by the controls above: slide-in on the trigger edge, auto-hide on leave, pin without the delay.",
                     )
                     .w_full()
-                    .children([h_flex()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            Switch::new("pin-drawer-toggle")
-                                .checked(self.pin_drawer)
-                                .label("Pin drawer")
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.pin_drawer = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(event_label),
-                        )])
                     .child(
-                        HiddenSidesPane::new("hidden-sides-drawer")
-                            .content(v_flex().size_full().items_center().justify_center().child(
-                                div().text_sm().child("Content of the drawer pane."),
-                            ))
+                        HiddenSidesPane::new("hidden-sides-live")
+                            .content(content)
+                            .top(toolbar_band)
+                            .left(outline_panel)
                             .bottom(drawer)
-                            .pinned_side(pinned)
+                            .right(palette)
+                            .trigger_distance(if self.mouse_trigger {
+                                px(self.trigger_px as f32)
+                            } else {
+                                px(0.)
+                            })
+                            .animation_duration(Duration::from_millis(
+                                self.duration_ms.max(0.) as u64
+                            ))
+                            .pinned_side(self.pinned)
                             .on_pinned_change({
                                 let view = cx.entity();
                                 move |side, _, cx| {
                                     view.update(cx, |this, cx| {
                                         this.last_event = Some(match side {
-                                            Some(PaneSide::Bottom) => "pinned: Bottom".into(),
-                                            Some(_) => "pinned".into(),
+                                            Some(side) => format!("pinned: {side:?}").into(),
                                             None => "unpinned".into(),
                                         });
                                         cx.notify();
                                     });
                                 }
                             })
-                            .animation_duration(theme.motion_tokens().duration_slow)
-                            .h(px(180.)),
-                    ),
-            )
-            .child(
-                section("Palette, mouse off")
-                    .description(
-                        "trigger_distance(0) turns every mouse rule off; only the pin shows the side.",
-                    )
-                    .w_full()
-                    .child(
-                        HiddenSidesPane::new("hidden-sides-palette")
-                            .content(v_flex().size_full().items_center().justify_center().child(
-                                div().text_sm().child("Content of the palette pane."),
-                            ))
-                            .right(right_band)
-                            .trigger_distance(px(0.))
-                            .pinned_side(Some(PaneSide::Right))
-                            .side_size(PaneSide::Right, rems(5.))
-                            .h(px(140.)),
+                            .h(px(240.)),
                     ),
             )
     }
