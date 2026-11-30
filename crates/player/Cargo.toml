@@ -1,0 +1,44 @@
+[package]
+name = "gpui-player"
+description = "Video player for GPUI Kit: Video, VideoPlayer and VideoState, decoding with FFmpeg."
+keywords = ["video", "player", "gpui", "ffmpeg"]
+license = "Apache-2.0"
+documentation = "https://docs.rs/gpui-player"
+homepage = "https://gpui-kit.com"
+repository = "https://github.com/longbridge/gpui-kit/tree/main/crates/player"
+readme = "README.md"
+edition.workspace = true
+publish = true
+version = "0.11.0"
+
+[lints]
+workspace = true
+
+[features]
+default = ["gpui-pre"]
+# Builds on upstream GPUI through the Kit. Without it, enable `gpui-fast`.
+gpui-pre = ["gpui-kit/gpui-pre"]
+gpui-fast = ["gpui-kit/gpui-fast"]
+# The headless UI test (`tests/player.rs`): the Kit's test helpers and offscreen renderer.
+test-support = ["gpui-kit/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+futures = "0.3"
+gpui-kit = { path = "../kit", version = "0.11.0", default-features = false, features = ["component"] }
+gpui-player-core = { path = "../player-core", version = "0.11.0" }
+# GPUI's `RenderImage` frames are `image` frames.
+image = { version = "0.25", default-features = false }
+smallvec.workspace = true
+
+[dev-dependencies]
+gpui-kit = { path = "../kit", features = ["component", "assets"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Needs a renderer (Metal on macOS, WGPU on Linux) and, for the zero-copy check, VideoToolbox;
+# run it explicitly: `cargo test -p gpui-player --features test-support --test player`.
+[[test]]
+name = "player"
+test = false
+harness = false
+required-features = ["test-support"]

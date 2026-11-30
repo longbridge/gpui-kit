@@ -13,6 +13,8 @@ for package in \
   gpui-component \
   gpui-kit \
   gpui-webview \
+  gpui-player-core \
+  gpui-player \
   gpui-shell
 do
   # CI forces colored Cargo output; keep diagnostics plain for matching below.

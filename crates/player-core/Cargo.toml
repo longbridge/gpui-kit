@@ -1,0 +1,26 @@
+[package]
+name = "gpui-player-core"
+description = "Video decoding and paced, multi-track playback for gpui-player, on FFmpeg. No GPUI."
+keywords = ["video", "ffmpeg", "playback", "decoder", "gpui"]
+license = "Apache-2.0"
+documentation = "https://docs.rs/gpui-player-core"
+homepage = "https://gpui-kit.com"
+repository = "https://github.com/longbridge/gpui-kit/tree/main/crates/player-core"
+readme = "README.md"
+edition.workspace = true
+publish = true
+version = "0.11.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# FFmpeg is linked from the system (pkg-config, or FFMPEG_DIR); any release from 3.4 on.
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-scaling"] }
+parking_lot = "0.12"
+
+# Zero-copy frames: VideoToolbox's CVPixelBuffer, the type GPUI's `Window::paint_surface` takes.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }

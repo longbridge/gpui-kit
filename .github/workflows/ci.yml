@@ -56,6 +56,9 @@ jobs:
         with:
           components: clippy
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      # `gpui-player` links the system FFmpeg.
+      - name: Install system dependencies
+        run: script/bootstrap
       # Lints every member and, as a side effect, type-checks the example
       # crates that the `test` job leaves out. The WebView example enables
       # `gpui-kit/gpui-fast`, which feature unification would spread to every
@@ -128,6 +131,10 @@ jobs:
                 and .name != "gpui-kit-recipes") or .name == "gpui-webview")
             | "--exclude \(.name) "')
           echo "TEST_EXCLUDES=$excludes" >> "$GITHUB_ENV"
+      # `gpui-player` links the system FFmpeg, which the Windows runner does not have.
+      - name: Leave gpui-player to macOS and Linux
+        if: ${{ matrix.run_on == 'windows-latest' }}
+        run: echo "TEST_EXCLUDES=${TEST_EXCLUDES}--exclude gpui-player --exclude gpui-player-core " >> "$GITHUB_ENV"
       # `gpui-component-story/test-support` turns on `gpui-kit/test-support`, so
       # this single run also covers the headless UI integration tests in
       # `crates/kit/tests`.

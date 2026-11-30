@@ -1,0 +1,13 @@
+[package]
+name = "example-video-player"
+description = "A video player with gpui-player: one file, or several in step as a grid of tiles."
+version = "0.11.0"
+publish = false
+edition.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+gpui-player = { workspace = true, features = ["gpui-pre"] }
+
+[lints]
+workspace = true

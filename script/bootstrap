@@ -5,4 +5,6 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
   script/install-linux.sh
 else
   echo "Install macOS dependencies..."
+  # gpui-player links the system FFmpeg.
+  brew install ffmpeg pkgconf
 fi
