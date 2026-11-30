@@ -415,7 +415,6 @@ impl RenderOnce for RadioGroup {
                     .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
                         let checked = selected_ix == Some(ix);
 
-                        radio.id = ix.into();
                         radio.position_in_set = Some(ix + 1);
                         radio.size_of_set = Some(total);
                         let item_disabled = radio.disabled;
@@ -458,5 +457,35 @@ mod tests {
             ),
             "and must not change what is drawn"
         );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn radios_in_a_group_keep_their_ids(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::vertical("delivery")
+                    .selected_index(Some(1))
+                    .child(Radio::new("standard").label("Standard"))
+                    .child(Radio::new("express").label("Express"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let find = |id: &'static str| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id))
+                    .expect("the radio keeps the id it was given")
+            };
+            assert_eq!(find("standard").checked(), Some(false));
+            assert_eq!(find("express").checked(), Some(true));
+        });
     }
 }
