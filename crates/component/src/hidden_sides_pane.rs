@@ -27,9 +27,9 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    AbsoluteLength, App, Bounds, DefiniteLength, ElementId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, RenderOnce, StatefulInteractiveElement, Styled,
-    Window, prelude::FluentBuilder as _, px, rems,
+    AbsoluteLength, App, Bounds, DefiniteLength, ElementId, Entity, InteractiveElement,
+    IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    RenderOnce, Styled, Window, canvas, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{Easing, SignedDuration, Transition, transition};
 
@@ -262,6 +262,123 @@ fn channel_of(side: PaneSide) -> &'static str {
     }
 }
 
+/// The pointer flow is window-level (root.rs:742 pattern): in real windows
+/// the element-level handlers turned out to depend on element hitboxes and
+/// never fired, so the pane registers window listeners from a paint hook
+/// every frame instead. Pin rules are unchanged: a pinned pane skips every
+/// pointer rule (K-3), and a zero trigger leaves the pane fully
+/// pointer-deaf (K-4). Debug lines print only on state changes.
+fn register_pointer_flow(
+    window: &mut Window,
+    runtime: &Entity<Rc<RefCell<PaneRuntime>>>,
+    bounds_rc: &Rc<RefCell<Bounds<Pixels>>>,
+    trigger: Pixels,
+    pinned_side: Option<PaneSide>,
+    hs_debug: bool,
+) {
+    window.on_mouse_event::<MouseMoveEvent>({
+        let bounds_rc = bounds_rc.clone();
+        let runtime = runtime.clone();
+        move |event, phase, _, cx| {
+            if !phase.bubble() || pinned_side.is_some() || trigger <= px(0.) {
+                return;
+            }
+            let bounds = *bounds_rc.borrow();
+            let side = side_at(&bounds, event.position, trigger);
+            runtime.update(cx, |runtime, cx| {
+                let mut runtime = runtime.borrow_mut();
+                // While the button is held the pane never hides (K-5);
+                // moving within the open side keeps it.
+                if runtime.mouse_down {
+                    return;
+                }
+                let mut suppressed = false;
+                let next = match side {
+                    Some(side) => Some(side),
+                    // A pointer over the open node's own body starts no
+                    // hide: the reference checks the laid-out side bounds
+                    // before hiding (research (a).3).
+                    None => {
+                        let on_open_node = runtime.shown.is_some_and(|shown| {
+                            runtime.side_bounds[shown.ix()].contains(&event.position)
+                        });
+                        suppressed = on_open_node;
+                        if on_open_node {
+                            runtime.shown
+                        } else {
+                            None
+                        }
+                    }
+                };
+                let changed = set_shown(&mut runtime, next);
+                if changed && hs_debug {
+                    eprintln!(
+                        "[HS_DEBUG] pos={:?} side_at={side:?} suppressed={suppressed} side_bounds={:?} pinned={pinned_side:?} trigger={trigger:?}",
+                        event.position,
+                        runtime.side_bounds,
+                    );
+                    if next.is_none() {
+                        let old = runtime.last_shown;
+                        eprintln!("[HS_DEBUG] HIDE-START side={old:?} at={:?}", event.position);
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+    });
+    window.on_mouse_event::<MouseDownEvent>({
+        let bounds_rc = bounds_rc.clone();
+        let runtime = runtime.clone();
+        move |event, phase, _, cx| {
+            if !phase.bubble() || pinned_side.is_some() {
+                return;
+            }
+            let bounds = *bounds_rc.borrow();
+            if !bounds.contains(&event.position) {
+                return;
+            }
+            runtime.update(cx, |runtime, cx| {
+                let mut runtime = runtime.borrow_mut();
+                if !runtime.mouse_down {
+                    runtime.mouse_down = true;
+                    if hs_debug {
+                        eprintln!("[HS_DEBUG] PRESSED at={:?}", event.position);
+                    }
+                    cx.notify();
+                }
+            });
+        }
+    });
+    window.on_mouse_event::<MouseUpEvent>({
+        let bounds_rc = bounds_rc.clone();
+        let runtime = runtime.clone();
+        move |event, phase, _, cx| {
+            if !phase.bubble() || pinned_side.is_some() {
+                return;
+            }
+            let bounds = *bounds_rc.borrow();
+            let side = side_at(&bounds, event.position, trigger);
+            runtime.update(cx, |runtime, cx| {
+                let mut runtime = runtime.borrow_mut();
+                runtime.mouse_down = false;
+                // Re-evaluate the side on release, wherever it happened
+                // (K-5; the reference's MOUSE_RELEASED filter).
+                if set_shown(&mut runtime, side) {
+                    if hs_debug {
+                        eprintln!(
+                            "[HS_DEBUG] RELEASED side_at={side:?} at={:?}",
+                            event.position
+                        );
+                    }
+                    cx.notify();
+                }
+            });
+        }
+    });
+}
+
 /// Which side the pointer is in, if any: the reference's `getSide` region
 /// test, verbatim (research (a).4) — the fixed L→R→T→B priority, one side
 /// wins. `trigger <= 0` returns `None` always, turning every mouse rule
@@ -307,6 +424,10 @@ impl RenderOnce for HiddenSidesPane {
             .easing_exit
             .clone()
             .unwrap_or_else(|| motion.easing_exit.clone());
+
+        // TEMPORARY DIAGNOSTICS (HS_DEBUG): removed after the real-pointer
+        // auto-hide investigation. Not for the commit.
+        let hs_debug = std::env::var("HS_DEBUG").is_ok();
 
         // Interaction state plus the pane's own bounds, which only the
         // element knows once it lays out (the dock's bounds-record pattern,
@@ -435,7 +556,13 @@ impl RenderOnce for HiddenSidesPane {
                 let runtime = runtime.clone();
                 move |bounds, _, cx| {
                     runtime.update(cx, |runtime, _| {
-                        runtime.borrow_mut().side_bounds[side.ix()] = bounds;
+                        let mut runtime = runtime.borrow_mut();
+                        // Throttled: only a changed layout prints.
+                        let changed = runtime.side_bounds[side.ix()] != bounds;
+                        runtime.side_bounds[side.ix()] = bounds;
+                        if hs_debug && changed {
+                            eprintln!("[HS_DEBUG] BOUNDS-REGISTER side={side:?} bounds={bounds:?}");
+                        }
                     });
                 }
             });
@@ -455,108 +582,23 @@ impl RenderOnce for HiddenSidesPane {
                 let bounds_rc = bounds_rc.clone();
                 move |bounds, _, _| *bounds_rc.borrow_mut() = bounds
             })
-            // The mouse rules only exist when a side is not pinned and the
-            // trigger distance is positive (K-4).
-            .when(
-                self.pinned_side.is_none() && self.trigger_distance > px(0.),
-                |root| {
-                    let mouse_trigger = self.trigger_distance;
-                    root.on_mouse_move({
-                        let bounds_rc = bounds_rc.clone();
-                        let mouse_runtime = runtime.clone();
-                        move |event, _, cx| {
-                            let bounds = *bounds_rc.borrow();
-                            let side = side_at(&bounds, event.position, mouse_trigger);
-                            mouse_runtime.update(cx, |runtime, cx| {
-                                let mut runtime = runtime.borrow_mut();
-                                // While the button is held the pane never hides
-                                // (K-5); moving within the open side keeps it.
-                                if runtime.mouse_down {
-                                    return;
-                                }
-                                let next = match side {
-                                    Some(side) => Some(side),
-                                    // A pointer over the open node's own body
-                                    // starts no hide: the reference checks the
-                                    // laid-out side bounds before hiding
-                                    // (research (a).3).
-                                    None => {
-                                        let on_open_node = runtime.shown.is_some_and(|shown| {
-                                            runtime.side_bounds[shown.ix()]
-                                                .contains(&event.position)
-                                        });
-                                        if on_open_node { runtime.shown } else { None }
-                                    }
-                                };
-                                if set_shown(&mut runtime, next) {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .on_hover({
-                        let runtime = runtime.clone();
-                        move |hovered, _, cx| {
-                            if *hovered {
-                                return;
-                            }
-                            runtime.update(cx, |runtime, cx| {
-                                let mut runtime = runtime.borrow_mut();
-                                // Auto-hide waits while the button is held
-                                // (research (a).5); leaving the pane while
-                                // pressed keeps the side open.
-                                if runtime.mouse_down {
-                                    return;
-                                }
-                                if set_shown(&mut runtime, None) {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Left, {
-                        let runtime = runtime.clone();
-                        move |_, _, cx| {
-                            runtime.update(cx, |runtime, _| {
-                                runtime.borrow_mut().mouse_down = true;
-                            });
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Left, {
-                        let bounds_rc = bounds_rc.clone();
-                        let runtime = runtime.clone();
-                        let trigger = self.trigger_distance;
-                        move |event, _, cx| {
-                            let bounds = *bounds_rc.borrow();
-                            let side = side_at(&bounds, event.position, trigger);
-                            runtime.update(cx, |runtime, cx| {
-                                let mut runtime = runtime.borrow_mut();
-                                runtime.mouse_down = false;
-                                // Re-evaluate the side on release (K-5).
-                                if set_shown(&mut runtime, side) {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    // A release outside the pane never reaches the hovered
-                    // listener (`on_mouse_up` fires only while hovered): drop
-                    // the pressed guard and hide, like the reference's
-                    // MOUSE_RELEASED filter re-evaluating after a grab (K-5).
-                    .on_mouse_up_out(MouseButton::Left, {
-                        let runtime = runtime.clone();
-                        move |_, _, cx| {
-                            runtime.update(cx, |runtime, cx| {
-                                let mut runtime = runtime.borrow_mut();
-                                runtime.mouse_down = false;
-                                if set_shown(&mut runtime, None) {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                },
-            )
+            .child(canvas(|_, _, _| {}, {
+                let runtime = runtime.clone();
+                let trigger = self.trigger_distance;
+                let pinned_side = self.pinned_side;
+                move |_, _, window, _| {
+                    // Register at paint phase (root.rs:742): window
+                    // listeners are cleared every frame.
+                    register_pointer_flow(
+                        window,
+                        &runtime,
+                        &bounds_rc,
+                        trigger,
+                        pinned_side,
+                        hs_debug,
+                    );
+                }
+            }))
             .when_some(content, |root, content| root.child(content))
             .when(pinned_changed, |root| {
                 if let Some(on_pinned_change) = self.on_pinned_change.clone() {
