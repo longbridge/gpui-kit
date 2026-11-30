@@ -32,6 +32,7 @@ pub mod attachment;
 pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
+pub mod browser_tabs;
 pub mod bubble;
 pub mod button;
 pub mod carousel;
