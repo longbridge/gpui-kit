@@ -147,6 +147,19 @@ Column::new("modified", "Modified")
     .descending() // Default descending
 ```
 
+### Freeze leading rows
+
+Build the state with `.frozen_rows(2)` to keep the first two data rows under
+the header. A short viewport may freeze fewer rows to leave room for scrolling.
+Use `frozen_row_count(cx)` for the actual count and `set_frozen_rows(count, cx)`
+to change the requested count. Sorting and filtering can change which rows are
+at the top. Both the pinned rows and the scrolling rows follow column widths,
+fixed columns, and horizontal scrolling.
+
+`scroll_to_row` and selection events use table row indices. The range from
+`visible_range().rows()` or `visible_rows_changed` excludes the frozen prefix.
+The frozen rows are at indices `0..state.frozen_row_count(cx)`.
+
 ### Virtual Scrolling for Large Datasets
 
 The table automatically handles virtual scrolling for optimal performance:
