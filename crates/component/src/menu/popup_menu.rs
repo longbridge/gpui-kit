@@ -1495,23 +1495,44 @@ impl PopupMenu {
                 .child(
                     h_flex()
                         .flex_row_dir(cx)
-                        .w_full()
+                        .flex_1()
+                        .min_w(px(0.))
                         .gap_3()
                         .items_center()
                         .justify_between()
-                        .when(!show_link_icon, |this| this.child(label.clone()))
+                        .when(!show_link_icon, |this| {
+                            this.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(label.clone()),
+                            )
+                        })
                         .children(right_check_icon)
                         .when(show_link_icon, |this| {
                             this.child(
                                 h_flex()
                                     .flex_row_dir(cx)
-                                    .w_full()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .justify_between()
                                     .gap_1p5()
-                                    .child(label.clone())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(label.clone()),
+                                    )
                                     .child(
                                         Icon::new(IconName::ExternalLink)
                                             .xsmall()
+                                            .flex_shrink_0()
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
@@ -1849,6 +1870,54 @@ mod tests {
 
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.scroll_handle.max_offset(), gpui::Point::default());
+        });
+    }
+
+    #[gpui::test]
+    fn long_menu_item_labels_stay_within_max_width(cx: &mut gpui::TestAppContext) {
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let menu = cx.new(|cx| {
+                PopupMenu::new(cx)
+                    .max_w(px(160.))
+                    .item(
+                        PopupMenuItem::new(
+                            "A very long menu item label that should truncate with an ellipsis",
+                        )
+                        .icon(IconName::Delete),
+                    )
+                    .item(PopupMenuItem::link(
+                        "A very long external link label that should also truncate cleanly",
+                        "https://example.com",
+                    ))
+            });
+            MenuHost { menu }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        menu.read_with(cx, |menu, _| {
+            assert!(
+                menu.bounds.size.width > px(0.) && menu.bounds.size.width <= px(162.),
+                "popup menu width {:?} must stay within max_w(160px) plus border",
+                menu.bounds.size.width
+            );
+            // Two single-line items (~26px each) plus padding/border stay compact without wrapping.
+            assert!(
+                menu.bounds.size.height < px(80.),
+                "long labels should truncate to a single line instead of wrapping (height: {:?})",
+                menu.bounds.size.height
+            );
         });
     }
 }
