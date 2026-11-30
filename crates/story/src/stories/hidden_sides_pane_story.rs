@@ -3,7 +3,6 @@ use gpui_kit::component::{
     hidden_sides_pane::{HiddenSidesPane, PaneSide},
     input::{InputEvent, InputState, NumberInput},
     select::{Select, SelectEvent, SelectState},
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::*;
@@ -14,13 +13,12 @@ use crate::{section, story_toolbar};
 
 /// Interactive example of the [`HiddenSidesPane`] with a live control
 /// panel: the edge Select pins a side (None hands the strip back to the
-/// mouse rules), the trigger switch and the two number fields drive the
-/// other builder options while the pane runs. The caller owns the pinned
-/// side — the Select writes it, the pane reports it back.
+/// mouse rules), the trigger distance and the animation duration fields
+/// drive the other builder options while the pane runs. The caller owns
+/// the pinned side — the Select writes it, the pane reports it back.
 pub struct HiddenSidesPaneStory {
     focus_handle: FocusHandle,
     pinned: Option<PaneSide>,
-    mouse_trigger: bool,
     trigger_px: f64,
     duration_ms: f64,
     side_select: Entity<SelectState<Vec<&'static str>>>,
@@ -83,7 +81,6 @@ impl HiddenSidesPaneStory {
             Self {
                 focus_handle: cx.focus_handle(),
                 pinned: None,
-                mouse_trigger: true,
                 trigger_px: 16.,
                 duration_ms: 200.,
                 side_select,
@@ -230,7 +227,7 @@ impl Render for HiddenSidesPaneStory {
             .child(
                 section("Controls")
                     .description(
-                        "The edge Select pins a side (None hands the pane back to the mouse rules); the switch and the fields are live.",
+                        "The edge Select pins a side (None hands the pane back to the mouse rules); the fields are live.",
                     )
                     .w_full()
                     .child(
@@ -248,24 +245,6 @@ impl Render for HiddenSidesPaneStory {
                                             .child("Pinned edge"),
                                     )
                                     .child(Select::new(&self.side_select)),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Mouse trigger"),
-                                    )
-                                    .child(
-                                        Switch::new("mouse-trigger")
-                                            .checked(self.mouse_trigger)
-                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                                this.mouse_trigger = *checked;
-                                                cx.notify();
-                                            })),
-                                    ),
                             )
                             .child(field(
                                 "Trigger distance (px)",
@@ -300,11 +279,7 @@ impl Render for HiddenSidesPaneStory {
                             .left(outline_panel)
                             .bottom(drawer)
                             .right(palette)
-                            .trigger_distance(if self.mouse_trigger {
-                                px(self.trigger_px as f32)
-                            } else {
-                                px(0.)
-                            })
+                            .trigger_distance(px(self.trigger_px as f32))
                             .animation_duration(Duration::from_millis(
                                 self.duration_ms.max(0.) as u64
                             ))
