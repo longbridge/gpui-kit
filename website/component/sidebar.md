@@ -106,6 +106,12 @@ SidebarMenuItem::new("Projects")
     })
 ```
 
+### Keyboard Navigation
+
+Each `SidebarMenu` with enabled items has one Tab stop for its rows. Use Up and Down to move between visible, enabled items, or Home and End to jump to either end. Enter and Space run the focused item's click handler.
+
+Right opens a submenu or moves to its first enabled child. Left closes an open submenu or moves to the parent. The horizontal keys reverse in a right-to-left layout. Tab and Shift+Tab continue through the window's focus order.
+
 ### Multiple Groups
 
 ```rust
