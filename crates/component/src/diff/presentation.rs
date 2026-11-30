@@ -338,11 +338,11 @@ pub(crate) fn detected_language(path: &str) -> SharedString {
             Some("exs") => "elixir",
             Some(
                 extension @ ("astro" | "sh" | "bash" | "c" | "cmake" | "cs" | "cpp" | "css"
-                | "scss" | "diff" | "ejs" | "ex" | "erb" | "go" | "graphql" | "html"
-                | "java" | "js" | "json" | "jsonc" | "kt" | "kts" | "lua" | "md"
-                | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml" | "proto" | "py"
-                | "pyi" | "rb" | "rs" | "scala" | "sql" | "svelte" | "swift" | "toml"
-                | "tsx" | "ts" | "yaml" | "yml" | "zig"),
+                | "scss" | "diff" | "ejs" | "ex" | "erb" | "go" | "graphql" | "hcl"
+                | "html" | "java" | "js" | "json" | "jsonc" | "kt" | "kts" | "lua"
+                | "md" | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml" | "proto"
+                | "py" | "pyi" | "rb" | "rs" | "scala" | "sql" | "svelte" | "swift"
+                | "tf" | "tfvars" | "toml" | "tsx" | "ts" | "yaml" | "yml" | "zig"),
             ) => extension,
             _ => "text",
         },
@@ -368,6 +368,9 @@ mod tests {
             ("C:\\src\\lib.hpp", "cpp"),
             ("build/CMakeLists.txt", "cmake"),
             ("build/Makefile", "make"),
+            ("infra/main.tf", "hcl"),
+            ("env/prod.tfvars", "hcl"),
+            (".terraform.lock.hcl", "hcl"),
             ("directory.rs/README", "text"),
             ("ts", "text"),
             ("notes.unknown", "text"),

@@ -1867,6 +1867,87 @@ console.log(answer);
 
     #[test]
     #[cfg(feature = "tree-sitter-languages")]
+    fn test_hcl_highlights_terraform() {
+        let hcl = "resource \"aws_instance\" \"web\" {\n  count = 2\n  tags = { Name = \"y\" } # comment\n}\n";
+
+        let rope = Rope::from_str(hcl);
+        // `tf` resolves to the HCL grammar through its alias.
+        let mut highlighter = SyntaxHighlighter::new("tf");
+        highlighter.update(None, &rope, None);
+
+        let highlights = highlighter.match_styles(0..hcl.len());
+
+        for (text, name) in [
+            ("resource", "keyword"),
+            ("aws_instance", "string"),
+            ("count", "property"),
+            ("2", "number"),
+            ("Name", "property"),
+            ("# comment", "comment"),
+        ] {
+            assert!(
+                has_highlight_covering(&highlights, hcl, text, name),
+                "{text:?} should be highlighted as {name}"
+            );
+        }
+
+        // The block type must win over the generic identifier capture.
+        let start = hcl.find("resource").unwrap();
+        let block_type = start..start + "resource".len();
+        let names: Vec<_> = highlights
+            .iter()
+            .filter(|item| item.range == block_type)
+            .map(|item| item.name.as_ref())
+            .collect();
+        assert!(
+            !names.is_empty() && names.iter().all(|name| *name == "keyword"),
+            "block type resolved to {names:?}"
+        );
+
+        // References: `var` is a special variable, the attribute after the dot a property.
+        let refs = "variable \"region\" {}\nlocals {\n  region = var.region\n  other = foo.bar\n  name = \"x-${var.env}\"\n}\n";
+        let rope = Rope::from_str(refs);
+        let mut highlighter = SyntaxHighlighter::new("tf");
+        highlighter.update(None, &rope, None);
+        let highlights = highlighter.match_styles(0..refs.len());
+        let names_at = |start: usize, text: &str| -> Vec<String> {
+            let range = start..start + text.len();
+            highlights
+                .iter()
+                .filter(|item| item.range == range)
+                .map(|item| item.name.to_string())
+                .collect()
+        };
+        let var_ref = refs.find("= var.region").unwrap() + 2;
+        let var_env = refs.find("var.env").unwrap();
+        for (start, text, expected) in [
+            (var_ref, "var", "variable.special"),
+            (var_ref + 4, "region", "property"),
+            (var_env, "var", "variable.special"),
+            (var_env + 4, "env", "property"),
+        ] {
+            let names = names_at(start, text);
+            eprintln!("HCLPROBE {text:?} @{start} -> {names:?}");
+            assert!(
+                !names.is_empty() && names.iter().all(|name| name == expected),
+                "{text:?} at {start} resolved to {names:?}, expected only {expected}"
+            );
+        }
+        // A bare reference is a plain variable, not a special one.
+        let foo = refs.find("foo").unwrap();
+        let names = names_at(foo, "foo");
+        eprintln!("HCLPROBE foo -> {names:?}");
+        assert!(!names.is_empty() && names.iter().all(|name| name == "variable"));
+        // A plain block label keeps its current behaviour.
+        let label = refs.find("\"region\"").unwrap();
+        // The quotes and the literal are separate nodes; check the literal.
+        let names = names_at(label + 1, "region");
+        eprintln!("HCLPROBE label -> {names:?}");
+        assert!(!names.is_empty() && names.iter().all(|name| name == "string"));
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
     fn test_markdown_fenced_code_injects_captured_language() {
         let markdown = "```rs\nfn first() {}\n```\n\n```rust\nfn second() {}\n```\n";
         let rope = Rope::from_str(markdown);

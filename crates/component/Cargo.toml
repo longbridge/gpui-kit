@@ -64,6 +64,7 @@ tree-sitter-languages = [
     "tree-sitter-erb",
     "tree-sitter-go",
     "tree-sitter-graphql",
+    "tree-sitter-hcl",
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
@@ -100,6 +101,7 @@ tree-sitter-elixir = ["tree-sitter", "dep:tree-sitter-elixir"]
 tree-sitter-erb = ["tree-sitter", "dep:tree-sitter-embedded-template"]
 tree-sitter-go = ["tree-sitter", "dep:tree-sitter-go"]
 tree-sitter-graphql = ["tree-sitter", "dep:tree-sitter-graphql"]
+tree-sitter-hcl = ["tree-sitter", "dep:tree-sitter-hcl"]
 tree-sitter-html = ["tree-sitter", "dep:tree-sitter-html"]
 tree-sitter-java = ["tree-sitter", "dep:tree-sitter-java"]
 tree-sitter-javascript = ["tree-sitter", "dep:tree-sitter-javascript"]
@@ -187,6 +189,7 @@ tree-sitter-elixir = { version = "0.3", optional = true }
 tree-sitter-embedded-template = { version = "0.23.0", optional = true }
 tree-sitter-go = { version = "0.23.4", optional = true }
 tree-sitter-graphql = { version = "0.1.0", optional = true }
+tree-sitter-hcl = { version = "1.1.0", optional = true }
 tree-sitter-html = { version = "0.23.2", optional = true }
 tree-sitter-java = { version = "0.23.5", optional = true }
 tree-sitter-javascript = { version = "0.23.1", optional = true }

@@ -32,6 +32,8 @@ pub enum Language {
     Go,
     #[cfg(feature = "tree-sitter-graphql")]
     GraphQL,
+    #[cfg(feature = "tree-sitter-hcl")]
+    Hcl,
     #[cfg(feature = "tree-sitter-html")]
     Html,
     #[cfg(feature = "tree-sitter-java")]
@@ -121,6 +123,8 @@ impl Language {
             Self::Go => "go",
             #[cfg(feature = "tree-sitter-graphql")]
             Self::GraphQL => "graphql",
+            #[cfg(feature = "tree-sitter-hcl")]
+            Self::Hcl => "hcl",
             #[cfg(feature = "tree-sitter-html")]
             Self::Html => "html",
             #[cfg(feature = "tree-sitter-java")]
@@ -205,6 +209,8 @@ impl Language {
             "go" => Some(Self::Go),
             #[cfg(feature = "tree-sitter-graphql")]
             "graphql" => Some(Self::GraphQL),
+            #[cfg(feature = "tree-sitter-hcl")]
+            "hcl" | "tf" | "tfvars" | "terraform" => Some(Self::Hcl),
             #[cfg(feature = "tree-sitter-html")]
             "html" => Some(Self::Html),
             #[cfg(feature = "tree-sitter-java")]
@@ -597,6 +603,13 @@ impl Language {
                 tree_sitter_lua::INJECTIONS_QUERY,
                 tree_sitter_lua::LOCALS_QUERY,
             ),
+            #[cfg(feature = "tree-sitter-hcl")]
+            Self::Hcl => (
+                tree_sitter_hcl::LANGUAGE,
+                include_str!("languages/hcl/highlights.scm"),
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-svelte")]
             Self::Svelte => (
                 tree_sitter_svelte_next::LANGUAGE,
@@ -664,6 +677,8 @@ mod tests {
         assert_eq!(Language::Erb.name(), "erb");
         #[cfg(feature = "tree-sitter-ejs")]
         assert_eq!(Language::Ejs.name(), "ejs");
+        #[cfg(feature = "tree-sitter-hcl")]
+        assert_eq!(Language::Hcl.name(), "hcl");
     }
 
     #[test]
@@ -686,6 +701,15 @@ mod tests {
         assert_eq!(Language::from_name("ts"), Some(Language::TypeScript));
         #[cfg(not(feature = "tree-sitter-typescript"))]
         assert_eq!(Language::from_name("ts"), None);
+
+        #[cfg(feature = "tree-sitter-hcl")]
+        {
+            for alias in ["hcl", "tf", "tfvars", "terraform"] {
+                assert_eq!(Language::from_name(alias), Some(Language::Hcl));
+            }
+        }
+        #[cfg(not(feature = "tree-sitter-hcl"))]
+        assert_eq!(Language::from_name("tf"), None);
 
         assert_eq!(Language::from_str("unknown"), Language::Plain);
     }
