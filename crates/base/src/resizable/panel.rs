@@ -396,16 +396,25 @@ impl RenderOnce for ResizablePanel {
             })
             .children(self.children)
             .when_some(previous_panel, |this, ix| {
+                let axis = self.axis;
                 this.child(
                     resize_handle(("resizable-handle", ix), self.axis)
                         .when_some(self.handle_appearance.clone(), |handle, appearance| {
                             handle.with_appearance(appearance)
                         })
-                        .on_drag(DragPanel, move |drag_panel, _, _, cx| {
+                        .on_drag(DragPanel, move |drag_panel, _, window, cx| {
                             cx.stop_propagation();
-                            // Set current resizing panel ix
-                            state.update(cx, |state, _| {
+                            state.update(cx, |state, cx| {
                                 state.resizing_panel_ix = Some(ix);
+                                let Some(panel) = state.panels.get(ix) else {
+                                    return;
+                                };
+                                let pointer = window.mouse_position();
+                                let requested_size = match axis {
+                                    Axis::Horizontal => pointer.x - panel.bounds.left(),
+                                    Axis::Vertical => pointer.y - panel.bounds.top(),
+                                };
+                                state.resize_panel_at_handle(ix, requested_size, window, cx);
                             });
                             cx.new(|_| drag_panel.clone())
                         }),

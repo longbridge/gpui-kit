@@ -492,6 +492,7 @@ mod tests {
 
     use super::{
         ResizableState, ResizeHandleContext, ResizeHandleState, h_resizable, resizable_panel,
+        v_resizable,
     };
 
     struct MixedSizingHarness {
@@ -1270,5 +1271,93 @@ mod tests {
         let panel = cx.debug_bounds("sized-panel").unwrap();
         assert_eq!(panel.size.width, px(400.));
         assert_eq!(panel.size.height, px(40.));
+    }
+
+    #[gpui::test]
+    fn initial_drag_move_resizes_horizontal_panel_immediately(cx: &mut TestAppContext) {
+        let (cx, state, resizes) = harness(cx);
+        let boundary = cx.debug_bounds("second-panel").unwrap().left();
+        let initial_sizes = state.read_with(cx, |state, _| state.sizes().clone());
+        assert_eq!(initial_sizes, vec![px(150.), px(250.)]);
+
+        // Press on the handle, then cross the drag threshold in a single move.
+        // Without applying the pointer position inside `on_drag`, the panel would
+        // remain at its initial size until a second move event arrived.
+        cx.simulate_mouse_down(
+            point(boundary - px(2.), px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(210.), px(50.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+
+        state.read_with(cx, |state, _| {
+            assert!(state.is_resizing());
+            assert_eq!(state.sizes(), &vec![px(210.), px(190.)]);
+        });
+        assert_eq!(resizes.get(), 0);
+
+        cx.simulate_mouse_up(
+            point(px(210.), px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(resizes.get(), 1);
+    }
+
+    struct VerticalDragHarness {
+        state: gpui::Entity<ResizableState>,
+    }
+
+    impl Render for VerticalDragHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(100.)).h(px(400.)).child(
+                v_resizable("vertical-initial-drag")
+                    .with_state(&self.state)
+                    .child(
+                        resizable_panel()
+                            .size(px(150.))
+                            .child(div().size_full().debug_selector(|| "v-first-panel".into())),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(250.))
+                            .child(div().size_full().debug_selector(|| "v-second-panel".into())),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn initial_drag_move_resizes_vertical_panel_immediately(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| VerticalDragHarness { state }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let boundary = cx.debug_bounds("v-second-panel").unwrap().top();
+        cx.simulate_mouse_down(
+            point(px(50.), boundary - px(2.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(50.), px(220.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+
+        state.read_with(cx, |state, _| {
+            assert!(state.is_resizing());
+            assert_eq!(state.sizes(), &vec![px(220.), px(180.)]);
+        });
     }
 }
