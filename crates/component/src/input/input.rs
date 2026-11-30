@@ -885,6 +885,20 @@ impl RenderOnce for Input {
             .focused(focused)
             .disabled(disabled)
             .track_focus(&frame_focus_handle)
+            .when(!presentation.is_disabled(), |this| {
+                let state = state.clone();
+                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    // Forward frame-padding clicks to the inner text state when no
+                    // prefix/suffix control already consumed the press, and prevent
+                    // BaseInput::track_focus from reclaiming focus onto the outer frame.
+                    if !window.default_prevented() {
+                        if !state.presentation(cx).focus_handle().is_focused(window) {
+                            state.focus(window, cx);
+                        }
+                        window.prevent_default();
+                    }
+                })
+            })
             .on_mouse_down(MouseButton::Right, {
                 let state = state.clone();
                 move |_, window, cx| {
@@ -1782,5 +1796,123 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(color.get(), Some(expected));
         }
+    }
+
+    #[gpui::test]
+    fn clicking_input_padding_focuses_text_state_without_blocking_addons(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        use crate::button::Button;
+        use gpui::{AppContext as _, FocusHandle, Focusable as _, Modifiers, Render, point};
+
+        struct PaddingClickHarness {
+            state: Entity<InputState>,
+            disabled: bool,
+            prefix_focus: FocusHandle,
+            suffix_clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for PaddingClickHarness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let suffix_clicks = self.suffix_clicks.clone();
+                div().w(px(320.)).p_4().child(
+                    div()
+                        .w_full()
+                        .debug_selector(|| "padded-input".into())
+                        .child(
+                            Input::new(&self.state)
+                                .disabled(self.disabled)
+                                .px(px(24.))
+                                .prefix(
+                                    div()
+                                        .id("prefix-addon")
+                                        .debug_selector(|| "input-prefix-addon".into())
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .track_focus(&self.prefix_focus),
+                                )
+                                .suffix(
+                                    Button::new("suffix-addon")
+                                        .label("Go")
+                                        .xsmall()
+                                        .debug_selector(|| "input-suffix-addon".into())
+                                        .on_click(move |_, _, _| {
+                                            suffix_clicks.set(suffix_clicks.get() + 1);
+                                        }),
+                                ),
+                        ),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let prefix_focus = cx.update(|cx| cx.focus_handle());
+        let suffix_clicks = Rc::new(Cell::new(0usize));
+        let (view, cx) = cx.add_window_view({
+            let prefix_focus = prefix_focus.clone();
+            let suffix_clicks = suffix_clicks.clone();
+            move |window, cx| PaddingClickHarness {
+                state: cx.new(|cx| InputState::new(window, cx)),
+                disabled: false,
+                prefix_focus,
+                suffix_clicks,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let input_state = view.read_with(cx, |v, _| v.state.clone());
+        let input_bounds = cx.debug_bounds("padded-input").expect("input bounds");
+        let prefix_bounds = cx
+            .debug_bounds("input-prefix-addon")
+            .expect("prefix addon bounds");
+        let suffix_bounds = cx
+            .debug_bounds("input-suffix-addon")
+            .expect("suffix addon bounds");
+
+        // Click inside the left horizontal padding, before the prefix addon.
+        let padding_point = point(input_bounds.left() + px(4.), input_bounds.center().y);
+        assert!(padding_point.x < prefix_bounds.left());
+        cx.simulate_click(padding_point, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.update(|window, cx| input_state.focus_handle(cx).is_focused(window)),
+            "clicking inside input padding must focus InputState, not the outer frame"
+        );
+
+        // Clicking a focusable prefix addon must still focus that addon.
+        cx.simulate_click(prefix_bounds.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.update(|window, _| prefix_focus.is_focused(window)),
+            "clicking a focusable prefix addon must focus the addon"
+        );
+        assert!(
+            !cx.update(|window, cx| input_state.focus_handle(cx).is_focused(window)),
+            "clicking a focusable prefix addon must not steal focus back to InputState"
+        );
+
+        // Clicking a suffix button must invoke its click handler normally.
+        cx.simulate_click(suffix_bounds.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(suffix_clicks.get(), 1);
+
+        // Clicking padding on a disabled input must not focus InputState.
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_click(padding_point, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !cx.update(|window, cx| input_state.focus_handle(cx).is_focused(window)),
+            "clicking a disabled input must not focus InputState"
+        );
     }
 }
