@@ -24,15 +24,16 @@
 //!
 //! [`content`]: HiddenSidesPane::content
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, DefiniteLength, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window,
-    px, rems,
+    App, Bounds, DefiniteLength, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, StatefulInteractiveElement, Styled, Window,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::Easing;
 
-use crate::{ActiveTheme, StyledExt as _};
+use crate::{ActiveTheme, ElementExt as _, StyledExt as _};
 
 /// One of the four physical edges of a [`HiddenSidesPane`].
 ///
@@ -215,22 +216,196 @@ impl Styled for HiddenSidesPane {
     }
 }
 
+/// The pane's interaction state, kept across renders in keyed state: which
+/// side the mouse wants open, whether the button is held down, and the
+/// pinned side seen last so the caller's change can be reported.
+#[derive(Clone, Default)]
+struct PaneRuntime {
+    /// The side the mouse wants open, `None` when no trigger zone matches.
+    shown: Option<PaneSide>,
+    /// The mouse button is held over the pane: auto-hide waits, the
+    /// reference's MOUSE_PRESSED guard (research (a).5).
+    mouse_down: bool,
+    /// The pinned side reported last, so a caller change fires exactly once.
+    prev_pinned: Option<PaneSide>,
+}
+
+/// Which side the pointer is in, if any: the reference's `getSide` region
+/// test, verbatim (research (a).4) — the fixed L→R→T→B priority, one side
+/// wins. `trigger <= 0` returns `None` always, turning every mouse rule
+/// off (K-4).
+fn side_at(
+    pane_bounds: &Bounds<Pixels>,
+    position: Point<Pixels>,
+    trigger: Pixels,
+) -> Option<PaneSide> {
+    if trigger <= px(0.) || !pane_bounds.contains(&position) {
+        return None;
+    }
+    let local = position - pane_bounds.origin;
+
+    if local.x <= trigger {
+        return Some(PaneSide::Left);
+    }
+    if local.x > pane_bounds.size.width - trigger {
+        return Some(PaneSide::Right);
+    }
+    if local.y <= trigger {
+        return Some(PaneSide::Top);
+    }
+    if local.y > pane_bounds.size.height - trigger {
+        return Some(PaneSide::Bottom);
+    }
+    None
+}
+
 impl RenderOnce for HiddenSidesPane {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let _ = theme;
-        let _ = window;
+
+        // Interaction state plus the pane's own bounds, which only the
+        // element knows once it lays out (the dock's bounds-record pattern,
+        // `tab_bar.rs:737-741`).
+        let runtime = window.use_keyed_state(
+            ElementId::NamedChild(Arc::new(self.id.clone()), "runtime".into()),
+            cx,
+            |_, _| Rc::new(RefCell::new(PaneRuntime::default())),
+        );
+        let pane_bounds = window.use_keyed_state(
+            ElementId::NamedChild(Arc::new(self.id.clone()), "bounds".into()),
+            cx,
+            |_, _| Rc::new(RefCell::new(Bounds::default())),
+        );
+        let bounds_rc = pane_bounds.read(cx).clone();
+
+        // Report a caller-side pin change exactly once, then settle the
+        // shown side at once: a pin slides in with no delay.
+        let prev_pinned = runtime.read(cx).borrow().prev_pinned;
+        let pinned_changed = prev_pinned != self.pinned_side;
+        if pinned_changed {
+            runtime.update(cx, |runtime, _| {
+                runtime.borrow_mut().prev_pinned = self.pinned_side;
+            });
+        }
+
+        // The pinned side wins over the mouse's wish; with no pin the mouse
+        // decides which side (if any) is open.
+        let shown = self.pinned_side.or_else(|| runtime.read(cx).borrow().shown);
+
+        let content = self.content;
 
         gpui::div()
+            .id(self.id.clone())
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_1()
+            .min_w_0()
             .refine_style(&self.style)
-            .child(gpui::div().flex().flex_1().min_w_0().children(self.content))
+            .on_prepaint({
+                let bounds_rc = bounds_rc.clone();
+                move |bounds, _, _| *bounds_rc.borrow_mut() = bounds
+            })
+            // The mouse rules only exist when a side is not pinned and the
+            // trigger distance is positive (K-4).
+            .when(
+                self.pinned_side.is_none() && self.trigger_distance > px(0.),
+                |root| {
+                    let mouse_runtime = runtime.clone();
+                    let mouse_trigger = self.trigger_distance;
+                    root.on_mouse_move({
+                        let bounds_rc = bounds_rc.clone();
+                        move |event, _, cx| {
+                            let bounds = bounds_rc.borrow().clone();
+                            let side = side_at(&bounds, event.position, mouse_trigger);
+                            mouse_runtime.update(cx, |runtime, cx| {
+                                let mut runtime = runtime.borrow_mut();
+                                // While the button is held the pane never hides
+                                // (K-5); moving within the open side keeps it.
+                                if runtime.mouse_down {
+                                    return;
+                                }
+                                if runtime.shown != side {
+                                    runtime.shown = side;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .on_hover({
+                        let runtime = runtime.clone();
+                        move |hovered, _, cx| {
+                            if *hovered {
+                                return;
+                            }
+                            runtime.update(cx, |runtime, cx| {
+                                let mut runtime = runtime.borrow_mut();
+                                // Auto-hide waits while the button is held
+                                // (research (a).5); leaving the pane while
+                                // pressed keeps the side open.
+                                if runtime.mouse_down {
+                                    return;
+                                }
+                                if runtime.shown.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, {
+                        let runtime = runtime.clone();
+                        move |_, _, cx| {
+                            runtime.update(cx, |runtime, _| {
+                                runtime.borrow_mut().mouse_down = true;
+                            });
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, {
+                        let bounds_rc = bounds_rc.clone();
+                        let runtime = runtime.clone();
+                        let trigger = self.trigger_distance;
+                        move |event, _, cx| {
+                            let bounds = bounds_rc.borrow().clone();
+                            let side = side_at(&bounds, event.position, trigger);
+                            runtime.update(cx, |runtime, cx| {
+                                let mut runtime = runtime.borrow_mut();
+                                runtime.mouse_down = false;
+                                // Re-evaluate the side on release (K-5).
+                                if runtime.shown != side {
+                                    runtime.shown = side;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                },
+            )
+            .when_some(content, |root, content| root.child(content))
+            .when(pinned_changed, |root| {
+                if let Some(on_pinned_change) = self.on_pinned_change.clone() {
+                    let pinned = self.pinned_side;
+                    on_pinned_change(&pinned, window, cx);
+                }
+                root
+            })
+            // A side shows only while it is the shown (or pinned) one; the
+            // single-side rule is `shown: Option<PaneSide>` itself. The
+            // overlay placement and the slide animation land in the next
+            // wave; this wave settles the state machine.
+            .when_some(
+                shown
+                    .and_then(|side| self.sides[side.ix()].take())
+                    .map(|node| gpui::div().absolute().child(node).into_any_element()),
+                |root, node| root.child(node),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{px, rems};
+    use gpui::{point, px, rems, size};
 
     /// The builder defaults, the clamps and the side sizing read back (the
     /// mandated builder-pattern test).
@@ -286,5 +461,65 @@ mod tests {
                 PaneSide::Left
             ]
         );
+    }
+
+    /// The reference's `getSide` region test, verbatim: the fixed
+    /// L→R→T→B priority, one side wins, and a non-positive trigger
+    /// disables the mouse entirely (research (a).4, K-4).
+    #[test]
+    fn test_hidden_sides_side_at_priority() {
+        let pane = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.)));
+        let trigger = px(16.);
+
+        // The left zone wins the whole strip even where zones overlap in a
+        // corner: at (8, 8) both L and T match, L comes first.
+        assert_eq!(
+            side_at(&pane, point(px(8.), px(8.)), trigger),
+            Some(PaneSide::Left)
+        );
+        assert_eq!(
+            side_at(&pane, point(px(8.), px(50.)), trigger),
+            Some(PaneSide::Left)
+        );
+
+        // Right beats top/bottom in the right corner strip.
+        assert_eq!(
+            side_at(&pane, point(px(192.), px(8.)), trigger),
+            Some(PaneSide::Right)
+        );
+        assert_eq!(
+            side_at(&pane, point(px(192.), px(92.)), trigger),
+            Some(PaneSide::Right)
+        );
+
+        // Top inside, then bottom at the lower edge — the pane's bounds
+        // are half-open (geometry.rs:contains), so the last inside pixel
+        // row is just below the corner.
+        assert_eq!(
+            side_at(&pane, point(px(50.), px(8.)), trigger),
+            Some(PaneSide::Top)
+        );
+        assert_eq!(
+            side_at(&pane, point(px(50.), px(92.)), trigger),
+            Some(PaneSide::Bottom)
+        );
+        assert_eq!(
+            side_at(&pane, point(px(50.), px(99.)), trigger),
+            Some(PaneSide::Bottom)
+        );
+
+        // The middle of the pane is no side at all.
+        assert_eq!(side_at(&pane, point(px(50.), px(50.)), trigger), None);
+        // Exactly on the right trigger bound: `x > width - trigger` is
+        // strict, so the boundary pixel belongs to the middle.
+        assert_eq!(side_at(&pane, point(px(184.), px(50.)), trigger), None);
+
+        // Outside the pane is no side.
+        assert_eq!(side_at(&pane, point(px(220.), px(50.)), trigger), None);
+
+        // A zero (or negative) trigger disables the mouse rules entirely,
+        // wherever the pointer sits (K-4).
+        assert_eq!(side_at(&pane, point(px(8.), px(8.)), px(0.)), None);
+        assert_eq!(side_at(&pane, point(px(8.), px(8.)), px(-1.)), None);
     }
 }
