@@ -50,6 +50,7 @@ collapsed: false
 - [Dialog](dialog) - 对话框与模态窗口
 - [Popover](popover) - 浮层内容
 - [Resizable](resizable) - 可调整大小的面板
+- [PropertyGrid](property-grid) - 支持分组和行内编辑的对象属性面板
 - [Scrollable](scrollable) - 可滚动容器
 - [Sidebar](sidebar) - 侧边栏导航
 - [StatusBar](status-bar) - 底部状态栏，含左/中/右三区
