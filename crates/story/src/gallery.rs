@@ -72,6 +72,7 @@ impl Gallery {
                 StoryContainer::panel::<AvatarStory>(window, cx),
                 StoryContainer::panel::<BadgeStory>(window, cx),
                 StoryContainer::panel::<BreadcrumbStory>(window, cx),
+                StoryContainer::panel::<BrowserTabsStory>(window, cx),
                 StoryContainer::panel::<BubbleStory>(window, cx),
                 StoryContainer::panel::<ButtonStory>(window, cx),
                 StoryContainer::panel::<CalendarStory>(window, cx),
