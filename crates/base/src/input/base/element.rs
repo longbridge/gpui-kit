@@ -2947,7 +2947,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             }
 
             // Use the first visual line's indentation width for continuation lines.
-            let wrap_indent = if line_item.indent > 0 && wrapped_lines.len() > 1 {
+            let wrap_indent = if let Some(indent_width) = line_item.indent_width {
+                indent_width
+            } else if line_item.indent > 0 && wrapped_lines.len() > 1 {
                 let indent_byte_len = line_text
                     .char_indices()
                     .nth(line_item.indent as usize)

@@ -35,6 +35,9 @@ pub enum WrappingIndent {
     /// Continuation lines keep the same indentation as the first line.
     #[default]
     Same,
+    /// Continuation lines are indented by this many space columns, independent of
+    /// the first line's own indentation.
+    Hanging(u32),
 }
 
 /// Unmodified upstream character-first algorithm is the independent differential-test oracle.
@@ -45,15 +48,21 @@ fn measured_wrap_boundaries(
     wrapping_indent: WrappingIndent,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> Vec<gpui::Boundary> {
-    let indent = if wrapping_indent == WrappingIndent::Same {
-        text.chars()
-            .take_while(|&c| c == ' ')
-            .count()
-            .min(gpui::LineWrapper::MAX_INDENT as usize)
-    } else {
-        0
+    let (indent, indent_width, next_indent) = match wrapping_indent {
+        WrappingIndent::Same => {
+            let indent = text
+                .chars()
+                .take_while(|&c| c == ' ')
+                .count()
+                .min(gpui::LineWrapper::MAX_INDENT as usize);
+            (indent, measure(&text[..indent]), indent as u32)
+        }
+        WrappingIndent::Hanging(columns) => {
+            let columns = (columns as usize).min(gpui::LineWrapper::MAX_INDENT as usize);
+            (0, measure(" ") * columns as f32, columns as u32)
+        }
+        WrappingIndent::None => (0, px(0.), 0),
     };
-    let indent_width = measure(&text[..indent]);
     let ends: Vec<usize> = text
         .grapheme_indices(true)
         .map(|(ix, grapheme)| ix + grapheme.len())
@@ -104,7 +113,7 @@ fn measured_wrap_boundaries(
             .unwrap_or(fitting_end);
         result.push(gpui::Boundary {
             ix: end,
-            next_indent: indent as u32,
+            next_indent,
         });
         first = ends.partition_point(|&ix| ix <= end);
         start = end;
@@ -135,6 +144,7 @@ fn monospace_wrap(
         valid_widths.fits(line_width, width, px(0.));
         return MeasuredWrap::unbroken(valid_widths);
     }
+    scratch.space_width = widths.width(1).unwrap_or_else(|| shaped(" "));
     measured_wrap(text, width, wrapping_indent, scratch, |text| {
         widths.width(text.len()).unwrap_or_else(|| shaped(text))
     })
@@ -156,6 +166,7 @@ fn fast_wrap(
         valid_widths.fits(line_width, width, px(0.));
         return MeasuredWrap::unbroken(valid_widths);
     }
+    scratch.space_width = widths.width(0..1);
     measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
         widths.width(range)
     })
@@ -169,6 +180,7 @@ fn measured_wrap(
     scratch: &mut WrapScratch,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
+    scratch.space_width = measure(" ");
     measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
         measure(&text[range])
     })
@@ -185,18 +197,26 @@ fn measured_wrap_ranges(
     #[cfg(test)]
     wrap_width::MEASURED_LINES.with(|count| count.set(count.get() + 1));
     let mut valid_widths = WidthRange::all();
-    let indent = if wrapping_indent == WrappingIndent::Same {
-        text.chars()
-            .take_while(|&c| c == ' ')
-            .count()
-            .min(gpui::LineWrapper::MAX_INDENT as usize)
-    } else {
-        0
+    let space_width = scratch.space_width;
+    let (indent, indent_width, next_indent) = match wrapping_indent {
+        WrappingIndent::Same => {
+            let indent = text
+                .chars()
+                .take_while(|&c| c == ' ')
+                .count()
+                .min(gpui::LineWrapper::MAX_INDENT as usize);
+            (indent, measure(0..indent), indent as u32)
+        }
+        WrappingIndent::Hanging(columns) => {
+            let columns = (columns as usize).min(gpui::LineWrapper::MAX_INDENT as usize);
+            (0, space_width * columns as f32, columns as u32)
+        }
+        WrappingIndent::None => (0, px(0.), 0),
     };
-    let indent_width = measure(0..indent);
     let WrapScratch {
         ends,
         opportunities,
+        ..
     } = scratch;
     let ends = GraphemeEnds::new(text, ends);
     opportunities.clear();
@@ -263,7 +283,7 @@ fn measured_wrap_ranges(
         }
         result.push(gpui::Boundary {
             ix: end,
-            next_indent: indent as u32,
+            next_indent,
         });
         first = ends.count_through(end);
         start = end;
@@ -304,6 +324,8 @@ fn fitting_count(count: usize, mut fits: impl FnMut(usize) -> Option<bool>) -> O
 struct WrapScratch {
     ends: Vec<usize>,
     opportunities: Vec<usize>,
+    /// Width of one space in the measuring font, for `Hanging` indentation.
+    space_width: Pixels,
 }
 
 impl WrapScratch {
@@ -392,6 +414,9 @@ pub(crate) struct LineItem {
     ///
     /// Zero when [`WrappingIndent::None`] is used or the line is not wrapped.
     pub(crate) indent: u32,
+    /// Pixel width of the continuation indent when `Hanging` fixes it; otherwise
+    /// the layout derives it from the first line's characters.
+    pub(crate) indent_width: Option<Pixels>,
     /// The soft wrapped lines relative byte range (0..len) of this line (Include first line).
     ///
     /// Not contains the line end `\n`.
@@ -511,6 +536,8 @@ pub(crate) struct TextWrapper {
     /// If is none, it means the text is not wrapped
     wrap_width: Option<Pixels>,
     wrapping_indent: WrappingIndent,
+    /// Width of one space in the measuring font, for Hanging indentation.
+    space_width: Pixels,
     /// Spaces per tab stop, so tabs are measured as they are drawn.
     tab_size: usize,
     /// The lines by split \n
@@ -538,6 +565,7 @@ impl TextWrapper {
             font_size,
             wrap_width,
             wrapping_indent: WrappingIndent::default(),
+            space_width: px(0.),
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
@@ -823,6 +851,7 @@ impl TextWrapper {
         };
         let shaped = |text: &str| expanded_width(&layout(text), text, tab_stop);
         let cached = |text: &str| measurements.borrow_mut().measure(text, || shaped(text));
+        self.space_width = cached(" ");
         let glyph_starts = |text: &str| {
             let layout = layout(text);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
@@ -1076,7 +1105,7 @@ impl TextWrapper {
             // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
             if let Some(wrap_width) = wrap_width {
                 match self.wrapping_indent {
-                    WrappingIndent::Same => {
+                    WrappingIndent::Same | WrappingIndent::Hanging(_) => {
                         // Here only have wrapped line, if there is no wrap meet, the `line_wraps`
                         // result will empty.
                         let measured = wrap_line(&line_str, wrap_width, line_start);
@@ -1114,9 +1143,16 @@ impl TextWrapper {
                 wrapped_lines.push(prev_boundary_ix..line_str.len());
             }
 
+            let indent_width = match self.wrapping_indent {
+                WrappingIndent::Hanging(columns) if wrap_width.is_some() => {
+                    Some(self.space_width * columns as f32)
+                }
+                _ => None,
+            };
             new_lines.push(LineItem {
                 len: line_str.len(),
                 indent: indent_chars,
+                indent_width,
                 wrapped_lines,
                 valid_widths,
             });
@@ -1897,6 +1933,9 @@ mod tests {
         assert_eq!(wrap("hello world", 8., WrappingIndent::None), vec![6]);
         assert_eq!(wrap("a👩‍💻b", 2., WrappingIndent::None), vec!["a👩‍💻".len()]);
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::Same), vec![5, 8]);
+        // Hanging indents continuation rows by a fixed number of columns.
+        assert_eq!(wrap("abcdefgh", 5., WrappingIndent::Hanging(3)), vec![5, 7]);
+        assert_eq!(wrap("abcdefgh", 8., WrappingIndent::Hanging(2)), vec![]);
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::None), vec![2, 7]);
         assert!(wrap("", 0., WrappingIndent::None).is_empty());
         assert_eq!(wrap("abc", 0., WrappingIndent::None), vec![1, 2]);
@@ -2195,18 +2234,21 @@ mod tests {
                 LineItem {
                     len: 2,
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..2],
                     valid_widths: WidthRange::empty(),
                 },
                 LineItem {
                     len: 4,
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..2, 2..4],
                     valid_widths: WidthRange::empty(),
                 },
                 LineItem {
                     len: 1,
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..1],
                     valid_widths: WidthRange::empty(),
                 },
@@ -2370,12 +2412,14 @@ mod tests {
                 LineItem {
                     len: Rope::from("first line").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..10],
                     valid_widths: WidthRange::empty(),
                 },
                 LineItem {
                     len: Rope::from("this one wraps").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..9, 9..14],
                     valid_widths: WidthRange::empty(),
                 },
@@ -2428,6 +2472,7 @@ mod tests {
                 LineItem {
                     len: Rope::from("Hello, 世界!\r").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..15],
                     valid_widths: WidthRange::empty(),
                 },
@@ -2435,6 +2480,7 @@ mod tests {
                 LineItem {
                     len: Rope::from("This is second line.\n").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..10, 10..20],
                     valid_widths: WidthRange::empty(),
                 },
@@ -2442,6 +2488,7 @@ mod tests {
                 LineItem {
                     len: Rope::from("This is third line.\n").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
                     valid_widths: WidthRange::empty(),
                 },
@@ -2449,6 +2496,7 @@ mod tests {
                 LineItem {
                     len: Rope::from("这里是第 4 行。").len(),
                     indent: 0,
+                    indent_width: None,
                     wrapped_lines: smallvec::smallvec![0..22],
                     valid_widths: WidthRange::empty(),
                 },
