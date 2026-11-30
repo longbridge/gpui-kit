@@ -50,6 +50,7 @@ pub mod empty;
 pub mod form;
 pub mod grid_layout;
 pub mod group_box;
+pub mod hidden_sides_pane;
 pub mod highlighter;
 pub mod history;
 pub mod hover_card;
