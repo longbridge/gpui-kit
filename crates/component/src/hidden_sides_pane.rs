@@ -444,6 +444,7 @@ impl RenderOnce for HiddenSidesPane {
 
         let root = gpui::div()
             .id(self.id.clone())
+            .debug_selector(|| "hidden-sides-pane-root".into())
             .relative()
             .overflow_hidden()
             .flex()
@@ -908,5 +909,120 @@ mod tests {
         view.update(cx, |harness, _| {
             assert_eq!(harness.pin_events.get(), 2);
         });
+    }
+
+    /// The story's live configuration: four side nodes at once, and builder
+    /// values changed between renders the way a control panel changes them.
+    /// A zero trigger disables the mouse mid-flight, and a new duration
+    /// lands on the next flip (K-4, K-7).
+    struct LiveHarness {
+        trigger_px: f32,
+        duration_ms: u64,
+    }
+
+    impl Render for LiveHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                HiddenSidesPane::new("hs-live")
+                    .w(px(200.))
+                    .h(px(100.))
+                    .trigger_distance(px(self.trigger_px))
+                    .animation_duration(Duration::from_millis(self.duration_ms))
+                    .content(div())
+                    .top(div().w_full().h(px(24.)).bg(gpui::black()))
+                    .right(div().w(px(40.)).h_full().bg(gpui::black()))
+                    .bottom(div().w_full().h(px(24.)).bg(gpui::black()))
+                    .left(div().w(px(60.)).h_full().bg(gpui::black())),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_hidden_sides_live_options(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| LiveHarness {
+            trigger_px: 16.,
+            duration_ms: 200,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let pane = cx.debug_bounds("hidden-sides-pane-root").unwrap();
+        let flip = Duration::from_millis(540);
+
+        // Each of the four edges shows its own node and hides the others
+        // (single-side rule) when the pointer enters that edge.
+        let cases = [
+            (
+                point(pane.origin.x + px(8.), pane.origin.y + px(50.)),
+                "hidden-side-Left",
+            ),
+            (
+                point(pane.origin.x + px(192.), pane.origin.y + px(50.)),
+                "hidden-side-Right",
+            ),
+            (
+                point(pane.origin.x + px(100.), pane.origin.y + px(8.)),
+                "hidden-side-Top",
+            ),
+            (
+                point(pane.origin.x + px(100.), pane.origin.y + px(92.)),
+                "hidden-side-Bottom",
+            ),
+        ];
+        for (pos, selector) in cases {
+            cx.simulate_mouse_move(pos, None, Modifiers::default());
+            cx.executor().advance_clock(flip);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let node = cx.debug_bounds(selector).expect("side node visible");
+            assert!(
+                node.size.width > px(0.) || node.size.height > px(0.),
+                "{selector}"
+            );
+        }
+
+        // Setting the trigger to zero through the state (what the control
+        // panel does) turns the mouse rules off mid-flight.
+        view.update(cx, |harness, cx| {
+            harness.trigger_px = 0.;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(
+            point(pane.origin.x + px(8.), pane.origin.y + px(50.)),
+            None,
+            Modifiers::default(),
+        );
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Left").is_none(),
+            "trigger 0 set through the state disables the mouse rules"
+        );
+
+        // A longer duration is live too: at 520ms the slide is still
+        // partially outside the pane; after the slide finishes the node
+        // rests exactly on the pane edge.
+        view.update(cx, |harness, cx| {
+            harness.trigger_px = 16.;
+            harness.duration_ms = 800;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(
+            point(pane.origin.x + px(8.), pane.origin.y + px(50.)),
+            None,
+            Modifiers::default(),
+        );
+        cx.executor().advance_clock(Duration::from_millis(520));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let sliding = cx.debug_bounds("hidden-side-Left").expect("slide running");
+        assert!(
+            sliding.origin.x < pane.origin.x,
+            "the node is still traveling: {sliding:?} vs {pane:?}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let done = cx.debug_bounds("hidden-side-Left").expect("slide finished");
+        assert_eq!(done.origin.x, pane.origin.x);
     }
 }
