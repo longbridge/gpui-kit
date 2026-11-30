@@ -30,6 +30,17 @@ use super::*;
 /// `crates/base/src/resizable/resize_handle.rs`.
 const HANDLE_PADDING: Pixels = px(4.);
 
+/// Build a stable `ElementId` for a body cell without heap allocation in the common case.
+#[inline]
+fn table_cell_id(row_ix: usize, col_ix: usize) -> ElementId {
+    match (u32::try_from(row_ix), u32::try_from(col_ix)) {
+        (Ok(row), Ok(col)) => {
+            ElementId::from(("table-cell", (u64::from(row) << 32) | u64::from(col)))
+        }
+        _ => format!("table-cell-{}:{}", row_ix, col_ix).into(),
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SelectionMode {
     Column,
@@ -764,6 +775,7 @@ where
                     width: column.width,
                     bounds: Bounds::default(),
                     column,
+                    resize_handle_group: SharedString::from(format!("resizable-handle:{}", col_ix)),
                 }
             })
             .collect();
@@ -1723,7 +1735,7 @@ where
             return div().into_any_element();
         }
 
-        let group_id = SharedString::from(format!("resizable-handle:{}", ix));
+        let group_id = &self.col_groups[ix].resize_handle_group;
 
         self.resize_handle_band(ix, ("resizable-handle", ix).into(), cx)
             .group(group_id.clone())
@@ -1737,7 +1749,7 @@ where
                     .h_full()
                     .justify_center()
                     .bg(cx.theme().table_row_border)
-                    .group_hover(&group_id, |this| this.bg(cx.theme().border).h_full())
+                    .group_hover(group_id, |this| this.bg(cx.theme().border).h_full())
                     .w(px(1.)),
             )
             .into_any_element()
@@ -1871,6 +1883,18 @@ where
         })
     }
 
+    /// The radius of the header's outer top corners.
+    ///
+    /// A bordered table has rounded corners, but GPUI clips content to a
+    /// rectangle, so every header part that paints the head background at a
+    /// top corner rounds that corner itself. The radius is the border's, less
+    /// the border width, so the background meets the inside of the border.
+    fn header_corner_radius(&self, cx: &App) -> Option<Pixels> {
+        self.options
+            .bordered
+            .then(|| (cx.theme().radius - px(1.)).max(px(0.)))
+    }
+
     /// Render the row header cell (when cell_selectable is enabled)
     fn render_row_header_cell(
         &self,
@@ -1887,6 +1911,12 @@ where
             .bg(cx.theme().tokens.table_head)
             .flex_shrink_0()
             .table_cell_size(self.options.size)
+            .when(is_head, |this| {
+                // The row header cell is the leftmost part of the header.
+                this.when_some(self.header_corner_radius(cx), |this, radius| {
+                    this.rounded_tl(radius)
+                })
+            })
             .when(!is_head, |this| {
                 this.when(self.row_selectable, |this| {
                     this.on_click(cx.listener(move |table, e: &ClickEvent, _window, cx| {
@@ -2143,6 +2173,13 @@ where
         let style = header.style().clone();
         let layout = self.header_layout.clone();
 
+        // Which header part sits at each top corner, to round it along with
+        // the bordered table (see `header_corner_radius`).
+        let corner_radius = self.header_corner_radius(cx);
+        let has_row_header = self.cell_selectable && self.row_header;
+        let head_cols_at_left = !has_row_header && left_columns_count == 0;
+        let head_cols_at_right = right_columns_start == total_cols;
+
         header
             // One header row holds every column header, including the pinned
             // ones, which are laid out in a separate container.
@@ -2153,6 +2190,9 @@ where
             .flex_shrink_0()
             .bg(cx.theme().tokens.table_head)
             .text_color(cx.theme().table_head_foreground)
+            .when_some(corner_radius, |this, radius| {
+                this.rounded_tl(radius).rounded_tr(radius)
+            })
             .refine_style(&style)
             .on_drag_move(cx.listener(|table, e: &DragMoveEvent<DragColumn>, _, cx| {
                 let drag = e.drag(cx);
@@ -2182,7 +2222,7 @@ where
                 let to_ix = if drag.col_ix < gap { gap - 1 } else { gap };
                 table.move_column(drag.col_ix, to_ix, window, cx);
             }))
-            .when(self.cell_selectable && self.row_header, |this| {
+            .when(has_row_header, |this| {
                 this.child(self.render_row_header_cell(0, true, cx))
             })
             .when(left_columns_count > 0, |this| {
@@ -2202,6 +2242,10 @@ where
                     .relative()
                     .track_scroll(&horizontal_scroll_handle)
                     .bg(cx.theme().tokens.table_head)
+                    .when_some(corner_radius, |this, radius| {
+                        this.when(head_cols_at_left, |this| this.rounded_tl(radius))
+                            .when(head_cols_at_right, |this| this.rounded_tr(radius))
+                    })
                     .child(v_flex().min_w_full().flex_shrink_0().children(
                         layout.iter().enumerate().map(|(row_ix, row_cells)| {
                             let is_leaf_row = row_ix + 1 == layout_len;
@@ -2298,12 +2342,23 @@ where
         let view = cx.entity();
         let header_row_height = self.header_row_height();
         let layout = self.header_layout.clone();
+        // The left columns are the leftmost part of the header unless the
+        // row header cell comes before them; the right ones are always the
+        // rightmost.
+        let corner_radius = self.header_corner_radius(cx);
+        let at_left_corner =
+            side == ColumnFixed::Left && !(self.cell_selectable && self.row_header);
+        let at_right_corner = side == ColumnFixed::Right;
 
         h_flex()
             .relative()
             .h_full()
             .flex_shrink_0()
             .bg(cx.theme().tokens.table_head)
+            .when_some(corner_radius, |this, radius| {
+                this.when(at_left_corner, |this| this.rounded_tl(radius))
+                    .when(at_right_corner, |this| this.rounded_tr(radius))
+            })
             .child(
                 v_flex()
                     .min_w_full()
@@ -2464,10 +2519,7 @@ where
                                                                     window,
                                                                     cx,
                                                                 )
-                                                                .id(format!(
-                                                                    "table-cell-{}:{}",
-                                                                    row_ix, col_ix
-                                                                ))
+                                                                .id(table_cell_id(row_ix, col_ix))
                                                                 .test_support(),
                                                             row_ix,
                                                             col_ix,
@@ -2641,7 +2693,7 @@ where
                     .child(
                         self.a11y_cell(
                             self.render_cell(Some(row_ix), col_ix, window, cx)
-                                .id(format!("table-cell:{}:{}", row_ix, col_ix))
+                                .id(table_cell_id(row_ix, col_ix))
                                 .test_support(),
                             row_ix,
                             col_ix,
@@ -2863,6 +2915,24 @@ where
             .size_full()
             .overflow_hidden()
             .child(self.render_table_header(scrollable_cols.clone(), window, cx))
+            // A right-click on the header or below the rows is not on a row:
+            // drop the last right-clicked row so the menu is not built for it.
+            // Rows set it again on their own mouse down, which runs before
+            // this listener's bubble phase.
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| {
+                if e.button == MouseButton::Right {
+                    this.right_clicked_row = None;
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    if this.right_clicked_row.is_none() && this.right_clicked_cell.is_none() {
+                        this.on_row_right_click(e, None, window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .context_menu({
                 let view = cx.entity();
                 move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -3327,5 +3397,30 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[test]
+    fn table_cell_id_packs_row_and_col_without_collisions() {
+        assert_eq!(table_cell_id(0, 0), ElementId::from(("table-cell", 0u64)));
+        assert_eq!(
+            table_cell_id(3, 1),
+            ElementId::from(("table-cell", (3u64 << 32) | 1u64))
+        );
+        assert_ne!(table_cell_id(1, 2), table_cell_id(2, 1));
+        assert_ne!(table_cell_id(0, 1), table_cell_id(1, 0));
+        assert_ne!(table_cell_id(2, 0), table_cell_id(2, 1));
+        assert_eq!(
+            table_cell_id(u32::MAX as usize, u32::MAX as usize),
+            ElementId::from(("table-cell", u64::MAX))
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let big = (u32::MAX as usize) + 1;
+            assert_eq!(
+                table_cell_id(big, 0),
+                ElementId::from(format!("table-cell-{}:0", big))
+            );
+            assert_ne!(table_cell_id(big, 0), table_cell_id(0, big));
+        }
     }
 }

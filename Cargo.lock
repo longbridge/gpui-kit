@@ -3691,7 +3691,7 @@ dependencies = [
  "image",
  "indoc",
  "instant",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "jiff",
  "lsp-types 0.97.0",
  "markdown",
@@ -3715,7 +3715,7 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "web-time",
- "windows 0.58.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3769,7 +3769,7 @@ dependencies = [
  "gpui-pre-sum-tree",
  "indoc",
  "instant",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "jiff",
  "log",
  "lsp-types 0.97.0",
@@ -3837,7 +3837,9 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "uuid",
- "windows 0.58.0",
+ "windows 0.62.2",
+ "windows-collections 0.3.2",
+ "windows-future 0.3.2",
 ]
 
 [[package]]
@@ -4244,7 +4246,7 @@ dependencies = [
  "uuid",
  "wayland-client",
  "web-time",
- "windows 0.58.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -4263,6 +4265,7 @@ dependencies = [
  "gpui-pre-web",
  "jiff",
  "lsp-types 0.97.0",
+ "serde_json",
 ]
 
 [[package]]
@@ -4878,7 +4881,7 @@ dependencies = [
  "tungstenite",
  "usvg",
  "wait-timeout",
- "windows 0.58.0",
+ "windows 0.62.2",
  "wry",
 ]
 
@@ -6572,11 +6575,11 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "8.2.2"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.1",
  "inotify",
  "kqueue",
  "libc",
@@ -6587,6 +6590,7 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -12925,6 +12929,12 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "y4m"

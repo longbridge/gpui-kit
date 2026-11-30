@@ -42,6 +42,7 @@ where
     bullish: Option<Hsla>,
     bearish: Option<Hsla>,
     id: ElementId,
+    accessibility_label: Option<SharedString>,
     interactive: bool,
     appear: ChartAppear,
     tooltip_content: TooltipContent<T>,
@@ -72,6 +73,7 @@ where
             bullish: None,
             bearish: None,
             id: caller_id(),
+            accessibility_label: None,
             interactive: true,
             appear: ChartAppear::default(),
             tooltip_content: TooltipContent::default(),
@@ -86,6 +88,18 @@ where
     /// state and one path cache. The id must be unique among those siblings.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Name this chart for assistive technology, such as screen readers.
+    ///
+    /// A chart paints its data directly, so without a label it has no
+    /// accessibility node and a screen reader passes over it. With one, it is an
+    /// image named by `label`: say what it shows, such as
+    /// `"CPU usage, last 60 seconds"`. Leave it unset for a chart that only
+    /// decorates, or one whose value is already in text next to it.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -297,12 +311,12 @@ where
         let band_width = x.band_width();
 
         // Y scale
-        let all_values: Vec<Y> = self
-            .data
-            .iter()
-            .flat_map(|d| vec![high_fn(d), low_fn(d), open_fn(d), close_fn(d)])
-            .collect();
-        let y = ScaleLinear::new(all_values, [height, 10.]);
+        let y = ScaleLinear::new(
+            self.data
+                .iter()
+                .flat_map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
+            [height, 10.],
+        );
 
         // Draw X axis
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
@@ -339,7 +353,7 @@ where
 
         // The candles draw in from the left under a mask.
         let reveal = reveal_mask(bounds, 0., self.appear.get().progress());
-        window.with_content_mask(reveal, |window| {
+        let candles = |window: &mut Window| {
             for d in &self.data {
                 let x_tick = x.tick(&x_fn(d));
                 let Some(x_tick) = x_tick else {
@@ -398,11 +412,23 @@ where
 
                 window.paint_quad(fill(body_bounds, color));
             }
+        };
+        // In one layer the candles share a draw order, so GPUI does not look
+        // one up for each of their quads.
+        window.with_content_mask(reveal, |window| {
+            #[cfg(feature = "gpui-fast")]
+            window.paint_layer(bounds, candles);
+            #[cfg(not(feature = "gpui-fast"))]
+            window.paint_layer(candles);
         });
     }
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
+    }
+
+    fn accessibility_label(&self) -> Option<SharedString> {
+        self.accessibility_label.clone()
     }
 
     fn interactive(&self) -> bool {
