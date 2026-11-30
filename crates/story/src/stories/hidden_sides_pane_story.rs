@@ -8,8 +8,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use std::time::Duration;
-
 use crate::{section, story_toolbar};
 
 /// Interactive example of the [`HiddenSidesPane`]: one content, four hidden
@@ -184,7 +182,7 @@ impl Render for HiddenSidesPaneStory {
                                     });
                                 }
                             })
-                            .animation_duration(Duration::from_millis(280))
+                            .animation_duration(theme.motion_tokens().duration_slow)
                             .h(px(180.)),
                     ),
             )
