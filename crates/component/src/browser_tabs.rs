@@ -482,7 +482,7 @@ impl BrowserTabs {
             // style step (the second `.hover` would replace the first).
             .hover(|style| {
                 style
-                    .bg(colors.close_hover_fill())
+                    .bg(colors.close_hover_fill(is_active))
                     .text_color(colors.foreground)
             })
             .text_color(if is_active {
@@ -530,7 +530,10 @@ impl BrowserTabs {
             .ml(NEW_BUTTON_EXTRA_GAP)
             .mb(NEW_BUTTON_BOTTOM_OFFSET)
             .rounded(colors.radius)
-            .text_color(colors.muted_foreground)
+            // The reference's "+" cross rests in `p.text_faint`
+            // (browser_tabs.rs:367) — the same faint mapping the close
+            // glyph uses.
+            .text_color(colors.dim_foreground)
             .hover(|style| {
                 style
                     .bg(colors.new_button_hover_fill())
@@ -573,10 +576,13 @@ impl StripColors {
         self.strip.blend(self.panel.opacity(0.65))
     }
 
-    /// Close glyph backdrop while hovered (reference `depth_tint(card |
-    /// strip_bg, 0.10)`, tab_paint.rs:300).
-    fn close_hover_fill(&self) -> gpui::Hsla {
-        self.panel.blend(self.foreground.opacity(0.10))
+    /// Close glyph backdrop while hovered: tinted over the panel on the
+    /// active cell, over the strip elsewhere (reference `depth_tint(if
+    /// state.active { p.card } else { state.strip_bg }, 0.10)`,
+    /// tab_paint.rs:300).
+    fn close_hover_fill(&self, is_active: bool) -> gpui::Hsla {
+        let base = if is_active { self.panel } else { self.strip };
+        base.blend(self.foreground.opacity(0.10))
     }
 
     /// "+" backdrop while hovered (reference `depth_tint(strip_bg, 0.06)`,
