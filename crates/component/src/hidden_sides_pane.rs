@@ -27,11 +27,11 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, Bounds, DefiniteLength, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, StatefulInteractiveElement, Styled, Window,
-    prelude::FluentBuilder as _, px, rems,
+    AbsoluteLength, App, Bounds, DefiniteLength, ElementId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, RenderOnce, StatefulInteractiveElement, Styled,
+    Window, prelude::FluentBuilder as _, px, rems,
 };
-use gpui_base::Easing;
+use gpui_base::{Easing, SignedDuration, Transition, transition};
 
 use crate::{ActiveTheme, ElementExt as _, StyledExt as _};
 
@@ -223,11 +223,26 @@ impl Styled for HiddenSidesPane {
 struct PaneRuntime {
     /// The side the mouse wants open, `None` when no trigger zone matches.
     shown: Option<PaneSide>,
+    /// The side the previous wish pointed at, so a hide can play its slide
+    /// while every other side closes at once (research (a).7).
+    last_shown: Option<PaneSide>,
     /// The mouse button is held over the pane: auto-hide waits, the
     /// reference's MOUSE_PRESSED guard (research (a).5).
     mouse_down: bool,
     /// The pinned side reported last, so a caller change fires exactly once.
     prev_pinned: Option<PaneSide>,
+}
+
+/// Set the wished side, remembering the previous one for the hide slide.
+/// `false` means the wish was already this side — the reference's RUNNING
+/// guard, the running slide is never restarted (research (a).7).
+fn set_shown(runtime: &mut PaneRuntime, side: Option<PaneSide>) -> bool {
+    if runtime.shown == side {
+        return false;
+    }
+    runtime.last_shown = runtime.shown;
+    runtime.shown = side;
+    true
 }
 
 /// Which side the pointer is in, if any: the reference's `getSide` region
@@ -261,8 +276,20 @@ fn side_at(
 
 impl RenderOnce for HiddenSidesPane {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The slide: one motion value per side, sampled while the pane
+        // renders. `transition` resumes from the value sampled at the
+        // instant of a retarget — the single deviation the spec records
+        // against ControlsFX's restart (gpui_base::motion).
         let theme = cx.theme();
-        let _ = theme;
+        let motion = theme.motion_tokens();
+        let easing_enter = self
+            .easing_enter
+            .clone()
+            .unwrap_or_else(|| motion.easing_enter.clone());
+        let easing_exit = self
+            .easing_exit
+            .clone()
+            .unwrap_or_else(|| motion.easing_exit.clone());
 
         // Interaction state plus the pane's own bounds, which only the
         // element knows once it lays out (the dock's bounds-record pattern,
@@ -292,10 +319,92 @@ impl RenderOnce for HiddenSidesPane {
         // The pinned side wins over the mouse's wish; with no pin the mouse
         // decides which side (if any) is open.
         let shown = self.pinned_side.or_else(|| runtime.read(cx).borrow().shown);
+        let last_shown = runtime.read(cx).borrow().last_shown;
 
         let content = self.content;
 
-        gpui::div()
+        // Side nodes slide over `side_size × visibility` of their travel,
+        // one motion value per side.
+        let mut taken: [Option<gpui::AnyElement>; 4] =
+            std::array::from_fn(|ix| self.sides[ix].take());
+        let mut side_elements = Vec::new();
+        for side in PaneSide::ALL {
+            let Some(node) = taken[side.ix()].take() else {
+                continue;
+            };
+            let target = if shown == Some(side) { 1.0 } else { 0.0 };
+            let easing = if target == 1.0 {
+                easing_enter.clone()
+            } else {
+                easing_exit.clone()
+            };
+            // A pinned side plays with no delay; the hide of the side the
+            // mouse last wanted plays the full delayed flip; a side closed
+            // because another opened goes at once — the reference pulls the
+            // others to 0 inside `show`, no slide for a side the user did
+            // not ask about (research (a).7).
+            let mut policy = if self.pinned_side == Some(side) {
+                Transition::new(self.animation_duration)
+            } else {
+                Transition::new(self.animation_duration)
+                    .delay(SignedDuration::from(self.animation_delay))
+            };
+            if target == 0.0 && last_shown != Some(side) && self.pinned_side != Some(side) {
+                policy = Transition::new(Duration::ZERO);
+            }
+            let policy = policy.easing(easing);
+            let vis = transition(
+                ((self.id.clone(), "visibility"), format!("{side:?}")),
+                target,
+                policy,
+                window,
+                cx,
+            );
+            if vis <= 0.0 {
+                // The reference's `setVisible(visibility > 0)`: a hidden
+                // node is not laid out at all (research (a).10).
+                continue;
+            }
+            let bounds = *bounds_rc.borrow();
+            // A fraction side size resolves against the pane's own edge
+            // length; absolute sizes (px, rems) ignore the base.
+            let base = match side {
+                PaneSide::Top | PaneSide::Bottom => bounds.size.width,
+                PaneSide::Left | PaneSide::Right => bounds.size.height,
+            };
+            let size_px =
+                self.side_sizes[side.ix()].to_pixels(AbsoluteLength::from(base), window.rem_size());
+            let travel = size_px - size_px * vis;
+            let placed = match side {
+                PaneSide::Top => gpui::div()
+                    .absolute()
+                    .top(-travel)
+                    .left_0()
+                    .right_0()
+                    .h(size_px),
+                PaneSide::Bottom => gpui::div()
+                    .absolute()
+                    .bottom(-travel)
+                    .left_0()
+                    .right_0()
+                    .h(size_px),
+                PaneSide::Left => gpui::div()
+                    .absolute()
+                    .left(-travel)
+                    .top_0()
+                    .bottom_0()
+                    .w(size_px),
+                PaneSide::Right => gpui::div()
+                    .absolute()
+                    .right(-travel)
+                    .top_0()
+                    .bottom_0()
+                    .w(size_px),
+            };
+            side_elements.push(placed.child(node).into_any_element());
+        }
+
+        let root = gpui::div()
             .id(self.id.clone())
             .relative()
             .overflow_hidden()
@@ -317,7 +426,7 @@ impl RenderOnce for HiddenSidesPane {
                     root.on_mouse_move({
                         let bounds_rc = bounds_rc.clone();
                         move |event, _, cx| {
-                            let bounds = bounds_rc.borrow().clone();
+                            let bounds = *bounds_rc.borrow();
                             let side = side_at(&bounds, event.position, mouse_trigger);
                             mouse_runtime.update(cx, |runtime, cx| {
                                 let mut runtime = runtime.borrow_mut();
@@ -326,8 +435,7 @@ impl RenderOnce for HiddenSidesPane {
                                 if runtime.mouse_down {
                                     return;
                                 }
-                                if runtime.shown != side {
-                                    runtime.shown = side;
+                                if set_shown(&mut runtime, side) {
                                     cx.notify();
                                 }
                             });
@@ -347,7 +455,7 @@ impl RenderOnce for HiddenSidesPane {
                                 if runtime.mouse_down {
                                     return;
                                 }
-                                if runtime.shown.take().is_some() {
+                                if set_shown(&mut runtime, None) {
                                     cx.notify();
                                 }
                             });
@@ -366,14 +474,13 @@ impl RenderOnce for HiddenSidesPane {
                         let runtime = runtime.clone();
                         let trigger = self.trigger_distance;
                         move |event, _, cx| {
-                            let bounds = bounds_rc.borrow().clone();
+                            let bounds = *bounds_rc.borrow();
                             let side = side_at(&bounds, event.position, trigger);
                             runtime.update(cx, |runtime, cx| {
                                 let mut runtime = runtime.borrow_mut();
                                 runtime.mouse_down = false;
                                 // Re-evaluate the side on release (K-5).
-                                if runtime.shown != side {
-                                    runtime.shown = side;
+                                if set_shown(&mut runtime, side) {
                                     cx.notify();
                                 }
                             });
@@ -388,17 +495,11 @@ impl RenderOnce for HiddenSidesPane {
                     on_pinned_change(&pinned, window, cx);
                 }
                 root
-            })
-            // A side shows only while it is the shown (or pinned) one; the
-            // single-side rule is `shown: Option<PaneSide>` itself. The
-            // overlay placement and the slide animation land in the next
-            // wave; this wave settles the state machine.
-            .when_some(
-                shown
-                    .and_then(|side| self.sides[side.ix()].take())
-                    .map(|node| gpui::div().absolute().child(node).into_any_element()),
-                |root, node| root.child(node),
-            )
+            });
+
+        // The pane clips its own bounds: side nodes travel outside them but
+        // never paint outside them (research (a).9).
+        root.children(side_elements)
     }
 }
 
