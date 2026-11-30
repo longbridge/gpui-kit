@@ -1,8 +1,11 @@
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Size, StyledExt as _, h_flex,
+    ActiveTheme as _, IndexPath, Sizable, Size, StyledExt as _, h_flex,
     hidden_sides_pane::{HiddenSidesPane, PaneSide},
     input::{InputEvent, InputState, NumberInput},
     select::{Select, SelectEvent, SelectState},
+    switch::Switch,
+    table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     v_flex,
 };
 use gpui_kit::*;
@@ -18,6 +21,7 @@ use crate::{section, story_toolbar};
 /// the pinned side — the Select writes it, the pane reports it back.
 pub struct HiddenSidesPaneStory {
     focus_handle: FocusHandle,
+    pin: bool,
     pinned: Option<PaneSide>,
     trigger_px: f64,
     duration_ms: f64,
@@ -52,7 +56,7 @@ impl HiddenSidesPaneStory {
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let side_select = cx.new(|cx| {
             SelectState::new(
-                vec!["None", "Top", "Right", "Bottom", "Left"],
+                vec!["Top", "Right", "Bottom", "Left"],
                 Some(IndexPath::default().row(0)),
                 window,
                 cx,
@@ -80,7 +84,8 @@ impl HiddenSidesPaneStory {
 
             Self {
                 focus_handle: cx.focus_handle(),
-                pinned: None,
+                pin: false,
+                pinned: Some(PaneSide::Top),
                 trigger_px: 16.,
                 duration_ms: 200.,
                 side_select,
@@ -117,7 +122,6 @@ impl HiddenSidesPaneStory {
             cx.notify();
         }
     }
-
     /// Live builder options: the pane reads these fields every render.
     fn on_trigger_input_event(
         &mut self,
@@ -185,15 +189,51 @@ impl Render for HiddenSidesPaneStory {
             .child(div().child("Introduction"))
             .child(div().child("Setup"))
             .child(div().child("Usage"));
-        let drawer = h_flex()
+        let drawer = v_flex()
             .w_full()
             .h(rems(6.))
-            .items_center()
-            .px_3()
+            .gap_1()
+            .p_2()
             .text_sm()
             .text_color(theme.tab_foreground)
             .bg(theme.tokens.tab_active)
-            .child(div().child("Settings drawer — slides from the bottom"));
+            .child(
+                Table::new()
+                    .accessibility_label("Drawer files")
+                    .child(
+                        TableHeader::new().child(
+                            TableRow::new()
+                                .child(TableHead::new().child("File"))
+                                .child(TableHead::new().child("State")),
+                        ),
+                    )
+                    .child(
+                        TableBody::new()
+                            .child(
+                                TableRow::new()
+                                    .child(TableCell::new().child("report.csv"))
+                                    .child(TableCell::new().child("saved")),
+                            )
+                            .child(
+                                TableRow::new()
+                                    .child(TableCell::new().child("notes.md"))
+                                    .child(TableCell::new().child("edited")),
+                            )
+                            .child(
+                                TableRow::new()
+                                    .child(TableCell::new().child("todo.txt"))
+                                    .child(TableCell::new().child("saved")),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("drawer-done")
+                        .secondary()
+                        .xsmall()
+                        .label("Done"),
+                ),
+            );
         let palette = v_flex()
             .w(rems(5.))
             .h_full()
@@ -227,7 +267,7 @@ impl Render for HiddenSidesPaneStory {
             .child(
                 section("Controls")
                     .description(
-                        "The edge Select pins a side (None hands the pane back to the mouse rules); the fields are live.",
+                        "Pin keeps a side open; unpinned, the pane is in mouse-edge mode: slide-in on approach, auto-hide on leave. The fields are live.",
                     )
                     .w_full()
                     .child(
@@ -242,9 +282,27 @@ impl Render for HiddenSidesPaneStory {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
+                                            .child("Pin"),
+                                    )
+                                    .child(
+                                        Switch::new("pin-toggle")
+                                            .checked(self.pin)
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                this.pin = *checked;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
                                             .child("Pinned edge"),
                                     )
-                                    .child(Select::new(&self.side_select)),
+                                    .child(Select::new(&self.side_select).disabled(!self.pin)),
                             )
                             .child(field(
                                 "Trigger distance (px)",
@@ -283,7 +341,7 @@ impl Render for HiddenSidesPaneStory {
                             .animation_duration(Duration::from_millis(
                                 self.duration_ms.max(0.) as u64
                             ))
-                            .pinned_side(self.pinned)
+                            .pinned_side(self.pin.then(|| self.pinned).flatten())
                             .on_pinned_change({
                                 let view = cx.entity();
                                 move |side, _, cx| {
