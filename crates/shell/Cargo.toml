@@ -1,7 +1,7 @@
 [package]
 name = "gpui-shell"
 description = "A scriptable application runtime for GPUI, built on gpui-base."
-version = "0.11.0"
+version = "0.12.0"
 keywords = ["desktop", "gpui", "javascript", "runtime"]
 license = "Apache-2.0"
 publish = true
@@ -69,7 +69,7 @@ gpui-webview = { workspace = true, optional = true }
 # Not named in the source: `gpui-webview` takes its GPUI types from the Kit, whose backend
 # follows the runtime's `gpui-fast`. It stays non-optional because GPUI's macros route their
 # paths through `gpui_kit` whenever the manifest lists it, enabled or not.
-gpui-kit = { path = "../kit", version = "0.11.0", default-features = false, features = ["x11"] }
+gpui-kit = { path = "../kit", version = "0.12.0", default-features = false, features = ["x11"] }
 wry = { version = "0.57.3", optional = true }
 
 # Keep bindings, JIT runtime and vendored standard modules on the same crates.io release.
@@ -108,7 +108,7 @@ serde_json.workspace = true
 smallvec.workspace = true
 smol.workspace = true
 # Only to find the files an SVG image references; GPUI's version, which renders it.
-usvg = { version = "0.46", default-features = false }
+usvg = { version = "0.49", default-features = false }
 tracing.workspace = true
 
 [dev-dependencies]
