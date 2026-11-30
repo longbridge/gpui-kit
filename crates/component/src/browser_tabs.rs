@@ -638,3 +638,184 @@ impl RenderOnce for BrowserTabs {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, Subscription, TestAppContext};
+
+    /// A window view owning the state, collecting the strip's events the
+    /// way an application would via `cx.subscribe`.
+    struct BrowserTabsTest {
+        state: Entity<BrowserTabsState>,
+        events: Vec<BrowserTabsEvent>,
+        _subscription: Subscription,
+    }
+
+    impl BrowserTabsTest {
+        fn build(
+            window: &mut Window,
+            cx: &mut Context<Self>,
+            build: impl FnOnce(BrowserTabsState) -> BrowserTabsState,
+        ) -> Self {
+            let state = cx.new(|cx| build(BrowserTabsState::new(window, cx)));
+            let _subscription = cx.subscribe(&state, |this, _, event: &BrowserTabsEvent, _| {
+                this.events.push(event.clone());
+            });
+            Self {
+                state,
+                events: Vec::new(),
+                _subscription,
+            }
+        }
+    }
+
+    impl Render for BrowserTabsTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            BrowserTabs::new("browser-tabs-test", &self.state)
+        }
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(BrowserTabsState) -> BrowserTabsState,
+    ) -> (Entity<BrowserTabsState>, Entity<BrowserTabsTest>) {
+        cx.update(crate::init);
+        let (harness, _visual) =
+            cx.add_window_view(|window, cx| BrowserTabsTest::build(window, cx, build));
+        let state = harness.update(cx, |test, _| test.state.clone());
+        (state, harness)
+    }
+
+    /// Events the harness collected since the last call, after pending
+    /// effects flush.
+    fn collected(
+        cx: &mut TestAppContext,
+        harness: &Entity<BrowserTabsTest>,
+    ) -> Vec<BrowserTabsEvent> {
+        cx.run_until_parked();
+        harness.update(cx, |test, _| std::mem::take(&mut test.events))
+    }
+
+    #[gpui::test]
+    fn test_browser_tabs_builder(cx: &mut TestAppContext) {
+        let (state, harness) = open(cx, |state| {
+            state
+                .with_tab(BrowserTab::new("readme", "README.md"))
+                .with_tab(
+                    BrowserTab::new("theme", "theme.rs")
+                        .icon(Icon::new(IconName::Calendar))
+                        .dirty(true),
+                )
+        });
+
+        // K-1: the state API.
+        state.update(cx, |state, _| {
+            assert_eq!(state.tabs().len(), 2);
+            assert_eq!(state.selected().as_deref(), Some("readme"));
+            assert_eq!(state.tabs()[1].label(), "theme.rs");
+            assert_eq!(state.tabs()[1].icon_ref().map(|_| "icon"), Some("icon"));
+            assert!(state.tabs()[1].is_dirty());
+            assert!(!state.tabs()[0].is_dirty());
+        });
+
+        // add_tab selects only when the strip was empty.
+        state.update(cx, |state, _| {
+            assert!(state.remove_tab("readme"));
+            assert!(state.remove_tab("theme"));
+            assert_eq!(state.selected(), None);
+            assert!(!state.remove_tab("theme"), "unknown id removes nothing");
+            state.add_tab(BrowserTab::new("new", "New"));
+            assert_eq!(state.selected().as_deref(), Some("new"));
+        });
+        assert_eq!(
+            collected(cx, &harness),
+            Vec::<BrowserTabsEvent>::new(),
+            "programmatic add_tab and remove_tab never emit",
+        );
+
+        // Builder options: the "+" toggle and the width bounds, merged into
+        // one test (COMPONENT_TEST_RULES: no per-property tests).
+        let view = BrowserTabs::new("tabs", &state)
+            .show_new_button(false)
+            .min_tab_width(px(90.))
+            .max_tab_width(px(180.));
+        assert!(!view.show_new_button);
+        assert_eq!(view.min_tab_width, px(90.));
+        assert_eq!(view.max_tab_width, px(180.));
+
+        // The width setters clamp like the reference (browser_tabs.rs:184-197):
+        // the minimum floors at 60 px, and the maximum never sits below it.
+        let clamped = BrowserTabs::new("tabs", &state)
+            .min_tab_width(px(10.))
+            .max_tab_width(px(20.));
+        assert_eq!(clamped.min_tab_width, px(60.));
+        assert_eq!(clamped.max_tab_width, px(60.));
+        let raised = BrowserTabs::new("tabs", &state).max_tab_width(px(10.));
+        assert_eq!(raised.max_tab_width, px(120.));
+    }
+
+    #[gpui::test]
+    fn test_browser_tabs_events_and_selection_overflow(cx: &mut TestAppContext) {
+        let (state, harness) = open(cx, |state| {
+            state
+                .with_tab(BrowserTab::new("a", "A"))
+                .with_tab(BrowserTab::new("b", "B"))
+                .with_tab(BrowserTab::new("c", "C"))
+        });
+
+        // Activating the active tab changes nothing (K-2).
+        state.update(cx, |state, cx| state.activate(&SharedString::from("a"), cx));
+        assert_eq!(collected(cx, &harness), Vec::<BrowserTabsEvent>::new());
+
+        // Activating another tab emits Activated alone.
+        state.update(cx, |state, cx| state.activate(&SharedString::from("b"), cx));
+        assert_eq!(
+            collected(cx, &harness),
+            vec![BrowserTabsEvent::Activated("b".into())]
+        );
+
+        // Closing the active middle tab: Closed(b), then Activated(c) — the
+        // tab that took its place (reference browser_tabs.rs:400-407).
+        state.update(cx, |state, cx| state.close("b", cx));
+        state.update(cx, |state, _| {
+            assert_eq!(state.selected().as_deref(), Some("c"));
+        });
+        assert_eq!(
+            collected(cx, &harness),
+            vec![
+                BrowserTabsEvent::Closed("b".into()),
+                BrowserTabsEvent::Activated("c".into()),
+            ]
+        );
+
+        // Closing the last tab falls back to the previous one.
+        state.update(cx, |state, cx| state.close("c", cx));
+        assert_eq!(
+            collected(cx, &harness),
+            vec![
+                BrowserTabsEvent::Closed("c".into()),
+                BrowserTabsEvent::Activated("a".into()),
+            ]
+        );
+
+        // Closing the only tab leaves no selection and emits no Activated.
+        state.update(cx, |state, cx| state.close("a", cx));
+        assert_eq!(
+            collected(cx, &harness),
+            vec![BrowserTabsEvent::Closed("a".into())]
+        );
+        state.update(cx, |state, _| assert_eq!(state.selected(), None));
+
+        // "+" only asks; the strip never adds a tab (K-2).
+        state.update(cx, |state, _| state.add_tab(BrowserTab::new("a", "A")));
+        state.update(cx, |state, cx| state.request_new(cx));
+        assert_eq!(
+            collected(cx, &harness),
+            vec![BrowserTabsEvent::NewRequested]
+        );
+        state.update(cx, |state, _| {
+            assert_eq!(state.tabs().len(), 1, "NewRequested adds no tab");
+        });
+    }
+}
