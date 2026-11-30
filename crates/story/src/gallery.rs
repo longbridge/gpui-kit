@@ -96,6 +96,7 @@ impl Gallery {
                 StoryContainer::panel::<FormStory>(window, cx),
                 StoryContainer::panel::<GridLayoutStory>(window, cx),
                 StoryContainer::panel::<GroupBoxStory>(window, cx),
+                StoryContainer::panel::<HiddenSidesPaneStory>(window, cx),
                 StoryContainer::panel::<HoverCardStory>(window, cx),
                 StoryContainer::panel::<IconStory>(window, cx),
                 StoryContainer::panel::<ImageStory>(window, cx),
