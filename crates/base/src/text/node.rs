@@ -3352,6 +3352,7 @@ impl Paragraph {
                     source: node_cx.image_source(image),
                     link: image.link.as_ref().and_then(|link| node_cx.link(link, cx)),
                     title: image.title(),
+                    alt: image.alt.clone().unwrap_or_default(),
                     width: image.width,
                     height: image.height,
                 });

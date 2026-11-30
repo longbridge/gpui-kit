@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -9,9 +9,10 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
-    LayoutId, LineFragment as WrapLineFragment, ObjectFit, Pixels, Refineable as _, ShapedLine,
-    SharedString, Size, StyleRefinement, Styled, StyledImage as _, TextRun, TextStyle, WhiteSpace,
-    Window, img, point, prelude::FluentBuilder as _, px, relative, size,
+    LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
+    Refineable as _, ShapedLine, SharedString, Size, StyleRefinement, Styled, StyledImage as _,
+    TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point, prelude::FluentBuilder as _,
+    px, relative, size,
 };
 
 use super::state::ParagraphRows;
@@ -71,6 +72,8 @@ pub(super) enum InlineFlowItem {
         source: ImageSource,
         link: Option<LinkMark>,
         title: String,
+        /// Shown, after a broken image icon, when the image cannot be loaded.
+        alt: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -270,6 +273,7 @@ enum MeasureItem {
     },
     Image {
         source: ImageSource,
+        alt: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -341,20 +345,27 @@ impl InlineFlow {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn image_element(
         ix: usize,
         source: &ImageSource,
         link: &Option<LinkMark>,
         _title: &str,
+        alt: &SharedString,
+        text_style: &TextStyle,
+        rem_size: Pixels,
         size: Size<Pixels>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> AnyElement {
+        let alt = alt.clone();
+        let text_style = text_style.clone();
         img(source.clone())
             .id(ix)
             .object_fit(ObjectFit::Contain)
             .max_w(relative(1.))
             .w(size.width)
             .h(size.height)
+            .with_fallback(move || broken_image(alt.clone(), &text_style, rem_size))
             .when_some(link.clone(), |this, link| {
                 linked_image(this, link.url, link_click_handler)
             })
@@ -400,13 +411,16 @@ impl Element for InlineFlow {
             .map(|(ix, item)| match item {
                 MeasureItem::Image {
                     source,
+                    alt,
                     width,
                     height,
                 } => Some(measure_image_size(
                     ix,
                     source,
+                    alt,
                     *width,
                     *height,
+                    &typography.text_style,
                     typography.line_height,
                     typography.rem_size,
                     window,
@@ -748,6 +762,7 @@ impl Element for InlineFlow {
                         source,
                         link,
                         title,
+                        alt,
                         ..
                     } = &self.items[*item_ix]
                     else {
@@ -761,6 +776,9 @@ impl Element for InlineFlow {
                         source,
                         link,
                         title.as_str(),
+                        alt,
+                        text_style,
+                        window.rem_size(),
                         fragment_size,
                         self.link_click_handler.clone(),
                     );
@@ -865,11 +883,13 @@ impl From<&InlineFlowItem> for MeasureItem {
             },
             InlineFlowItem::Image {
                 source,
+                alt,
                 width,
                 height,
                 ..
             } => MeasureItem::Image {
                 source: source.clone(),
+                alt: alt.clone(),
                 width: *width,
                 height: *height,
             },
@@ -910,13 +930,16 @@ impl MeasureItem {
                     && (Arc::ptr_eq(highlights, other_highlights) || highlights == other_highlights)
             }
             (
-                MeasureItem::Image { width, height, .. },
                 MeasureItem::Image {
+                    alt, width, height, ..
+                },
+                MeasureItem::Image {
+                    alt: other_alt,
                     width: other_width,
                     height: other_height,
                     ..
                 },
-            ) => width == other_width && height == other_height,
+            ) => alt == other_alt && width == other_width && height == other_height,
             _ => false,
         }
     }
@@ -931,19 +954,23 @@ pub(super) fn intrinsic_width(
     let items = items.iter().map(MeasureItem::from).collect::<Vec<_>>();
     let line_height = window.line_height();
     let rem_size = window.rem_size();
+    let text_style = window.text_style();
     let images = items
         .iter()
         .enumerate()
         .map(|(ix, item)| match item {
             MeasureItem::Image {
                 source,
+                alt,
                 width,
                 height,
             } => Some(measure_image_size(
                 ix,
                 source,
+                alt,
                 *width,
                 *height,
+                &text_style,
                 line_height,
                 rem_size,
                 window,
@@ -952,7 +979,7 @@ pub(super) fn intrinsic_width(
             _ => None,
         })
         .collect::<Vec<_>>();
-    layout_flow(&items, &images, &window.text_style(), None, window, cx)
+    layout_flow(&items, &images, &text_style, None, window, cx)
         .size
         .width
 }
@@ -2153,19 +2180,41 @@ fn push_text_wrap_fragments<'a>(
 fn measure_image_size(
     ix: usize,
     source: &ImageSource,
+    alt: &str,
     width: Option<DefiniteLength>,
     height: Option<DefiniteLength>,
+    text_style: &TextStyle,
     line_height: Pixels,
     rem_size: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Size<Pixels> {
-    let intrinsic_size = if width.is_some() && height.is_some() {
-        None
+    let intrinsic = if width.is_some() && height.is_some() {
+        IntrinsicImage::Pending
     } else {
         intrinsic_image_size(ix, source, width, height, window, cx)
     };
-    image_size(width, height, intrinsic_size, line_height, rem_size)
+    match intrinsic {
+        // Like a browser, an image that cannot be had and has no size of its
+        // own takes the room of its broken image icon and alt text.
+        IntrinsicImage::Failed if width.is_none() && height.is_none() => {
+            broken_image_size(alt, text_style, line_height, rem_size, window)
+        }
+        IntrinsicImage::Loaded(size) => {
+            image_size(width, height, Some(size), line_height, rem_size)
+        }
+        IntrinsicImage::Pending | IntrinsicImage::Failed => {
+            image_size(width, height, None, line_height, rem_size)
+        }
+    }
+}
+
+/// What an image's loader has for it so far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum IntrinsicImage {
+    Loaded(Size<Pixels>),
+    Pending,
+    Failed,
 }
 
 fn intrinsic_image_size(
@@ -2175,20 +2224,111 @@ fn intrinsic_image_size(
     height: Option<DefiniteLength>,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Size<Pixels>> {
+) -> IntrinsicImage {
+    // GPUI only tells an element its image failed by laying out its
+    // fallback, so the fallback records it.
+    let failed = Rc::new(Cell::new(false));
     let mut element = img(source.clone())
         .id(ix)
         .object_fit(ObjectFit::Contain)
         .max_w(relative(1.))
         .when_some(width, |this, width| this.w(width))
         .when_some(height, |this, height| this.h(height))
+        .with_fallback({
+            let failed = failed.clone();
+            move || {
+                failed.set(true);
+                gpui::Empty.into_any_element()
+            }
+        })
         .into_any_element();
     let measured_size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
 
-    if measured_size.width <= Pixels::ZERO || measured_size.height <= Pixels::ZERO {
-        None
+    if failed.get() {
+        IntrinsicImage::Failed
+    } else if measured_size.width <= Pixels::ZERO || measured_size.height <= Pixels::ZERO {
+        IntrinsicImage::Pending
     } else {
-        Some(measured_size)
+        IntrinsicImage::Loaded(measured_size)
+    }
+}
+
+/// The side of the broken image icon and the gap after it, at `font_size`.
+fn broken_image_metrics(font_size: Pixels) -> (Pixels, Pixels) {
+    (font_size.max(px(1.)), font_size * 0.25)
+}
+
+/// The room a broken image takes in a line: its icon, then its alt text in
+/// the flow's typography, one line high.
+fn broken_image_size(
+    alt: &str,
+    text_style: &TextStyle,
+    line_height: Pixels,
+    rem_size: Pixels,
+    window: &mut Window,
+) -> Size<Pixels> {
+    let font_size = text_style.font_size.to_pixels(rem_size);
+    let (icon, gap) = broken_image_metrics(font_size);
+    let mut width = icon;
+    if !alt.is_empty() {
+        let alt = SharedString::from(alt.to_string());
+        let run = text_style.to_run(alt.len());
+        width += gap + shape_line(alt, font_size, &[run], window).width;
+    }
+    size(width.ceil(), line_height.max(icon))
+}
+
+/// What an image that cannot be loaded shows in its place: a broken image
+/// icon and its alt text, like a browser.
+fn broken_image(alt: SharedString, text_style: &TextStyle, rem_size: Pixels) -> AnyElement {
+    let color = text_style.color;
+    let mut style = text_style.clone();
+    style.white_space = WhiteSpace::Nowrap;
+    let (icon, gap) = broken_image_metrics(style.font_size.to_pixels(rem_size));
+    let mut element = div()
+        .size_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(gap)
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_broken_image_icon(bounds, color, window),
+            )
+            .flex_none()
+            .size(icon),
+        )
+        .when(!alt.is_empty(), |this| {
+            this.child(div().flex_none().child(alt))
+        });
+    element.style().text = style.subtract(&Default::default());
+    element.into_any_element()
+}
+
+/// A picture frame crossed out, in `color`, filling the square `bounds`.
+fn paint_broken_image_icon(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let side = bounds.size.width.min(bounds.size.height);
+    let stroke = (side / 12.).max(px(1.));
+    let inset = side * 0.125;
+    let at = |x: f32, y: f32| {
+        point(
+            bounds.origin.x + inset + (side - inset * 2.) * x,
+            bounds.origin.y + inset + (side - inset * 2.) * y,
+        )
+    };
+    let mut builder = PathBuilder::stroke(stroke);
+    builder.add_polygon(&[at(0., 0.), at(1., 0.), at(1., 1.), at(0., 1.)], true);
+    // The landscape inside the frame.
+    builder.add_polygon(
+        &[at(0., 0.8), at(0.35, 0.45), at(0.6, 0.7), at(1., 0.4)],
+        false,
+    );
+    builder.move_to(at(-0.1, -0.1));
+    builder.line_to(at(1.1, 1.1));
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color.opacity(0.75));
     }
 }
 
@@ -2552,6 +2692,178 @@ mod tests {
         assert_eq!(measured, size(px(15.), px(15.)));
     }
 
+    /// An image source whose loader has already given up on it.
+    fn failed_image() -> ImageSource {
+        ImageSource::from(|_: &mut Window, _: &mut App| {
+            Some(Err(gpui::ImageCacheError::Asset("not found".into())))
+        })
+    }
+
+    /// Measures an image alone, during a frame's prepaint as a flow does:
+    /// an image is only measured while elements are laid out.
+    fn measure_alone(
+        source: ImageSource,
+        alt: &str,
+        width: Option<DefiniteLength>,
+    ) -> (Size<Pixels>, Pixels) {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
+        use gpui::{Context, IntoElement, Render, Styled as _, TestApp};
+
+        struct Probe {
+            source: ImageSource,
+            alt: SharedString,
+            width: Option<DefiniteLength>,
+            measured: Rc<Cell<Option<Size<Pixels>>>>,
+        }
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (source, alt, width) = (self.source.clone(), self.alt.clone(), self.width);
+                let measured = self.measured.clone();
+                canvas(
+                    move |_, window, cx| {
+                        let style = TextStyle {
+                            font_family: BODY.into(),
+                            font_size: AbsoluteLength::Pixels(px(10.)),
+                            ..Default::default()
+                        };
+                        measured.set(Some(measure_image_size(
+                            0,
+                            &source,
+                            &alt,
+                            width,
+                            None,
+                            &style,
+                            px(20.),
+                            px(16.),
+                            window,
+                            cx,
+                        )));
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full()
+            }
+        }
+
+        let measured = Rc::new(Cell::new(None));
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Probe {
+            source,
+            alt: SharedString::from(alt.to_string()),
+            width,
+            measured: measured.clone(),
+        });
+        window.draw();
+        (
+            measured.get().expect("measured in prepaint"),
+            WideMonoTextSystem::width_of(alt, BODY, px(10.)),
+        )
+    }
+
+    /// Like a browser, an image that cannot be had keeps the room of a broken
+    /// image icon and its alt text, a line high, instead of a blank square.
+    #[test]
+    fn inline_image_that_fails_to_load_takes_the_room_of_its_alt_text() {
+        let (measured, alt_width) = measure_alone(failed_image(), "The build graph", None);
+        let (icon, gap) = broken_image_metrics(px(10.));
+
+        assert_eq!(measured, size((icon + gap + alt_width).ceil(), px(20.)));
+    }
+
+    #[test]
+    fn inline_image_without_alt_that_fails_to_load_keeps_its_icon() {
+        let (measured, _) = measure_alone(failed_image(), "", None);
+
+        assert_eq!(measured, size(px(10.), px(20.)));
+    }
+
+    #[test]
+    fn inline_image_that_fails_to_load_keeps_a_size_it_was_given() {
+        let width = Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(40.))));
+        let (measured, _) = measure_alone(failed_image(), "The build graph", width);
+
+        // The given width, a line high: what a pending image with it keeps.
+        assert_eq!(measured, size(px(40.), px(20.)));
+    }
+
+    #[test]
+    fn inline_image_still_loading_is_not_taken_for_a_broken_one() {
+        let loading = ImageSource::from(|_: &mut Window, _: &mut App| None);
+        let (measured, _) = measure_alone(loading, "The build graph", None);
+
+        assert_eq!(measured, size(px(15.), px(15.)));
+    }
+
+    /// The broken image is drawn in the flow: its icon and alt text paint in
+    /// the room the layout gave it, and a table measures the flow the same
+    /// way.
+    #[gpui::test]
+    fn a_flow_draws_a_broken_image_with_its_alt_text(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _};
+
+        fn items() -> Vec<InlineFlowItem> {
+            vec![InlineFlowItem::Image {
+                source: failed_image(),
+                link: None,
+                title: "The build graph".into(),
+                alt: "The build graph".into(),
+                width: None,
+                height: None,
+            }]
+        }
+
+        #[derive(Default)]
+        struct Flow {
+            measured: Rc<Cell<Option<(Pixels, Size<Pixels>, Pixels)>>>,
+        }
+
+        impl Render for Flow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let measured = self.measured.clone();
+                div()
+                    .w(px(300.))
+                    .child(InlineFlow::new("flow", items(), None))
+                    .child(
+                        canvas(
+                            move |_, window, cx| {
+                                let text_style = window.text_style();
+                                let broken = broken_image_size(
+                                    "The build graph",
+                                    &text_style,
+                                    window.line_height(),
+                                    window.rem_size(),
+                                    window,
+                                );
+                                let width = intrinsic_width(&items(), window, cx);
+                                let font_size = text_style.font_size.to_pixels(window.rem_size());
+                                measured.set(Some((width, broken, font_size)));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size(px(1.)),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let measured = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let measured = measured.clone();
+            move |_, _| Flow { measured }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (width, broken, font_size) = measured.get().expect("measured in prepaint");
+        assert_eq!(width, broken.width);
+        let (icon, gap) = broken_image_metrics(font_size);
+        assert!(
+            broken.width > icon + gap,
+            "{broken:?} has room for the alt text"
+        );
+    }
+
     #[test]
     fn inline_image_wider_than_the_wrap_is_narrowed_to_it() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
@@ -2566,6 +2878,7 @@ mod tests {
         };
         let items = vec![MeasureItem::Image {
             source: SharedUri::from("https://example.com/photo.png").into(),
+            alt: SharedString::default(),
             width: None,
             height: None,
         }];
@@ -2628,6 +2941,7 @@ mod tests {
             },
             MeasureItem::Image {
                 source: SharedUri::from("https://example.com/badge.png").into(),
+                alt: SharedString::default(),
                 width: None,
                 height: None,
             },
@@ -2803,6 +3117,7 @@ mod tests {
             },
             MeasureItem::Image {
                 source: SharedUri::from("https://example.com/formula.png").into(),
+                alt: SharedString::default(),
                 width: None,
                 height: None,
             },
@@ -2925,6 +3240,7 @@ mod tests {
             let items = vec![
                 MeasureItem::Image {
                     source: SharedUri::from("https://example.com/icon.png").into(),
+                    alt: SharedString::default(),
                     width: None,
                     height: None,
                 },
