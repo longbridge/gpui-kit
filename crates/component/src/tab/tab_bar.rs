@@ -274,13 +274,9 @@ impl TabBar {
                 this
             })
             .when(push_end, |this| this.ml_auto())
-            .on_drag(TabBarDrag { from: ix }, {
+            .on_drag(TabBarDrag { from: ix }, move |_, _, _, cx| {
                 let label = label.clone();
-                move |_, _, _, cx| {
-                    cx.new(|_| TabBarDragPreview {
-                        label: label.clone(),
-                    })
-                }
+                cx.new(|_| TabBarDragPreview { label })
             })
             .drag_over::<TabBarDrag>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
             .on_drop::<TabBarDrag>(move |drag, window, cx| {
