@@ -4,17 +4,154 @@ use crate::{
     h_flex,
     menu::{ContextMenuExt, PopupMenu},
     sidebar::SidebarItem,
+    styled::ThemeStyled as _,
     tooltip::{ManagedTooltipExt as _, Tooltip},
     v_flex,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, percentage, prelude::FluentBuilder,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, KeyboardButton, KeyboardClickEvent, ParentElement as _, Pixels,
+    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    percentage, prelude::FluentBuilder,
 };
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::TestSupportExt as _;
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+type ItemClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+struct MenuFocus {
+    handle: FocusHandle,
+    item: Option<ElementId>,
+    revealed_item: RefCell<Option<ElementId>>,
+}
+
+struct MenuRow {
+    id: ElementId,
+    parent: Option<usize>,
+    active: bool,
+    disabled: bool,
+    expanded: bool,
+    collapsed: bool,
+    submenu: Option<Entity<bool>>,
+    bounds: Cell<Bounds<Pixels>>,
+    click_to_open: bool,
+    click_to_toggle: bool,
+    handler: ItemClick,
+}
+
+impl MenuRow {
+    fn activate(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+        if let Some(submenu) = &self.submenu {
+            if self.click_to_open {
+                set_submenu_open(submenu, true, cx);
+            } else if self.click_to_toggle {
+                set_submenu_open(submenu, !*submenu.read(cx), cx);
+            }
+        }
+        (self.handler)(event, window, cx);
+    }
+}
+
+fn set_submenu_open(submenu: &Entity<bool>, open: bool, cx: &mut App) {
+    submenu.update(cx, |expanded, cx| {
+        if *expanded != open {
+            *expanded = open;
+            cx.notify();
+        }
+    });
+}
+
+fn remember_item(focus: &Entity<MenuFocus>, id: &ElementId, cx: &mut App) {
+    if focus.read(cx).item.as_ref() != Some(id) {
+        focus.update(cx, |focus, cx| {
+            focus.item = Some(id.clone());
+            focus.revealed_item.get_mut().take();
+            cx.notify();
+        });
+    }
+}
+
+fn navigate_menu(
+    event: &KeyDownEvent,
+    focus: &Entity<MenuFocus>,
+    rows: &[Rc<MenuRow>],
+    current: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !focus.read(cx).handle.is_focused(window)
+        || event.keystroke.modifiers.modified()
+        || window.default_prevented()
+    {
+        return;
+    }
+
+    let current = rows
+        .iter()
+        .position(|row| !row.disabled && Some(&row.id) == focus.read(cx).item.as_ref())
+        .unwrap_or(current);
+    let row = &rows[current];
+    let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
+    let open_key = if rtl { "left" } else { "right" };
+    let close_key = if rtl { "right" } else { "left" };
+    let key = event.keystroke.key.as_str();
+    let target = match key {
+        "up" => (0..current).rev().find(|&ix| !rows[ix].disabled),
+        "down" => (current + 1..rows.len()).find(|&ix| !rows[ix].disabled),
+        "home" => rows.iter().position(|row| !row.disabled),
+        "end" => rows.iter().rposition(|row| !row.disabled),
+        key if key == open_key && !row.collapsed => {
+            if row.expanded {
+                (current + 1..rows.len())
+                    .find(|&ix| rows[ix].parent == Some(current) && !rows[ix].disabled)
+            } else {
+                if let Some(submenu) = &row.submenu {
+                    set_submenu_open(submenu, true, cx);
+                }
+                None
+            }
+        }
+        key if key == close_key => {
+            if row.expanded {
+                if let Some(submenu) = &row.submenu {
+                    set_submenu_open(submenu, false, cx);
+                }
+                None
+            } else {
+                std::iter::successors(row.parent, |&ix| rows[ix].parent)
+                    .find(|&ix| !rows[ix].disabled)
+            }
+        }
+        "enter" | "space" => {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                let button = if key == "enter" {
+                    KeyboardButton::Enter
+                } else {
+                    KeyboardButton::Space
+                };
+                let click = ClickEvent::Keyboard(KeyboardClickEvent {
+                    button,
+                    bounds: row.bounds.get(),
+                });
+                row.activate(&click, window, cx);
+            }
+            return;
+        }
+        _ => return,
+    };
+
+    window.prevent_default();
+    cx.stop_propagation();
+    if let Some(target) = target {
+        remember_item(focus, &rows[target].id, cx);
+    }
+}
 
 /// Menu for the [`super::Sidebar`]
 #[derive(Clone)]
@@ -71,6 +208,54 @@ impl SidebarItem for SidebarMenu {
         cx: &mut App,
     ) -> impl IntoElement {
         let id = id.into();
+        let focus = window.use_keyed_state(
+            ElementId::NamedChild(id.clone().into(), "keyboard-focus".into()),
+            cx,
+            |_, cx| MenuFocus {
+                handle: cx.focus_handle(),
+                item: None,
+                revealed_item: RefCell::new(None),
+            },
+        );
+        let mut rows = Vec::new();
+        let items: Vec<_> = self
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                item.collapsed(self.collapsed).prepare(
+                    format!("{id}-{ix}").into(),
+                    None,
+                    &mut rows,
+                    window,
+                    cx,
+                )
+            })
+            .collect();
+        let remembered = focus.read(cx).item.as_ref();
+        let current = rows
+            .iter()
+            .position(|row| !row.disabled && Some(&row.id) == remembered)
+            .or_else(|| rows.iter().position(|row| !row.disabled && row.active))
+            .or_else(|| rows.iter().position(|row| !row.disabled));
+        let handle = focus.read(cx).handle.clone().tab_stop(current.is_some());
+        let focused = handle.is_focused(window);
+        if !focused {
+            focus.read(cx).revealed_item.take();
+        }
+        let current = current.map(|ix| (ix, rows[ix].id.clone()));
+
+        let children: Vec<_> = items
+            .into_iter()
+            .map(|item| {
+                item.render(
+                    Some(&focus),
+                    current.as_ref().filter(|_| focused).map(|(_, id)| id),
+                    window,
+                    cx,
+                )
+            })
+            .collect();
 
         v_flex()
             .id(id.clone())
@@ -78,12 +263,15 @@ impl SidebarItem for SidebarMenu {
             .role(Role::Tree)
             .gap_2()
             .refine_style(&self.style)
-            .children(self.items.into_iter().enumerate().map(|(ix, item)| {
-                let id = SharedString::from(format!("{}-{}", id, ix));
-                item.collapsed(self.collapsed)
-                    .render(id, window, cx)
-                    .into_any_element()
-            }))
+            .when(current.is_some() || focused, |this| {
+                this.track_focus(&handle)
+            })
+            .when_some(current, |this, (current, _)| {
+                this.on_key_down(move |event, window, cx| {
+                    navigate_menu(event, &focus, &rows, current, window, cx);
+                })
+            })
+            .children(children)
     }
 }
 
@@ -101,7 +289,7 @@ pub struct SidebarMenuItem {
     accessibility_label: Option<SharedString>,
     label_style: StyleRefinement,
     style: StyleRefinement,
-    handler: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    handler: ItemClick,
     active: bool,
     default_open: bool,
     click_to_open: bool,
@@ -271,31 +459,114 @@ impl SidebarItem for SidebarMenuItem {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let click_to_open = self.click_to_open;
-        let click_to_toggle = self.click_to_toggle;
+        self.prepare(id.into(), None, &mut Vec::new(), window, cx)
+            .render(None, None, window, cx)
+    }
+}
+
+struct PreparedItem {
+    item: SidebarMenuItem,
+    row: Rc<MenuRow>,
+    children: Vec<PreparedItem>,
+}
+
+impl SidebarMenuItem {
+    fn prepare(
+        mut self,
+        id: ElementId,
+        parent: Option<usize>,
+        rows: &mut Vec<Rc<MenuRow>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PreparedItem {
         let default_open = self.default_open;
-        let collapsed_tooltip = self.collapsed_tooltip();
-        let id = id.into();
-        let label_text = self.label.clone();
-        let accessibility_label = self.accessibility_label.clone();
-        let is_submenu = self.is_submenu();
-        let open_state = if is_submenu {
-            Some(window.use_keyed_state(id.clone(), cx, |_, _| default_open))
+        let open_state = self
+            .is_submenu()
+            .then(|| window.use_keyed_state(id.clone(), cx, |_, _| default_open));
+        let expanded = !self.collapsed && open_state.as_ref().is_some_and(|state| *state.read(cx));
+        let row = Rc::new(MenuRow {
+            id,
+            parent,
+            active: self.active,
+            disabled: self.disabled,
+            expanded,
+            collapsed: self.collapsed,
+            submenu: open_state,
+            bounds: Cell::default(),
+            click_to_open: self.click_to_open,
+            click_to_toggle: self.click_to_toggle,
+            handler: self.handler.clone(),
+        });
+        let index = rows.len();
+        rows.push(row.clone());
+        let children = if expanded {
+            std::mem::take(&mut self.children)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, item)| {
+                    item.prepare(
+                        format!("{}-{ix}", row.id).into(),
+                        Some(index),
+                        rows,
+                        window,
+                        cx,
+                    )
+                })
+                .collect()
         } else {
-            None
+            Vec::new()
         };
-        let handler = self.handler.clone();
-        let is_collapsed = self.collapsed;
-        let is_active = self.active;
-        let is_hoverable = !is_active && !self.disabled;
-        let is_disabled = self.disabled;
-        let is_open = open_state
-            .as_ref()
-            .map_or(false, |s| !is_collapsed && *s.read(cx));
+        PreparedItem {
+            item: self,
+            row,
+            children,
+        }
+    }
+}
+
+impl PreparedItem {
+    fn render(
+        self,
+        focus: Option<&Entity<MenuFocus>>,
+        focused_item: Option<&ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let Self {
+            item,
+            row,
+            children,
+        } = self;
+        let collapsed_tooltip = item.collapsed_tooltip();
+        let label_text = item.label.clone();
+        let accessibility_label = item.accessibility_label.clone();
+        let is_submenu = row.submenu.is_some();
+        let is_collapsed = item.collapsed;
+        let is_active = item.active;
+        let is_hoverable = !is_active && !item.disabled;
+        let is_disabled = item.disabled;
+        let is_open = row.expanded;
+        let is_focused = focused_item == Some(&row.id);
         let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
 
         div()
-            .id(id.clone())
+            .when_some(focus.cloned(), |this, focus| {
+                let row = row.clone();
+                this.on_children_prepainted(move |bounds, window, cx| {
+                    if let Some(&bounds) = bounds.first() {
+                        row.bounds.set(bounds);
+                        if is_focused && window.last_input_was_keyboard() {
+                            let mut revealed = focus.read(cx).revealed_item.borrow_mut();
+                            if revealed.as_ref() != Some(&row.id) {
+                                *revealed = Some(row.id.clone());
+                                // Reveal a new keyboard target without snapping back after scrolling.
+                                window.request_autoscroll(bounds);
+                            }
+                        }
+                    }
+                })
+            })
+            .id(row.id.clone())
             .test_support()
             .w_full()
             .child(
@@ -307,6 +578,7 @@ impl SidebarItem for SidebarMenuItem {
                     .role(Role::TreeItem)
                     .aria_label(accessibility_label.unwrap_or_else(|| label_text.clone()))
                     .aria_selected(is_active)
+                    .when(is_focused, |this| this.aria_active_descendant())
                     .when(is_submenu && !is_collapsed, |this| {
                         this.aria_expanded(is_open)
                     })
@@ -316,7 +588,7 @@ impl SidebarItem for SidebarMenuItem {
                     .gap_x_2()
                     .rounded(cx.theme().radius)
                     .text_sm()
-                    .refine_style(&self.style)
+                    .refine_style(&item.style)
                     .when(is_hoverable, |this| {
                         this.hover(|this| {
                             this.bg(cx.theme().sidebar_accent.opacity(0.8))
@@ -328,7 +600,7 @@ impl SidebarItem for SidebarMenuItem {
                             .bg(cx.theme().tokens.sidebar_accent)
                             .text_color(cx.theme().sidebar_accent_foreground)
                     })
-                    .when_some(self.icon.clone(), |this, icon| this.child(icon))
+                    .when_some(item.icon.clone(), |this, icon| this.child(icon))
                     .when(is_collapsed, |this| {
                         this.justify_center().when(is_active, |this| {
                             this.bg(cx.theme().tokens.sidebar_accent)
@@ -349,19 +621,20 @@ impl SidebarItem for SidebarMenuItem {
                                             .flex_row_dir(cx)
                                             .flex_1()
                                             .overflow_x_hidden()
-                                            .refine_style(&self.label_style)
-                                            .child(self.label.clone()),
+                                            .refine_style(&item.label_style)
+                                            .child(item.label.clone()),
                                     )
-                                    .when_some(self.suffix.clone(), |this, suffix| {
+                                    .when_some(item.suffix.clone(), |this, suffix| {
                                         this.child(suffix(window, cx).into_any_element())
                                     }),
                             )
-                            .when_some(open_state.clone(), |this, open_state| {
+                            .when_some(row.submenu.clone(), |this, open_state| {
                                 this.child(
                                     Button::new("caret")
                                         .xsmall()
                                         .ghost()
-                                        .accessibility_label(self.caret_accessibility_label())
+                                        .tab_stop(focus.is_none())
+                                        .accessibility_label(item.caret_accessibility_label())
                                         .aria_expanded(is_open)
                                         .icon(
                                             // Points toward the end edge while
@@ -387,10 +660,11 @@ impl SidebarItem for SidebarMenuItem {
                                             move |_, _, cx| {
                                                 // Avoid trigger item click, just expand/collapse submenu
                                                 cx.stop_propagation();
-                                                open_state.update(cx, |is_open, cx| {
-                                                    *is_open = !*is_open;
-                                                    cx.notify();
-                                                })
+                                                set_submenu_open(
+                                                    &open_state,
+                                                    !*open_state.read(cx),
+                                                    cx,
+                                                );
                                             }
                                         }),
                                 )
@@ -401,26 +675,18 @@ impl SidebarItem for SidebarMenuItem {
                     })
                     .when(!is_disabled, |this| {
                         this.on_click({
-                            let open_state = open_state.clone();
+                            let focus = focus.cloned();
+                            let row = row.clone();
                             move |ev, window, cx| {
-                                if click_to_open {
-                                    if let Some(ref s) = open_state {
-                                        s.update(cx, |is_open: &mut bool, cx| {
-                                            *is_open = true;
-                                            cx.notify();
-                                        });
-                                    }
-                                } else if click_to_toggle {
-                                    if let Some(ref s) = open_state {
-                                        s.update(cx, |is_open: &mut bool, cx| {
-                                            *is_open = !*is_open;
-                                            cx.notify();
-                                        });
-                                    }
+                                if let Some(focus) = &focus {
+                                    remember_item(focus, &row.id, cx);
                                 }
-                                handler(ev, window, cx)
+                                row.activate(ev, window, cx);
                             }
                         })
+                    })
+                    .when(is_focused && window.last_input_was_keyboard(), |this| {
+                        this.focus_ring_style(window, cx)
                     })
                     .map(|this| {
                         if let Some(tooltip) = collapsed_tooltip {
@@ -432,7 +698,7 @@ impl SidebarItem for SidebarMenuItem {
                         }
                     })
                     .map(|this| {
-                        if let Some(context_menu) = self.context_menu {
+                        if let Some(context_menu) = item.context_menu {
                             this.context_menu(move |menu, window, cx| {
                                 context_menu(menu, window, cx)
                             })
@@ -454,12 +720,14 @@ impl SidebarItem for SidebarMenuItem {
                         .ms(gpui::rems(0.875), cx)
                         .ps(gpui::rems(0.625), cx)
                         .py_0p5()
-                        .children(self.children.into_iter().enumerate().map(|(ix, item)| {
-                            let id = format!("{}-{}", id, ix);
-                            item.render(id, window, cx).into_any_element()
-                        })),
+                        .children(
+                            children
+                                .into_iter()
+                                .map(|item| item.render(focus, focused_item, window, cx)),
+                        ),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -501,20 +769,24 @@ mod tests {
 
     #[gpui::test]
     fn menu_has_tree_role(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::init);
-        let window = cx.add_empty_window();
-        window.draw(
-            gpui::point(gpui::px(0.), gpui::px(0.)),
-            gpui::size(gpui::px(240.), gpui::px(300.)),
-            |window, cx| {
+        use gpui::{Context, Render};
+
+        struct MenuHarness;
+
+        impl Render for MenuHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let element = SidebarMenu::new()
                     .child(SidebarMenuItem::new("Inbox"))
                     .render("menu", window, cx)
                     .into_element();
                 assert_eq!(gpui::Element::a11y_role(&element), Some(Role::Tree));
                 div()
-            },
-        );
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MenuHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
     #[cfg(feature = "test-support")]
