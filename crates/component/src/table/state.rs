@@ -166,8 +166,8 @@ struct ResizeOrigin {
     width: Pixels,
 }
 
-/// Shared horizontal body column virtualization state computed once per frame
-/// inside the body `uniform_list` callback and reused by every visible row.
+/// Shared horizontal body column virtualization state, computed by the first
+/// body row prepainted in a frame and reused by every other row.
 #[derive(Clone)]
 struct VisibleBodyCols {
     /// Absolute index range of all scrollable columns (`left_fixed..total - right_fixed`).
@@ -191,7 +191,7 @@ struct VisibleBodyCols {
 struct TableRowCells<D: TableDelegate> {
     view: Entity<TableState<D>>,
     row_ix: usize,
-    visible_cols: VisibleBodyCols,
+    scrollable_cols: Range<usize>,
 }
 
 impl<D: TableDelegate> Element for TableRowCells<D> {
@@ -228,23 +228,20 @@ impl<D: TableDelegate> Element for TableRowCells<D> {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        if self.visible_cols.visible.is_empty() {
-            return;
-        }
-
         // Build cell elements inside `view.update`, then release the entity
         // lease before laying out and prepainting cells so nested elements can
         // safely read `TableState` and `gpui-fast` tracks layout outside the
         // entity update scope.
         let mut pending: SmallVec<[(AnyElement, Pixels, Pixels); 32]> = SmallVec::new();
-        self.view.update(cx, |table, cx| {
+        let scroll_offset_x = self.view.update(cx, |table, cx| {
+            let visible_cols = table.visible_body_cols(self.scrollable_cols.clone(), window, cx);
             let base_origin = table
                 .col_origins
-                .get(self.visible_cols.scrollable.start)
+                .get(visible_cols.scrollable.start)
                 .copied()
                 .unwrap_or(px(0.));
 
-            for col_ix in self.visible_cols.visible.clone() {
+            for col_ix in visible_cols.visible.clone() {
                 let Some(&col_origin) = table.col_origins.get(col_ix) else {
                     continue;
                 };
@@ -255,9 +252,14 @@ impl<D: TableDelegate> Element for TableRowCells<D> {
                 let cell = table.render_scrollable_cell(self.row_ix, col_ix, window, cx);
                 pending.push((cell, col_origin - base_origin, col_width));
             }
+
+            visible_cols.scroll_offset_x
         });
 
-        let scroll_offset_x = self.visible_cols.scroll_offset_x;
+        if pending.is_empty() {
+            return;
+        }
+
         let content_mask = ContentMask { bounds };
         window.with_content_mask(Some(content_mask), |window| {
             for (mut cell, rel_origin, col_width) in pending {
@@ -481,6 +483,10 @@ pub struct TableState<D: TableDelegate> {
     /// Relative scrollable column index queued by [`Self::scroll_to_col`] before
     /// the first layout when the horizontal viewport width is still unknown.
     pending_scroll_to_col: Option<usize>,
+    /// Visible body columns for the frame being prepainted. Cleared each time
+    /// the body `uniform_list` renders its rows, and filled by the first row
+    /// prepainted afterwards; see [`Self::visible_body_cols`].
+    visible_body_cols: Option<VisibleBodyCols>,
 
     _measure: Vec<Duration>,
     _load_more_task: Task<()>,
@@ -516,6 +522,7 @@ where
             fixed_right_head_cols_bounds: Bounds::default(),
             visible_range: TableVisibleRange::default(),
             pending_scroll_to_col: None,
+            visible_body_cols: None,
             loop_selection: true,
             col_selectable: true,
             row_selectable: true,
@@ -2594,8 +2601,39 @@ where
             })
     }
 
-    /// Compute the visible scrollable columns and horizontal positioning once
-    /// per frame for all visible body rows.
+    /// The visible scrollable body columns for the frame being prepainted,
+    /// computed by the first body row that asks and shared by the rest.
+    ///
+    /// Rows ask from their prepaint rather than from the `uniform_list`
+    /// callback: `uniform_list` also runs that callback to measure an item,
+    /// once during request layout (before `table-head` has prepainted this
+    /// frame, so its bounds are a frame old) and once more during prepaint,
+    /// and a measured item is laid out but never prepainted. Working here
+    /// keeps those measurements free of side effects — scroll clamping,
+    /// pending `scroll_to_col`, and `visible_columns_changed` — and runs it
+    /// once per frame, after `table-head` has prepainted.
+    fn visible_body_cols(
+        &mut self,
+        scrollable_cols: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> VisibleBodyCols {
+        if let Some(visible_cols) = &self.visible_body_cols {
+            return visible_cols.clone();
+        }
+
+        let visible_cols = self.prepare_visible_body_cols(scrollable_cols, window, cx);
+        self.visible_body_cols = Some(visible_cols.clone());
+        visible_cols
+    }
+
+    /// Compute the visible scrollable columns and horizontal positioning for
+    /// all visible body rows.
+    ///
+    /// The viewport is `table-head`'s scroll viewport, which assumes body rows
+    /// lay out the same fixed columns as the header. It is wider than a row's
+    /// scrollable area by the `render_last_empty_col` clearance, which only
+    /// adds overdraw.
     fn prepare_visible_body_cols(
         &mut self,
         scrollable_cols: Range<usize>,
@@ -2755,7 +2793,7 @@ where
         &mut self,
         row_ix: usize,
         rows_count: usize,
-        visible_cols: &VisibleBodyCols,
+        scrollable_cols: Range<usize>,
         columns_count: usize,
         is_filled: bool,
         window: &mut Window,
@@ -2810,10 +2848,10 @@ where
                 .when(self.cell_selectable && self.row_header, |this| {
                     this.child(self.render_row_header_cell(row_ix, false, cx))
                 })
-                .when(visible_cols.scrollable.start > 0, |this| {
+                .when(scrollable_cols.start > 0, |this| {
                     this.child(self.render_fixed_cells(
                         row_ix,
-                        0..visible_cols.scrollable.start,
+                        0..scrollable_cols.start,
                         ColumnFixed::Left,
                         window,
                         cx,
@@ -2828,22 +2866,19 @@ where
                         .child(TableRowCells {
                             view: cx.entity(),
                             row_ix,
-                            visible_cols: visible_cols.clone(),
+                            scrollable_cols: scrollable_cols.clone(),
                         })
                         .child(self.delegate.render_last_empty_col(window, cx)),
                 )
-                .when(
-                    visible_cols.scrollable.end < self.col_groups.len(),
-                    |this| {
-                        this.child(self.render_fixed_cells(
-                            row_ix,
-                            visible_cols.scrollable.end..self.col_groups.len(),
-                            ColumnFixed::Right,
-                            window,
-                            cx,
-                        ))
-                    },
-                )
+                .when(scrollable_cols.end < self.col_groups.len(), |this| {
+                    this.child(self.render_fixed_cells(
+                        row_ix,
+                        scrollable_cols.end..self.col_groups.len(),
+                        ColumnFixed::Right,
+                        window,
+                        cx,
+                    ))
+                })
                 // Row selected style
                 .when(is_selected, |this| {
                     let bg = if cx.theme().list.active_highlight {
@@ -3192,11 +3227,9 @@ where
                                 render_rows_count,
                                 cx.processor(
                                     move |table, visible_range: Range<usize>, window, cx| {
-                                        let visible_cols = table.prepare_visible_body_cols(
-                                            scrollable_cols.clone(),
-                                            window,
-                                            cx,
-                                        );
+                                        // Rows recompute it on their first prepaint
+                                        // after this render.
+                                        table.visible_body_cols = None;
 
                                         table.load_more_if_need(
                                             rows_count,
@@ -3226,7 +3259,7 @@ where
                                             items.push(table.render_table_row(
                                                 row_ix,
                                                 rows_count,
-                                                &visible_cols,
+                                                scrollable_cols.clone(),
                                                 columns_count,
                                                 is_filled,
                                                 window,
