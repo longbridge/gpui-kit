@@ -151,8 +151,8 @@ Column::new("modified", "Modified")
 
 Build the state with `.frozen_rows(2)` to keep the first two data rows under
 the header. A short viewport may freeze fewer rows to leave room for scrolling.
-Use `frozen_row_count(cx)` for the actual count and `set_frozen_rows(count, cx)`
-to change the requested count. Sorting and filtering can change which rows are
+Read the current count with `frozen_row_count(cx)` after a viewport
+or row-height change. Use `set_frozen_rows(count, cx)` to change the requested count. Sorting and filtering can change which rows are
 at the top. Both the pinned rows and the scrolling rows follow column widths,
 fixed columns, and horizontal scrolling.
 
