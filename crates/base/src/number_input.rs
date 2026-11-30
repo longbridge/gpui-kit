@@ -87,6 +87,30 @@ impl InputState {
         }
         cx.emit(NumberInputEvent::Step(action));
     }
+
+    /// Whether the value already sits at or past the bound in `action`'s
+    /// direction, so a step that way cannot move it.
+    fn is_number_step_at_bound(&self, action: StepAction) -> bool {
+        let bound = match action {
+            StepAction::Increment => self.number_max,
+            StepAction::Decrement => self.number_min,
+        };
+        bound.is_some_and(|bound| is_at_bound(&self.unmask_value(), action, bound))
+    }
+}
+
+/// Whether `value` sits at or past `bound` in `action`'s direction.
+///
+/// An empty or unparsable value is never at a bound, because stepping from it
+/// always moves into the range (see [`step_value`]).
+fn is_at_bound(value: &str, action: StepAction, bound: f64) -> bool {
+    let Ok(value) = value.trim().parse::<f64>() else {
+        return false;
+    };
+    match action {
+        StepAction::Increment => value >= bound,
+        StepAction::Decrement => value <= bound,
+    }
 }
 
 type StepHandler = Rc<dyn Fn(StepAction, &mut Window, &mut App)>;
@@ -255,6 +279,15 @@ impl RenderOnce for NumberInput {
         });
         self.state.update(cx, |state, _| state.ensure_number_mask());
         let value = self.state.read(cx).value().parse::<f64>().ok();
+        // A step button that cannot move the value is disabled, so it does not
+        // look pressable at the `min`/`max` bound.
+        let (decrement_disabled, increment_disabled) = {
+            let state = self.state.read(cx);
+            (
+                disabled || state.is_number_step_at_bound(StepAction::Decrement),
+                disabled || state.is_number_step_at_bound(StepAction::Increment),
+            )
+        };
         let decrement_button = self.stepper.then(|| {
             self.decrement_button.map_or_else(
                 || Button::new("decrement"),
@@ -277,7 +310,7 @@ impl RenderOnce for NumberInput {
                 .when(controls_right, |this| this.flex_1().min_h_0())
                 .when(!controls_right, |this| this.flex_none())
                 .focusable(false)
-                .disabled(disabled)
+                .disabled(decrement_disabled)
                 .on_click({
                     let on_step = on_step.clone();
                     move |_, window, cx| {
@@ -290,7 +323,7 @@ impl RenderOnce for NumberInput {
                 .when(controls_right, |this| this.flex_1().min_h_0())
                 .when(!controls_right, |this| this.flex_none())
                 .focusable(false)
-                .disabled(disabled)
+                .disabled(increment_disabled)
                 .on_click({
                     let on_step = on_step.clone();
                     move |_, window, cx| {
@@ -533,5 +566,24 @@ mod tests {
             step_value("5", StepAction::Decrement, 10., Some(0.), None).as_deref(),
             Some("0")
         );
+    }
+
+    #[test]
+    fn step_is_at_bound_when_it_cannot_move_the_value() {
+        // At or past the bound on the pressed side.
+        assert!(is_at_bound("10", StepAction::Increment, 10.));
+        assert!(is_at_bound("10.0", StepAction::Increment, 10.));
+        assert!(is_at_bound("1000", StepAction::Increment, 10.));
+        assert!(is_at_bound("0", StepAction::Decrement, 0.));
+        assert!(is_at_bound("-5", StepAction::Decrement, 0.));
+
+        // Inside the range, or out of range on the other side.
+        assert!(!is_at_bound("9.5", StepAction::Increment, 10.));
+        assert!(!is_at_bound("0.1", StepAction::Decrement, 0.));
+        assert!(!is_at_bound("1000", StepAction::Decrement, 10.));
+
+        // Stepping from an empty or intermediate value moves into the range.
+        assert!(!is_at_bound("", StepAction::Increment, 0.));
+        assert!(!is_at_bound("-", StepAction::Decrement, 0.));
     }
 }

@@ -13968,13 +13968,17 @@ impl InputBaseState<crate::input::InputMode> {
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
-    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_min = min;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Update the maximum value after construction. See [`Self::max`].
-    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_max = max;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Set true to show spinner at the input right.
