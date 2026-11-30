@@ -400,7 +400,8 @@ impl RenderOnce for HiddenSidesPane {
                     .top_0()
                     .bottom_0()
                     .w(size_px),
-            };
+            }
+            .debug_selector(move || format!("hidden-side-{side:?}"));
             side_elements.push(placed.child(node).into_any_element());
         }
 
@@ -506,7 +507,11 @@ impl RenderOnce for HiddenSidesPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, rems, size};
+    use gpui::{
+        Context, InteractiveElement, Modifiers, MouseButton, Render, TestAppContext, div, point,
+        px, rems, size,
+    };
+    use std::cell::Cell;
 
     /// The builder defaults, the clamps and the side sizing read back (the
     /// mandated builder-pattern test).
@@ -622,5 +627,160 @@ mod tests {
         // wherever the pointer sits (K-4).
         assert_eq!(side_at(&pane, point(px(8.), px(8.)), px(0.)), None);
         assert_eq!(side_at(&pane, point(px(8.), px(8.)), px(-1.)), None);
+    }
+
+    /// The three panes the mouse/pin behavior test drives: one with the
+    /// default trigger, one with `trigger_distance(0)` and one with a
+    /// caller-owned pin.
+    struct HiddenSidesHarness {
+        pin: bool,
+        pin_events: Rc<Cell<usize>>,
+    }
+
+    impl Render for HiddenSidesHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pin = self.pin.then_some(PaneSide::Top);
+            let pin_events = self.pin_events.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p(px(4.))
+                .w(px(320.))
+                .child(
+                    div().debug_selector(|| "hs-mouse-wrap".into()).child(
+                        HiddenSidesPane::new("hs-mouse")
+                            .w(px(200.))
+                            .h(px(100.))
+                            .content(div())
+                            .left(div().w(rems(6.)).h_full().bg(gpui::black())),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "hs-zero-wrap".into()).child(
+                        HiddenSidesPane::new("hs-zero")
+                            .w(px(200.))
+                            .h(px(100.))
+                            .trigger_distance(px(0.))
+                            .content(div())
+                            .right(div().w(px(40.)).h_full().bg(gpui::black())),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "hs-pin-wrap".into()).child(
+                        HiddenSidesPane::new("hs-pin")
+                            .w(px(200.))
+                            .h(px(100.))
+                            .content(div())
+                            .top(div().w_full().h(px(24.)).bg(gpui::black()))
+                            .pinned_side(pin)
+                            .on_pinned_change(move |_, _, _| {
+                                pin_events.set(pin_events.get() + 1);
+                            }),
+                    ),
+                )
+        }
+    }
+
+    /// One combined behavior test: slide-in on the trigger edge, auto-hide
+    /// in the middle, the held-button guard with a release re-evaluation, a
+    /// zero trigger that disables the mouse, and a pin that ignores the
+    /// mouse entirely (K-1, K-3, K-4, K-5, research (a).5).
+    #[gpui::test]
+    fn test_hidden_sides_mouse_rules_and_pin(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| HiddenSidesHarness {
+            pin: false,
+            pin_events: Rc::new(Cell::new(0)),
+        });
+        // First paint: the panes measure their bounds on prepaint.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let wrap = cx.debug_bounds("hs-mouse-wrap").unwrap();
+        let edge = point(wrap.origin.x + px(10.), wrap.origin.y + px(50.));
+        let middle = point(wrap.origin.x + px(100.), wrap.origin.y + px(50.));
+        // Delay + duration of one flip, on the test clock.
+        let flip = Duration::from_millis(540);
+
+        // K-1: approaching the left edge slides the left node in.
+        cx.simulate_mouse_move(edge, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let node = cx
+            .debug_bounds("hidden-side-Left")
+            .expect("left node visible at the edge");
+        assert!(node.size.width > px(0.));
+
+        // a.3: moving to the middle hides it again.
+        cx.simulate_mouse_move(middle, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Left").is_none(),
+            "auto-hide at the middle"
+        );
+
+        // K-5: pressed down, the side survives a move away; on release the
+        // side is re-evaluated and hides.
+        cx.simulate_mouse_move(edge, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(middle, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let held = cx
+            .debug_bounds("hidden-side-Left")
+            .expect("the side stays while pressed");
+        assert!(held.size.width > px(0.));
+        cx.simulate_mouse_up(middle, MouseButton::Left, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Left").is_none(),
+            "release re-evaluates the side"
+        );
+
+        // K-4: a zero trigger leaves the right node closed wherever the
+        // pointer goes — only a pin could open it.
+        let zero = cx.debug_bounds("hs-zero-wrap").unwrap();
+        cx.simulate_mouse_move(
+            point(zero.origin.x + px(8.), zero.origin.y + px(50.)),
+            None,
+            Modifiers::default(),
+        );
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Right").is_none(),
+            "trigger 0 turns the mouse rules off"
+        );
+
+        // K-3: the pin decides on its own. Unpinned hides the top node;
+        // pinning shows it at once (no delay); the mouse cannot change it.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Top").is_none(),
+            "unpinned top node stays hidden"
+        );
+        view.update(cx, |harness, cx| {
+            harness.pin = true;
+            cx.notify();
+        });
+        cx.executor().advance_clock(Duration::from_millis(220));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let top = cx
+            .debug_bounds("hidden-side-Top")
+            .expect("pinning shows the top node without the delay");
+        assert!(top.size.height > px(0.));
+        cx.simulate_mouse_move(middle, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Top").is_some(),
+            "a pinned side ignores the mouse rules"
+        );
+        view.update(cx, |harness, _| {
+            assert_eq!(harness.pin_events.get(), 1);
+        });
     }
 }
