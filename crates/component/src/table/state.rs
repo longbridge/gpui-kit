@@ -2190,6 +2190,10 @@ where
 
         h_flex()
             .h_full()
+            .when_some(
+                self.delegate.column_header_background(col_ix, cx),
+                |header, background| header.bg(background),
+            )
             .child(
                 self.render_cell(None, col_ix, window, cx)
                     // A header given its own height may be shorter than a
@@ -3344,6 +3348,80 @@ mod tests {
     use gpui::{AnyView, App, Entity, StyleRefinement, TestAppContext};
 
     use super::*;
+
+    #[gpui::test]
+    fn column_header_background_paints_the_full_cell(cx: &mut TestAppContext) {
+        use gpui::{Background, rgb};
+
+        struct HeaderBackgrounds;
+
+        impl TableDelegate for HeaderBackgrounds {
+            fn columns_count(&self, _: &App) -> usize {
+                3
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, index: usize, _: &App) -> Column {
+                let column = Column::new(format!("column-{index}"), format!("Column {index}"))
+                    .width(px(110.))
+                    .sortable();
+                if index == 0 {
+                    column.fixed_left()
+                } else {
+                    column
+                }
+            }
+
+            fn column_header_background(&self, index: usize, _: &App) -> Option<Background> {
+                match index {
+                    0 => Some(rgb(0x224466).into()),
+                    1 => Some(rgb(0x663322).into()),
+                    _ => None,
+                }
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct HeaderTable(Entity<TableState<HeaderBackgrounds>>);
+
+        impl Render for HeaderTable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(380.)).h(px(140.)).child(DataTable::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            HeaderTable(cx.new(|cx| TableState::new(HeaderBackgrounds, window, cx)))
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let table = view.read(cx).0.read(cx);
+            for index in 0..2 {
+                let color = table.delegate.column_header_background(index, cx).unwrap();
+                let bounds = table.col_groups[index].bounds.scale(window.scale_factor());
+                let fills: Vec<_> = window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| quad.background == color)
+                    .map(|quad| quad.bounds)
+                    .collect();
+                assert_eq!(fills, [bounds], "full background of column {index}");
+            }
+        });
+    }
 
     struct WidthsDelegate;
 
