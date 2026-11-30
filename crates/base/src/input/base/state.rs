@@ -474,6 +474,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) replaceable: bool,
     pub(super) soft_wrap: bool,
     pub(super) wrapping_indent: WrappingIndent,
+    /// When false, Tab inserts a literal tab instead of indenting.
+    pub(super) indent_with_tab: bool,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
@@ -1001,6 +1003,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             replaceable: true,
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
+            indent_with_tab: true,
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
             blink_cursor,
@@ -12984,6 +12987,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_tab_inserts_literal_when_indent_with_tab_is_off(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|abc");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_indent_with_tab(false, cx);
+                state.indent_inline(&IndentInline, window, cx);
+                assert_eq!(state.text().to_string(), "\tabc");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_indent_then_outdent_roundtrips(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -13795,6 +13814,23 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
             self.display_map.on_layout_changed(None, cx);
         }
         cx.notify();
+    }
+
+    /// Whether the Tab key inserts a literal tab instead of indenting.
+    ///
+    /// CotEditor exposes this as *Indent with Tab key*; when off, Tab is a plain
+    /// character and Shift-Tab still outdents. Defaults to `true`.
+    pub fn indent_with_tab(mut self, indent_with_tab: bool) -> Self {
+        self.indent_with_tab = indent_with_tab;
+        self
+    }
+
+    /// See [`Self::indent_with_tab`].
+    pub fn set_indent_with_tab(&mut self, indent_with_tab: bool, cx: &mut Context<Self>) {
+        if self.indent_with_tab != indent_with_tab {
+            self.indent_with_tab = indent_with_tab;
+            cx.notify();
+        }
     }
 
     /// Set how soft-wrapped continuation lines are indented, default is [`WrappingIndent::Same`]
