@@ -523,6 +523,15 @@ DataTable::new(&state)
 
 ## Examples
 
+### Filtering, row groups, and inline editing
+
+Run `cargo run -p gpui-kit --example data_table_workflows` for an order table
+with two column filters, collapsible warehouse groups, and editable quantities.
+It keeps application records separate from the visible rows returned by
+`TableDelegate`. Changing a filter or collapsing a group reconciles selection by
+row identity. The inline editor commits by order ID, so a display index never
+acts as the write target.
+
 ### Financial Data Table
 
 ```rust
