@@ -226,11 +226,18 @@ struct PaneRuntime {
     /// The side the previous wish pointed at, so a hide can play its slide
     /// while every other side closes at once (research (a).7).
     last_shown: Option<PaneSide>,
+    /// The side whose pin just went away, so its own close keeps the full
+    /// delayed slide (the reference replays the timeline on unpin).
+    just_unpinned: Option<PaneSide>,
     /// The mouse button is held over the pane: auto-hide waits, the
     /// reference's MOUSE_PRESSED guard (research (a).5).
     mouse_down: bool,
     /// The pinned side reported last, so a caller change fires exactly once.
     prev_pinned: Option<PaneSide>,
+    /// The laid-out bounds of each side node, recorded on the node's own
+    /// prepaint; the hide decision reads them like the reference's
+    /// `isMouseMovedOutsideSides` (research (a).3).
+    side_bounds: [Bounds<Pixels>; 4],
 }
 
 /// Set the wished side, remembering the previous one for the hide slide.
@@ -243,6 +250,16 @@ fn set_shown(runtime: &mut PaneRuntime, side: Option<PaneSide>) -> bool {
     runtime.last_shown = runtime.shown;
     runtime.shown = side;
     true
+}
+
+/// The allocation-free transition channel name of a side.
+fn channel_of(side: PaneSide) -> &'static str {
+    match side {
+        PaneSide::Top => "vis-top",
+        PaneSide::Right => "vis-right",
+        PaneSide::Bottom => "vis-bottom",
+        PaneSide::Left => "vis-left",
+    }
 }
 
 /// Which side the pointer is in, if any: the reference's `getSide` region
@@ -312,9 +329,14 @@ impl RenderOnce for HiddenSidesPane {
         let pinned_changed = prev_pinned != self.pinned_side;
         if pinned_changed {
             runtime.update(cx, |runtime, _| {
-                runtime.borrow_mut().prev_pinned = self.pinned_side;
+                let mut runtime = runtime.borrow_mut();
+                runtime.prev_pinned = self.pinned_side;
+                // Unpinning keeps the pinned side's own delayed close; only
+                // a pin that just went away gets this treatment.
+                runtime.just_unpinned = prev_pinned.filter(|_| self.pinned_side.is_none());
             });
         }
+        let just_unpinned = runtime.read(cx).borrow().just_unpinned;
 
         // The pinned side wins over the mouse's wish; with no pin the mouse
         // decides which side (if any) is open.
@@ -339,22 +361,27 @@ impl RenderOnce for HiddenSidesPane {
                 easing_exit.clone()
             };
             // A pinned side plays with no delay; the hide of the side the
-            // mouse last wanted plays the full delayed flip; a side closed
-            // because another opened goes at once — the reference pulls the
-            // others to 0 inside `show`, no slide for a side the user did
-            // not ask about (research (a).7).
+            // mouse last wanted — or a side just unpinned, the reference
+            // replays the same timeline there — plays the full delayed
+            // flip; a side closed because another opened goes at once — the
+            // reference pulls the others to 0 inside `show`, no slide for a
+            // side the user did not ask about (research (a).7).
             let mut policy = if self.pinned_side == Some(side) {
                 Transition::new(self.animation_duration)
             } else {
                 Transition::new(self.animation_duration)
                     .delay(SignedDuration::from(self.animation_delay))
             };
-            if target == 0.0 && last_shown != Some(side) && self.pinned_side != Some(side) {
+            if target == 0.0
+                && last_shown != Some(side)
+                && just_unpinned != Some(side)
+                && self.pinned_side != Some(side)
+            {
                 policy = Transition::new(Duration::ZERO);
             }
             let policy = policy.easing(easing);
             let vis = transition(
-                ((self.id.clone(), "visibility"), format!("{side:?}")),
+                (self.id.clone(), channel_of(side)),
                 target,
                 policy,
                 window,
@@ -401,7 +428,17 @@ impl RenderOnce for HiddenSidesPane {
                     .bottom_0()
                     .w(size_px),
             }
-            .debug_selector(move || format!("hidden-side-{side:?}"));
+            .debug_selector(move || format!("hidden-side-{side:?}"))
+            // Record the laid-out node bounds: the mouse rules ask whether
+            // the pointer is on the open node itself (research (a).3).
+            .on_prepaint({
+                let runtime = runtime.clone();
+                move |bounds, _, cx| {
+                    runtime.update(cx, |runtime, _| {
+                        runtime.borrow_mut().side_bounds[side.ix()] = bounds;
+                    });
+                }
+            });
             side_elements.push(placed.child(node).into_any_element());
         }
 
@@ -422,10 +459,10 @@ impl RenderOnce for HiddenSidesPane {
             .when(
                 self.pinned_side.is_none() && self.trigger_distance > px(0.),
                 |root| {
-                    let mouse_runtime = runtime.clone();
                     let mouse_trigger = self.trigger_distance;
                     root.on_mouse_move({
                         let bounds_rc = bounds_rc.clone();
+                        let mouse_runtime = runtime.clone();
                         move |event, _, cx| {
                             let bounds = *bounds_rc.borrow();
                             let side = side_at(&bounds, event.position, mouse_trigger);
@@ -436,7 +473,21 @@ impl RenderOnce for HiddenSidesPane {
                                 if runtime.mouse_down {
                                     return;
                                 }
-                                if set_shown(&mut runtime, side) {
+                                let next = match side {
+                                    Some(side) => Some(side),
+                                    // A pointer over the open node's own body
+                                    // starts no hide: the reference checks the
+                                    // laid-out side bounds before hiding
+                                    // (research (a).3).
+                                    None => {
+                                        let on_open_node = runtime.shown.is_some_and(|shown| {
+                                            runtime.side_bounds[shown.ix()]
+                                                .contains(&event.position)
+                                        });
+                                        if on_open_node { runtime.shown } else { None }
+                                    }
+                                };
+                                if set_shown(&mut runtime, next) {
                                     cx.notify();
                                 }
                             });
@@ -482,6 +533,22 @@ impl RenderOnce for HiddenSidesPane {
                                 runtime.mouse_down = false;
                                 // Re-evaluate the side on release (K-5).
                                 if set_shown(&mut runtime, side) {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    // A release outside the pane never reaches the hovered
+                    // listener (`on_mouse_up` fires only while hovered): drop
+                    // the pressed guard and hide, like the reference's
+                    // MOUSE_RELEASED filter re-evaluating after a grab (K-5).
+                    .on_mouse_up_out(MouseButton::Left, {
+                        let runtime = runtime.clone();
+                        move |_, _, cx| {
+                            runtime.update(cx, |runtime, cx| {
+                                let mut runtime = runtime.borrow_mut();
+                                runtime.mouse_down = false;
+                                if set_shown(&mut runtime, None) {
                                     cx.notify();
                                 }
                             });
@@ -711,6 +778,16 @@ mod tests {
             .expect("left node visible at the edge");
         assert!(node.size.width > px(0.));
 
+        // a.3: moving over the open node's own body starts no hide; the
+        // hide waits until the pointer leaves the node bounds.
+        let body = point(wrap.origin.x + px(60.), wrap.origin.y + px(50.));
+        cx.simulate_mouse_move(body, None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let kept = cx
+            .debug_bounds("hidden-side-Left")
+            .expect("the open node keeps the side while hovered");
+        assert!(kept.size.width > px(0.));
+
         // a.3: moving to the middle hides it again.
         cx.simulate_mouse_move(middle, None, Modifiers::default());
         cx.executor().advance_clock(flip);
@@ -739,6 +816,35 @@ mod tests {
             cx.debug_bounds("hidden-side-Left").is_none(),
             "release re-evaluates the side"
         );
+
+        // K-5, outside release: the pressed guard drops and the side hides
+        // even when the button is let go off the pane, then the mouse rules
+        // work again for a later hover.
+        cx.simulate_mouse_move(edge, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(
+            point(wrap.origin.x + px(280.), wrap.origin.y + px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Left").is_none(),
+            "a release outside the pane drops the pressed guard"
+        );
+        cx.simulate_mouse_move(edge, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let again = cx
+            .debug_bounds("hidden-side-Left")
+            .expect("the mouse rules work after an outside release");
+        assert!(again.size.width > px(0.));
+        cx.simulate_mouse_move(middle, None, Modifiers::default());
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // K-4: a zero trigger leaves the right node closed wherever the
         // pointer goes — only a pin could open it.
@@ -779,8 +885,28 @@ mod tests {
             cx.debug_bounds("hidden-side-Top").is_some(),
             "a pinned side ignores the mouse rules"
         );
+
+        // The reference replays the same timeline on unpin: the top node is
+        // still laid out right after the flip and gone once the slide
+        // played (research (a).7).
+        view.update(cx, |harness, cx| {
+            harness.pin = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let closing = cx
+            .debug_bounds("hidden-side-Top")
+            .expect("unpin plays the hide slide");
+        assert!(closing.size.height > px(0.));
+        cx.executor().advance_clock(flip);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("hidden-side-Top").is_none(),
+            "unpinned top hides after the slide"
+        );
         view.update(cx, |harness, _| {
-            assert_eq!(harness.pin_events.get(), 1);
+            assert_eq!(harness.pin_events.get(), 2);
         });
     }
 }
