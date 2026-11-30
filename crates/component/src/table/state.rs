@@ -657,6 +657,7 @@ where
     }
 
     /// The number of leading rows currently frozen in the laid-out viewport.
+    /// Query it again after a resize or a change to the header or row height.
     pub fn frozen_row_count(&self, cx: &App) -> usize {
         if self.frozen_rows == 0 {
             return 0;
