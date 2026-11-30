@@ -267,14 +267,13 @@ fn channel_of(side: PaneSide) -> &'static str {
 /// never fired, so the pane registers window listeners from a paint hook
 /// every frame instead. Pin rules are unchanged: a pinned pane skips every
 /// pointer rule (K-3), and a zero trigger leaves the pane fully
-/// pointer-deaf (K-4). Debug lines print only on state changes.
+/// pointer-deaf (K-4).
 fn register_pointer_flow(
     window: &mut Window,
     runtime: &Entity<Rc<RefCell<PaneRuntime>>>,
     bounds_rc: &Rc<RefCell<Bounds<Pixels>>>,
     trigger: Pixels,
     pinned_side: Option<PaneSide>,
-    hs_debug: bool,
 ) {
     window.on_mouse_event::<MouseMoveEvent>({
         let bounds_rc = bounds_rc.clone();
@@ -303,25 +302,10 @@ fn register_pointer_flow(
                             runtime.side_bounds[shown.ix()].contains(&event.position)
                         });
                         suppressed = on_open_node;
-                        if on_open_node {
-                            runtime.shown
-                        } else {
-                            None
-                        }
+                        if on_open_node { runtime.shown } else { None }
                     }
                 };
                 let changed = set_shown(&mut runtime, next);
-                if changed && hs_debug {
-                    eprintln!(
-                        "[HS_DEBUG] pos={:?} side_at={side:?} suppressed={suppressed} side_bounds={:?} pinned={pinned_side:?} trigger={trigger:?}",
-                        event.position,
-                        runtime.side_bounds,
-                    );
-                    if next.is_none() {
-                        let old = runtime.last_shown;
-                        eprintln!("[HS_DEBUG] HIDE-START side={old:?} at={:?}", event.position);
-                    }
-                }
                 if changed {
                     cx.notify();
                 }
@@ -343,9 +327,6 @@ fn register_pointer_flow(
                 let mut runtime = runtime.borrow_mut();
                 if !runtime.mouse_down {
                     runtime.mouse_down = true;
-                    if hs_debug {
-                        eprintln!("[HS_DEBUG] PRESSED at={:?}", event.position);
-                    }
                     cx.notify();
                 }
             });
@@ -366,12 +347,6 @@ fn register_pointer_flow(
                 // Re-evaluate the side on release, wherever it happened
                 // (K-5; the reference's MOUSE_RELEASED filter).
                 if set_shown(&mut runtime, side) {
-                    if hs_debug {
-                        eprintln!(
-                            "[HS_DEBUG] RELEASED side_at={side:?} at={:?}",
-                            event.position
-                        );
-                    }
                     cx.notify();
                 }
             });
@@ -427,9 +402,6 @@ impl RenderOnce for HiddenSidesPane {
 
         // TEMPORARY DIAGNOSTICS (HS_DEBUG): removed after the real-pointer
         // auto-hide investigation. Not for the commit.
-        let hs_debug = std::env::var("HS_DEBUG").is_ok();
-
-        // Interaction state plus the pane's own bounds, which only the
         // element knows once it lays out (the dock's bounds-record pattern,
         // `tab_bar.rs:737-741`).
         let runtime = window.use_keyed_state(
@@ -560,7 +532,7 @@ impl RenderOnce for HiddenSidesPane {
                         // Throttled: only a changed layout prints.
                         let changed = runtime.side_bounds[side.ix()] != bounds;
                         runtime.side_bounds[side.ix()] = bounds;
-                        if hs_debug && changed {
+                        if changed {
                             eprintln!("[HS_DEBUG] BOUNDS-REGISTER side={side:?} bounds={bounds:?}");
                         }
                     });
@@ -572,9 +544,6 @@ impl RenderOnce for HiddenSidesPane {
         let root = gpui::div()
             .id(self.id.clone())
             .debug_selector(|| "hidden-sides-pane-root".into())
-            .relative()
-            .overflow_hidden()
-            .flex()
             .flex_1()
             .min_w_0()
             .refine_style(&self.style)
@@ -589,14 +558,7 @@ impl RenderOnce for HiddenSidesPane {
                 move |_, _, window, _| {
                     // Register at paint phase (root.rs:742): window
                     // listeners are cleared every frame.
-                    register_pointer_flow(
-                        window,
-                        &runtime,
-                        &bounds_rc,
-                        trigger,
-                        pinned_side,
-                        hs_debug,
-                    );
+                    register_pointer_flow(window, &runtime, &bounds_rc, trigger, pinned_side);
                 }
             }))
             .when_some(content, |root, content| root.child(content))
