@@ -30,7 +30,65 @@
 //! applies with its own palette. Fixed pixels keep the reference geometry
 //! (an audited exception, see design-guides, "Zoom, base font, and `rem`").
 
-use gpui::{Context, Empty, EventEmitter, IntoElement, Render, SharedString, Window};
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, Context, Empty, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
+};
+
+use crate::{ActiveTheme, Icon, IconName, h_flex};
+
+/// Horizontal inset between the strip edge and the first tab. Reference:
+/// `STRIP_PAD_X` / `STRIP_PAD_Y` (browser_tabs.rs:108-109).
+const STRIP_PAD_X: Pixels = px(8.);
+const STRIP_PAD_TOP: Pixels = px(8.);
+/// Space between two tab cells, and between the last cell and the "+"
+/// button. Reference: `TAB_GAP` (tab_paint.rs:17).
+const TAB_GAP: Pixels = px(2.);
+/// Horizontal padding inside one tab cell. Reference: `TAB_PAD_X`
+/// (tab_paint.rs:19).
+const TAB_PAD_X: Pixels = px(10.);
+/// Vertical padding inside one tab cell. Reference: `TAB_PAD_Y`
+/// (tab_paint.rs:20).
+const TAB_PAD_Y: Pixels = px(7.);
+/// Gap between a cell's icon, label and trailing controls. Reference:
+/// `INNER_GAP` (tab_paint.rs:23).
+const CONTENT_GAP: Pixels = px(8.);
+/// Unsaved-changes dot diameter. Reference: `DIRTY_SIZE` (tab_paint.rs:24).
+const DIRTY_SIZE: Pixels = px(7.);
+/// Space between the dirty dot and the close slot. Reference:
+/// `DIRTY_TO_CLOSE_GAP` (tab_paint.rs:25).
+const DIRTY_TO_CLOSE_GAP: Pixels = px(5.);
+/// Close button hit area. Reference: `CLOSE_SIZE` (tab_paint.rs:26).
+const CLOSE_SIZE: Pixels = px(16.);
+/// Close glyph size. The reference paints an 8 px cross in a 16 px slot
+/// (`CLOSE_INNER`, tab_paint.rs:27); the Lucide close icon reads the same
+/// at 12 px.
+const CLOSE_ICON_SIZE: Pixels = px(12.);
+/// "+" button edge. Reference: `NEW_BTN_SIZE` (browser_tabs.rs:110).
+const NEW_BUTTON_SIZE: Pixels = px(28.);
+/// "+" glyph size. The reference draws a 14 px cross
+/// (`NEW_BTN_INNER`, browser_tabs.rs:111).
+const NEW_BUTTON_ICON_SIZE: Pixels = px(14.);
+/// Space between the last tab and the "+" button: the reference's
+/// `NEW_BTN_GAP` (browser_tabs.rs:113) minus the strip's own `TAB_GAP`.
+const NEW_BUTTON_EXTRA_GAP: Pixels = px(2.);
+/// Lift of the "+" button above the strip's bottom rule.
+/// Reference: browser_tabs.rs:353.
+const NEW_BUTTON_BOTTOM_OFFSET: Pixels = px(2.);
+/// Lowest selectable width of one tab cell, enforced by
+/// [`BrowserTabs::min_tab_width`]. Reference: browser_tabs.rs:184-189.
+const MIN_TAB_WIDTH_FLOOR: Pixels = px(60.);
+/// Default width bounds of one tab cell. Reference: `DEFAULT_MIN_TAB_WIDTH` /
+/// `DEFAULT_MAX_TAB_WIDTH` (browser_tabs.rs:115-116).
+const DEFAULT_MIN_TAB_WIDTH: Pixels = px(120.);
+const DEFAULT_MAX_TAB_WIDTH: Pixels = px(220.);
+/// Hover group shared by every tab cell, so hovering the cell lights up its
+/// label, icon and close glyph together.
+const CELL_GROUP: &str = "browser-tab";
 
 /// A single tab of a [`BrowserTabsState`] strip.
 #[derive(Clone)]
@@ -221,5 +279,362 @@ impl BrowserTabsState {
 impl Render for BrowserTabsState {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+/// A horizontal strip of browser-style closable tabs, backed by an owned
+/// [`BrowserTabsState`].
+///
+/// The strip keeps the reference's geometry: cells are rounded on their top
+/// corners and open at the bottom, so the active cell — filled with the
+/// panel background — merges with the surface below and cuts the strip's
+/// 1 px bottom rule. Every cell carries a close (×) slot and an
+/// unsaved-changes dot; a trailing "+" button emits
+/// [`BrowserTabsEvent::NewRequested`].
+#[derive(IntoElement)]
+#[non_exhaustive]
+pub struct BrowserTabs {
+    id: gpui::ElementId,
+    state: Entity<BrowserTabsState>,
+    show_new_button: bool,
+    min_tab_width: Pixels,
+    max_tab_width: Pixels,
+}
+
+impl BrowserTabs {
+    /// Create the strip view for `state`. The `id` scopes the strip's
+    /// element ids; a page with several strips needs distinct ids. Internal
+    /// element ids derive from `id` and the tabs' stable string ids, never
+    /// from their positions.
+    pub fn new(id: impl Into<gpui::ElementId>, state: &Entity<BrowserTabsState>) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            show_new_button: true,
+            min_tab_width: DEFAULT_MIN_TAB_WIDTH,
+            max_tab_width: DEFAULT_MAX_TAB_WIDTH,
+        }
+    }
+
+    /// Whether to show the trailing "+" button. Default: `true`.
+    pub fn show_new_button(mut self, show: bool) -> Self {
+        self.show_new_button = show;
+        self
+    }
+
+    /// Minimum width of a single tab, floored at 60 px like the reference.
+    /// Raises [`Self::max_tab_width`] when it would sit below the minimum.
+    pub fn min_tab_width(mut self, width: impl Into<Pixels>) -> Self {
+        self.min_tab_width = width.into().max(MIN_TAB_WIDTH_FLOOR);
+        if self.max_tab_width < self.min_tab_width {
+            self.max_tab_width = self.min_tab_width;
+        }
+        self
+    }
+
+    /// Maximum width of a single tab. Long labels are truncated with an
+    /// ellipsis inside it. Never below [`Self::min_tab_width`].
+    pub fn max_tab_width(mut self, width: impl Into<Pixels>) -> Self {
+        self.max_tab_width = width.into().max(self.min_tab_width);
+        self
+    }
+
+    /// The close button's id for a tab.
+    fn cell_id(&self, tab: &BrowserTab) -> gpui::ElementId {
+        gpui::ElementId::NamedChild(Arc::new(self.id.clone()), format!("tab-{}", tab.id).into())
+    }
+
+    /// The close button's id for a tab.
+    fn close_id(&self, tab: &BrowserTab) -> gpui::ElementId {
+        gpui::ElementId::NamedChild(
+            Arc::new(self.id.clone()),
+            format!("close-{}", tab.id).into(),
+        )
+    }
+
+    /// One tab cell: leading icon, truncating label, dirty dot and a close
+    /// slot. The cell is rounded on its top corners and open at the bottom;
+    /// when active, its panel-coloured fill merges with the surface below
+    /// and covers the strip's bottom rule (reference `paint_cell`,
+    /// tab_paint.rs:156-195, and `paint_strip_border`, tab_paint.rs:321-353).
+    fn render_cell(
+        &self,
+        tab: &BrowserTab,
+        is_active: bool,
+        colors: &StripColors,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        let id = tab.id.clone();
+
+        h_flex()
+            .id(self.cell_id(tab))
+            .group(CELL_GROUP)
+            .items_center()
+            .gap(CONTENT_GAP)
+            .px(TAB_PAD_X)
+            .py(TAB_PAD_Y)
+            .min_w(self.min_tab_width)
+            .max_w(self.max_tab_width)
+            .rounded_tl(colors.radius)
+            .rounded_tr(colors.radius)
+            .bg(if is_active {
+                colors.panel
+            } else {
+                colors.resting_fill()
+            })
+            // The outline runs along the top and the sides and stops at the
+            // bottom, where the active cell stays open into the panel.
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .border_color(if is_active {
+                colors.border
+            } else {
+                colors.dim_border
+            })
+            .when(!is_active, |cell| {
+                cell.hover(|style| style.bg(colors.hover_fill()))
+                    // The strip's rule crosses inactive cells: they repaint
+                    // it along their own bottom edge.
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(1.))
+                            .bg(colors.border),
+                    )
+            })
+            // Activation only fires when the selection changes; the state
+            // method guards it (reference browser_tabs.rs:394-399).
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| state.activate(&id, cx));
+            })
+            .role(Role::Button)
+            .aria_label(tab.label.clone())
+            .aria_selected(is_active)
+            .when_some(tab.icon.clone(), |cell, icon| {
+                cell.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(if is_active {
+                            colors.accent
+                        } else {
+                            colors.dim_foreground
+                        })
+                        .when(!is_active, |this| {
+                            this.group_hover(CELL_GROUP, |style| {
+                                style.text_color(colors.muted_foreground)
+                            })
+                        })
+                        .child(icon.size(px(12.))),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if is_active {
+                        colors.foreground
+                    } else {
+                        colors.muted_foreground
+                    })
+                    .when(!is_active, |this| {
+                        this.group_hover(CELL_GROUP, |style| style.text_color(colors.foreground))
+                    })
+                    .child(tab.label.clone()),
+            )
+            .child(self.render_cell_trailing(tab, is_active, colors))
+    }
+
+    /// The right-aligned tail of a cell: the dirty dot and the close slot.
+    /// The slot keeps its hit area at rest — an inactive cell shows the
+    /// glyph only while hovered, exactly like the reference, which paints
+    /// the cross only when `active || hovered` but senses clicks always
+    /// (tab_paint.rs:297-316, browser_tabs.rs:316-318).
+    fn render_cell_trailing(
+        &self,
+        tab: &BrowserTab,
+        is_active: bool,
+        colors: &StripColors,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        let id = tab.id.clone();
+
+        let close = div()
+            .id(self.close_id(tab))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(CLOSE_SIZE)
+            .flex_shrink_0()
+            .rounded(colors.radius)
+            // Clicking × closes without activating: propagation stops so the
+            // cell's own on_click never fires (dock/tab_panel.rs:546-583).
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                state.update(cx, |state, cx| state.close(id.as_ref(), cx));
+            })
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("Close {}", tab.label)))
+            // Hover paints the backdrop and the full-strength glyph in one
+            // style step (the second `.hover` would replace the first).
+            .hover(|style| {
+                style
+                    .bg(colors.close_hover_fill())
+                    .text_color(colors.foreground)
+            })
+            .text_color(if is_active {
+                colors.muted_foreground
+            } else {
+                colors.dim_foreground
+            })
+            .when(!is_active, |close| {
+                close
+                    .opacity(0.)
+                    .group_hover(CELL_GROUP, |style| style.opacity(1.))
+            })
+            .child(Icon::new(IconName::Close).size(CLOSE_ICON_SIZE));
+
+        h_flex()
+            .items_center()
+            .ml_auto()
+            .gap(DIRTY_TO_CLOSE_GAP)
+            .when(tab.dirty, |trailing| {
+                trailing.child(
+                    div()
+                        .size(DIRTY_SIZE)
+                        .flex_shrink_0()
+                        .rounded(colors.radius_full)
+                        .bg(colors.accent),
+                )
+            })
+            .child(close)
+    }
+
+    /// The trailing "+" button: a fixed 28×28 square that emits
+    /// [`BrowserTabsEvent::NewRequested`] and never adds a tab itself
+    /// (reference browser_tabs.rs:349-401).
+    fn render_new_button(&self, colors: &StripColors) -> impl IntoElement {
+        let state = self.state.clone();
+
+        h_flex()
+            .id(gpui::ElementId::NamedChild(
+                Arc::new(self.id.clone()),
+                "new-tab".into(),
+            ))
+            .justify_center()
+            .size(NEW_BUTTON_SIZE)
+            .flex_shrink_0()
+            .ml(NEW_BUTTON_EXTRA_GAP)
+            .mb(NEW_BUTTON_BOTTOM_OFFSET)
+            .rounded(colors.radius)
+            .text_color(colors.muted_foreground)
+            .hover(|style| {
+                style
+                    .bg(colors.new_button_hover_fill())
+                    .text_color(colors.foreground)
+            })
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| state.request_new(cx));
+            })
+            .role(Role::Button)
+            .aria_label("New tab")
+            .child(Icon::new(IconName::Plus).size(NEW_BUTTON_ICON_SIZE))
+    }
+}
+
+/// Theme colours resolved once per strip render.
+struct StripColors {
+    /// The panel the active cell merges into.
+    panel: gpui::Hsla,
+    /// The strip surface, one step stronger than the panel.
+    strip: gpui::Hsla,
+    border: gpui::Hsla,
+    dim_border: gpui::Hsla,
+    foreground: gpui::Hsla,
+    muted_foreground: gpui::Hsla,
+    dim_foreground: gpui::Hsla,
+    accent: gpui::Hsla,
+    radius: gpui::Pixels,
+    radius_full: gpui::Pixels,
+}
+
+impl StripColors {
+    /// Cell fill at rest: the strip tinted toward the panel (reference
+    /// `mix(strip_bg, p.card, 0.3)`, tab_paint.rs:169-170).
+    fn resting_fill(&self) -> gpui::Hsla {
+        self.strip.blend(self.panel.opacity(0.3))
+    }
+
+    /// Cell fill while hovered (reference `mix(strip_bg, p.card, 0.65)`).
+    fn hover_fill(&self) -> gpui::Hsla {
+        self.strip.blend(self.panel.opacity(0.65))
+    }
+
+    /// Close glyph backdrop while hovered (reference `depth_tint(card |
+    /// strip_bg, 0.10)`, tab_paint.rs:300).
+    fn close_hover_fill(&self) -> gpui::Hsla {
+        self.panel.blend(self.foreground.opacity(0.10))
+    }
+
+    /// "+" backdrop while hovered (reference `depth_tint(strip_bg, 0.06)`,
+    /// browser_tabs.rs:360-366).
+    fn new_button_hover_fill(&self) -> gpui::Hsla {
+        self.strip.blend(self.foreground.opacity(0.06))
+    }
+}
+
+impl RenderOnce for BrowserTabs {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = StripColors {
+            panel: theme.background,
+            strip: theme.secondary,
+            border: theme.border,
+            // Inactive outlines keep a suppressed alpha so each cell stays
+            // distinct without competing (reference `with_alpha(border, 110)`,
+            // tab_paint.rs:177-181).
+            dim_border: theme.border.opacity(0.43),
+            foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
+            dim_foreground: theme.muted_foreground.opacity(0.6),
+            accent: theme.accent,
+            radius: theme.radius,
+            radius_full: theme.radius_full(),
+        };
+        let state = self.state.read(cx);
+
+        let cells = state.tabs.iter().map(|tab| {
+            let is_active = state.selected.as_deref() == Some(tab.id.as_ref());
+            self.render_cell(tab, is_active, &colors)
+        });
+
+        // The strip's 1 px bottom rule is painted beneath the cells; the
+        // active cell's opaque fill covers it, cutting the rule exactly
+        // like the reference's `paint_strip_border` (tab_paint.rs:321-353).
+        h_flex()
+            .relative()
+            .items_end()
+            .w_full()
+            .gap(TAB_GAP)
+            .px(STRIP_PAD_X)
+            .pt(STRIP_PAD_TOP)
+            .overflow_x_hidden()
+            .bg(colors.strip)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(colors.border),
+            )
+            .children(cells)
+            .when(self.show_new_button, |strip| {
+                strip.child(self.render_new_button(&colors))
+            })
     }
 }
