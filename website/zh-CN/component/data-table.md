@@ -490,6 +490,13 @@ DataTable::new(&state)
 [ColumnSort]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnSort.html
 [ColumnFixed]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnFixed.html
 
+## 筛选、行分组与单元格编辑
+
+运行 `cargo run -p gpui-kit --example data_table_workflows`，查看带有两列筛选、
+可折叠仓库分组和可编辑数量的订单表。示例将应用数据和 `TableDelegate` 返回的
+可见行分开保存。修改筛选条件或折叠分组后，按行标识恢复选中项。单元格编辑
+按订单 ID 保存，显示索引只用于定位当前界面。
+
 ## 滚动回弹
 
 ```rust
