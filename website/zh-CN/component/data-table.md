@@ -153,6 +153,17 @@ impl TableDelegate for LargeDataDelegate {
 }
 ```
 
+## 冻结顶部数据行
+
+创建 `TableState` 时调用 `.frozen_rows(2)`，将前两条数据行固定在表头下方。
+较矮的视口可能只冻结部分行，为滚动区留出空间。用 `frozen_row_count(cx)`
+读取实际冻结行数，用 `set_frozen_rows(count, cx)` 修改请求冻结的行数。
+排序和筛选可以改变排在顶部的数据。冻结区与滚动区共用列宽、固定列和横向滚动位置。
+
+`scroll_to_row` 和选中事件都使用表格行索引。`visible_range().rows()`
+和 `visible_rows_changed` 返回滚动区的可见范围。冻结行的范围为
+`0..state.frozen_row_count(cx)`。
+
 ## 排序
 
 排序逻辑需要由你的 `TableDelegate` 实现：
