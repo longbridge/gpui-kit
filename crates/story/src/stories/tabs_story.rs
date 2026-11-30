@@ -3,11 +3,12 @@ use gpui_kit::*;
 use serde::Deserialize;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable, Size,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable, Size, StyledExt as _,
     button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
     menu::PopupMenuItem,
     tab::{Tab, TabBar},
+    theme::Theme,
     v_flex,
 };
 
@@ -23,6 +24,81 @@ struct SetMaxTabWidth(usize);
 
 /// The max tab widths to choose from in the story, `None` leaves tabs uncapped.
 const MAX_WIDTHS: [Option<f32>; 5] = [None, Some(60.), Some(90.), Some(120.), Some(160.)];
+
+/// One hover-preview card for the Preview section, built from the hovered
+/// tab's index: the three content families a card can hold — a text note,
+/// theme token boxes, and buttons — cycle across the bar's tabs. The theme
+/// is captured cloned because `TabBar::preview_content` demands a `'static`
+/// closure with no `App` in reach.
+fn preview_card(ix: usize, theme: &Theme) -> AnyElement {
+    let heading = |text: String| div().text_sm().font_semibold().child(text);
+
+    match ix % 3 {
+        0 => v_flex()
+            .gap_1()
+            .w(px(220.))
+            .child(heading(format!("Tab {} note", ix + 1)))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Rest on a tab to read this card; the strip builds it from the tab's index.",
+            ))
+            .into_any_element(),
+        1 => v_flex()
+            .gap_2()
+            .child(heading("Theme tokens".into()))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .size_6()
+                            .rounded(theme.radius)
+                            .bg(theme.primary)
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                    .child(
+                        div()
+                            .size_6()
+                            .rounded(theme.radius)
+                            .bg(theme.accent)
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                    .child(
+                        div()
+                            .size_6()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                    .child(
+                        div()
+                            .size_6()
+                            .rounded(theme.radius)
+                            .bg(theme.border)
+                            .border_1()
+                            .border_color(theme.border),
+                    ),
+            )
+            .into_any_element(),
+        _ => v_flex()
+            .gap_2()
+            .child(heading(format!("Tab {} actions", ix + 1)))
+            .child(Button::new(format!("preview-card-primary-{ix}")).label("Primary"))
+            .child(
+                Button::new(format!("preview-card-secondary-{ix}"))
+                    .secondary()
+                    .label("Secondary"),
+            )
+            .child(
+                Button::new(format!("preview-card-ghost-{ix}"))
+                    .ghost()
+                    .label("Ghost"),
+            )
+            .into_any_element(),
+    }
+}
 
 pub struct TabsStory {
     focus_handle: FocusHandle,
@@ -433,6 +509,28 @@ impl Render for TabsStory {
                                     )
                                     .selected(self.dynamic_active_tab_ix == ix)
                             })),
+                    ),
+            )
+            .child(
+                section("Preview")
+                    .description(
+                        "Rest on a tab and the bar shows a hover card; preview_content builds it from the tab's index.",
+                    )
+                    .w_full()
+                    .child(
+                        TabBar::new("tab-preview")
+                            .w_full()
+                            .with_size(self.size)
+                            .tab_preview(true)
+                            .preview_content({
+                                let theme = cx.theme().clone();
+                                move |ix| preview_card(ix, &theme)
+                            })
+                            .child(Tab::new().label("Overview"))
+                            .child(Tab::new().label("Tokens"))
+                            .child(Tab::new().label("Actions"))
+                            .child(Tab::new().label("Notes"))
+                            .child(Tab::new().label("More")),
                     ),
             )
             .child(
