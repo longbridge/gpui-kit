@@ -42,7 +42,7 @@ impl Focusable for HiddenSidesPaneStory {
 }
 
 impl HiddenSidesPaneStory {
-    pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn view(_window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
             pin_drawer: false,
