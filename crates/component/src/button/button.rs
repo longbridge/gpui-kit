@@ -131,9 +131,9 @@ impl ButtonCustomVariant {
         self
     }
 
-    /// Set foreground color on hover. When unset, falls back to [`foreground`](Self::foreground).
-    pub fn hover_foreground(mut self, color: impl Into<Hsla>) -> Self {
-        self.hover_foreground = Some(color.into());
+    /// Set foreground color on hover, default is the [`foreground`](Self::foreground) color.
+    pub fn hover_foreground(mut self, color: Hsla) -> Self {
+        self.hover_foreground = Some(color);
         self
     }
 
