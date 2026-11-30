@@ -1,6 +1,6 @@
 use crate::input::{
-    DisplayMap, EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind,
-    OverviewRulerLane,
+    DiagnosticColors, DiagnosticEntry, DiagnosticSeverity, DiagnosticTag, DisplayMap,
+    EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind, OverviewRulerLane,
 };
 use gpui::Corners;
 use gpui::Half;
@@ -12,9 +12,9 @@ use gpui::{
 use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Path,
-    Pixels, Point, Position, ShapedLine, SharedString, Size, Style, Styled as _, TextAlign,
-    TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window, fill, point, px,
-    relative, size,
+    Pixels, Point, Position, ShapedLine, SharedString, Size, StrikethroughStyle, Style,
+    Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
+    fill, point, px, relative, size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -36,24 +36,70 @@ use super::{
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
 };
 
+#[cfg(test)]
+#[path = "diagnostic_tests.rs"]
+mod diagnostic_tests;
+
+const UNNECESSARY_DIAGNOSTIC_FADE_OUT: f32 = 0.5;
+
 fn diagnostic_highlight_style(
-    severity: crate::input::DiagnosticSeverity,
-    colors: crate::input::DiagnosticColors,
+    severity: DiagnosticSeverity,
+    tags: &[DiagnosticTag],
+    colors: DiagnosticColors,
 ) -> HighlightStyle {
+    let unnecessary = tags.contains(&DiagnosticTag::UNNECESSARY);
+    let deprecated = tags.contains(&DiagnosticTag::DEPRECATED);
+    let tagged_hint = severity == DiagnosticSeverity::Hint && (unnecessary || deprecated);
     let color = match severity {
-        crate::input::DiagnosticSeverity::Error => colors.error,
-        crate::input::DiagnosticSeverity::Warning => colors.warning,
-        crate::input::DiagnosticSeverity::Info => colors.info,
-        crate::input::DiagnosticSeverity::Hint => colors.hint,
+        DiagnosticSeverity::Error => colors.error,
+        DiagnosticSeverity::Warning => colors.warning,
+        DiagnosticSeverity::Info => colors.info,
+        DiagnosticSeverity::Hint => colors.hint,
     };
     HighlightStyle {
-        underline: Some(UnderlineStyle {
+        underline: (!tagged_hint).then_some(UnderlineStyle {
             color: Some(color),
             thickness: px(1.),
             wavy: true,
         }),
+        strikethrough: deprecated.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
+        fade_out: unnecessary.then_some(UNNECESSARY_DIAGNOSTIC_FADE_OUT),
         ..Default::default()
     }
+}
+
+fn diagnostic_highlights<'a>(
+    diagnostics: impl Iterator<Item = &'a DiagnosticEntry>,
+    colors: DiagnosticColors,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut faded_count = 0;
+    let mut styles = diagnostics
+        .map(|entry| {
+            let style = diagnostic_highlight_style(
+                entry.severity,
+                entry.tags.as_deref().unwrap_or_default(),
+                colors,
+            );
+            faded_count += usize::from(style.fade_out.is_some());
+            (entry.range.clone(), style)
+        })
+        .collect::<Vec<_>>();
+
+    if faded_count > 1 {
+        // GPUI combines fade factors cumulatively. Merge diagnostic ranges first
+        // so overlapping Unnecessary tags fade each byte only once.
+        styles = combine_highlights([], styles);
+        for (_, style) in &mut styles {
+            if style.fade_out.is_some() {
+                style.fade_out = Some(UNNECESSARY_DIAGNOSTIC_FADE_OUT);
+            }
+        }
+    }
+
+    styles
 }
 
 const BOTTOM_MARGIN_ROWS: usize = 3;
@@ -3361,7 +3407,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             _ => {
                 // The words misspelled, under every decoration the app set.
                 let style = diagnostic_highlight_style(
-                    crate::input::DiagnosticSeverity::Error,
+                    DiagnosticSeverity::Error,
+                    &[],
                     state.editor_style.diagnostics,
                 );
                 let misspelled: Vec<_> = (state.misspellings_shown(cx).into_iter())
@@ -3454,15 +3501,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             flush_range(start_line, line, false, &mut styles);
         }
 
-        let diagnostic_styles: Vec<_> = diagnostics
-            .range(visible_byte_range.clone())
-            .map(|entry| {
-                (
-                    entry.range.clone(),
-                    diagnostic_highlight_style(entry.severity, state.editor_style.diagnostics),
-                )
-            })
-            .collect();
+        let diagnostic_styles = diagnostic_highlights(
+            diagnostics.range(visible_byte_range.clone()),
+            state.editor_style.diagnostics,
+        );
 
         // Range semantic tokens, resolved from the LSP provider's cached
         // result through the active highlight theme so it shares the same
