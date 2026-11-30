@@ -400,8 +400,7 @@ impl RenderOnce for HiddenSidesPane {
             .clone()
             .unwrap_or_else(|| motion.easing_exit.clone());
 
-        // TEMPORARY DIAGNOSTICS (HS_DEBUG): removed after the real-pointer
-        // auto-hide investigation. Not for the commit.
+        // Interaction state plus the pane's own bounds, which only the
         // element knows once it lays out (the dock's bounds-record pattern,
         // `tab_bar.rs:737-741`).
         let runtime = window.use_keyed_state(
@@ -532,9 +531,6 @@ impl RenderOnce for HiddenSidesPane {
                         // Throttled: only a changed layout prints.
                         let changed = runtime.side_bounds[side.ix()] != bounds;
                         runtime.side_bounds[side.ix()] = bounds;
-                        if changed {
-                            eprintln!("[HS_DEBUG] BOUNDS-REGISTER side={side:?} bounds={bounds:?}");
-                        }
                     });
                 }
             });
