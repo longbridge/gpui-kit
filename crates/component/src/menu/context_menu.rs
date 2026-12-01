@@ -506,6 +506,12 @@ thread_local! {
 /// menu of its own does). The press then falls through to the enclosing
 /// triggers under the pointer, innermost first.
 fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    // A managed tooltip on the trigger (a Kit `Button`'s, say) only hides on a
+    // left press; the menu opening over it must not leave it up.
+    if let Some(overlay) = WindowState::tooltip_overlay(window, cx) {
+        overlay.update(cx, |overlay, cx| overlay.hide(cx));
+    }
+
     let mut candidates = vec![trigger.clone()];
     let mut parent = trigger.parent.clone();
     while let Some(trigger) = parent {
@@ -1146,5 +1152,78 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         assert!(click_below_open_menu(false, cx));
+    }
+
+    use gpui::AppContext as _;
+    const TOOLTIP_MARK: u32 = 0x7a135e;
+
+    /// A trigger with a managed tooltip (as a Kit `Button` has) that also opens a context menu.
+    struct ManagedTrigger;
+
+    impl Render for ManagedTrigger {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::tooltip::ManagedTooltipExt as _;
+            div().size_full().child(
+                div()
+                    .id("trigger")
+                    .w(px(200.))
+                    .h(px(40.))
+                    .managed_tooltip(|_, cx| {
+                        cx.new(|_| crate::tooltip::Tooltip::new("Tip").bg(gpui::rgb(TOOLTIP_MARK)))
+                            .into()
+                    })
+                    .context_menu(|menu, _, _| menu.label("Item")),
+            )
+        }
+    }
+
+    fn tooltip_painted(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let mark: gpui::Background = gpui::rgb(TOOLTIP_MARK).into();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == mark)
+        })
+    }
+
+    fn wait(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn opening_the_menu_hides_the_triggers_managed_tooltip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let view = cx.new(|_| ManagedTrigger);
+                cx.new(|cx| crate::Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        _ = tooltip_painted(cx);
+
+        let at = point(px(50.), px(20.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        _ = tooltip_painted(cx);
+        wait(cx);
+        assert!(tooltip_painted(cx), "the tooltip shows after its delay");
+
+        cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(!tooltip_painted(cx), "opening the menu hides the tooltip");
+        wait(cx);
+        assert!(
+            !tooltip_painted(cx),
+            "and it stays hidden while the menu is open"
+        );
     }
 }
