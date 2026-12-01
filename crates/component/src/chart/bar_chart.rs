@@ -1,9 +1,8 @@
 use std::{hash::Hash, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Background, Bounds, ContentMask, Corners, ElementId, Hsla, IntoElement,
-    LinearColorStop, Pixels, Point, SharedString, Size, TextAlign, Window, linear_gradient, point,
-    px,
+    AnyElement, App, Background, Bounds, Corners, ElementId, Hsla, IntoElement, LinearColorStop,
+    Pixels, Point, SharedString, Size, TextAlign, Window, linear_gradient, point, px,
 };
 use gpui_component_macros::IntoPlot;
 
@@ -1089,26 +1088,21 @@ where
         // Labels sit just past each bar's end, so they are painted unclipped.
         let clip = self.value_domain.is_some().then(|| {
             let (near, far_edge) = (baseline.min(far), baseline.max(far));
-            let (origin, size) = if is_horizontal {
-                (
-                    point(bounds.origin.x + px(near), bounds.origin.y),
-                    Size::new(px(far_edge - near), bounds.size.height),
-                )
+            if is_horizontal {
+                Bounds {
+                    origin: point(bounds.origin.x + px(near), bounds.origin.y),
+                    size: Size::new(px(far_edge - near), bounds.size.height),
+                }
             } else {
-                (
-                    point(bounds.origin.x, bounds.origin.y + px(near)),
-                    Size::new(bounds.size.width, px(far_edge - near)),
-                )
-            };
-            ContentMask {
-                bounds: Bounds { origin, size },
+                Bounds {
+                    origin: point(bounds.origin.x, bounds.origin.y + px(near)),
+                    size: Size::new(bounds.size.width, px(far_edge - near)),
+                }
             }
         });
-        if clip.is_some() {
-            window.with_content_mask(clip, |window| bar.paint_bars(&bounds, window));
-            bar.paint_labels(&bounds, window, cx);
-        } else {
-            bar.paint(&bounds, window, cx);
+        match clip {
+            Some(clip) => bar.paint_clipped(&bounds, clip, window, cx),
+            None => bar.paint(&bounds, window, cx),
         }
         if let Some(labels) = inside_labels {
             labels.paint(&bounds, window, cx);

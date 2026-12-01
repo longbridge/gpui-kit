@@ -1,5 +1,6 @@
 use gpui::{
-    App, Background, Bounds, Corners, PaintQuad, Pixels, Point, Size, Window, fill, point, px,
+    App, Background, Bounds, ContentMask, Corners, PaintQuad, Pixels, Point, Size, Window, fill,
+    point, px,
 };
 
 use crate::plot::{
@@ -237,20 +238,23 @@ impl<T> Bar<T> {
         labels.paint(bounds, window, cx);
     }
 
-    /// Paint only the bars, leaving their labels to [`Bar::paint_labels`].
+    /// Paint the Bar with its bars clipped to `clip` and its labels unclipped.
     ///
-    /// Lets a caller clip the bars to a range while the labels, which sit just
-    /// outside each bar's value end, stay unclipped.
-    pub fn paint_bars(&self, bounds: &Bounds<Pixels>, window: &mut Window) {
-        let (graph, _) = self.path(bounds);
-        for quad in graph {
-            window.paint_quad(quad);
-        }
-    }
-
-    /// Paint only the labels, leaving the bars to [`Bar::paint_bars`].
-    pub fn paint_labels(&self, bounds: &Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let (_, labels) = self.path(bounds);
+    /// A label sits just past its bar's value end, so a chart that clips the
+    /// bars to a pinned range would otherwise cut off the labels at that edge.
+    pub fn paint_clipped(
+        &self,
+        bounds: &Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (graph, labels) = self.path(bounds);
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for quad in graph {
+                window.paint_quad(quad);
+            }
+        });
         labels.paint(bounds, window, cx);
     }
 }
@@ -304,40 +308,5 @@ fn label_origin(
                 point(px(value + TEXT_GAP), px(cy))
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{cell::Cell, rc::Rc};
-
-    use gpui::{black, point, size};
-
-    use super::*;
-
-    #[test]
-    fn path_yields_one_quad_and_one_label_per_drawn_bar() {
-        // The bars and their labels come from one `path`, which `paint_bars`
-        // and `paint_labels` now each call. Counting them pins that the split
-        // keeps the same bars, with `None` cross positions still skipped.
-        let labelled = Rc::new(Cell::new(0));
-        let counter = labelled.clone();
-        let bar = Bar::new()
-            .data([1., 2., 3.])
-            .alignment(BarAlignment::Bottom)
-            .band_width(5.)
-            .cross(|d| (*d != 2.).then_some(*d * 10.))
-            .base(|_| 0.)
-            .value(|d| Some(*d * 10.))
-            .label(move |_, origin| {
-                counter.set(counter.get() + 1);
-                vec![Text::new("v", origin, black())]
-            });
-
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
-        let (graph, _) = bar.path(&bounds);
-
-        assert_eq!(graph.len(), 2);
-        assert_eq!(labelled.get(), 2);
     }
 }
