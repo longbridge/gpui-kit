@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, App, Background, Bounds, ClickEvent, Context, Edges, ElementId, Entity,
-    EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
+    ElementId, Entity, EntityId, InteractiveElement, IntoElement, Length, ParentElement, Pixels,
+    Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -65,6 +65,8 @@ pub struct TabBar {
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     context_menu: Option<Rc<TabContextMenu>>,
+    drag_reorder: bool,
+    on_reorder: Option<Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>>,
 }
 
 impl TabBar {
@@ -87,6 +89,8 @@ impl TabBar {
             context_menu: None,
             menu: false,
             max_width: None,
+            drag_reorder: false,
+            on_reorder: None,
         }
     }
 
@@ -210,6 +214,82 @@ impl TabBar {
     {
         self.context_menu = Some(Rc::new(f));
         self
+    }
+
+    /// Let the user rearrange the tabs by dragging one onto another, the way
+    /// browser tabs reorder. Needs [`Self::on_reorder`]: the bar itself
+    /// stays stateless, so on the drop it calls back with the dragged tab's
+    /// index and the index that tab should occupy once the move has removed
+    /// it from its old position, and the caller applies the order. The drag
+    /// ghost and the drop-target highlight come with the flag and cannot be
+    /// turned off separately. Without the flag the bar behaves exactly as
+    /// before. Default: `false`.
+    pub fn drag_reorder(mut self, drag_reorder: bool) -> Self {
+        self.drag_reorder = drag_reorder;
+        self
+    }
+
+    /// Set the reorder callback of the TabBar: called with `(from, to)` on a
+    /// drop, where `to` counts after the move removes the tab from `from`,
+    /// so calling `remove(from)` then `insert(to)` on the caller's list
+    /// always lands the tab where it was dropped. Disabled tabs never start
+    /// a drag. See [`Self::drag_reorder`].
+    pub fn on_reorder<F>(mut self, on_reorder: F) -> Self
+    where
+        F: Fn(usize, usize, &mut Window, &mut App) + 'static,
+    {
+        self.on_reorder = Some(Rc::new(on_reorder));
+        self
+    }
+
+    /// Where a drop on target `ix` should place a tab coming from `from`:
+    /// the index the moved tab occupies once the move removes it.
+    fn reorder_to(from: usize, ix: usize) -> usize {
+        if ix > from { ix - 1 } else { ix }
+    }
+
+    /// Wrap a tab in the drag listeners that reorder it: the dock's pattern
+    /// (`tab_panel.rs:423-464`), narrowed to one payload type so a bar tab
+    /// never interacts with an unrelated drag. The drag carries its tab's
+    /// index, and a drop on the cell at `ix` reports
+    /// `(dragged, reorder_to(dragged, ix))` to [`Self::on_reorder`].
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_drag_reorder(
+        on_reorder: &Option<Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>>,
+        ix: usize,
+        label: Option<SharedString>,
+        flex_grow: Option<f32>,
+        flex_basis: Option<Length>,
+        push_end: bool,
+        tab: AnyElement,
+    ) -> AnyElement {
+        let on_reorder = on_reorder.clone();
+
+        div()
+            .id(("reorder-tab", ix))
+            .flex_shrink_0()
+            .map(|mut this| {
+                this.style().flex_grow = flex_grow;
+                this.style().flex_basis = flex_basis;
+                this
+            })
+            .when(push_end, |this| this.ml_auto())
+            .on_drag(TabBarDrag { from: ix }, {
+                let label = label.clone();
+                move |_, _, _, cx| {
+                    cx.new(|_| TabBarDragPreview {
+                        label: label.clone(),
+                    })
+                }
+            })
+            .drag_over::<TabBarDrag>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
+            .on_drop::<TabBarDrag>(move |drag, window, cx| {
+                if let Some(on_reorder) = on_reorder.as_ref() {
+                    on_reorder(drag.from, Self::reorder_to(drag.from, ix), window, cx);
+                }
+            })
+            .child(tab)
+            .into_any_element()
     }
 
     /// Render the sliding indicator element for animated tab switching.
@@ -599,7 +679,7 @@ impl RenderOnce for TabBar {
                 None => tab.into_any_element(),
             };
 
-            rendered_tabs.push(if let Some(ref rc) = bounds_rc {
+            let rendered = if let Some(ref rc) = bounds_rc {
                 let rc = rc.clone();
                 let selected = selected_index == Some(ix);
                 // `tabs-inner` is tracked by `ScrollHandle`, which indexes its
@@ -672,7 +752,27 @@ impl RenderOnce for TabBar {
                     .into_any_element()
             } else {
                 tab
-            });
+            };
+            // Drag reorder wraps the tab outermost so the drop lands on the
+            // wrapper. Disabled tabs never start a drag.
+            let meta_label = match item_metas.last() {
+                Some((label, _, _, _)) => label.clone(),
+                None => None,
+            };
+            let rendered = if self.drag_reorder && self.on_reorder.is_some() && !disabled {
+                Self::wrap_drag_reorder(
+                    &self.on_reorder,
+                    ix,
+                    meta_label,
+                    flex_grow,
+                    flex_basis,
+                    push_end,
+                    rendered,
+                )
+            } else {
+                rendered
+            };
+            rendered_tabs.push(rendered);
         }
         // `ScrollHandle` indexes the strip's children in layout order, which
         // `TabReveal::item` maps back to tab indices.
@@ -805,6 +905,44 @@ impl RenderOnce for TabBar {
 }
 
 type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The drag payload for reordering bar tabs. Only its `from` index travels,
+/// because the bar is stateless: the drop target resolves the destination
+/// against the caller's list through [`TabBar::on_reorder`].
+struct TabBarDrag {
+    from: usize,
+}
+
+/// The ghost that follows the cursor while a bar tab is dragged. It is part
+/// of [`TabBar::drag_reorder`] — it has no flag of its own, and its look
+/// follows the dock's drag preview (tab_panel.rs:65-87).
+struct TabBarDragPreview {
+    label: Option<SharedString>,
+}
+
+impl Render for TabBarDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .cursor_grab()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .w(px(96.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().tokens.tab_active)
+            .text_color(cx.theme().tab_foreground)
+            .opacity(0.75)
+            .child(match self.label.clone() {
+                Some(label) => div().min_w_0().truncate().child(label).into_any_element(),
+                None => div().into_any_element(),
+            })
+    }
+}
 
 /// Scrolls a clicked tab into view, the way an `NSScrollView` reveals a
 /// clicked row, and leaves part of the tab beyond it showing so the strip
@@ -2310,5 +2448,26 @@ mod tests {
         cx.simulate_click(item, Default::default());
         cx.run_until_parked();
         assert_eq!(*closed.borrow(), [1]);
+    }
+
+    /// The drag toggles default off and read back, and the drop index
+    /// resolution places the moved tab by its post-removal position.
+    #[test]
+    fn drag_reorder_defaults_and_drop_index() {
+        let plain = TabBar::new("t");
+        assert!(!plain.drag_reorder);
+        assert!(plain.on_reorder.is_none());
+
+        let bar = TabBar::new("t")
+            .drag_reorder(true)
+            .on_reorder(|_, _, _, _| {});
+        assert!(bar.drag_reorder);
+        assert!(bar.on_reorder.is_some());
+
+        // `to` counts after the move removes the tab from `from`.
+        assert_eq!(TabBar::reorder_to(0, 2), 1);
+        assert_eq!(TabBar::reorder_to(2, 0), 0);
+        assert_eq!(TabBar::reorder_to(1, 1), 1);
+        assert_eq!(TabBar::reorder_to(3, 3), 3);
     }
 }
