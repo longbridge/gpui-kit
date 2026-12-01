@@ -16,8 +16,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 
 /// What a token refers to, recovered from the prefix of its ID.
@@ -298,10 +299,14 @@ impl TokenExample {
             .gap_1()
             .children(content.tokens().iter().map(|span| {
                 let token = span.token();
-                InputToken::label(token.label().clone())
-                    .when_some(Reference::of(token), |this, reference| {
-                        this.icon(reference.icon())
-                    })
+                // The same reference can appear at multiple offsets.
+                let occurrence = ElementId::from(("readout-token", span.range().start));
+                div().id((occurrence, token.id().clone())).child(
+                    InputToken::label(token.label().clone())
+                        .when_some(Reference::of(token), |this, reference| {
+                            this.icon(reference.icon())
+                        }),
+                )
             }));
         v_flex()
             .w_full()

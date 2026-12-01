@@ -32,6 +32,9 @@ impl InputToken {
     /// A token that shows `label` outside an input, drawn as an input draws its
     /// tokens. It is one line of the surrounding text tall and as wide as its
     /// label; `max_w` cuts the label short.
+    ///
+    /// When rendering multiple tokens outside an input, wrap each occurrence in
+    /// an element with a unique ID to give its retained state a separate scope.
     pub fn label(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),

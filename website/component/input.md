@@ -563,9 +563,11 @@ InputToken::label("gpui-kit")
 ```
 
 The token only draws. Wrap it in your own element for focus, a tooltip, opening
-the reference and its accessible name, as `Input` does for its tokens. A wrapper
-that sets its own line height, such as a `Button`, changes the token's height
-too; pass your editor's line height to `h`.
+the reference and its accessible name, as `Input` does for its tokens. When
+rendering multiple tokens outside an input, give each occurrence a wrapper with
+a unique ID to scope its retained state. A wrapper that sets its own line
+height, such as a `Button`, changes the token's height too. Pass your editor's
+line height to `h` in that case.
 
 ### Save, restore and submit
 

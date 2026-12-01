@@ -488,7 +488,7 @@ InputToken::label("gpui-kit")
     .selected(is_selected)
 ```
 
-token 只负责绘制。焦点、tooltip、打开引用和无障碍名称由外层元素提供，`Input` 也是这样包装自己的 token。外层元素若自行设置行高（例如 `Button`），token 的高度也会随之改变，此时请把编辑器的行高传给 `h`。
+token 只负责绘制。焦点、tooltip、打开引用和无障碍名称由外层元素提供，`Input` 也是这样包装自己的 token。在输入框外渲染多个 token 时，每个实例都需要一个带唯一 ID 的外层元素，以隔离各自的元素状态。外层元素若自行设置行高（例如 `Button`），token 的高度也会随之改变，此时请把编辑器的行高传给 `h`。
 
 ### 保存、恢复与提交
 
