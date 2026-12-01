@@ -1101,7 +1101,9 @@ pub(crate) mod tests {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert
                     .title(String::from("Replace existing file?"))
-                    .description(SharedString::from("A file named report.csv already exists."))
+                    .description(SharedString::from(
+                        "A file named report.csv already exists.",
+                    ))
             })
         });
         cx.run_until_parked();
@@ -1128,7 +1130,10 @@ pub(crate) mod tests {
     fn only_plain_text_names_a_dialog() {
         assert_eq!(plain_text(&"Title").as_deref(), Some("Title"));
         assert_eq!(plain_text(&String::from("Title")).as_deref(), Some("Title"));
-        assert_eq!(plain_text(&SharedString::from("Title")).as_deref(), Some("Title"));
+        assert_eq!(
+            plain_text(&SharedString::from("Title")).as_deref(),
+            Some("Title")
+        );
         assert_eq!(plain_text(&div().child("Title")), None);
     }
 

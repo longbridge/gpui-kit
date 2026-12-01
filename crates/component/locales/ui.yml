@@ -1020,3 +1020,35 @@ Diff:
     ru: "Изменения в файлах: %{count}"
     zh-CN: "%{count} 个文件的差异"
     zh-HK: "%{count} 個檔案的差異"
+Kbd:
+  Ctrl:
+    en: Ctrl
+  Alt:
+    en: Alt
+  Shift:
+    en: Shift
+    it: Maiusc
+  Win:
+    en: Win
+  Backspace:
+    en: Backspace
+  Delete:
+    en: Delete
+    it: Canc
+  Esc:
+    en: Esc
+  Enter:
+    en: Enter
+    it: Invio
+  PageUp:
+    en: Page Up
+  PageDown:
+    en: Page Down
+  Left:
+    en: Left
+  Right:
+    en: Right
+  Up:
+    en: Up
+  Down:
+    en: Down
