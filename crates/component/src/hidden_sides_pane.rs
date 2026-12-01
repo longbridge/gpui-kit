@@ -568,9 +568,9 @@ mod tests {
             "a pinned side ignores the mouse rules"
         );
 
-        // Enter again unpins through the same report; the caller clears the
-        // pin and the node slides away.
-        press(&mut cx, "enter");
+        // Space unpins through the same report, like Enter; the caller
+        // clears the pin and the node slides away.
+        press(&mut cx, "space");
         assert_eq!(events.borrow().last(), Some(&None));
         view.update(cx, |harness, cx| {
             harness.pinned = None;
