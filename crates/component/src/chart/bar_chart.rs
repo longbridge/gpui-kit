@@ -1,8 +1,9 @@
 use std::{hash::Hash, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Background, Bounds, Corners, ElementId, Hsla, IntoElement, LinearColorStop,
-    Pixels, Point, SharedString, Size, TextAlign, Window, linear_gradient, point, px,
+    AnyElement, App, Background, Bounds, ContentMask, Corners, ElementId, Hsla, IntoElement,
+    LinearColorStop, Pixels, Point, SharedString, Size, TextAlign, Window, linear_gradient, point,
+    px,
 };
 use gpui_component_macros::IntoPlot;
 
@@ -56,6 +57,7 @@ where
     value_axis_label_placement: AxisLabelPlacement,
     value_tick_count: usize,
     value_tick_format: Option<TickFormat>,
+    value_domain: Option<(V, V)>,
     band_count: Option<usize>,
     band_tick_count: Option<usize>,
     grid: bool,
@@ -105,6 +107,7 @@ where
             value_axis_label_placement: AxisLabelPlacement::default(),
             value_tick_count: 5,
             value_tick_format: None,
+            value_domain: None,
             band_count: None,
             band_tick_count: None,
             grid: true,
@@ -390,6 +393,20 @@ where
         self
     }
 
+    /// Pin the value axis to `min..=max` instead of fitting the bars from zero.
+    ///
+    /// Named for the value axis rather than `y`, because a horizontal bar
+    /// chart's value axis is the x axis. The semantics match
+    /// [`LineChart::y_domain`](crate::chart::LineChart::y_domain):
+    /// the range is not widened to take in the data or zero, a value outside it
+    /// is clipped at the edge of the range, and nothing is drawn when `min`
+    /// equals `max`. Bars still grow from zero, so when the range leaves zero
+    /// out, the bars start from zero's position, clipped to the range.
+    pub fn value_domain(mut self, min: V, max: V) -> Self {
+        self.value_domain = Some((min, max));
+        self
+    }
+
     /// Set the text of each value-axis tick label from the value at its tick.
     ///
     /// Default is whole numbers bare and the rest to one decimal.
@@ -561,10 +578,13 @@ where
             BarAlignment::Left => (band_gap, value_dim - value_end_gap),
             BarAlignment::Right => (value_dim - band_gap, value_end_gap),
         };
-        let scale = ScaleLinear::new(
-            self.data.iter().map(|v| value_fn(v)).chain(Some(V::zero())),
-            [baseline, far],
-        );
+        let scale = match self.value_domain {
+            Some((min, max)) => ScaleLinear::new([min, max], [baseline, far]),
+            None => ScaleLinear::new(
+                self.data.iter().map(|v| value_fn(v)).chain(Some(V::zero())),
+                [baseline, far],
+            ),
+        };
         Some((scale, baseline, far))
     }
 
@@ -669,11 +689,17 @@ where
         let Some(value_fn) = self.value.as_ref() else {
             return vec![];
         };
-        // The data plus zero, as `value_scale` spans.
-        let (lo, hi) = self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
-            let f = value_fn(v).to_f32().unwrap_or(0.);
-            (lo.min(f), hi.max(f))
-        });
+        // The data plus zero, or the pinned domain, as `value_scale` spans.
+        let (lo, hi) = match self.value_domain {
+            Some((min, max)) => {
+                let (min, max) = (min.to_f32().unwrap_or(0.), max.to_f32().unwrap_or(0.));
+                (min.min(max), min.max(max))
+            }
+            None => self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
+                let f = value_fn(v).to_f32().unwrap_or(0.);
+                (lo.min(f), hi.max(f))
+            }),
+        };
         let steps = (self.value_tick_count - 1) as f32;
         (0..self.value_tick_count)
             .map(|i| {
@@ -1053,7 +1079,26 @@ where
             });
         }
 
-        bar.paint(&bounds, window, cx);
+        // A pinned domain clips the bars to its range, as a line is clipped to
+        // its y domain. The bars still grow from zero, which may lie outside it.
+        let clip = self.value_domain.is_some().then(|| {
+            let (near, far_edge) = (baseline.min(far), baseline.max(far));
+            let (origin, size) = if is_horizontal {
+                (
+                    point(bounds.origin.x + px(near), bounds.origin.y),
+                    Size::new(px(far_edge - near), bounds.size.height),
+                )
+            } else {
+                (
+                    point(bounds.origin.x, bounds.origin.y + px(near)),
+                    Size::new(bounds.size.width, px(far_edge - near)),
+                )
+            };
+            ContentMask {
+                bounds: Bounds { origin, size },
+            }
+        });
+        window.with_content_mask(clip, |window| bar.paint(&bounds, window, cx));
         if let Some(labels) = inside_labels {
             labels.paint(&bounds, window, cx);
         }
@@ -1400,6 +1445,26 @@ mod tests {
 
         // Labels spread over every band, so they stay put as the data grows.
         assert_eq!(money.band_count(12).band_slots(), 12);
+    }
+
+    #[test]
+    fn value_domain_pins_the_top_tick() {
+        let bars = || {
+            BarChart::new([9834.])
+                .band(|v| format!("{v}"))
+                .value(|v| *v)
+                .value_tick_count(3)
+        };
+        assert_eq!(bars().value_tick_labels()[0], "9834");
+        assert_eq!(
+            bars().value_domain(0., 10000.).value_tick_labels()[0],
+            "10000"
+        );
+        // Pinned, not widened: a range below the data keeps its own top tick.
+        assert_eq!(
+            bars().value_domain(0., 5000.).value_tick_labels()[0],
+            "5000"
+        );
     }
 
     #[test]
