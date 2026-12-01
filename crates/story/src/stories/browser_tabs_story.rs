@@ -1,3 +1,4 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
     browser_tabs::{BrowserTab, BrowserTabs, BrowserTabsEvent, BrowserTabsState},
@@ -7,10 +8,11 @@ use gpui_kit::*;
 
 use crate::section;
 
-/// Interactive example of the [`BrowserTabs`] strip. The story owns the
-/// state entity, subscribes to its events and answers `NewRequested` by
-/// adding an "Untitled-N" tab itself — the caller decides, the strip never
-/// adds tabs on its own.
+/// Interactive example of the [`BrowserTabs`] strip: favicons, dirty dots,
+/// hover-to-close cells and a new-tab button. The story owns the state
+/// entity, subscribes to its events and answers `NewRequested` by adding an
+/// "Untitled-N" tab itself — the caller decides, the strip never adds tabs
+/// on its own.
 pub struct BrowserTabsStory {
     tabs: Entity<BrowserTabsState>,
     untitled: usize,
@@ -24,7 +26,7 @@ impl super::Story for BrowserTabsStory {
     }
 
     fn description() -> &'static str {
-        "A browser-style closable tab strip with unsaved-changes dots and a new-tab button."
+        "A browser-style tab strip with favicons, unsaved-changes dots, hover-to-close cells and a new-tab button."
     }
 
     fn new_view(window: &mut Window, cx: &mut App) -> Entity<impl Render> {
@@ -40,9 +42,13 @@ impl BrowserTabsStory {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tabs = cx.new(|cx| {
             BrowserTabsState::new(window, cx)
-                .with_tab(BrowserTab::new("readme", "README.md"))
-                .with_tab(BrowserTab::new("theme", "theme.rs").dirty(true))
-                .with_tab(BrowserTab::new("button", "widgets/button.rs"))
+                .with_tab(BrowserTab::new("readme", "README.md").icon(IconName::BookOpen))
+                .with_tab(
+                    BrowserTab::new("theme", "theme.rs")
+                        .icon(IconName::SquareTerminal)
+                        .dirty(true),
+                )
+                .with_tab(BrowserTab::new("button", "widgets/button.rs").icon(IconName::Folder))
         });
 
         let _subscriptions = vec![
@@ -93,7 +99,7 @@ impl Render for BrowserTabsStory {
             .child(
                 section("Default")
                     .description(
-                        "Activate, close and create tabs; the story adds an Untitled-N tab for every + click.",
+                        "Favicons, a dirty dot, hover-to-close cells and the + button; the story adds an Untitled-N tab for every + click.",
                     )
                     .w(px(560.))
                     .items_center()
