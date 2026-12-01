@@ -2432,11 +2432,10 @@ mod tests {
 
     impl InlineImageTextViewTestRoot {
         fn new(cx: &mut Context<Self>) -> Self {
+            // No alt text: the test client cannot fetch the image, and a
+            // broken image with alt text is as wide as that text.
             let text_view = cx.new(|cx| {
-                TextViewState::markdown(
-                    "Build Status ![inline image](https://example.com/image.svg) after",
-                    cx,
-                )
+                TextViewState::markdown("Build Status ![](https://example.com/image.svg) after", cx)
             });
             Self { text_view }
         }
