@@ -291,7 +291,6 @@ fn register_pointer_flow(
                 if runtime.mouse_down {
                     return;
                 }
-                let mut suppressed = false;
                 let next = match side {
                     Some(side) => Some(side),
                     // A pointer over the open node's own body starts no
@@ -301,7 +300,6 @@ fn register_pointer_flow(
                         let on_open_node = runtime.shown.is_some_and(|shown| {
                             runtime.side_bounds[shown.ix()].contains(&event.position)
                         });
-                        suppressed = on_open_node;
                         if on_open_node { runtime.shown } else { None }
                     }
                 };
@@ -528,8 +526,6 @@ impl RenderOnce for HiddenSidesPane {
                 move |bounds, _, cx| {
                     runtime.update(cx, |runtime, _| {
                         let mut runtime = runtime.borrow_mut();
-                        // Throttled: only a changed layout prints.
-                        let changed = runtime.side_bounds[side.ix()] != bounds;
                         runtime.side_bounds[side.ix()] = bounds;
                     });
                 }
