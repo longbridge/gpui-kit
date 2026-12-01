@@ -745,6 +745,10 @@ and `is_selection_reversed()` together. Restore them with
 `set_selected_range_with_direction(range, reversed, cx)`. The range uses UTF-8
 byte offsets; `set_selected_range` continues to treat an empty range as a caret.
 
+With multiple cursors, save `selections()` instead and restore it with
+`set_selections(selections, cx)`. Each entry pairs a range with whether it is
+reversed, and the active selection comes first.
+
 ## Sizing to content
 
 `display_map().wrap_row_count()` is the number of rows the text takes once soft
