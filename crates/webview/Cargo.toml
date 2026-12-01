@@ -21,7 +21,7 @@ gpui-pre = ["gpui-kit/gpui-pre"]
 # Hosts the native view in GPUI Fast's window composition, so GPUI overlays render above the
 # page on macOS and Linux. `gpui-kit/gpui-fast` selects the backend; enable both together, a
 # mismatch fails to compile. Without either, the native view covers GPUI content in its bounds.
-gpui-fast = ["dep:objc2", "dep:objc2-foundation"]
+gpui-fast = []
 inspector = ["wry/devtools"]
 
 [lib]
@@ -34,9 +34,10 @@ log = "0.4"
 wry = "0.57.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"], optional = true }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAppearance", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdkx11 = "0.18"

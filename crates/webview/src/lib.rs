@@ -86,6 +86,12 @@ pub struct WebView {
     host: Option<std::ffi::c_ulong>,
     #[cfg(target_os = "linux")]
     _release_keyboard: Option<gpui::Subscription>,
+    /// Gives the keyboard back to the GPUI view when GPUI focus leaves the page.
+    #[cfg(target_os = "macos")]
+    _release_keyboard: gpui::Subscription,
+    /// Moves GPUI focus to the page when the page is clicked.
+    #[cfg(target_os = "macos")]
+    _page_clicks: Option<macos::PageClicks>,
 }
 
 impl Drop for WebView {
@@ -135,7 +141,21 @@ impl WebView {
                 }
             })
         });
-        #[cfg(not(any(all(feature = "gpui-fast", target_os = "macos"), target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        let _page_clicks = macos::forward_mouse_down(&webview, focus_handle.clone(), window, cx);
+        let webview = Rc::new(webview);
+        // Focus moved from code, or to a GPUI view above the page, does not move the
+        // first responder; without this, typing would keep going to the page.
+        #[cfg(target_os = "macos")]
+        let _release_keyboard = {
+            let page = Rc::downgrade(&webview);
+            window.on_focus_out(&focus_handle, cx, move |_, _, _| {
+                if let Some(page) = page.upgrade() {
+                    let _ = page.focus_parent();
+                }
+            })
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = window;
 
         Self {
@@ -146,7 +166,7 @@ impl WebView {
             geometry_failed: Cell::new(false),
             #[cfg(target_os = "windows")]
             clip: windows::NativeClip::default(),
-            webview: Rc::new(webview),
+            webview,
             #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
             composition,
             #[cfg(all(feature = "gpui-fast", target_os = "linux"))]
@@ -157,8 +177,10 @@ impl WebView {
             origin,
             #[cfg(target_os = "linux")]
             host,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             _release_keyboard,
+            #[cfg(target_os = "macos")]
+            _page_clicks,
         }
     }
 
@@ -427,9 +449,25 @@ impl Render for WebView {
     ) -> impl IntoElement {
         let view = cx.entity();
 
-        div()
-            .track_focus(&self.focus_handle)
-            .size_full()
+        let root = div().track_focus(&self.focus_handle);
+        // AppKit gives the menu bar's Cut, Copy, Paste, and Select All to GPUI, not to the
+        // page that has the keyboard, so they are passed on to the page here.
+        #[cfg(target_os = "macos")]
+        let root = root
+            .on_action(cx.listener(|this, _: &gpui::base::input::Cut, _, _| {
+                macos::perform_edit_command(&this.webview, objc2::sel!(cut:));
+            }))
+            .on_action(cx.listener(|this, _: &gpui::base::input::Copy, _, _| {
+                macos::perform_edit_command(&this.webview, objc2::sel!(copy:));
+            }))
+            .on_action(cx.listener(|this, _: &gpui::base::input::Paste, _, _| {
+                macos::perform_edit_command(&this.webview, objc2::sel!(paste:));
+            }))
+            .on_action(cx.listener(|this, _: &gpui::base::input::SelectAll, _, _| {
+                macos::perform_edit_command(&this.webview, objc2::sel!(selectAll:));
+            }));
+
+        root.size_full()
             .child({
                 let view = cx.entity();
                 canvas(
