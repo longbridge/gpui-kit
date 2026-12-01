@@ -303,10 +303,7 @@ impl TabVariant {
                 ..Default::default()
             },
             TabVariant::Underline => TabStyle {
-                // The elegance reference paints the active label in its focus
-                // accent (tabs.rs:98-99); the underline already uses the
-                // primary token, so the text shares it.
-                fg: cx.theme().primary,
+                fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
                 borders: Edges {
                     bottom: px(2.),
