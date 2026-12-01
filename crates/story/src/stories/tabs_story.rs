@@ -19,6 +19,10 @@ struct ToggleMoreMenu;
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = tabs_story, no_json)]
+struct ToggleDragReorder;
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = tabs_story, no_json)]
 struct SetMaxTabWidth(usize);
 
 /// The max tab widths to choose from in the story, `None` leaves tabs uncapped.
@@ -33,6 +37,7 @@ pub struct TabsStory {
     dynamic_scroll_handle: ScrollHandle,
     size: Size,
     menu: bool,
+    drag_reorder: bool,
     max_width_ix: usize,
 }
 
@@ -65,6 +70,7 @@ impl TabsStory {
             dynamic_scroll_handle: ScrollHandle::new(),
             size: Size::default(),
             menu: false,
+            drag_reorder: false,
             max_width_ix: 0,
         }
     }
@@ -121,6 +127,28 @@ impl TabsStory {
         }
         cx.notify();
     }
+
+    /// Apply a drag-reorder drop to the dynamic tab list. `to` counts after
+    /// the move removes the tab, the same contract as `TabBar::on_reorder`;
+    /// the active tab keeps following its id across the move.
+    fn apply_dynamic_reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.dynamic_tabs.len() {
+            return;
+        }
+        let tab = self.dynamic_tabs.remove(from);
+        let to = to.min(self.dynamic_tabs.len());
+        self.dynamic_tabs.insert(to, tab);
+        self.dynamic_active_tab_ix = if self.dynamic_active_tab_ix == from {
+            to
+        } else if from < self.dynamic_active_tab_ix && self.dynamic_active_tab_ix <= to {
+            self.dynamic_active_tab_ix - 1
+        } else if to <= self.dynamic_active_tab_ix && self.dynamic_active_tab_ix < from {
+            self.dynamic_active_tab_ix + 1
+        } else {
+            self.dynamic_active_tab_ix
+        };
+        cx.notify();
+    }
 }
 
 impl Focusable for TabsStory {
@@ -146,6 +174,10 @@ impl Render for TabsStory {
             }))
             .on_action(cx.listener(|this, _: &ToggleMoreMenu, _, cx| {
                 this.menu = !this.menu;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDragReorder, _, cx| {
+                this.drag_reorder = !this.drag_reorder;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, action: &SetMaxTabWidth, _, cx| {
@@ -177,8 +209,15 @@ impl Render for TabsStory {
                     )
                     .dropdown_child(Button::new("tabs-options").label("Options"), {
                         let menu = self.menu;
+                        let drag_reorder = self.drag_reorder;
                         move |popup, _, _| {
-                            popup.menu_with_check("More menu", menu, Box::new(ToggleMoreMenu))
+                            popup
+                                .menu_with_check("More menu", menu, Box::new(ToggleMoreMenu))
+                                .menu_with_check(
+                                    "Drag reorder",
+                                    drag_reorder,
+                                    Box::new(ToggleDragReorder),
+                                )
                         }
                     }),
             )
@@ -397,6 +436,15 @@ impl Render for TabsStory {
                             .segmented()
                             .with_size(self.size)
                             .when_some(max_width, |this, max_width| this.max_width(max_width))
+                            .drag_reorder(self.drag_reorder)
+                            .on_reorder({
+                                let view = cx.entity();
+                                move |from, to, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.apply_dynamic_reorder(from, to, cx);
+                                    });
+                                }
+                            })
                             .selected_index(self.dynamic_active_tab_ix)
                             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                                 this.set_dynamic_active_tab(*ix, window, cx);
