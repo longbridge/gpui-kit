@@ -278,7 +278,17 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
     Some(match name {
         "strong" | "b" => TextMark::default().bold(),
         "em" | "i" => TextMark::default().italic(),
-        "u" => TextMark::default().underline(),
+        "u" | "ins" => TextMark::default().underline(),
+        "var" => TextMark::default().italic(),
+        "code" | "kbd" | "samp" | "tt" => TextMark::default().code(),
+        "a" => {
+            let href = inline_html_attr(attrs, "href").filter(|href| !href.is_empty())?;
+            TextMark::default().link(LinkMark {
+                url: href.to_string().into(),
+                title: inline_html_attr(attrs, "title").map(|t| t.to_string().into()),
+                ..Default::default()
+            })
+        }
         "s" | "del" | "strike" => TextMark::default().strikethrough(),
         "mark" => {
             let color = super::html::mark_color_from_values(
@@ -3144,6 +3154,39 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Inline `<code>`, `<kbd>`, `<a href>`, `<ins>` and `<var>` get the same
+    /// marks as their Markdown equivalents instead of staying plain text.
+    #[test]
+    fn inline_html_code_link_and_underline_tags_are_marked() {
+        let source = concat!(
+            "<kbd>K</kbd> <code>C</code> <samp>S</samp> <tt>T</tt> ",
+            r#"<a href="https://example.com" title="E">L</a> <a>N</a> "#,
+            "<ins>I</ins> <var>V</var>"
+        );
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        assert_eq!(document.text(), "K C S T L N I V\n");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!()
+        };
+        let marked = |pick: fn(&TextMark) -> bool| {
+            paragraph
+                .children
+                .iter()
+                .flat_map(|node| {
+                    node.marks
+                        .iter()
+                        .filter(|(_, mark)| pick(mark))
+                        .map(|(range, _)| node.text[range.clone()].to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(|mark| mark.code), ["K", "C", "S", "T"]);
+        assert_eq!(marked(|mark| mark.link.is_some()), ["L"]);
+        assert_eq!(marked(|mark| mark.underline), ["I"]);
+        assert_eq!(marked(|mark| mark.italic), ["V"]);
     }
 
     #[test]
