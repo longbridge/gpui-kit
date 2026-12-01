@@ -3763,6 +3763,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        // A new font re-wraps the text at the same width: an auto-growing
+        // field takes the new row count now, before its height is laid out,
+        // rather than from a later frame (a notify raised during paint is
+        // dropped with the frame's dirty flags).
+        if self.state.read(cx).mode.is_auto_grow() {
+            let style = window.text_style();
+            let font = style.font();
+            let text_size = style.font_size.to_pixels(window.rem_size());
+            self.state.update(cx, |state, cx| {
+                let rows = state.display_map.wrap_row_count();
+                state.display_map.set_font(font, text_size, cx);
+                if state.display_map.wrap_row_count() != rows {
+                    state.mode.update_auto_grow(&state.display_map);
+                }
+            });
+        }
+
         let state = self.state.read(cx);
         let line_height = window.line_height();
 
@@ -5231,6 +5248,64 @@ mod tests {
         AppContext as _, Context, EntityInputHandler as _, ListAlignment, ListOffset, ListState,
         Render, TestAppContext, VisualTestContext, div, list,
     };
+
+    struct FontSizeHarness(Entity<crate::input::TextareaState>, Pixels);
+
+    impl Render for FontSizeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().text_size(self.1).child(
+                div()
+                    .w(px(240.))
+                    .child(crate::input::Textarea::new(&self.0)),
+            )
+        }
+    }
+
+    /// A larger font at the same width re-wraps the text into more rows: an
+    /// auto-growing field takes their height without any other redraw.
+    #[gpui::test]
+    fn auto_grow_textarea_follows_rewrap_at_unchanged_width(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "5277e49f-ad10-4d1c-9ce1-0123456789ab-5277e49f-ad10-4d1c-9ce1-0123456789ab";
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            FontSizeHarness(
+                cx.new(|cx| {
+                    crate::input::TextareaState::new(window, cx)
+                        .auto_grow(1, 20)
+                        .default_value(long)
+                }),
+                px(12.),
+            )
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        view.update(cx, |view, cx| {
+            view.1 = px(24.);
+            cx.notify();
+        });
+        // Only the event loop and the frames the input itself asks for.
+        cx.run_until_parked();
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            cx.run_until_parked();
+        }
+        let (height, line, wrapped) = field.read_with(cx, |f, _| {
+            (
+                f.text_bounds().unwrap().size.height,
+                f.line_height().unwrap(),
+                f.display_map().wrap_row_count(),
+            )
+        });
+        assert!(wrapped > 4, "{wrapped} rows");
+        assert!(
+            height >= line * wrapped as f32 - px(0.01),
+            "{height:?} for {wrapped} rows of {line:?}"
+        );
+    }
 
     #[test]
     fn line_number_column_stays_at_three_digits_then_grows_up_to_nine() {
