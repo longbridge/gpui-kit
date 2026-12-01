@@ -8,7 +8,6 @@ use gpui_kit::component::{
     h_flex,
     menu::PopupMenuItem,
     tab::{Tab, TabBar},
-    theme::Theme,
     v_flex,
 };
 
@@ -27,11 +26,10 @@ const MAX_WIDTHS: [Option<f32>; 5] = [None, Some(60.), Some(90.), Some(120.), So
 
 /// One hover-preview card for the Preview section, built from the hovered
 /// tab's index: the three content families a card can hold — a text note,
-/// theme token boxes, and buttons — cycle across the bar's tabs. The theme
-/// is captured cloned because `TabBar::preview_content` demands a `'static`
-/// closure with no `App` in reach.
-fn preview_card(ix: usize, theme: &Theme) -> AnyElement {
+/// theme token boxes, and buttons — cycle across the bar's tabs.
+fn preview_card(ix: usize, cx: &App) -> AnyElement {
     let heading = |text: String| div().text_sm().font_semibold().child(text);
+    let theme = cx.theme();
 
     match ix % 3 {
         0 => v_flex()
@@ -514,18 +512,14 @@ impl Render for TabsStory {
             .child(
                 section("Preview")
                     .description(
-                        "Rest on a tab and the bar shows a hover card; preview_content builds it from the tab's index.",
+                        "Rest on a tab and the bar shows a hover card; preview builds its content from the tab's index.",
                     )
                     .w_full()
                     .child(
                         TabBar::new("tab-preview")
                             .w_full()
                             .with_size(self.size)
-                            .tab_preview(true)
-                            .preview_content({
-                                let theme = cx.theme().clone();
-                                move |ix| preview_card(ix, &theme)
-                            })
+                            .preview(|ix, _, cx| preview_card(ix, cx))
                             .child(Tab::new().label("Overview"))
                             .child(Tab::new().label("Tokens"))
                             .child(Tab::new().label("Actions"))
