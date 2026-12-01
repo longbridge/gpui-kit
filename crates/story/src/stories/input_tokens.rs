@@ -16,8 +16,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 /// What a token refers to, recovered from the prefix of its ID.
@@ -279,7 +279,7 @@ impl TokenExample {
 
     fn readout(&self, cx: &Context<Self>) -> impl IntoElement {
         let content = self.content(cx);
-        let row = |label: &'static str, value: String| {
+        let row = |label: &'static str, value: AnyElement| {
             h_flex()
                 .items_start()
                 .gap_3()
@@ -292,14 +292,28 @@ impl TokenExample {
                 )
                 .child(div().min_w_0().flex_1().child(value))
         };
+        // The same tokens drawn outside the input, as a sent message would.
+        let tokens = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(content.tokens().iter().map(|span| {
+                let token = span.token();
+                InputToken::label(token.label().clone())
+                    .when_some(Reference::of(token), |this, reference| {
+                        this.icon(reference.icon())
+                    })
+            }));
         v_flex()
             .w_full()
             .gap_1()
             .text_sm()
-            .child(row("Text", content.text().to_string()))
-            .child(row("References", describe(&content)))
+            .child(row("Text", content.text().to_string().into_any_element()))
+            .child(row("References", describe(&content).into_any_element()))
+            .when(!content.tokens().is_empty(), |this| {
+                this.child(row("Tokens", tokens.into_any_element()))
+            })
             .when(!self.status.is_empty(), |this| {
-                this.child(row("Status", self.status.to_string()))
+                this.child(row("Status", self.status.to_string().into_any_element()))
             })
     }
 }

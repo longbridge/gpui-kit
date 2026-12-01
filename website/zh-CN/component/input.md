@@ -476,6 +476,20 @@ Input::new(&input)
 
 如果 token 内含按钮，应消费按钮的 mouse-down 和 click 事件，避免同时打开引用。所有子操作（包括无障碍操作）都应遵守 `token.is_disabled()`；会修改内容的操作还应遵守 `token.is_readonly()`。
 
+### 在输入框之外渲染 token
+
+自行绘制文档的编辑器（例如基于 `editor_host` 的编辑器）可以用 `InputToken::label` 显示同样的 token。它的高度与周围文本的一行相同；`selected` 和 `disabled` 设置状态，`h`、`max_w` 等 `Styled` 方法可以调整尺寸：
+
+```rust
+use gpui_kit::component::{IconName, Selectable as _, input::InputToken};
+
+InputToken::label("gpui-kit")
+    .icon(IconName::File)
+    .selected(is_selected)
+```
+
+token 只负责绘制。焦点、tooltip、打开引用和无障碍名称由外层元素提供，`Input` 也是这样包装自己的 token。外层元素若自行设置行高（例如 `Button`），token 的高度也会随之改变，此时请把编辑器的行高传给 `h`。
+
 ### 保存、恢复与提交
 
 保存草稿时，使用 `content()` 一起保留文本和引用：
