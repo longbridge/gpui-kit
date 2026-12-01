@@ -251,7 +251,9 @@ impl CounterControl {
 
 impl Render for CounterControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        // As with Button, only keyboard focus shows the ring; a click focuses
+        // the control without one.
+        let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let status = format!("Activations: {}", self.activations);
 
         div()
@@ -267,7 +269,7 @@ impl Render for CounterControl {
                     .track_focus(&self.focus)
                     .p_3()
                     .border_1()
-                    .when(focused, |control| control.focus_ring_style(window, cx))
+                    .when(focus_visible, |control| control.focus_ring_style(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activations += 1;
                         cx.notify();
@@ -295,7 +297,7 @@ fn main() {
 }
 ```
 
-The retained `FocusHandle` survives rerenders. Its `.tab_stop(true)` includes the control in Tab navigation, while `.track_focus(...)` registers the rendered node. The stable ID and `Role::Button` expose a control node, and `.aria_label(...)` names the operation. The focus ring is rendered only while that handle is focused. The single `.on_click(...)` listener changes the retained count and calls `cx.notify()`; GPUI routes primary pointer clicks, Enter/Space keyboard activation on the focused node, and AccessKit Click to that listener. Do not register a second `AccessibleAction::Click` for this node, or the command may run twice.
+The retained `FocusHandle` survives rerenders. Its `.tab_stop(true)` includes the control in Tab navigation, while `.track_focus(...)` registers the rendered node. The stable ID and `Role::Button` expose a control node, and `.aria_label(...)` names the operation. The focus ring is rendered only while that handle holds focus the user reached with the keyboard, so a pointer click activates the control without drawing it. The single `.on_click(...)` listener changes the retained count and calls `cx.notify()`; GPUI routes primary pointer clicks, Enter/Space keyboard activation on the focused node, and AccessKit Click to that listener. Do not register a second `AccessibleAction::Click` for this node, or the command may run twice.
 
 Check each path in the running window. A pointer click should change **Activations: 0** to **Activations: 1**. From outside the control, Tab to it and confirm the ring is visible; Enter should produce **Activations: 2**, and Space should produce **Activations: 3**. Tab away and Shift+Tab back to confirm it remains in the navigation order. With a platform accessibility inspector, find a Button named **Activate counter** and a Status whose label matches the visible count. Invoke the Button's accessible Click operation with the target assistive technology and confirm the count increases exactly once. A headless snapshot can check the role, name, and updated model, but cannot prove the ring is visible, the platform adapter exposes the node, or a screen reader announces the changing Status.
 
