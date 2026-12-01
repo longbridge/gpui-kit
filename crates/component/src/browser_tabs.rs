@@ -41,54 +41,74 @@ use gpui::{
 
 use crate::{ActiveTheme, Icon, IconName, h_flex};
 
-/// Horizontal inset between the strip edge and the first tab. Reference:
-/// `STRIP_PAD_X` / `STRIP_PAD_Y` (browser_tabs.rs:108-109).
-const STRIP_PAD_X: Pixels = px(8.);
-const STRIP_PAD_TOP: Pixels = px(8.);
-/// Space between two tab cells, and between the last cell and the "+"
-/// button. Reference: `TAB_GAP` (tab_paint.rs:17).
-const TAB_GAP: Pixels = px(2.);
-/// Horizontal padding inside one tab cell. Reference: `TAB_PAD_X`
-/// (tab_paint.rs:19).
-const TAB_PAD_X: Pixels = px(10.);
-/// Vertical padding inside one tab cell. Reference: `TAB_PAD_Y`
-/// (tab_paint.rs:20).
-const TAB_PAD_Y: Pixels = px(7.);
-/// Gap between a cell's icon, label and trailing controls. Reference:
-/// `INNER_GAP` (tab_paint.rs:23).
-const CONTENT_GAP: Pixels = px(8.);
-/// Unsaved-changes dot diameter. Reference: `DIRTY_SIZE` (tab_paint.rs:24).
-const DIRTY_SIZE: Pixels = px(7.);
-/// Space between the dirty dot and the close slot. Reference:
-/// `DIRTY_TO_CLOSE_GAP` (tab_paint.rs:25).
-const DIRTY_TO_CLOSE_GAP: Pixels = px(5.);
-/// Close button hit area. Reference: `CLOSE_SIZE` (tab_paint.rs:26).
-const CLOSE_SIZE: Pixels = px(16.);
-/// Close glyph size. The reference paints an 8 px cross in a 16 px slot
-/// (`CLOSE_INNER`, tab_paint.rs:27); the Lucide close icon reads the same
-/// at 12 px.
+/// Close slot edge, matching the dock tab bar's close `Button` (`xsmall`,
+/// a 20 px icon button carrying a 12 px glyph).
+const CLOSE_SLOT_SIZE: Pixels = px(20.);
+/// Close glyph edge — the `Button` xsmall icon size.
 const CLOSE_ICON_SIZE: Pixels = px(12.);
-/// "+" button edge. Reference: `NEW_BTN_SIZE` (browser_tabs.rs:110).
-const NEW_BUTTON_SIZE: Pixels = px(28.);
-/// "+" glyph size. The reference draws a 14 px cross
-/// (`NEW_BTN_INNER`, browser_tabs.rs:111).
+/// Unsaved-changes dot diameter, matching a `BadgeVariant::Dot`.
+const DIRTY_SIZE: Pixels = px(6.);
+/// "+" button edge, matching an icon-only `Button` at `small` (`size_6`).
+const NEW_BUTTON_SIZE: Pixels = px(24.);
+/// "+" glyph edge — the small icon `Button`'s glyph size (`size_3p5`).
 const NEW_BUTTON_ICON_SIZE: Pixels = px(14.);
-/// Space between the last tab and the "+" button: the reference's
-/// `NEW_BTN_GAP` (browser_tabs.rs:113) minus the strip's own `TAB_GAP`.
-const NEW_BUTTON_EXTRA_GAP: Pixels = px(2.);
-/// Lift of the "+" button above the strip's bottom rule.
-/// Reference: browser_tabs.rs:353.
-const NEW_BUTTON_BOTTOM_OFFSET: Pixels = px(2.);
 /// Lowest selectable width of one tab cell, enforced by
-/// [`BrowserTabs::min_tab_width`]. Reference: browser_tabs.rs:184-189.
-const MIN_TAB_WIDTH_FLOOR: Pixels = px(60.);
-/// Default width bounds of one tab cell. Reference: `DEFAULT_MIN_TAB_WIDTH` /
-/// `DEFAULT_MAX_TAB_WIDTH` (browser_tabs.rs:115-116).
-const DEFAULT_MIN_TAB_WIDTH: Pixels = px(120.);
-const DEFAULT_MAX_TAB_WIDTH: Pixels = px(220.);
+/// [`BrowserTabs::min_tab_width`] (`w_16` on the rem scale).
+const MIN_TAB_WIDTH_FLOOR: Pixels = px(64.);
+/// Default width bounds of one tab cell (`w_32` and `w_56` on the rem
+/// scale).
+const DEFAULT_MIN_TAB_WIDTH: Pixels = px(128.);
+const DEFAULT_MAX_TAB_WIDTH: Pixels = px(224.);
 /// Hover group shared by every tab cell, so hovering the cell lights up its
 /// label, icon and close glyph together.
 const CELL_GROUP: &str = "browser-tab";
+
+/// Spacing resolved from the theme's spacing tokens once per render.
+///
+/// The scale (2, 4, 8, 12, 16 px steps) carries the whole strip: parts of
+/// one cell sit one step apart, cells touch at the tightest step, and the
+/// strip insets its content a step further.
+struct StripMetrics {
+    /// Inset between the strip edge and the first cell (`sm`).
+    strip_padding_x: Pixels,
+    strip_padding_top: Pixels,
+    /// Space between two cells, and the base gap ahead of the "+" button
+    /// (`xxs`, the same gap a segmented `TabBar` uses).
+    cell_gap: Pixels,
+    /// Horizontal padding inside one cell (`md`, the default `Tab` label
+    /// padding).
+    cell_padding_x: Pixels,
+    /// Vertical padding inside one cell (`xs`).
+    cell_padding_y: Pixels,
+    /// Gap between a cell's icon, label and trailing controls (`sm`, the
+    /// default `Button`'s content gap).
+    content_gap: Pixels,
+    /// Space between the dirty dot and the close slot (`xs`, the `Tab`
+    /// part gap).
+    trailing_gap: Pixels,
+    /// Extra space ahead of the "+" button beyond the cell gap (`xxs`).
+    new_button_margin: Pixels,
+    /// Lift of the "+" button above the strip's bottom rule (`xxs`, an
+    /// optical correction so the square clears the hairline).
+    new_button_lift: Pixels,
+}
+
+impl StripMetrics {
+    fn new(cx: &App) -> Self {
+        let spacing = cx.theme().spacing_tokens();
+        Self {
+            strip_padding_x: spacing.sm,
+            strip_padding_top: spacing.sm,
+            cell_gap: spacing.xxs,
+            cell_padding_x: spacing.md,
+            cell_padding_y: spacing.xs,
+            content_gap: spacing.sm,
+            trailing_gap: spacing.xs,
+            new_button_margin: spacing.xxs,
+            new_button_lift: spacing.xxs,
+        }
+    }
+}
 
 /// A single tab of a [`BrowserTabsState`] strip.
 #[derive(Clone)]
@@ -322,8 +342,9 @@ impl BrowserTabs {
         self
     }
 
-    /// Minimum width of a single tab, floored at 60 px like the reference.
-    /// Raises [`Self::max_tab_width`] when it would sit below the minimum.
+    /// Minimum width of a single tab, floored at 64 px (`w_16`) so a cell
+    /// never collapses below a readable label. Raises
+    /// [`Self::max_tab_width`] when it would sit below the minimum.
     pub fn min_tab_width(mut self, width: impl Into<Pixels>) -> Self {
         self.min_tab_width = width.into().max(MIN_TAB_WIDTH_FLOOR);
         if self.max_tab_width < self.min_tab_width {
@@ -362,6 +383,7 @@ impl BrowserTabs {
         tab: &BrowserTab,
         is_active: bool,
         colors: &StripColors,
+        metrics: &StripMetrics,
     ) -> impl IntoElement {
         let state = self.state.clone();
         let id = tab.id.clone();
@@ -370,9 +392,10 @@ impl BrowserTabs {
             .id(self.cell_id(tab))
             .group(CELL_GROUP)
             .items_center()
-            .gap(CONTENT_GAP)
-            .px(TAB_PAD_X)
-            .py(TAB_PAD_Y)
+            .text_sm()
+            .gap(metrics.content_gap)
+            .px(metrics.cell_padding_x)
+            .py(metrics.cell_padding_y)
             .min_w(self.min_tab_width)
             .max_w(self.max_tab_width)
             .rounded_tl(colors.radius)
@@ -445,19 +468,18 @@ impl BrowserTabs {
                     })
                     .child(tab.label.clone()),
             )
-            .child(self.render_cell_trailing(tab, is_active, colors))
+            .child(self.render_cell_trailing(tab, is_active, colors, metrics))
     }
 
     /// The right-aligned tail of a cell: the dirty dot and the close slot.
     /// The slot keeps its hit area at rest — an inactive cell shows the
-    /// glyph only while hovered, exactly like the reference, which paints
-    /// the cross only when `active || hovered` but senses clicks always
-    /// (tab_paint.rs:297-316, browser_tabs.rs:316-318).
+    /// glyph only while hovered, but senses clicks always.
     fn render_cell_trailing(
         &self,
         tab: &BrowserTab,
         is_active: bool,
         colors: &StripColors,
+        metrics: &StripMetrics,
     ) -> impl IntoElement {
         let state = self.state.clone();
         let id = tab.id.clone();
@@ -467,7 +489,7 @@ impl BrowserTabs {
             .flex()
             .items_center()
             .justify_center()
-            .size(CLOSE_SIZE)
+            .size(CLOSE_SLOT_SIZE)
             .flex_shrink_0()
             .rounded(colors.radius)
             // Clicking × closes without activating: propagation stops so the
@@ -500,7 +522,7 @@ impl BrowserTabs {
         h_flex()
             .items_center()
             .ml_auto()
-            .gap(DIRTY_TO_CLOSE_GAP)
+            .gap(metrics.trailing_gap)
             .when(tab.dirty, |trailing| {
                 trailing.child(
                     div()
@@ -513,10 +535,9 @@ impl BrowserTabs {
             .child(close)
     }
 
-    /// The trailing "+" button: a fixed 28×28 square that emits
-    /// [`BrowserTabsEvent::NewRequested`] and never adds a tab itself
-    /// (reference browser_tabs.rs:349-401).
-    fn render_new_button(&self, colors: &StripColors) -> impl IntoElement {
+    /// The trailing "+" button: a small icon-button-sized square that emits
+    /// [`BrowserTabsEvent::NewRequested`] and never adds a tab itself.
+    fn render_new_button(&self, colors: &StripColors, metrics: &StripMetrics) -> impl IntoElement {
         let state = self.state.clone();
 
         h_flex()
@@ -527,12 +548,9 @@ impl BrowserTabs {
             .justify_center()
             .size(NEW_BUTTON_SIZE)
             .flex_shrink_0()
-            .ml(NEW_BUTTON_EXTRA_GAP)
-            .mb(NEW_BUTTON_BOTTOM_OFFSET)
+            .ml(metrics.new_button_margin)
+            .mb(metrics.new_button_lift)
             .rounded(colors.radius)
-            // The reference's "+" cross rests in `p.text_faint`
-            // (browser_tabs.rs:367) — the same faint mapping the close
-            // glyph uses.
             .text_color(colors.dim_foreground)
             .hover(|style| {
                 style
@@ -595,6 +613,7 @@ impl StripColors {
 impl RenderOnce for BrowserTabs {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let metrics = StripMetrics::new(cx);
         let colors = StripColors {
             panel: theme.background,
             strip: theme.secondary,
@@ -614,19 +633,19 @@ impl RenderOnce for BrowserTabs {
 
         let cells = state.tabs.iter().map(|tab| {
             let is_active = state.selected.as_deref() == Some(tab.id.as_ref());
-            self.render_cell(tab, is_active, &colors)
+            self.render_cell(tab, is_active, &colors, &metrics)
         });
 
         // The strip's 1 px bottom rule is painted beneath the cells; the
         // active cell's opaque fill covers it, cutting the rule exactly
-        // like the reference's `paint_strip_border` (tab_paint.rs:321-353).
+        // where the panel surface begins.
         h_flex()
             .relative()
             .items_end()
             .w_full()
-            .gap(TAB_GAP)
-            .px(STRIP_PAD_X)
-            .pt(STRIP_PAD_TOP)
+            .gap(metrics.cell_gap)
+            .px(metrics.strip_padding_x)
+            .pt(metrics.strip_padding_top)
             .overflow_x_hidden()
             .bg(colors.strip)
             .child(
@@ -640,7 +659,7 @@ impl RenderOnce for BrowserTabs {
             )
             .children(cells)
             .when(self.show_new_button, |strip| {
-                strip.child(self.render_new_button(&colors))
+                strip.child(self.render_new_button(&colors, &metrics))
             })
     }
 }
@@ -750,15 +769,15 @@ mod tests {
         assert_eq!(view.min_tab_width, px(90.));
         assert_eq!(view.max_tab_width, px(180.));
 
-        // The width setters clamp like the reference (browser_tabs.rs:184-197):
-        // the minimum floors at 60 px, and the maximum never sits below it.
+        // The width setters clamp: the minimum floors at 64 px, and the
+        // maximum never sits below it.
         let clamped = BrowserTabs::new("tabs", &state)
             .min_tab_width(px(10.))
             .max_tab_width(px(20.));
-        assert_eq!(clamped.min_tab_width, px(60.));
-        assert_eq!(clamped.max_tab_width, px(60.));
+        assert_eq!(clamped.min_tab_width, px(64.));
+        assert_eq!(clamped.max_tab_width, px(64.));
         let raised = BrowserTabs::new("tabs", &state).max_tab_width(px(10.));
-        assert_eq!(raised.max_tab_width, px(120.));
+        assert_eq!(raised.max_tab_width, px(128.));
     }
 
     #[gpui::test]
