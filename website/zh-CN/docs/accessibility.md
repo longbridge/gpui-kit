@@ -251,7 +251,9 @@ impl CounterControl {
 
 impl Render for CounterControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        // As with Button, only keyboard focus shows the ring; a click focuses
+        // the control without one.
+        let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let status = format!("Activations: {}", self.activations);
 
         div()
@@ -267,7 +269,7 @@ impl Render for CounterControl {
                     .track_focus(&self.focus)
                     .p_3()
                     .border_1()
-                    .when(focused, |control| control.focus_ring_style(window, cx))
+                    .when(focus_visible, |control| control.focus_ring_style(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activations += 1;
                         cx.notify();
@@ -295,7 +297,7 @@ fn main() {
 }
 ```
 
-保留的 `FocusHandle` 跨渲染周期存在。其 `.tab_stop(true)` 把控件加入 Tab 顺序，`.track_focus(...)` 将句柄绑定到当前渲染的节点。稳定 ID 与 `Role::Button` 暴露控件节点，`.aria_label(...)` 为操作命名。只有该句柄获得焦点时才绘制焦点环。唯一的 `.on_click(...)` listener 更新保留的计数并调用 `cx.notify()`；GPUI 把主指针点击、焦点节点上的 Enter/Space 激活，以及 AccessKit Click 都交给这个 listener。不要再给同一节点注册第二个 `AccessibleAction::Click`，否则命令可能执行两次。
+保留的 `FocusHandle` 跨渲染周期存在。其 `.tab_stop(true)` 把控件加入 Tab 顺序，`.track_focus(...)` 将句柄绑定到当前渲染的节点。稳定 ID 与 `Role::Button` 暴露控件节点，`.aria_label(...)` 为操作命名。只有用户用键盘把焦点移到该句柄上时才绘制焦点环，鼠标点击激活控件时不绘制。唯一的 `.on_click(...)` listener 更新保留的计数并调用 `cx.notify()`；GPUI 把主指针点击、焦点节点上的 Enter/Space 激活，以及 AccessKit Click 都交给这个 listener。不要再给同一节点注册第二个 `AccessibleAction::Click`，否则命令可能执行两次。
 
 在实际窗口逐条验收。鼠标点击后，**Activations: 0** 应变为 **Activations: 1**。从控件外用 Tab 进入，确认焦点环可见；按 Enter 后应为 **Activations: 2**，按 Space 后应为 **Activations: 3**。再用 Tab 离开、Shift+Tab 返回，确认它仍在导航顺序中。使用目标平台的无障碍检查器，找到名称为 **Activate counter** 的 Button，以及名称与可见计数一致的 Status。再用辅助技术执行 Button 的 Click 操作，确认计数恰好增加一次。无头 snapshot 可以检查 role、名称和更新后的模型，但不能证明焦点环可见、平台适配器暴露了节点，或屏幕阅读器播报了变化中的 Status。
 
