@@ -22,13 +22,6 @@
 //! and a `dirty` flag. The dirty flag paints a small accent dot to signal
 //! unsaved changes. The active tab fills with the panel colour so it visually
 //! merges with the surface below.
-//!
-//! The strip is a GPUI Kit port of egui-elegance's `BrowserTabs`
-//! (MIT OR Apache-2.0). Geometry is carried over 1:1 from that reference —
-//! the pixel constants below cite it — while colours and radii resolve from
-//! the active theme's semantic tokens, the same mechanism the reference
-//! applies with its own palette. Fixed pixels keep the reference geometry
-//! (an audited exception, see design-guides, "Zoom, base font, and `rem`").
 
 use std::sync::Arc;
 
@@ -305,12 +298,11 @@ impl Render for BrowserTabsState {
 /// A horizontal strip of browser-style closable tabs, backed by an owned
 /// [`BrowserTabsState`].
 ///
-/// The strip keeps the reference's geometry: cells are rounded on their top
-/// corners and open at the bottom, so the active cell — filled with the
-/// panel background — merges with the surface below and cuts the strip's
-/// 1 px bottom rule. Every cell carries a close (×) slot and an
-/// unsaved-changes dot; a trailing "+" button emits
-/// [`BrowserTabsEvent::NewRequested`].
+/// Cells are rounded on their top corners and open at the bottom, so the
+/// active cell — filled with the panel background — merges with the
+/// surface below and cuts the strip's 1 px bottom rule. Every cell carries
+/// a close (×) slot and an unsaved-changes dot; a trailing "+" button
+/// emits [`BrowserTabsEvent::NewRequested`].
 #[derive(IntoElement)]
 #[non_exhaustive]
 pub struct BrowserTabs {
@@ -376,8 +368,7 @@ impl BrowserTabs {
     /// One tab cell: leading icon, truncating label, dirty dot and a close
     /// slot. The cell is rounded on its top corners and open at the bottom;
     /// when active, its panel-coloured fill merges with the surface below
-    /// and covers the strip's bottom rule (reference `paint_cell`,
-    /// tab_paint.rs:156-195, and `paint_strip_border`, tab_paint.rs:321-353).
+    /// and covers the strip's bottom rule.
     fn render_cell(
         &self,
         tab: &BrowserTab,
@@ -430,7 +421,7 @@ impl BrowserTabs {
                     )
             })
             // Activation only fires when the selection changes; the state
-            // method guards it (reference browser_tabs.rs:394-399).
+            // method guards it.
             .on_click(move |_, _, cx| {
                 state.update(cx, |state, cx| state.activate(&id, cx));
             })
@@ -583,28 +574,24 @@ struct StripColors {
 }
 
 impl StripColors {
-    /// Cell fill at rest: the strip tinted toward the panel (reference
-    /// `mix(strip_bg, p.card, 0.3)`, tab_paint.rs:169-170).
+    /// Cell fill at rest: the strip surface tinted toward the panel.
     fn resting_fill(&self) -> gpui::Hsla {
         self.strip.blend(self.panel.opacity(0.3))
     }
 
-    /// Cell fill while hovered (reference `mix(strip_bg, p.card, 0.65)`).
+    /// Cell fill while hovered: the same tint, taken further.
     fn hover_fill(&self) -> gpui::Hsla {
         self.strip.blend(self.panel.opacity(0.65))
     }
 
     /// Close glyph backdrop while hovered: tinted over the panel on the
-    /// active cell, over the strip elsewhere (reference `depth_tint(if
-    /// state.active { p.card } else { state.strip_bg }, 0.10)`,
-    /// tab_paint.rs:300).
+    /// active cell, over the strip elsewhere.
     fn close_hover_fill(&self, is_active: bool) -> gpui::Hsla {
         let base = if is_active { self.panel } else { self.strip };
         base.blend(self.foreground.opacity(0.10))
     }
 
-    /// "+" backdrop while hovered (reference `depth_tint(strip_bg, 0.06)`,
-    /// browser_tabs.rs:360-366).
+    /// "+" backdrop while hovered, a whisper over the strip surface.
     fn new_button_hover_fill(&self) -> gpui::Hsla {
         self.strip.blend(self.foreground.opacity(0.06))
     }
@@ -619,8 +606,7 @@ impl RenderOnce for BrowserTabs {
             strip: theme.secondary,
             border: theme.border,
             // Inactive outlines keep a suppressed alpha so each cell stays
-            // distinct without competing (reference `with_alpha(border, 110)`,
-            // tab_paint.rs:177-181).
+            // distinct without competing with the active one.
             dim_border: theme.border.opacity(0.43),
             foreground: theme.foreground,
             muted_foreground: theme.muted_foreground,
@@ -801,7 +787,7 @@ mod tests {
         );
 
         // Closing the active middle tab: Closed(b), then Activated(c) — the
-        // tab that took its place (reference browser_tabs.rs:400-407).
+        // tab that took its place.
         state.update(cx, |state, cx| state.close("b", cx));
         state.update(cx, |state, _| {
             assert_eq!(state.selected().as_deref(), Some("c"));
