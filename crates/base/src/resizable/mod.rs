@@ -57,6 +57,24 @@ impl ResizableState {
         &self.sizes
     }
 
+    /// The panel sizes to write out when the layout is saved.
+    ///
+    /// While a panel is hidden its siblings stretch over its space, and
+    /// [`Self::sizes`] reports the stretched sizes. Saved, those come back as
+    /// the preferred sizes on the next load and leave the hidden panel no
+    /// room once it is shown again. So while any panel is hidden every panel
+    /// reports its preferred size, which is the split it had before.
+    pub fn layout_sizes(&self) -> Vec<Pixels> {
+        if !self.panels.iter().any(|panel| panel.hidden) {
+            return self.sizes.clone();
+        }
+        self.panels
+            .iter()
+            .zip(&self.sizes)
+            .map(|(panel, size)| panel.size.unwrap_or(*size))
+            .collect()
+    }
+
     /// Whether a resize handle is being dragged.
     ///
     /// Starting a drag does not notify, so read this while rendering during
@@ -243,11 +261,54 @@ impl ResizableState {
                     *size = preferred;
                 }
             }
+            self.shrink_to_container();
         }
         if changed {
             self.resizing_panel_ix = None;
             // Flex lays out the visible panels without replacing their preferred sizes.
             cx.notify();
+        }
+    }
+
+    /// Scale the shown panels that are not fixed down until the group fits
+    /// its container.
+    ///
+    /// Preferred sizes can add up to more than the container: a layout saved
+    /// while a panel was hidden may have recorded its siblings' stretched
+    /// sizes as their preference. Restoring them as they are pushes the
+    /// revealed panel out of view, so they keep their proportions instead.
+    fn shrink_to_container(&mut self) {
+        let container = self.container_size();
+        if container <= px(0.) {
+            return;
+        }
+        let sum = |fixed: bool| {
+            self.panels
+                .iter()
+                .zip(&self.sizes)
+                .filter(|(panel, _)| !panel.hidden && panel.fixed == fixed)
+                .map(|(_, size)| size.as_f32())
+                .sum::<f32>()
+        };
+        let (fixed_size, flexible) = (px(sum(true)), sum(false));
+        let available = container - fixed_size;
+        if !flexible.is_finite() || flexible <= 0. || available <= px(0.) {
+            return;
+        }
+        let flexible_size = px(flexible);
+        if flexible_size <= available {
+            return;
+        }
+
+        let record_preference = !self.panels.iter().any(|panel| panel.hidden);
+        for (panel, size) in self.panels.iter_mut().zip(&mut self.sizes) {
+            if panel.hidden || panel.fixed {
+                continue;
+            }
+            *size = available * (*size / flexible_size);
+            if record_preference {
+                panel.size = Some(*size);
+            }
         }
     }
 
@@ -925,7 +986,9 @@ mod tests {
         let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
         cx.update(|cx| {
             state.update(cx, |state, cx| {
-                state.bounds.size = size(px(600.), px(100.));
+                // Wide enough for the panel inserted below, so revealing the
+                // hidden one does not have to shrink anything to fit.
+                state.bounds.size = size(px(700.), px(100.));
                 state.sync_panels_count(Axis::Horizontal, 3, cx);
                 state.adopt_sizes(&[Some(px(200.)); 3], cx);
 
@@ -964,6 +1027,49 @@ mod tests {
                 // leaving it no room next to the stretched first panel.
                 state.sync_panel_visibility([true, true].into_iter(), cx);
                 assert_eq!(state.sizes.as_slice(), &[px(405.), px(405.)]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn saving_while_a_panel_is_hidden_writes_the_split_it_will_return_to(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.sync_panels_count(Axis::Vertical, 2, cx);
+                state.adopt_sizes(&[Some(px(405.)), Some(px(405.))], cx);
+                state.sync_panel_visibility([true, false].into_iter(), cx);
+                state.bounds.size = size(px(300.), px(810.));
+                state.adjust_to_container_size(cx);
+                assert_eq!(state.sizes.as_slice(), &[px(810.), px(0.)]);
+
+                // The stretched first panel is not what a reload should restore.
+                assert_eq!(state.layout_sizes(), vec![px(405.), px(405.)]);
+
+                state.sync_panel_visibility([true, true].into_iter(), cx);
+                assert_eq!(state.layout_sizes(), vec![px(405.), px(405.)]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn revealing_a_panel_fits_a_split_saved_from_stretched_sizes(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                // A layout saved while the second panel was hidden recorded the
+                // first one at the full height of the container.
+                state.sync_panels_count(Axis::Vertical, 2, cx);
+                state.adopt_sizes(&[Some(px(810.)), Some(px(405.))], cx);
+                state.sync_panel_visibility([true, false].into_iter(), cx);
+                state.bounds.size = size(px(300.), px(810.));
+                state.adjust_to_container_size(cx);
+
+                // Revealing the second panel keeps the saved proportions but
+                // fits them into the container, so it is not pushed out of view.
+                state.sync_panel_visibility([true, true].into_iter(), cx);
+                assert_eq!(state.sizes.as_slice(), &[px(540.), px(270.)]);
+                assert_eq!(state.layout_sizes(), vec![px(540.), px(270.)]);
             });
         });
     }
