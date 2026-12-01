@@ -66,8 +66,7 @@ pub struct TabBar {
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     context_menu: Option<Rc<TabContextMenu>>,
-    tab_preview: bool,
-    preview_content: Option<Rc<dyn Fn(usize) -> AnyElement + 'static>>,
+    preview: Option<Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement + 'static>>,
 }
 
 impl TabBar {
@@ -90,8 +89,7 @@ impl TabBar {
             context_menu: None,
             menu: false,
             max_width: None,
-            tab_preview: false,
-            preview_content: None,
+            preview: None,
         }
     }
 
@@ -217,32 +215,23 @@ impl TabBar {
         self
     }
 
-    /// Show a preview card while the pointer rests on a tab. Without caller
-    /// content the card shows the tab's icon and label; hand
-    /// [`Self::preview_content`] to replace it per tab. Default: `false`.
-    pub fn tab_preview(mut self, tab_preview: bool) -> Self {
-        self.tab_preview = tab_preview;
-        self
-    }
-
-    /// Replace the default preview card with caller-built content, called
-    /// with the hovered tab's index. Needs [`Self::tab_preview`].
-    pub fn preview_content<F>(mut self, content: F) -> Self
+    /// Show a preview card while the pointer rests on a tab, its content
+    /// built for the hovered tab's index. Handing the builder turns the
+    /// preview on; without one tabs show no card.
+    pub fn preview<F>(mut self, content: F) -> Self
     where
-        F: Fn(usize) -> AnyElement + 'static,
+        F: Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     {
-        self.preview_content = Some(Rc::new(content));
+        self.preview = Some(Rc::new(content));
         self
     }
 
-    /// Wrap a tab in a hover preview card, replacing it with caller content
-    /// when the caller handed some in.
+    /// Wrap a tab in a hover preview card whose content the caller's
+    /// builder makes for the hovered tab's index.
     fn wrap_preview(
         bar_id: &ElementId,
-        content: &Option<Rc<dyn Fn(usize) -> AnyElement + 'static>>,
+        content: &Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement + 'static>,
         ix: usize,
-        label: Option<SharedString>,
-        icon: Option<Icon>,
         tab: AnyElement,
     ) -> AnyElement {
         let content = content.clone();
@@ -252,19 +241,7 @@ impl TabBar {
             format!("preview-{ix}").into(),
         ))
         .trigger(tab)
-        .content(move |_, _, _| match content.as_ref() {
-            Some(build) => build(ix),
-            None => h_flex()
-                .items_center()
-                .gap_2()
-                .max_w(px(280.))
-                .text_sm()
-                .when_some(icon.clone(), |card, icon| card.child(icon.size(px(14.))))
-                .when_some(label.clone(), |card, label| {
-                    card.child(div().min_w_0().truncate().child(label))
-                })
-                .into_any_element(),
-        })
+        .content(move |_, window, cx| content(ix, window, cx))
         .into_any_element()
     }
 
@@ -572,6 +549,7 @@ impl RenderOnce for TabBar {
             Option<TabClickHandler>,
         )> = Vec::new();
         let selected_index = self.selected_index;
+        let preview = self.preview;
         let tabs = self.base;
         let mut rendered_tabs = Vec::with_capacity(self.children.len());
         let max_width = self.max_width;
@@ -731,21 +709,9 @@ impl RenderOnce for TabBar {
             };
             // The hover preview wraps the tab directly. It is information, so
             // it shows regardless of selection or disabled state.
-            let (meta_label, meta_icon) = match item_metas.last() {
-                Some((label, icon, _, _)) => (label.clone(), icon.clone()),
-                None => (None, None),
-            };
-            let rendered = if self.tab_preview {
-                Self::wrap_preview(
-                    &self.id,
-                    &self.preview_content,
-                    ix,
-                    meta_label,
-                    meta_icon,
-                    rendered,
-                )
-            } else {
-                rendered
+            let rendered = match preview.as_ref() {
+                Some(build) => Self::wrap_preview(&self.id, build, ix, rendered),
+                None => rendered,
             };
             rendered_tabs.push(rendered);
         }
@@ -2387,17 +2353,14 @@ mod tests {
         assert_eq!(*closed.borrow(), [1]);
     }
 
-    /// The preview toggles default off and read back.
+    /// The preview enables from the builder alone: unset by default, set
+    /// once handed a content builder.
     #[test]
-    fn tab_preview_defaults() {
+    fn tab_preview_enables_from_the_builder() {
         let plain = TabBar::new("t");
-        assert!(!plain.tab_preview);
-        assert!(plain.preview_content.is_none());
+        assert!(plain.preview.is_none());
 
-        let bar = TabBar::new("t")
-            .tab_preview(true)
-            .preview_content(|_| div().child("content").into_any_element());
-        assert!(bar.tab_preview);
-        assert!(bar.preview_content.is_some());
+        let bar = TabBar::new("t").preview(|_, _, _| div().into_any_element());
+        assert!(bar.preview.is_some());
     }
 }
