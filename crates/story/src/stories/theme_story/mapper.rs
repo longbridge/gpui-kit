@@ -125,6 +125,7 @@ pub fn parse_theme_key(key: &str) -> ParsedKey {
 
         // Input
         "input" => ("Input", "Border", "input.border"),
+        "checkbox_border" => ("Checkbox", "Border", "checkbox.border"),
         "caret" => ("Input", "Caret", "caret"),
         "selection" => ("Input", "Selection", "selection.background"),
 

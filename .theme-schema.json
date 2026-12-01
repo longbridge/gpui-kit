@@ -258,6 +258,10 @@
           "description": "Border color for inputs such as Input, Select, etc.",
           "type": ["string", "null"]
         },
+        "checkbox.border": {
+          "description": "Border color of unchecked checkboxes and radios (defaults to `input.border`).",
+          "type": ["string", "null"]
+        },
         "link": {
           "description": "Link text color.",
           "type": ["string", "null"]

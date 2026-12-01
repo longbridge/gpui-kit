@@ -281,7 +281,7 @@ impl RenderOnce for Checkbox {
             .clone();
         let focus_visible = is_focus_visible(&focus_handle, window);
 
-        let unchecked_border = cx.theme().input;
+        let unchecked_border = cx.theme().checkbox_border;
         let checked_color = cx.theme().primary;
         let disabled_indicator_color = if filled {
             checked_color.opacity(0.5)

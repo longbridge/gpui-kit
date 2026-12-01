@@ -175,6 +175,8 @@ pub struct ThemeColor {
     pub info_hover: Hsla,
     /// Border color for inputs such as Input, Select, etc.
     pub input: Hsla,
+    /// Border color of unchecked checkboxes and radios.
+    pub checkbox_border: Hsla,
     /// Link text color.
     pub link: Hsla,
     /// Active link text color.
@@ -465,6 +467,7 @@ define_theme_tokens! {
     info_foreground,
     info_hover,
     input,
+    checkbox_border,
     link,
     link_active,
     link_hover,

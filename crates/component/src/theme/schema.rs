@@ -442,6 +442,9 @@ pub struct ThemeConfigColors {
     /// Border color for inputs such as Input, Select, etc.
     #[serde(rename = "input.border")]
     pub input: Option<SharedString>,
+    /// Border color of unchecked checkboxes and radios (defaults to `input.border`).
+    #[serde(rename = "checkbox.border")]
+    pub checkbox_border: Option<SharedString>,
     /// Link text color.
     #[serde(rename = "link")]
     pub link: Option<SharedString>,
@@ -794,6 +797,7 @@ impl ThemeColor {
         apply_color!(border);
         apply_color!(foreground);
         apply_color!(input, fallback = self.border);
+        apply_color!(checkbox_border, fallback = self.input);
         apply_background_color!(muted);
         apply_color!(
             muted_foreground,
@@ -1281,6 +1285,32 @@ mod tests {
 
         theme.apply_config(&std::rc::Rc::new(ThemeConfig::default()));
         assert_eq!(theme.list_highlight_foreground, theme.blue);
+    }
+
+    #[test]
+    fn test_checkbox_border_falls_back_to_input_border() {
+        let apply = |colors: serde_json::Value| {
+            let config = serde_json::from_value::<ThemeConfig>(serde_json::json!({
+                "name": "Checkbox",
+                "mode": "dark",
+                "colors": colors
+            }))
+            .unwrap();
+            let mut theme = Theme::default();
+            theme.apply_config(&std::rc::Rc::new(config));
+            theme
+        };
+
+        let theme = apply(serde_json::json!({ "input.border": "#3d3b37" }));
+        assert_eq!(theme.input, try_parse_color("#3d3b37").unwrap());
+        assert_eq!(theme.checkbox_border, theme.input);
+
+        let theme = apply(serde_json::json!({
+            "input.border": "#3d3b37",
+            "checkbox.border": "#8a8780"
+        }));
+        assert_eq!(theme.input, try_parse_color("#3d3b37").unwrap());
+        assert_eq!(theme.checkbox_border, try_parse_color("#8a8780").unwrap());
     }
 
     #[test]
