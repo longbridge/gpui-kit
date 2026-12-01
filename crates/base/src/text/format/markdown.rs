@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use gpui::SharedString;
+use gpui::{SharedString, TextAlign};
 use markdown::{
     ParseOptions,
     mdast::{self, Node},
@@ -1231,6 +1231,42 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
     }
 }
 
+/// How an HTML block leaves a `<div>` open for the blocks after it.
+enum HtmlBlockDiv {
+    /// Opens a `<div>` it does not close, with the alignment of its `align`.
+    Open(Option<TextAlign>),
+    /// Is the `</div>` closing one.
+    Close,
+}
+
+fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
+    let Node::Html(html) = node else {
+        return None;
+    };
+    let value = html.value.trim();
+    let lower = value.to_ascii_lowercase();
+    if lower == "</div>" {
+        return Some(HtmlBlockDiv::Close);
+    }
+    if !lower.starts_with("<div") || lower.contains("</div") {
+        return None;
+    }
+    let tag_end = value.find('>')?;
+    let attrs = value[4..tag_end].trim_end_matches('/');
+    if !attrs.is_empty() && !attrs.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let align = inline_html_attr(attrs, "align").and_then(|align| {
+        match align.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(TextAlign::Left),
+            "center" => Some(TextAlign::Center),
+            "right" => Some(TextAlign::Right),
+            _ => None,
+        }
+    });
+    Some(HtmlBlockDiv::Open(align))
+}
+
 fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
     collect_definitions(&root, &mut definitions);
@@ -1244,12 +1280,41 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
     };
 
     let has_surfaces = cx.markdown_extensions.has_block_surfaces();
+    // The `align` of each `<div>` an HTML block opened and a later one
+    // closes, as in a README's `<div align="center">`, a blank line, Markdown,
+    // then `</div>`. The Markdown between them is aligned as in a browser.
+    let mut open_divs: Vec<Option<TextAlign>> = vec![];
     let blocks = root
         .children
         .into_iter()
-        .map(|node| match node {
-            Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
-            node => ast_to_node(source, node, cx),
+        .map(|node| {
+            let div = html_block_div(&node);
+            let align = open_divs.iter().rev().find_map(|align| *align);
+            let block = match node {
+                Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
+                node => ast_to_node(source, node, cx),
+            };
+            match div {
+                Some(HtmlBlockDiv::Open(align)) => {
+                    open_divs.push(align);
+                    block
+                }
+                Some(HtmlBlockDiv::Close) => {
+                    open_divs.pop();
+                    block
+                }
+                None => match align {
+                    Some(align) => {
+                        let span = block.span();
+                        BlockNode::Root {
+                            children: vec![block],
+                            align: Some(align),
+                            span,
+                        }
+                    }
+                    None => block,
+                },
+            }
         })
         .collect();
     ParsedDocument {
@@ -1479,6 +1544,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::Html(val) => match super::html::parse(&val.value, cx) {
             Ok(el) => BlockNode::Root {
                 children: Arc::unwrap_or_clone(el.blocks),
+                align: None,
                 span: new_span(val.position, cx),
             },
             Err(err) => {
@@ -1588,6 +1654,62 @@ mod tests {
     }
 
     use crate::text::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
+
+    /// The alignment of each top-level block of `source`.
+    fn top_level_aligns(source: &str) -> Vec<(String, Option<TextAlign>)> {
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        document
+            .blocks
+            .iter()
+            .map(|block| {
+                let align = match block {
+                    BlockNode::Root { align, .. } => *align,
+                    _ => None,
+                };
+                (block.text().trim().to_string(), align)
+            })
+            .filter(|(text, _)| !text.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn test_markdown_inside_an_aligned_div() {
+        let center = Some(TextAlign::Center);
+        let source = "<div align=\"center\">\n\n# Title\n\nSubtitle\n\n</div>\n\nBody";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![
+                ("Title".to_string(), center),
+                ("Subtitle".to_string(), center),
+                ("Body".to_string(), None),
+            ]
+        );
+
+        // A `<div>` without `align` keeps the outer one.
+        let source = "<div align=\"right\">\n\n<div>\n\nInner\n\n</div>\n\nOuter\n\n</div>";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![
+                ("Inner".to_string(), Some(TextAlign::Right)),
+                ("Outer".to_string(), Some(TextAlign::Right)),
+            ]
+        );
+
+        // A one-block `<p align>` is aligned by the HTML parser.
+        let mut cx = NodeContext::default();
+        let document = parse("<p align=\"center\">Logo</p>\n\nBody", &mut cx).unwrap();
+        let BlockNode::Root { children, .. } = &document.blocks[0] else {
+            panic!("expected a root, got {:?}", document.blocks[0]);
+        };
+        assert!(matches!(
+            &children[0],
+            BlockNode::Root {
+                align: Some(TextAlign::Center),
+                ..
+            }
+        ));
+    }
 
     fn first_paragraph(block: &BlockNode) -> Option<&Paragraph> {
         match block {
