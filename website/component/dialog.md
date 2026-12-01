@@ -235,6 +235,13 @@ Button::new("submit")
     })
 ```
 
+To close a dialog that may no longer be the top one, for example when its own work finishes while another dialog is open above it, pass a focus handle inside it to `close_dialog_containing`. Focus stays in the dialog above.
+
+```rust
+// `focus_handle` is tracked by an element inside the dialog to close.
+window.close_dialog_containing(&focus_handle, cx);
+```
+
 ## Declarative API
 
 The Dialog component now supports a declarative API that provides a more React-like component composition pattern using dedicated header, title, description, and footer components.

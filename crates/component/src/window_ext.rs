@@ -6,7 +6,7 @@ use crate::{
     notification::Notification,
     sheet::Sheet,
 };
-use gpui::{App, ElementId, Entity, Window};
+use gpui::{App, ElementId, Entity, FocusHandle, Window};
 use std::rc::Rc;
 
 /// Extension trait for [`Window`] to add dialog, sheet .. functionality.
@@ -111,6 +111,10 @@ pub trait WindowExt: Sized {
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
 
+    /// Closes the newest active Dialog whose focus subtree contains `handle`, even when
+    /// other dialogs are open above it. Focus stays where it is unless that dialog is the top one.
+    fn close_dialog_containing(&mut self, handle: &FocusHandle, cx: &mut App);
+
     /// Closes all active Dialogs.
     fn close_all_dialogs(&mut self, cx: &mut App);
 
@@ -204,6 +208,13 @@ impl WindowExt for Window {
     fn close_dialog(&mut self, cx: &mut App) {
         WindowState::update(self, cx, |root, window, cx| {
             root.close_dialog(window, cx);
+        })
+    }
+
+    #[inline]
+    fn close_dialog_containing(&mut self, handle: &FocusHandle, cx: &mut App) {
+        WindowState::update(self, cx, |root, window, cx| {
+            root.close_dialog_containing(handle, window, cx);
         })
     }
 
