@@ -1069,7 +1069,12 @@ where
                 BarAlignment::Left => TextAlign::Left,
                 BarAlignment::Right => TextAlign::Right,
             };
+            let value_fn_for_label = value_fn.clone();
+            let value_domain = self.value_domain;
             bar = bar.label(move |d, p| {
+                if !value_label_shown(value_fn_for_label(d), value_domain) {
+                    return vec![];
+                }
                 // A value label rides the end of its bar and fades in with it.
                 let color = label_color_fn
                     .as_ref()
@@ -1081,6 +1086,7 @@ where
 
         // A pinned domain clips the bars to its range, as a line is clipped to
         // its y domain. The bars still grow from zero, which may lie outside it.
+        // Labels sit just past each bar's end, so they are painted unclipped.
         let clip = self.value_domain.is_some().then(|| {
             let (near, far_edge) = (baseline.min(far), baseline.max(far));
             let (origin, size) = if is_horizontal {
@@ -1098,7 +1104,12 @@ where
                 bounds: Bounds { origin, size },
             }
         });
-        window.with_content_mask(clip, |window| bar.paint(&bounds, window, cx));
+        if clip.is_some() {
+            window.with_content_mask(clip, |window| bar.paint_bars(&bounds, window));
+            bar.paint_labels(&bounds, window, cx);
+        } else {
+            bar.paint(&bounds, window, cx);
+        }
         if let Some(labels) = inside_labels {
             labels.paint(&bounds, window, cx);
         }
@@ -1345,6 +1356,21 @@ fn clip_stops_to_bar(stops: [LinearColorStop; 2]) -> [LinearColorStop; 2] {
     [new_a, new_b]
 }
 
+/// Whether a value's label is drawn under a pinned domain.
+///
+/// The bars are clipped to the domain, so a value outside it sits at the edge
+/// with its label floating past the plot. Such a label is dropped; with no
+/// domain every label is drawn.
+fn value_label_shown<V: PartialOrd + Copy>(value: V, domain: Option<(V, V)>) -> bool {
+    match domain {
+        Some((min, max)) => {
+            let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+            value >= lo && value <= hi
+        }
+        None => true,
+    }
+}
+
 /// Whether a vertical bar's category label belongs below the zero line.
 ///
 /// A bar grows away from the zero line, so its label goes on the side the bar
@@ -1445,6 +1471,24 @@ mod tests {
 
         // Labels spread over every band, so they stay put as the data grows.
         assert_eq!(money.band_count(12).band_slots(), 12);
+    }
+
+    #[test]
+    fn value_label_is_dropped_outside_a_pinned_domain() {
+        let domain = Some((0., 10000.));
+        // The domain's top is inside the range, so its label stays.
+        assert!(value_label_shown(10000., domain));
+        assert!(value_label_shown(0., domain));
+        // Past either end, the bar is clipped to the edge and its label goes.
+        assert!(!value_label_shown(10001., domain));
+        assert!(!value_label_shown(-1., domain));
+
+        // A reversed domain covers the same range.
+        assert!(value_label_shown(5000., Some((10000., 0.))));
+
+        // Without a domain every label is drawn.
+        assert!(value_label_shown(10001., None));
+        assert!(value_label_shown(-1., None));
     }
 
     #[test]

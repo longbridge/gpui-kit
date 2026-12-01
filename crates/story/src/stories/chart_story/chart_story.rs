@@ -438,6 +438,7 @@ enum ChartCard {
     BarLeftAligned,
     BarRightAligned,
     BarNegative,
+    BarPinned,
     BarGradientBottom,
     BarGradientTop,
     BarGradientLeft,
@@ -978,6 +979,35 @@ impl ChartCard {
                     )
                     .headline(format!("{} net for the year", money(net)))
                     .note("Revenue less expenses; the axis sits at zero")
+            }
+            Self::BarPinned => {
+                // One bar exactly at the pinned top and one past it: the first
+                // keeps its label above the plot edge, the second is clipped.
+                let capped: [(&str, f64); 6] = [
+                    ("Jan", 4200.),
+                    ("Feb", 10000.),
+                    ("Mar", 12500.),
+                    ("Apr", 7600.),
+                    ("May", 9100.),
+                    ("Jun", 3000.),
+                ];
+                Card::new("Monthly Revenue, Capped", "2025")
+                    .chart(
+                        BarChart::new(capped)
+                            .band(|d| d.0)
+                            .value(|d| d.1)
+                            .name("Revenue")
+                            .fill(move |_, _, _, _| accent)
+                            .label(|d| money(d.1))
+                            .value_domain(0., 10000.)
+                            .corner_radii(rounded_tip())
+                            .value_axis(true)
+                            .value_tick_count(3)
+                            .value_tick_format(money)
+                            .grid_dashed(false)
+                            .id("bar-chart-pinned"),
+                    )
+                    .note("Pinned to a 0 to 10,000 range; bars past it are clipped")
             }
             Self::BarGradientBottom => Card::new("Downloads", "2025")
                 .chart(
@@ -1616,6 +1646,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
             BarLeftAligned,
             BarRightAligned,
             BarNegative,
+            BarPinned,
             BarGradientBottom,
             BarGradientTop,
             BarGradientLeft,
