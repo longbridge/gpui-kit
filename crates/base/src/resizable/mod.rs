@@ -64,7 +64,7 @@ impl ResizableState {
     /// the preferred sizes on the next load and leave the hidden panel no
     /// room once it is shown again. So while any panel is hidden every panel
     /// reports its preferred size, which is the split it had before.
-    pub fn layout_sizes(&self) -> Vec<Pixels> {
+    pub(crate) fn layout_sizes(&self) -> Vec<Pixels> {
         if !self.panels.iter().any(|panel| panel.hidden) {
             return self.sizes.clone();
         }
