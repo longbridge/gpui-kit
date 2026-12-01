@@ -3635,6 +3635,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn replay_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
+            cx.propagate();
             return;
         }
         let replay = if undo {
@@ -3643,6 +3644,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.undo_manager.redo()
         };
         let Some(replay) = replay else {
+            // Nothing to replay: let an enclosing view handle the action.
+            cx.propagate();
             return;
         };
         let token_aware = self.inline_tokens.is_some()
@@ -6161,6 +6164,55 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_reach_the_parent_only_without_a_step_to_replay(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        /// A parent that counts the undo and redo actions that reach it.
+        struct UndoParent {
+            input: Entity<InputBaseState<InputMode>>,
+            undos: Rc<Cell<usize>>,
+            redos: Rc<Cell<usize>>,
+        }
+
+        impl Render for UndoParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (undos, redos) = (self.undos.clone(), self.redos.clone());
+                div()
+                    .size_full()
+                    .on_action(move |_: &Undo, _, _| undos.set(undos.get() + 1))
+                    .on_action(move |_: &Redo, _, _| redos.set(redos.get() + 1))
+                    .child(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (undos, redos) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (parent, cx) = cx.add_window_view(|window, cx| UndoParent {
+            input: cx.new(|cx| crate::input::InputState::new(window, cx)),
+            undos: undos.clone(),
+            redos: redos.clone(),
+        });
+        let input = parent.read_with(cx, |parent, _| parent.input.clone());
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        // An editable input with no history passes both actions on.
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!((undos.get(), redos.get()), (1, 1));
+
+        // With a typed step, the input replays it and keeps the action.
+        cx.simulate_input("a");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
+        assert_eq!((undos.get(), redos.get()), (1, 1));
     }
 
     #[gpui::test]
