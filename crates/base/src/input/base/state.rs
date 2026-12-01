@@ -3855,6 +3855,57 @@ impl<M: InputModeKind> InputBaseState<M> {
         !selection.is_empty() && selection.reversed
     }
 
+    /// Returns every selection as a UTF-8 byte range and whether it is reversed,
+    /// with the active selection first and the others in text order.
+    ///
+    /// Pass the result to [`Self::set_selections`] to restore them. As with
+    /// [`Self::is_selection_reversed`], collapsed selections are not reversed.
+    pub fn selections(&self) -> Vec<(Range<usize>, bool)> {
+        let mut selections: Vec<_> = self
+            .selections
+            .iter()
+            .map(|selection| {
+                let reversed = !selection.is_empty() && selection.reversed;
+                (selection.start..selection.end, reversed)
+            })
+            .collect();
+        selections[1..].sort_by_key(|(range, _)| range.start);
+        selections
+    }
+
+    /// Replace every selection, taking the shape [`Self::selections`] returns:
+    /// UTF-8 byte ranges with their direction, the active selection first.
+    ///
+    /// The first selection is set as [`Self::set_selected_range_with_direction`]
+    /// sets it, and the others are clipped as [`Self::add_selection`] clips
+    /// them. Overlapping selections are merged, keeping the active one. On a
+    /// single-line input only the first selection is used, and an empty list
+    /// changes nothing.
+    pub fn set_selections(
+        &mut self,
+        selections: Vec<(Range<usize>, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut selections = selections.into_iter();
+        let Some((range, reversed)) = selections.next() else {
+            return;
+        };
+        self.set_selected_range_with_direction(range, reversed, cx);
+        if !self.is_multi_line() {
+            return;
+        }
+
+        for (range, reversed) in selections {
+            let range = self.clip_selection_range(range);
+            let id = self.selections.generate_id();
+            let mut selection = CursorSelection::new(id, range.start, range.end);
+            selection.reversed = reversed && !selection.is_empty();
+            selection.column_anchor = self.preferred_column_for(selection.cursor_offset());
+            self.selections.add(selection);
+        }
+        self.selections.merge_overlapping();
+    }
+
     pub fn select_all(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
@@ -3914,16 +3965,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let range = self.normalize_token_range(range);
-        let end_bias = if range.start == range.end {
-            Bias::Left
-        } else {
-            Bias::Right
-        };
-        let start = self.cursor_boundary(range.start, Bias::Left);
-        // Match set_selected_range: expand UTF-8 boundaries first, then place
-        // the selection endpoint without splitting a CRLF newline.
-        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
+        let Range { start, end } = self.clip_selection_range(range);
 
         for sel in self.selections.iter() {
             if sel.start <= start && end <= sel.end {
@@ -3943,6 +3985,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.merge_overlapping();
         self.scroll_to(end, None, cx);
         cx.notify();
+    }
+
+    /// Clip a range for an additional selection, matching `set_selected_range`:
+    /// expand UTF-8 boundaries first, then place each endpoint without
+    /// splitting a CRLF newline.
+    fn clip_selection_range(&self, range: Range<usize>) -> Range<usize> {
+        let range = self.normalize_token_range(range);
+        let end_bias = if range.start == range.end {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        let start = self.cursor_boundary(range.start, Bias::Left);
+        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
+        start..end
     }
 
     /// Resolve a mouse position to a byte offset in the text.
@@ -11666,6 +11723,106 @@ mod tests {
         );
         view.input
             .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 2));
+    }
+
+    #[gpui::test]
+    fn test_selections_round_trip_with_directions(cx: &mut TestAppContext) {
+        let view =
+            InputView::build_editor(cx, |state| state.default_value("one two three four five"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        // The active selection is reversed and not the first in the text, and
+        // a collapsed caret asks to be reversed.
+        let expected = vec![(8..13, true), (0..3, false), (5..5, false), (19..23, true)];
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                assert_eq!(state.selections(), vec![(0..0, false)]);
+
+                state.set_selections(
+                    vec![(8..13, true), (19..23, true), (5..5, true), (0..3, false)],
+                    cx,
+                );
+                assert_eq!(state.selections(), expected);
+                assert_eq!(state.selected_range(), 8..13);
+                assert!(state.is_selection_reversed());
+                assert_eq!(state.cursor(), 8);
+
+                let saved = state.selections();
+                state.set_selections(saved, cx);
+                assert_eq!(state.selections(), expected);
+            });
+        });
+        // The restored selections are live: typing replaces each of them.
+        cx.simulate_keystrokes("x");
+        view.input.update_in(&mut cx, |state, window, cx| {
+            assert_eq!(state.value(), "x txwo x four x");
+            state.undo(&Undo, window, cx);
+            assert_eq!(state.value(), "one two three four five");
+            assert_eq!(state.selections(), expected);
+
+            // Each caret extends from the end its direction puts it on.
+            state.select_right(&SelectRight, window, cx);
+            assert_eq!(
+                state.selections(),
+                vec![(9..13, true), (0..4, false), (5..6, false), (20..23, true)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_set_selections_clips_and_merges(cx: &mut TestAppContext) {
+        let view = InputView::build_textarea(cx, |state| state.default_value("abcdef\r\nxyz"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+
+                // Overlapping selections merge into the active one, which
+                // keeps its direction.
+                state.set_selections(vec![(2..5, true), (0..3, false), (4..6, false)], cx);
+                assert_eq!(state.selections(), vec![(0..6, true)]);
+
+                // A collapsed caret is not reversed, so merging it into a
+                // forward selection keeps that selection forward.
+                state.set_selections(vec![(0..1, false), (3..3, true), (3..5, false)], cx);
+                assert_eq!(state.selections(), vec![(0..1, false), (3..5, false)]);
+
+                // Offsets past the end are clipped, and a caret inside CRLF
+                // moves before it, as with `add_selection`.
+                state.set_selections(vec![(9..9, false), (7..7, false), (20..30, true)], cx);
+                assert_eq!(
+                    state.selections(),
+                    vec![(9..9, false), (6..6, false), (11..11, false)]
+                );
+
+                // An empty list keeps the current selections.
+                state.set_selections(Vec::new(), cx);
+                assert_eq!(state.selections().len(), 3);
+
+                // Setting one range still removes the other cursors.
+                state.set_selected_range(1..2, cx);
+                assert_eq!(state.selections(), vec![(1..2, false)]);
+
+                // A selection shrunk back to a caret reads as not reversed.
+                state.select_left(&SelectLeft, window, cx);
+                state.select_left(&SelectLeft, window, cx);
+                state.select_right(&SelectRight, window, cx);
+                assert_eq!(state.selections(), vec![(1..1, false)]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_set_selections_keeps_first_on_single_line(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.default_value("one two"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.set_selections(vec![(4..7, true), (0..3, false)], cx);
+                assert_eq!(state.selections(), vec![(4..7, true)]);
+            });
+        });
     }
 
     #[gpui::test]

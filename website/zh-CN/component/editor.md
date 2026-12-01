@@ -609,6 +609,9 @@ editor.update(cx, |state, cx| {
 `is_selection_reversed()`，再通过 `set_selected_range_with_direction(range, reversed, cx)`
 恢复。范围使用 UTF-8 字节偏移；`set_selected_range` 仍将空范围视为光标位置。
 
+有多个光标时，请改为保存 `selections()`，再通过 `set_selections(selections, cx)` 恢复。
+每个选区由范围和是否反向组成，当前活动的选区排在第一个。
+
 ## 按内容定高
 
 `display_map().wrap_row_count()` 返回文本软换行后占用的行数，只读编辑器可以据此按内容设定高度。布局会在第一帧计算它；如果需要在此之前得到行数，请在设置值之后，用字体、字号和文本区宽度调用 `prewrap`：
