@@ -19,10 +19,6 @@ struct ToggleMoreMenu;
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = tabs_story, no_json)]
-struct ToggleDragReorder;
-
-#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
-#[action(namespace = tabs_story, no_json)]
 struct SetMaxTabWidth(usize);
 
 /// The max tab widths to choose from in the story, `None` leaves tabs uncapped.
@@ -37,7 +33,6 @@ pub struct TabsStory {
     dynamic_scroll_handle: ScrollHandle,
     size: Size,
     menu: bool,
-    drag_reorder: bool,
     max_width_ix: usize,
 }
 
@@ -70,7 +65,6 @@ impl TabsStory {
             dynamic_scroll_handle: ScrollHandle::new(),
             size: Size::default(),
             menu: false,
-            drag_reorder: false,
             max_width_ix: 0,
         }
     }
@@ -176,10 +170,6 @@ impl Render for TabsStory {
                 this.menu = !this.menu;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleDragReorder, _, cx| {
-                this.drag_reorder = !this.drag_reorder;
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, action: &SetMaxTabWidth, _, cx| {
                 this.max_width_ix = action.0;
                 cx.notify();
@@ -209,15 +199,8 @@ impl Render for TabsStory {
                     )
                     .dropdown_child(Button::new("tabs-options").label("Options"), {
                         let menu = self.menu;
-                        let drag_reorder = self.drag_reorder;
                         move |popup, _, _| {
-                            popup
-                                .menu_with_check("More menu", menu, Box::new(ToggleMoreMenu))
-                                .menu_with_check(
-                                    "Drag reorder",
-                                    drag_reorder,
-                                    Box::new(ToggleDragReorder),
-                                )
+                            popup.menu_with_check("More menu", menu, Box::new(ToggleMoreMenu))
                         }
                     }),
             )
@@ -409,7 +392,7 @@ impl Render for TabsStory {
             .child(
                 section("Dynamic Tabs")
                     .description(
-                        "Tabs can be added, removed, and composed with prefix and suffix content. Right-click a tab to close it, the others, or those to its right.",
+                        "Tabs can be added, removed, and composed with prefix and suffix content. Right-click a tab to close it, the others, or those to its right. Drag a tab onto another to move it before or after that tab.",
                     )
                     .w_full()
                     .child(
@@ -436,7 +419,6 @@ impl Render for TabsStory {
                             .segmented()
                             .with_size(self.size)
                             .when_some(max_width, |this, max_width| this.max_width(max_width))
-                            .drag_reorder(self.drag_reorder)
                             .on_reorder({
                                 let view = cx.entity();
                                 move |from, to, _, cx| {
