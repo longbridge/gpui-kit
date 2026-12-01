@@ -217,6 +217,7 @@ impl ResizableState {
         cx: &mut Context<Self>,
     ) {
         let mut changed = false;
+        let mut revealed = false;
         for ((panel, size), visible) in self.panels.iter_mut().zip(&mut self.sizes).zip(visibility)
         {
             if panel.hidden == visible {
@@ -227,7 +228,20 @@ impl ResizableState {
                 } else {
                     px(0.)
                 };
+                revealed |= visible;
                 changed = true;
+            }
+        }
+        if revealed {
+            // While a panel was hidden its siblings filled its space, and a
+            // container resize in the meantime may have stretched their
+            // measured sizes. Bring every shown panel back to its preferred
+            // size so the revealed one finds its share again instead of being
+            // pushed out of view.
+            for (panel, size) in self.panels.iter().zip(&mut self.sizes) {
+                if let (false, Some(preferred)) = (panel.hidden, panel.size) {
+                    *size = preferred;
+                }
             }
         }
         if changed {
@@ -446,12 +460,18 @@ impl ResizableState {
             return;
         }
 
+        // With a panel hidden, the shown panels only stand in for its space
+        // until it returns. Their stretched size is not a preference, and
+        // recording it as one would leave no room for the hidden panel later.
+        let record_preference = !self.panels.iter().any(|panel| panel.hidden);
         for i in 0..self.panels.len() {
             if self.panels[i].hidden {
                 continue;
             }
             if self.panels[i].fixed {
-                self.panels[i].size = Some(self.sizes[i]);
+                if record_preference {
+                    self.panels[i].size = Some(self.sizes[i]);
+                }
                 continue;
             }
             let size = self.sizes[i];
@@ -459,7 +479,9 @@ impl ResizableState {
             let new_size = available * ratio;
 
             self.sizes[i] = new_size;
-            self.panels[i].size = Some(new_size);
+            if record_preference {
+                self.panels[i].size = Some(new_size);
+            }
         }
         cx.notify();
     }
@@ -916,6 +938,32 @@ mod tests {
                 state.sync_panel_visibility([true; 4].into_iter(), cx);
                 assert_eq!(state.sizes[1], px(200.));
                 assert_eq!(state.next_visible_panel(0), Some(1));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn revealing_a_panel_restores_the_split_after_the_container_was_measured(
+        cx: &mut TestAppContext,
+    ) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.sync_panels_count(Axis::Vertical, 2, cx);
+                state.adopt_sizes(&[Some(px(405.)), Some(px(405.))], cx);
+
+                // The second panel starts hidden, so the first one fills the
+                // container when it is measured for the first time.
+                state.sync_panel_visibility([true, false].into_iter(), cx);
+                state.bounds.size = size(px(300.), px(810.));
+                state.adjust_to_container_size(cx);
+                assert_eq!(state.sizes.as_slice(), &[px(810.), px(0.)]);
+                assert_eq!(state.panels[0].size, Some(px(405.)));
+
+                // Revealing it brings back the split it was given, instead of
+                // leaving it no room next to the stretched first panel.
+                state.sync_panel_visibility([true, true].into_iter(), cx);
+                assert_eq!(state.sizes.as_slice(), &[px(405.), px(405.)]);
             });
         });
     }
