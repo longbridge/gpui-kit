@@ -1927,7 +1927,6 @@ console.log(answer);
             (var_env + 4, "env", "property"),
         ] {
             let names = names_at(start, text);
-            eprintln!("HCLPROBE {text:?} @{start} -> {names:?}");
             assert!(
                 !names.is_empty() && names.iter().all(|name| name == expected),
                 "{text:?} at {start} resolved to {names:?}, expected only {expected}"
@@ -1936,13 +1935,11 @@ console.log(answer);
         // A bare reference is a plain variable, not a special one.
         let foo = refs.find("foo").unwrap();
         let names = names_at(foo, "foo");
-        eprintln!("HCLPROBE foo -> {names:?}");
         assert!(!names.is_empty() && names.iter().all(|name| name == "variable"));
         // A plain block label keeps its current behaviour.
         let label = refs.find("\"region\"").unwrap();
         // The quotes and the literal are separate nodes; check the literal.
         let names = names_at(label + 1, "region");
-        eprintln!("HCLPROBE label -> {names:?}");
         assert!(!names.is_empty() && names.iter().all(|name| name == "string"));
     }
 
