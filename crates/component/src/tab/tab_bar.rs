@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{
     Anchor, AnyElement, App, Background, Bounds, ClickEvent, Context, Edges, ElementId, Entity,
@@ -15,6 +15,7 @@ use super::{
     tab::{FOLDER_TAB_GAP, FolderTabMetrics},
 };
 use crate::button::{Button, ButtonVariants as _};
+use crate::hover_card::HoverCard;
 use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use crate::scroll::ScrollableMask;
 use crate::{
@@ -65,6 +66,8 @@ pub struct TabBar {
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     context_menu: Option<Rc<TabContextMenu>>,
+    tab_preview: bool,
+    preview_content: Option<Rc<dyn Fn(usize) -> AnyElement + 'static>>,
 }
 
 impl TabBar {
@@ -87,6 +90,8 @@ impl TabBar {
             context_menu: None,
             menu: false,
             max_width: None,
+            tab_preview: false,
+            preview_content: None,
         }
     }
 
@@ -210,6 +215,57 @@ impl TabBar {
     {
         self.context_menu = Some(Rc::new(f));
         self
+    }
+
+    /// Show a preview card while the pointer rests on a tab. Without caller
+    /// content the card shows the tab's icon and label; hand
+    /// [`Self::preview_content`] to replace it per tab. Default: `false`.
+    pub fn tab_preview(mut self, tab_preview: bool) -> Self {
+        self.tab_preview = tab_preview;
+        self
+    }
+
+    /// Replace the default preview card with caller-built content, called
+    /// with the hovered tab's index. Needs [`Self::tab_preview`].
+    pub fn preview_content<F>(mut self, content: F) -> Self
+    where
+        F: Fn(usize) -> AnyElement + 'static,
+    {
+        self.preview_content = Some(Rc::new(content));
+        self
+    }
+
+    /// Wrap a tab in a hover preview card, replacing it with caller content
+    /// when the caller handed some in.
+    fn wrap_preview(
+        bar_id: &ElementId,
+        content: &Option<Rc<dyn Fn(usize) -> AnyElement + 'static>>,
+        ix: usize,
+        label: Option<SharedString>,
+        icon: Option<Icon>,
+        tab: AnyElement,
+    ) -> AnyElement {
+        let content = content.clone();
+
+        HoverCard::new(ElementId::NamedChild(
+            Arc::new(bar_id.clone()),
+            format!("preview-{ix}").into(),
+        ))
+        .trigger(tab)
+        .content(move |_, _, _| match content.as_ref() {
+            Some(build) => build(ix),
+            None => h_flex()
+                .items_center()
+                .gap_2()
+                .max_w(px(280.))
+                .text_sm()
+                .when_some(icon.clone(), |card, icon| card.child(icon.size(px(14.))))
+                .when_some(label.clone(), |card, label| {
+                    card.child(div().min_w_0().truncate().child(label))
+                })
+                .into_any_element(),
+        })
+        .into_any_element()
     }
 
     /// Render the sliding indicator element for animated tab switching.
@@ -599,7 +655,7 @@ impl RenderOnce for TabBar {
                 None => tab.into_any_element(),
             };
 
-            rendered_tabs.push(if let Some(ref rc) = bounds_rc {
+            let rendered = if let Some(ref rc) = bounds_rc {
                 let rc = rc.clone();
                 let selected = selected_index == Some(ix);
                 // `tabs-inner` is tracked by `ScrollHandle`, which indexes its
@@ -672,7 +728,26 @@ impl RenderOnce for TabBar {
                     .into_any_element()
             } else {
                 tab
-            });
+            };
+            // The hover preview wraps the tab directly. It is information, so
+            // it shows regardless of selection or disabled state.
+            let (meta_label, meta_icon) = match item_metas.last() {
+                Some((label, icon, _, _)) => (label.clone(), icon.clone()),
+                None => (None, None),
+            };
+            let rendered = if self.tab_preview {
+                Self::wrap_preview(
+                    &self.id,
+                    &self.preview_content,
+                    ix,
+                    meta_label,
+                    meta_icon,
+                    rendered,
+                )
+            } else {
+                rendered
+            };
+            rendered_tabs.push(rendered);
         }
         // `ScrollHandle` indexes the strip's children in layout order, which
         // `TabReveal::item` maps back to tab indices.
@@ -2310,5 +2385,19 @@ mod tests {
         cx.simulate_click(item, Default::default());
         cx.run_until_parked();
         assert_eq!(*closed.borrow(), [1]);
+    }
+
+    /// The preview toggles default off and read back.
+    #[test]
+    fn tab_preview_defaults() {
+        let plain = TabBar::new("t");
+        assert!(!plain.tab_preview);
+        assert!(plain.preview_content.is_none());
+
+        let bar = TabBar::new("t")
+            .tab_preview(true)
+            .preview_content(|_| div().child("content").into_any_element());
+        assert!(bar.tab_preview);
+        assert!(bar.preview_content.is_some());
     }
 }
