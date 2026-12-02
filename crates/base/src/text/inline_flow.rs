@@ -1676,7 +1676,7 @@ fn line_ranges(
                 }
             }
             if end > start && end < hard_line.end {
-                end += hanging_len(flow, end, hard_line.end);
+                end += hanging_len(flow, &fragments, hard_line.start, end, hard_line.end);
             }
             ranges.push(start..end);
             start = end;
@@ -1690,8 +1690,14 @@ fn line_ranges(
     ranges
 }
 
-fn hanging_len(flow: &FlowItems, ix: usize, end: usize) -> usize {
-    let Some((_, MeasureItem::Text { text, .. }, item)) = flow.over(&(ix..end)).next() else {
+fn hanging_len(
+    flow: &FlowItems,
+    fragments: &WrapFragments<'_>,
+    hard_line_start: usize,
+    ix: usize,
+    end: usize,
+) -> usize {
+    let Some((_, MeasureItem::Text { .. }, item)) = flow.over(&(ix..end)).next() else {
         return 0;
     };
     if ix == item.start {
@@ -1699,7 +1705,11 @@ fn hanging_len(flow: &FlowItems, ix: usize, end: usize) -> usize {
     }
     // The wrapper may report a boundary inside a multi-byte character
     // (#4306); nothing can hang there, so keep the break as it is.
-    let Some(rest) = text.get(ix - item.start..end.min(item.end) - item.start) else {
+    let Some(rest) = fragments.text_at(ix - hard_line_start) else {
+        return 0;
+    };
+    let rest_len = end.min(item.end).saturating_sub(ix);
+    let Some(rest) = rest.get(..rest.len().min(rest_len)) else {
         return 0;
     };
     let marks: usize = rest
@@ -1782,6 +1792,26 @@ impl<'a> WrapFragments<'a> {
             input: Vec::new(),
             untrimmed: None,
         }
+    }
+
+    /// Returns the remaining text slice starting at `offset` (an offset in the
+    /// hard line at or after the current line start) if `offset` lies inside a
+    /// text wrap fragment. Returns `None` when `offset` falls on or inside an
+    /// atomic element fragment (such as an inline-code span or image), so
+    /// `hanging_len` never splits an element or desynchronizes `ix_start`.
+    fn text_at(&self, offset: usize) -> Option<&'a str> {
+        let mut frag_start = self.ix_start;
+        for fragment in &self.fragments[self.ix..] {
+            let len = fragment_len(fragment);
+            if frag_start + len > offset {
+                return match *fragment {
+                    WrapLineFragment::Text { text } => text.get(offset.checked_sub(frag_start)?..),
+                    WrapLineFragment::Element { .. } => None,
+                };
+            }
+            frag_start += len;
+        }
+        None
     }
 
     /// Starts the next line at `start`, an offset in the hard line. Lines
@@ -2436,9 +2466,10 @@ mod tests {
             highlights: Arc::from([]),
         }];
         let flow = FlowItems::new(&items, gpui::px(16.), gpui::px(16.));
+        let fragments = WrapFragments::new(vec![WrapLineFragment::text("abc与def")]);
         // '与' covers bytes 3..6.
-        assert_eq!(super::hanging_len(&flow, 4, 9), 0);
-        assert_eq!(super::hanging_len(&flow, 6, 9), 0);
+        assert_eq!(super::hanging_len(&flow, &fragments, 0, 4, 9), 0);
+        assert_eq!(super::hanging_len(&flow, &fragments, 0, 6, 9), 0);
     }
 
     use super::*;
@@ -3745,5 +3776,33 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn hanging_punctuation_does_not_split_inline_code_element_or_panic_on_cjk() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
+        use gpui::{Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(10.)),
+            ..Default::default()
+        };
+        let source = "prefixword_long `. bar_code`与))))))))";
+        let items = vec![marked_text(source)];
+        let layout = window.update(|_, window, cx| {
+            layout_flow(&items, &[None], &style, Some(px(100.)), window, cx)
+        });
+        let reconstructed: String = layout
+            .fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                PositionedFragment::Text { text, .. } => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reconstructed, source.replace('`', ""));
     }
 }
