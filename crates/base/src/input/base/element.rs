@@ -3312,7 +3312,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // only cover visible (non-folded) lines.
         let mut run_offset = 0;
         let run_index = RunIndex::new(runs);
-        let inlays = state.extras.inlay_hints();
+        let inlays = M::inlay_hints(state);
         let inlay_style = window.text_style();
         let inlay_color = if state.disabled {
             state.editor_style.muted_foreground.opacity(0.5)

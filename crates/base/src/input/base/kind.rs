@@ -48,13 +48,34 @@ pub struct TextareaMode;
 /// Source code, with language features: the mode of [`crate::input::EditorState`].
 pub struct EditorMode;
 
-mod sealed {
-    pub trait Sealed {}
+pub(crate) mod sealed {
+    use super::{Inlay, InputBaseState, InputModeKind, Window};
+
+    /// Also holds the hooks the shared element calls that are not public API,
+    /// since code outside the crate cannot name this trait.
+    pub trait Sealed {
+        /// Inlay hints to draw between the characters, sorted by offset.
+        fn inlay_hints(_state: &InputBaseState<Self>) -> &[Inlay]
+        where
+            Self: InputModeKind,
+        {
+            &[]
+        }
+
+        /// Gives soft wrap the width of each inlay hint before layout.
+        fn sync_inlay_hint_widths(
+            _state: &mut InputBaseState<Self>,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<InputBaseState<Self>>,
+        ) where
+            Self: InputModeKind,
+        {
+        }
+    }
 }
 
 impl sealed::Sealed for InputMode {}
 impl sealed::Sealed for TextareaMode {}
-impl sealed::Sealed for EditorMode {}
 
 /// The modes whose layout spans more than one line: [`TextareaMode`] and
 /// [`EditorMode`].
@@ -160,11 +181,6 @@ pub trait InputExtras: Default + 'static {
         _range: &std::ops::Range<usize>,
     ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
         Vec::new()
-    }
-
-    /// Inlay hints to draw between the characters, sorted by offset.
-    fn inlay_hints(&self) -> &[Inlay] {
-        &[]
     }
 
     /// The symbol range the hover popover is anchored to.
@@ -282,14 +298,6 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
 
     /// Refreshes language-server state after the text changed.
     fn refresh_language_features(
-        _state: &mut InputBaseState<Self>,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) {
-    }
-
-    /// Gives soft wrap the width of each inlay hint before layout.
-    fn sync_inlay_hint_widths(
         _state: &mut InputBaseState<Self>,
         _window: &mut Window,
         _cx: &mut gpui::Context<InputBaseState<Self>>,

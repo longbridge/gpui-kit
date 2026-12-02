@@ -171,14 +171,6 @@ impl InputModeKind for EditorMode {
         state.extras.lsp.update(&text, window, cx);
     }
 
-    fn sync_inlay_hint_widths(
-        state: &mut InputBaseState<Self>,
-        window: &mut Window,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) {
-        state.sync_inlay_hint_widths(window, cx);
-    }
-
     fn accept_inline_completion(
         state: &mut InputBaseState<Self>,
         window: &mut Window,
@@ -307,6 +299,20 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+    }
+}
+
+impl crate::input::kind::sealed::Sealed for EditorMode {
+    fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
+        &state.extras.lsp.inlay_hints.inlays
+    }
+
+    fn sync_inlay_hint_widths(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_inlay_hint_widths(window, cx);
     }
 }
 
@@ -446,10 +452,6 @@ impl crate::input::InputExtras for super::EditorExtras {
         range: &std::ops::Range<usize>,
     ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
         self.lsp.document_colors_for_range(text, range)
-    }
-
-    fn inlay_hints(&self) -> &[super::lsp::Inlay] {
-        &self.lsp.inlay_hints.inlays
     }
 
     fn hover_symbol_range(&self) -> Option<std::ops::Range<usize>> {
