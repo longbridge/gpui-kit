@@ -124,9 +124,9 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 
 - The feature switches GPUI, the native platforms, the WebAssembly backend and every enabled Kit layer together.
 - Your code does not change: keep using `gpui_kit::*`, `gpui_kit::component` and `#[gpui_kit::test]`. No `[patch]`, extra engine dependency or crate alias is needed.
-- It works with `default-features = false` and with `assets`, `test-support`, `inspector` or `profiler`.
+- To skip compiling upstream GPUI, use `default-features = false` and explicitly enable `gpui-fast` and the layers you need. It also works with `assets`, `test-support`, `inspector` or `profiler`.
 - GPUI Fast dependencies use `0.1.0` requirements, so `cargo update` can select compatible `0.1.x` releases.
-- Cargo features are additive: enabling Fast selects its public types for the whole dependency graph, while upstream packages remain build dependencies. Do not mix Kit's Fast types with a direct dependency on upstream GPUI.
+- Cargo features are additive: upstream packages still compile if any dependency in the graph enables `gpui-pre`. Do not mix Kit's Fast types with a direct dependency on upstream GPUI.
 - If you use Base, Component, assets, FPS, WebView or Shell on their own, enable their `gpui-fast` feature too when selecting a backend explicitly.
 
 In a checkout of this repository, compare the gallery with `cargo run` and `cargo run --features gpui-fast`. WebAssembly builds use the nightly toolchain described in [WebAssembly](./webassembly.md).
