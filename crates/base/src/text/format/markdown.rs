@@ -290,6 +290,8 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
             })
         }
         "s" | "del" | "strike" => TextMark::default().strikethrough(),
+        "sup" => TextMark::default().superscript(),
+        "sub" => TextMark::default().subscript(),
         "mark" => {
             let color = super::html::mark_color_from_values(
                 inline_html_attr(attrs, "color"),
@@ -1572,6 +1574,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::node::TextScript;
     use gpui::ParentElement;
 
     #[test]
@@ -3187,6 +3190,75 @@ mod tests {
         assert_eq!(marked(|mark| mark.link.is_some()), ["L"]);
         assert_eq!(marked(|mark| mark.underline), ["I"]);
         assert_eq!(marked(|mark| mark.italic), ["V"]);
+    }
+
+    fn script_runs(paragraph: &Paragraph, script: TextScript) -> Vec<String> {
+        paragraph
+            .children
+            .iter()
+            .flat_map(|node| {
+                node.marks
+                    .iter()
+                    .filter(|(_, mark)| mark.script == Some(script))
+                    .map(|(range, _)| node.text[range.clone()].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdown_inline_superscript_marks_the_digit() {
+        let source = "mc<sup>2</sup>";
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        assert_eq!(document.text(), "mc2\n");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Super), ["2"]);
+    }
+
+    #[test]
+    fn markdown_inline_subscript_marks_the_digit() {
+        let source = "H<sub>2</sub>O";
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        assert_eq!(document.text(), "H2O\n");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Sub), ["2"]);
+    }
+
+    #[test]
+    fn markdown_nested_subscript_wins_over_superscript() {
+        let source = "<sup><sub>x</sub></sup>";
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Sub), ["x"]);
+        assert!(script_runs(paragraph, TextScript::Super).is_empty());
+    }
+
+    #[test]
+    fn markdown_inline_superscript_inside_bold_stays_bold() {
+        let source = "**x<sup>2</sup>**";
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        let node = &paragraph.children[0];
+        let bold_at = |ch| {
+            let ix = node.text.find(ch).expect(ch);
+            node.marks
+                .iter()
+                .any(|(range, mark)| mark.bold && range.contains(&ix))
+        };
+        assert!(bold_at("x") && bold_at("2"), "superscript digit stays bold");
+        assert_eq!(script_runs(paragraph, TextScript::Super), ["2"]);
     }
 
     #[test]
