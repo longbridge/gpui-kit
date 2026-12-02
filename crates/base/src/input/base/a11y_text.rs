@@ -216,6 +216,7 @@ impl A11yTextRuns {
         for (index, run) in self.runs.iter().enumerate() {
             let id = ids[index];
             let mut node = accesskit::Node::new(accesskit::Role::TextRun);
+            node.set_text_direction(accesskit::TextDirection::LeftToRight);
             if run.continues {
                 node.set_next_on_line(ids[index + 1]);
             }
