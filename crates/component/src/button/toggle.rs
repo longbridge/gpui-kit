@@ -776,8 +776,10 @@ mod tests {
         assert_eq!(color.get(), Some(foreground));
     }
 
+    #[cfg(feature = "test-support")]
     struct NamingHarness;
 
+    #[cfg(feature = "test-support")]
     impl Render for NamingHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             ToggleGroup::new("names")
