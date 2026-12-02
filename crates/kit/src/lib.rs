@@ -31,11 +31,14 @@
 //! }
 //!
 //! fn main() {
-//!     gpui_kit::application().run(|cx| {
-//!         gpui_kit::init(cx);
-//!         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-//!             .expect("failed to open window");
-//!     });
+//!     // `Assets` bundles the icons components draw; without it they render blank.
+//!     gpui_kit::application()
+//!         .with_assets(gpui_kit::assets::Assets)
+//!         .run(|cx| {
+//!             gpui_kit::init(cx);
+//!             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
+//!                 .expect("failed to open window");
+//!         });
 //! }
 //! ```
 //!
@@ -159,11 +162,14 @@ pub use gpui_base::is_mobile;
 /// }
 ///
 /// fn main() {
-///     gpui_kit::application().run(|cx| {
-///         gpui_kit::init(cx);
-///         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-///             .expect("failed to open window");
-///     });
+///     // `Assets` bundles the icons components draw; without it they render blank.
+///     gpui_kit::application()
+///         .with_assets(gpui_kit::assets::Assets)
+///         .run(|cx| {
+///             gpui_kit::init(cx);
+///             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
+///                 .expect("failed to open window");
+///         });
 /// }
 /// ```
 #[cfg(feature = "component")]
