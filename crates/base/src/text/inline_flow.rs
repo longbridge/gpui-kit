@@ -1703,6 +1703,8 @@ fn hanging_len(
     if ix == item.start {
         return 0;
     }
+    // The wrapper may report a boundary inside a multi-byte character
+    // (#4306); nothing can hang there, so keep the break as it is.
     let Some(rest) = fragments.text_at(ix - hard_line_start) else {
         return 0;
     };
@@ -2456,6 +2458,20 @@ pub(super) fn slice_ranges<T, U>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hanging_len_ignores_a_break_inside_a_character() {
+        let items = [MeasureItem::Text {
+            text: "abc与def".into(),
+            links: Arc::from([]),
+            highlights: Arc::from([]),
+        }];
+        let flow = FlowItems::new(&items, gpui::px(16.), gpui::px(16.));
+        let fragments = WrapFragments::new(vec![WrapLineFragment::text("abc与def")]);
+        // '与' covers bytes 3..6.
+        assert_eq!(super::hanging_len(&flow, &fragments, 0, 4, 9), 0);
+        assert_eq!(super::hanging_len(&flow, &fragments, 0, 6, 9), 0);
+    }
+
     use super::*;
     use gpui::SharedUri;
 

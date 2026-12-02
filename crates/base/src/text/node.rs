@@ -4492,17 +4492,18 @@ impl BlockNode {
                             .min_w(px(column.min))
                             .max_w(px(column.max))
                             .overflow_hidden()
+                            // A cell grows to its row's height; its content
+                            // is in the middle, as browsers draw `td`.
+                            .flex()
+                            .flex_col()
+                            .justify_center()
                             // Align the content box, not its text: GPUI
                             // paints `text_align` with an offset that
                             // `TextLayout` hit-testing leaves out, so
                             // aligned text could not be selected where it
                             // shows.
-                            .when(align == ColumnumnAlign::Center, |this| {
-                                this.flex().flex_col().items_center()
-                            })
-                            .when(align == ColumnumnAlign::Right, |this| {
-                                this.flex().flex_col().items_end()
-                            })
+                            .when(align == ColumnumnAlign::Center, |this| this.items_center())
+                            .when(align == ColumnumnAlign::Right, |this| this.items_end())
                             .px_3()
                             .py(px(7.))
                             .refine_style(&style.table_cell())

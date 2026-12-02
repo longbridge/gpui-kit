@@ -180,7 +180,7 @@ menu.menu_with_check("Enable Feature", is_enabled, Box::new(ToggleFeature))
 也可以通过 `check_side` 将勾选图标放到右侧：
 
 ```rust
-menu.check_size(Side::Right)
+menu.check_side(Side::Right)
     .menu_with_check("Enable Feature", is_enabled, Box::new(ToggleFeature))
 ```
 
