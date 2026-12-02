@@ -28,7 +28,7 @@ use ropey::Rope;
 
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
-use super::lsp::{ContextMenuContent, HoverDefinition, InlineCompletion};
+use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
 use super::spacers::SpacerProvider;
 use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
@@ -162,6 +162,11 @@ pub trait InputExtras: Default + 'static {
         Vec::new()
     }
 
+    /// Inlay hints to draw between the characters, sorted by offset.
+    fn inlay_hints(&self) -> &[Inlay] {
+        &[]
+    }
+
     /// The symbol range the hover popover is anchored to.
     fn hover_symbol_range(&self) -> Option<std::ops::Range<usize>> {
         None
@@ -277,6 +282,14 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
 
     /// Refreshes language-server state after the text changed.
     fn refresh_language_features(
+        _state: &mut InputBaseState<Self>,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+    }
+
+    /// Gives soft wrap the width of each inlay hint before layout.
+    fn sync_inlay_hint_widths(
         _state: &mut InputBaseState<Self>,
         _window: &mut Window,
         _cx: &mut gpui::Context<InputBaseState<Self>>,

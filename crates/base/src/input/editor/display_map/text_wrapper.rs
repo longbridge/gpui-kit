@@ -914,9 +914,12 @@ impl TextWrapper {
         let mut wrap_line = |line_str: &str, wrap_width: Pixels, line_start: usize| {
             let mut fragments = Vec::new();
             let mut offset = 0;
-            let first = metrics.partition_point(|(r, _)| r.end <= line_start);
+            let mut inlays = Vec::new();
+            let mut has_elements = false;
+            // An inlay, whose range is empty, may sit at either end of the line.
+            let first = metrics.partition_point(|(r, _)| r.end < line_start);
             for (range, width) in &metrics[first..] {
-                if range.start >= line_start + line_str.len() {
+                if range.start > line_start + line_str.len() {
                     break;
                 }
                 if range.start < line_start || range.end > line_start + line_str.len() {
@@ -927,31 +930,62 @@ impl TextWrapper {
                 {
                     continue;
                 }
+                if range.is_empty() {
+                    inlays.push((range.start, *width));
+                } else {
+                    has_elements = true;
+                }
                 if offset < range.start {
                     fragments.push(LineFragment::text(&line_str[offset..range.start]));
                 }
                 fragments.push(LineFragment::element(*width, range.len()));
                 offset = range.end;
             }
-            if fragments.is_empty() {
-                // A line drawn partly in another weight or style is measured as drawn. The
-                // shortcuts below, and the cache, know only the wrapper's font.
+            if !has_elements {
+                // A line drawn partly in another weight or style, or with inlays between its
+                // characters, is measured as drawn. The shortcuts below, and the cache, know
+                // only the wrapper's font and the text.
                 let line_end = line_start + line_str.len();
                 let first = spans.partition_point(|span| span.range.end <= line_start);
                 let last = spans.partition_point(|span| span.range.start < line_end);
                 let line_spans = &spans[first..last.max(first)];
-                if !line_spans.is_empty() && !line_str.is_empty() {
+                if (!line_spans.is_empty() || !inlays.is_empty()) && !line_str.is_empty() {
                     return measured_wrap_ranges(
                         line_str,
                         wrap_width,
                         wrapping_indent,
                         &mut scratch,
                         |range| {
-                            styled(
-                                &line_str[range.clone()],
-                                line_start + range.start,
-                                line_spans,
-                            )
+                            // The text between two inlays is drawn as its own piece, with
+                            // its own tab stops. An inlay at a wrap boundary starts the next
+                            // row.
+                            let mut width = px(0.);
+                            let mut start = range.start;
+                            for &(at, inlay_width) in &inlays {
+                                if at < range.start {
+                                    continue;
+                                }
+                                if at > range.end || (at == range.end && at < line_str.len()) {
+                                    break;
+                                }
+                                if start < at {
+                                    width += styled(
+                                        &line_str[start..at],
+                                        line_start + start,
+                                        line_spans,
+                                    );
+                                    start = at;
+                                }
+                                width += inlay_width;
+                            }
+                            if start < range.end {
+                                width += styled(
+                                    &line_str[start..range.end],
+                                    line_start + start,
+                                    line_spans,
+                                );
+                            }
+                            width
                         },
                     );
                 }
@@ -1076,16 +1110,16 @@ impl TextWrapper {
             .collect();
         rows.sort_unstable();
         rows.dedup();
-        for row in rows {
-            let start = text.line_start_offset(row);
-            let end = text.line_end_offset(row);
-            self.update(
-                &text,
-                &(start..end),
-                &Rope::from(text.slice(start..end).to_string()),
-                cx,
-            );
-        }
+        let edits: Vec<(Range<usize>, Rope)> = rows
+            .into_iter()
+            .map(|row| {
+                let range = text.line_start_offset(row)..text.line_end_offset(row);
+                let new_text = Rope::from(text.slice(range.clone()));
+                (range, new_text)
+            })
+            .collect();
+        // The font is unchanged, so the cached plain widths stay valid.
+        self.update_wrapped_ranges(&text, &edits, Reuse::Measurements, cx);
     }
 
     /// Move the font spans over an edit of `range` into `new_len` bytes, the way text
@@ -1622,8 +1656,8 @@ impl LineLayout {
             for (relative_offset, c) in wrapped_line.text.char_indices() {
                 if matches!(c, ' ' | '\t') {
                     let is_tab = c == '\t';
-                    let start_x = wrapped_line.x_for_index(relative_offset);
-                    let end_x = wrapped_line.x_for_index(relative_offset + c.len_utf8());
+                    let (start_x, end_x) = wrapped_line
+                        .x_range_for_chars(relative_offset..relative_offset + c.len_utf8());
                     // Center the indicator in the actual character's space
                     let x_position = if c == ' ' {
                         (start_x + end_x).half() - space_indicator_offset

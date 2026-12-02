@@ -159,6 +159,7 @@ impl InputModeKind for EditorMode {
             .extras
             .overview_ruler_decorations
             .adjust_for_edit(range, new_len);
+        state.extras.lsp.inlay_hints.adjust(range, new_len);
     }
 
     fn refresh_language_features(
@@ -168,6 +169,14 @@ impl InputModeKind for EditorMode {
     ) {
         let text = state.text().clone();
         state.extras.lsp.update(&text, window, cx);
+    }
+
+    fn sync_inlay_hint_widths(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_inlay_hint_widths(window, cx);
     }
 
     fn accept_inline_completion(
@@ -437,6 +446,10 @@ impl crate::input::InputExtras for super::EditorExtras {
         range: &std::ops::Range<usize>,
     ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
         self.lsp.document_colors_for_range(text, range)
+    }
+
+    fn inlay_hints(&self) -> &[super::lsp::Inlay] {
+        &self.lsp.inlay_hints.inlays
     }
 
     fn hover_symbol_range(&self) -> Option<std::ops::Range<usize>> {
