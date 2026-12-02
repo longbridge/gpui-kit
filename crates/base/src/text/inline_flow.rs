@@ -10,9 +10,9 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
-    Refineable as _, ShapedLine, SharedString, Size, StyleRefinement, Styled, StyledImage as _,
-    TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point, prelude::FluentBuilder as _,
-    px, relative, size,
+    Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StyleRefinement, Styled,
+    StyledImage as _, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 
 use super::state::ParagraphRows;
@@ -2294,7 +2294,7 @@ fn broken_image_metrics(font_size: Pixels) -> (Pixels, Pixels) {
 
 /// The room a broken image takes in a line: its icon, then its alt text in
 /// the flow's typography, one line high.
-fn broken_image_size(
+pub(super) fn broken_image_size(
     alt: &str,
     text_style: &TextStyle,
     line_height: Pixels,
@@ -2310,6 +2310,36 @@ fn broken_image_size(
         width += gap + shape_line(alt, font_size, &[run], window).width;
     }
     size(width.ceil(), line_height.max(icon))
+}
+
+/// A broken image for a block of its own, outside a flow: the icon and alt
+/// text of [`broken_image`], in the typography it is laid out in.
+///
+/// An `Img` fallback is built without a window, so the text style is read
+/// when the placeholder is laid out, where the block's style is in effect.
+#[derive(IntoElement)]
+pub(super) struct BrokenImage {
+    alt: SharedString,
+}
+
+impl BrokenImage {
+    pub(super) fn new(alt: SharedString) -> Self {
+        Self { alt }
+    }
+}
+
+impl RenderOnce for BrokenImage {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let text_style = window.text_style();
+        let rem_size = window.rem_size();
+        let line_height = window.line_height();
+        let size = broken_image_size(&self.alt, &text_style, line_height, rem_size, window);
+        div()
+            .w(size.width)
+            .max_w_full()
+            .h(size.height)
+            .child(broken_image(self.alt, &text_style, rem_size))
+    }
 }
 
 /// What an image that cannot be loaded shows in its place: a broken image
