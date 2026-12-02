@@ -3036,6 +3036,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.auto_scroll.stop();
     }
 
+    /// Pressing the secondary modifier over a symbol arms go-to-definition at
+    /// the pointer, so Cmd/Ctrl+click works without moving the mouse first.
+    fn on_modifiers_changed(
+        &mut self,
+        event: &gpui::ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if !self.is_code_editor() || event.modifiers.alt || !event.modifiers.secondary(cx) {
+            return;
+        }
+        let position = window.mouse_position();
+        if !self.input_bounds.contains(&position) {
+            return;
+        }
+        let (offset, _) = self.index_for_mouse_position(position);
+        M::on_hover_definition(self, offset, window, cx);
+    }
+
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -5817,7 +5837,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
             .on_scroll(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(self.is_multi_line() && !self.disabled, |this| {
-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+                this.on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             })
             .when(!self.disabled, |this| {
                 if self.is_multi_line() && window.modifiers().alt {
