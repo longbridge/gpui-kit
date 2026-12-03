@@ -921,6 +921,12 @@ impl PopupMenu {
         self.menu_items.is_empty()
     }
 
+    /// Whether any item can be chosen, which separators, labels and disabled
+    /// items cannot.
+    pub(crate) fn has_enabled_items(&self) -> bool {
+        self.menu_items.iter().any(PopupMenuItem::is_clickable)
+    }
+
     fn clickable_menu_items(&self) -> impl Iterator<Item = (usize, &PopupMenuItem)> {
         self.menu_items
             .iter()
