@@ -617,10 +617,11 @@ impl PreparedItem {
                                     .justify_between()
                                     .overflow_x_hidden()
                                     .child(
-                                        h_flex()
-                                            .flex_row_dir(cx)
+                                        div()
                                             .flex_1()
-                                            .overflow_x_hidden()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_start(cx)
                                             .refine_style(&item.label_style)
                                             .child(item.label.clone()),
                                     )
