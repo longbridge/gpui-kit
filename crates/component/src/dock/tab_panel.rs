@@ -32,17 +32,20 @@ use crate::{
     ActiveTheme as _, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     dock::{
-        ClosePanel, PanelControl, PanelHandle, PanelStyle, SkinShared, ToggleZoom,
+        ClosePanel, PanelControl, PanelHandle, PanelStyle, PanelView, SkinShared, ToggleZoom,
         toggle_dock_by_user,
     },
     h_flex,
-    menu::DropdownMenu as _,
+    menu::{DropdownMenu as _, PopupMenu},
     tab::{Tab, TabBar},
 };
 
 /// Names the tab bar's zoom button in the debug-bounds map, so a test can ask
 /// a really-drawn frame whether the control was offered.
 const ZOOM_CONTROL_SELECTOR: &str = "dock-tab-bar-zoom-control";
+
+/// Debug-bounds selector for the toolbar's ellipsis menu button, for tests.
+const MENU_BUTTON_SELECTOR: &str = "dock-tab-bar-menu-button";
 
 /// Debug-bounds selector for a tab's close (X) button, for tests.
 const CLOSE_BUTTON_SELECTOR: &str = "dock-tab-close-button";
@@ -151,6 +154,34 @@ fn zoom_control(group: &TabGroupContext, cx: &App) -> Option<PanelControl> {
         .zoomable(cx)
         .then(|| PanelHandle::of(panel).and_then(|handle| handle.zoom_control(cx)))
         .flatten()
+}
+
+/// The toolbar's ellipsis menu: the panel's own entries, then Zoom when the
+/// panel puts it in the menu, then Close when the group may close the panel.
+fn panel_menu(
+    menu: PopupMenu,
+    panel: Option<&Arc<dyn PanelView>>,
+    zoomed: bool,
+    menu_zoom: bool,
+    closable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenu {
+    menu.when_some(panel, |menu, panel| panel.dropdown_menu(menu, window, cx))
+        .separator()
+        .when(menu_zoom, |menu| {
+            menu.menu(
+                match zoomed {
+                    true => t!("Dock.Zoom Out"),
+                    false => t!("Dock.Zoom In"),
+                },
+                Box::new(ToggleZoom),
+            )
+        })
+        .when(closable, |menu| {
+            menu.separator()
+                .menu(t!("Dock.Close"), Box::new(ClosePanel))
+        })
 }
 
 /// The payload for dragging the tab at `ix` out of its group, or `None` when
@@ -305,6 +336,15 @@ impl TabGroupSkin {
         let closable = group.is_closable();
         let buttons = handle.and_then(|handle| handle.toolbar_buttons(window, cx));
         let panel = handle.map(|handle| handle.panel());
+        // Only a panel's own entries can still fill the menu, and only asking
+        // the panel tells; the common configurations never reach the probe.
+        let has_menu = closable
+            || menu_zoom
+            || panel.as_ref().is_some_and(|panel| {
+                panel
+                    .dropdown_menu(PopupMenu::new(cx), window, cx)
+                    .has_enabled_items()
+            });
 
         h_flex()
             .gap_1()
@@ -343,32 +383,28 @@ impl TabGroupSkin {
                     )
                 },
             )
-            .child(
-                Button::new("menu")
-                    .icon(IconName::Ellipsis)
-                    .xsmall()
-                    .ghost()
-                    .tab_stop(false)
-                    .dropdown_menu(move |menu, window, cx| {
-                        menu.when_some(panel.clone(), |menu, panel| {
-                            panel.dropdown_menu(menu, window, cx)
+            .when(has_menu, |this| {
+                this.child(
+                    Button::new("menu")
+                        .icon(IconName::Ellipsis)
+                        .xsmall()
+                        .ghost()
+                        .tab_stop(false)
+                        .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
+                        .dropdown_menu(move |menu, window, cx| {
+                            panel_menu(
+                                menu,
+                                panel.as_ref(),
+                                zoomed,
+                                menu_zoom,
+                                closable,
+                                window,
+                                cx,
+                            )
                         })
-                        .separator()
-                        .menu_with_disabled(
-                            match zoomed {
-                                true => t!("Dock.Zoom Out"),
-                                false => t!("Dock.Zoom In"),
-                            },
-                            Box::new(ToggleZoom),
-                            !menu_zoom,
-                        )
-                        .when(closable, |menu| {
-                            menu.separator()
-                                .menu(t!("Dock.Close"), Box::new(ClosePanel))
-                        })
-                    })
-                    .anchor(Anchor::TopRight),
-            )
+                        .anchor(Anchor::TopRight),
+                )
+            })
     }
 
     /// The one-panel title bar: no tabs, just the title and the controls.
@@ -896,6 +932,7 @@ mod tests {
             DockSkin, Panel, panel_handle,
             test_support::{HideableProbe, MeasuredProbe},
         },
+        menu::PopupMenuItem,
     };
 
     struct Probe {
@@ -1209,6 +1246,215 @@ mod tests {
             drew,
             "a zoomable panel asking for a toolbar control gets one"
         );
+    }
+
+    /// What a [`MenuProbe`] adds to the ellipsis menu.
+    #[derive(Clone, Copy)]
+    enum MenuEntries {
+        Nothing,
+        Enabled,
+        /// Only a label and a disabled item: nothing to choose.
+        Inert,
+    }
+
+    /// A panel whose zoom control and own menu entries are set per test.
+    struct MenuProbe {
+        focus_handle: FocusHandle,
+        zoom: Option<PanelControl>,
+        entries: MenuEntries,
+    }
+
+    impl MenuProbe {
+        fn new(zoom: Option<PanelControl>, entries: MenuEntries, cx: &mut App) -> Entity<Self> {
+            cx.new(|cx| Self {
+                focus_handle: cx.focus_handle(),
+                zoom,
+                entries,
+            })
+        }
+    }
+
+    impl gpui_base::dock::Panel for MenuProbe {
+        fn panel_name(&self) -> &'static str {
+            "MenuProbe"
+        }
+    }
+
+    impl Panel for MenuProbe {
+        fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+            self.zoom
+        }
+
+        fn dropdown_menu(
+            &mut self,
+            menu: PopupMenu,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) -> PopupMenu {
+            match self.entries {
+                MenuEntries::Nothing => menu,
+                MenuEntries::Enabled => menu.menu("Info", Box::new(ToggleZoom)),
+                MenuEntries::Inert => {
+                    menu.label("Info")
+                        .menu_with_disabled("Later", Box::new(ToggleZoom), true)
+                }
+            }
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for MenuProbe {}
+
+    impl Focusable for MenuProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for MenuProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// Draw `layout` through the real [`DockSkin`] and report whether any tab
+    /// bar drew the ellipsis menu button.
+    fn drew_menu_button(
+        cx: &mut TestAppContext,
+        layout: impl FnOnce(&mut App) -> DockLayout,
+    ) -> bool {
+        cx.update(|cx| {
+            crate::init(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let skin = DockSkin::new(cx);
+            DockArea::new("skin", None, window, cx).with_renderer(skin)
+        });
+
+        cx.update(|window, cx| {
+            let layout = layout(cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.debug_bounds(MENU_BUTTON_SELECTOR).is_some()
+    }
+
+    /// One group holding one panel. It is the dock's last panel, so the group
+    /// cannot close it.
+    fn lone_menu_probe(
+        zoom: Option<PanelControl>,
+        entries: MenuEntries,
+    ) -> impl FnOnce(&mut App) -> DockLayout {
+        move |cx| DockLayout::tabs().panel_view(panel_handle(MenuProbe::new(zoom, entries, cx)), cx)
+    }
+
+    #[gpui::test]
+    fn a_menu_with_nothing_to_choose_draws_no_button(cx: &mut TestAppContext) {
+        let drew = drew_menu_button(
+            cx,
+            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Nothing),
+        );
+
+        assert!(
+            !drew,
+            "zoom is in the toolbar, the panel cannot be closed and adds nothing"
+        );
+    }
+
+    #[gpui::test]
+    fn a_menu_of_inert_entries_draws_no_button(cx: &mut TestAppContext) {
+        let drew = drew_menu_button(cx, lone_menu_probe(None, MenuEntries::Inert));
+
+        assert!(
+            !drew,
+            "a label and a disabled item give the user nothing to choose"
+        );
+    }
+
+    #[gpui::test]
+    fn a_panel_with_its_own_entries_draws_the_button(cx: &mut TestAppContext) {
+        let drew = drew_menu_button(
+            cx,
+            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Enabled),
+        );
+
+        assert!(drew, "the panel's own entry needs the menu");
+    }
+
+    #[gpui::test]
+    fn zoom_in_the_menu_draws_the_button(cx: &mut TestAppContext) {
+        let drew = drew_menu_button(
+            cx,
+            lone_menu_probe(Some(PanelControl::Menu), MenuEntries::Nothing),
+        );
+
+        assert!(drew, "zoom is offered from the menu");
+    }
+
+    #[gpui::test]
+    fn a_closable_panel_draws_the_button(cx: &mut TestAppContext) {
+        let drew = drew_menu_button(cx, |cx| {
+            DockLayout::h_split()
+                .child(
+                    DockLayout::tabs().panel_view(
+                        panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
+                        cx,
+                    ),
+                    None,
+                )
+                .child(
+                    DockLayout::tabs().panel_view(
+                        panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
+                        cx,
+                    ),
+                    None,
+                )
+        });
+
+        assert!(
+            drew,
+            "a group beside another can close its panel from the menu"
+        );
+    }
+
+    /// The labels of the menu's items, in order.
+    fn menu_labels(menu: &PopupMenu) -> Vec<String> {
+        menu.menu_items
+            .iter()
+            .filter_map(|item| match item {
+                PopupMenuItem::Item { label, .. } => Some(label.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Zoom is listed only when the panel puts it in the menu; a panel that
+    /// puts it in the toolbar or offers none gets no disabled leftover.
+    #[gpui::test]
+    fn the_menu_lists_zoom_only_when_the_panel_puts_it_there(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Probe {
+            focus_handle: cx.focus_handle(),
+        });
+
+        cx.update(|window, cx| {
+            let menu = panel_menu(PopupMenu::new(cx), None, false, false, true, window, cx);
+            assert_eq!(menu_labels(&menu), vec![t!("Dock.Close").to_string()]);
+
+            let menu = panel_menu(PopupMenu::new(cx), None, false, false, false, window, cx);
+            assert!(menu.is_empty(), "no zoom, no close, no entries");
+
+            let menu = panel_menu(PopupMenu::new(cx), None, true, true, true, window, cx);
+            assert_eq!(
+                menu_labels(&menu),
+                vec![
+                    t!("Dock.Zoom Out").to_string(),
+                    t!("Dock.Close").to_string()
+                ]
+            );
+        });
     }
 
     /// The centre and the bottom dock share the centre column, and both get
