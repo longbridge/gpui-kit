@@ -161,6 +161,11 @@ impl MessageScrollerState {
     }
 
     /// Append `count` rows to the end of the list.
+    ///
+    /// Append rows that come together in one call: with a uniform item height
+    /// and the tail followed, an append whose rows fit in the view gets no
+    /// height hint, so many `append(1)` in one frame leave the rows that end
+    /// up above the view uncounted in the scrollbar until they are laid out.
     pub fn append(&mut self, count: usize, cx: &mut Context<Self>) -> bool {
         let item_count = self.list_state.item_count();
         self.splice(item_count..item_count, count, cx)
