@@ -11,7 +11,7 @@ use gpui::{
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
     Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StyleRefinement, Styled,
-    StyledImage as _, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
+    StyledImage as _, TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
     prelude::FluentBuilder as _, px, relative, size,
 };
 
@@ -19,7 +19,10 @@ use super::state::ParagraphRows;
 use crate::text::text_view::{LinkClickHandlerFn, linked_image};
 
 use super::{
-    inline::{Inline, InlineHighlight, InlineState, code_insets, text_runs, text_size_ranges},
+    inline::{
+        Inline, InlineHighlight, InlineState, aligned_row_left, code_insets, text_runs,
+        text_size_ranges,
+    },
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
     range_highlight::RevealAt,
@@ -192,6 +195,9 @@ struct InlineFlowTypography {
 #[derive(Default)]
 struct InlineFlowLayout {
     fragments: Vec<PositionedFragment>,
+    /// Each line's number of fragments and the width of its text, laid out
+    /// from the left for `text_align` to move within the flow's bounds.
+    lines: Vec<(usize, Pixels)>,
     empty_lines: Vec<(usize, Bounds<Pixels>)>,
     size: Size<Pixels>,
     wrap_width: Option<Pixels>,
@@ -503,6 +509,20 @@ impl Element for InlineFlow {
         let typography = request_layout.typography.clone();
         let text_style = &typography.text_style;
         let mut elements = Vec::with_capacity(layout.fragments.len());
+        // Lines are laid out from the left. Like GPUI's text, the flow lines
+        // them up within the width it is given, from its left edge when a
+        // line overflows.
+        let align = text_style.text_align;
+        let line_left =
+            |width: Pixels| aligned_row_left(align, bounds.size.width, width).max(Pixels::ZERO);
+        let fragment_lefts = match align {
+            TextAlign::Left => Vec::new(),
+            _ => layout
+                .lines
+                .iter()
+                .flat_map(|(count, width)| std::iter::repeat_n(line_left(*width), *count))
+                .collect(),
+        };
 
         // A reveal goes to the fragment it starts in. A line break lays out
         // no fragment, so a reveal starting on one, or on an empty line, goes
@@ -576,7 +596,10 @@ impl Element for InlineFlow {
                 sink.report_empty_piece(
                     *key,
                     leaf_start + start - flow_start,
-                    Bounds::new(bounds.origin + line_bounds.origin, line_bounds.size),
+                    Bounds::new(
+                        bounds.origin + line_bounds.origin + point(line_left(Pixels::ZERO), px(0.)),
+                        line_bounds.size,
+                    ),
                 );
             }
         }
@@ -601,6 +624,11 @@ impl Element for InlineFlow {
         let paragraph_rows = paragraph_rows(&layout.fragments, bounds);
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
+            let flow_origin = bounds.origin
+                + point(
+                    fragment_lefts.get(fragment_ix).copied().unwrap_or_default(),
+                    px(0.),
+                );
             match fragment {
                 PositionedFragment::Object {
                     item_ix,
@@ -621,23 +649,20 @@ impl Element for InlineFlow {
                     };
                     let object_size = object.metrics.size;
                     let overlays =
-                        report_box(*item_ix, Bounds::new(bounds.origin + *origin, object_size));
+                        report_box(*item_ix, Bounds::new(flow_origin + *origin, object_size));
                     let mut element = InlineObject::new(
                         ("inline-object", *id),
                         text.clone(),
                         accessibility_label.clone(),
                         (**object).clone(),
                         selected.clone(),
-                        Bounds::new(
-                            bounds.origin + selection_bounds.origin,
-                            selection_bounds.size,
-                        ),
+                        Bounds::new(flow_origin + selection_bounds.origin, selection_bounds.size),
                         paragraph_rows,
                     )
                     .link(link.clone(), self.link_click_handler.clone())
                     .into_any_element();
                     element.prepaint_as_root(
-                        bounds.origin + *origin,
+                        flow_origin + *origin,
                         size(
                             AvailableSpace::Definite(object_size.width),
                             AvailableSpace::Definite(object_size.height),
@@ -682,7 +707,7 @@ impl Element for InlineFlow {
                     let insets = code_insets(highlights, font_size, window.rem_size());
                     let background = code_background
                         .as_ref()
-                        .map(|code| code.clone().offset(bounds.origin));
+                        .map(|code| code.clone().offset(flow_origin));
                     // The fragment's typography: the flow's style at the
                     // fragment's size, on one line. Fragments are already
                     // wrapped, so this leaf must not wrap independently.
@@ -691,6 +716,7 @@ impl Element for InlineFlow {
                     fragment_style.line_height =
                         (fragment_size.height - insets.top - insets.bottom).into();
                     fragment_style.white_space = WhiteSpace::Nowrap;
+                    fragment_style.text_align = TextAlign::Left;
                     let element = Inline::new(
                         state,
                         links.clone(),
@@ -722,7 +748,7 @@ impl Element for InlineFlow {
                             size(bounds.size.width, selection_bounds.size.height),
                         ))
                         .paragraph_rows(paragraph_rows)
-                        .paint_origin(bounds.origin + origin + point(insets.left, insets.top))
+                        .paint_origin(flow_origin + origin + point(insets.left, insets.top))
                         .into_any_element();
                     // The `Inline` is its own layout root, with no box around
                     // it: its text measures with the window's text style, so
@@ -732,7 +758,7 @@ impl Element for InlineFlow {
                             Some(fragment_style.subtract(&Default::default())),
                             |window| {
                                 element.prepaint_as_root(
-                                    bounds.origin + origin + point(insets.left, insets.top),
+                                    flow_origin + origin + point(insets.left, insets.top),
                                     size(
                                         AvailableSpace::Definite(
                                             fragment_size.width - insets.left - insets.right,
@@ -770,7 +796,7 @@ impl Element for InlineFlow {
                     };
                     let (origin, fragment_size) = (*origin, *fragment_size);
                     let overlays =
-                        report_box(*item_ix, Bounds::new(bounds.origin + origin, fragment_size));
+                        report_box(*item_ix, Bounds::new(flow_origin + origin, fragment_size));
                     let mut element = Self::image_element(
                         elements.len(),
                         source,
@@ -783,7 +809,7 @@ impl Element for InlineFlow {
                         self.link_click_handler.clone(),
                     );
                     element.prepaint_as_root(
-                        bounds.origin + origin,
+                        flow_origin + origin,
                         size(
                             AvailableSpace::Definite(fragment_size.width),
                             AvailableSpace::Definite(fragment_size.height),
@@ -1111,6 +1137,7 @@ fn layout_measured_flow(
         window,
     );
     let mut fragments = Vec::new();
+    let mut lines = Vec::with_capacity(line_ranges.len());
     let mut empty_lines = Vec::new();
     let mut max_width = Pixels::ZERO;
     let mut y = Pixels::ZERO;
@@ -1264,6 +1291,7 @@ fn layout_measured_flow(
                 ),
             ));
         }
+        lines.push((line_fragments.len(), line_width));
         let mut x = Pixels::ZERO;
         for mut fragment in line_fragments {
             // Give a text run's glyph box equal leading on both sides, as
@@ -1326,6 +1354,7 @@ fn layout_measured_flow(
 
     InlineFlowLayout {
         fragments,
+        lines,
         empty_lines,
         size: size(max_width, y),
         wrap_width,
