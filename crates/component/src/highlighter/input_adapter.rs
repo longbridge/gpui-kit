@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::{Range, RangeInclusive},
     rc::Rc,
     sync::{
@@ -45,6 +45,11 @@ const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 struct TreeSitterInputHighlighter {
     inner: Rc<RefCell<SyntaxHighlighter>>,
     parse_task: Rc<RefCell<Option<Task<()>>>>,
+    /// Whether a parse of this buffer has ever completed, synchronously or
+    /// from the background.  The tree's presence cannot tell this: a first
+    /// parse that misses the budget is restored as the empty placeholder
+    /// tree, so keying "first parse" off `tree()` would miss it.
+    parsed: Rc<Cell<bool>>,
 }
 
 impl TreeSitterInputHighlighter {
@@ -52,15 +57,16 @@ impl TreeSitterInputHighlighter {
         Self {
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
+            parsed: Rc::new(Cell::new(false)),
         }
     }
 
-    /// The synchronous parse budget: the larger first-parse budget while the
-    /// highlighter has no tree (including a retry before the background parse
-    /// of a first parse that missed the budget lands), the small edit budget
-    /// once it does.
+    /// The synchronous parse budget: the larger first-parse budget while no
+    /// parse of the buffer has ever landed (including a retry before the
+    /// background parse of a first parse that missed the budget lands, since
+    /// that parse is cold too), the small edit budget once one has.
     fn parse_timeout(&self) -> Option<Duration> {
-        let first_parse = self.inner.borrow().tree().is_none();
+        let first_parse = !self.parsed.get();
         Some(if first_parse {
             FIRST_PARSE_TIMEOUT
         } else {
@@ -80,13 +86,19 @@ impl TreeSitterInputHighlighter {
     ) {
         if completed {
             self.parse_task.borrow_mut().take();
+            self.parsed.set(true);
             return;
         }
 
         let highlighter = self.inner.clone();
         let parse_task = self.parse_task.clone();
+        let parsed = self.parsed.clone();
         let language = highlighter.borrow().language().clone();
         let old_tree = highlighter.borrow().tree().cloned();
+        // The debounce exists to coalesce edits; a buffer's first parse has
+        // nothing to coalesce, and paying it there delays the first colours
+        // by the full debounce for no benefit.
+        let first_parse = !parsed.get();
         let injection_data = highlighter.borrow().injection_parse_data();
         let text = text.clone();
         let text_for_apply = text.clone();
@@ -100,7 +112,9 @@ impl TreeSitterInputHighlighter {
                 }
             }
             let _cancel_guard = CancelOnDrop(cancel.clone());
-            cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            if !first_parse {
+                cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            }
 
             let parse_cancel = cancel.clone();
             let result = cx
@@ -153,6 +167,7 @@ impl TreeSitterInputHighlighter {
                 highlighter
                     .borrow_mut()
                     .apply_background_tree(tree, &text_for_apply, injections);
+                parsed.set(true);
                 let _ = entity.update(cx, |state, cx| {
                     state.apply_highlighter_fold_candidates(folds, cx);
                 });
