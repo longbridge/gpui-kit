@@ -264,6 +264,21 @@ For custom or remote search, update owner-held entries in `on_query` and call
 `state.set_loading(true, window, cx)` while waiting so the
 empty message is suppressed. Render the new entries when the response arrives.
 
+### Accessible Search Name
+
+Use `accessibility_label` to give the search field a stable name independent of
+its visible placeholder:
+
+```rust
+Command::new(&state)
+    .placeholder("Find an action…")
+    .accessibility_label("Search commands")
+```
+
+When no accessibility label is set, the search field uses its placeholder as
+its accessible name. The label applies only to the search field;
+`.searchable(false)` does not render a search field.
+
 ## Custom Rows and Virtualization
 
 `CommandItem::child` replaces an item's icon and label content with a lazy
@@ -313,6 +328,7 @@ with precise pixel scrolling, such as a trackpad or Magic Mouse on macOS, as
 | `on_confirm` | `on_confirm<F>(F) -> Self`, with the same `IndexPath` callback bounds; while the source window remains live, runs after the confirmed Action dispatches. |
 | `on_cancel` | `on_cancel<F>(F) -> Self`, where `F: Fn(&mut Window, &mut App) + 'static`, runs before Cancel propagates when Escape does not clear a searchable query. |
 | `placeholder` | `placeholder(impl Into<SharedString>) -> Self` sets the search-field placeholder. |
+| `accessibility_label` | `accessibility_label(impl Into<SharedString>) -> Self` sets the search field's accessible name. Falls back to the placeholder when unset. |
 | `empty` | `empty<F, E>(F) -> Self` renders custom content when there are no matches. |
 | `max_h` | `max_h(impl Into<DefiniteLength>) -> Self` sets the list maximum. Default: `18.75rem` (300px). |
 | `bordered` | `bordered(bool) -> Self` draws the surrounding border and rounding. Default: `true`. |
