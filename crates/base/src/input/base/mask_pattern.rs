@@ -281,9 +281,26 @@ impl MaskPattern {
     /// - text: 123456789
     /// - mask_text: (123)456-789
     pub fn mask(&self, text: &str) -> SharedString {
+        self.mask_with_cursor(text, text.len()).0
+    }
+
+    /// Format the text like [`Self::mask`], and move `cursor`, a byte offset
+    /// in `text`, to the matching offset in the result.
+    ///
+    /// The cursor stays after the same input characters: separators the mask
+    /// inserts or removes before it shift it, the ones after it do not.
+    pub(super) fn mask_with_cursor(&self, text: &str, cursor: usize) -> (SharedString, usize) {
+        let cursor = cursor.min(text.len());
         if self.is_none() {
-            return text.to_owned().into();
+            return (text.to_owned().into(), cursor);
         }
+
+        let chars_before = |counts: &dyn Fn(char) -> bool| {
+            text.char_indices()
+                .take_while(|(ix, _)| *ix < cursor)
+                .filter(|(_, ch)| counts(*ch))
+                .count()
+        };
 
         match self {
             Self::Number {
@@ -339,15 +356,22 @@ impl MaskPattern {
                         final_str
                     };
 
-                    return final_str.into();
+                    // Regrouping keeps the order of everything but the
+                    // separators, so count past those alone.
+                    let not_separator = |ch: char| ch != sep;
+                    let cursor =
+                        offset_after(&final_str, chars_before(&not_separator), not_separator);
+                    return (final_str.into(), cursor);
                 }
 
-                text.to_owned().into()
+                (text.to_owned().into(), cursor)
             }
             Self::Pattern { tokens, .. } => {
                 let mut result = String::new();
                 let mut text_index = 0;
                 let text_chars: Vec<char> = text.chars().collect();
+                let chars_before = chars_before(&|_| true);
+                let mut masked_cursor = (chars_before == 0).then_some(0);
                 for (pos, token) in tokens.iter().enumerate() {
                     if text_index >= text_chars.len() {
                         break;
@@ -361,12 +385,16 @@ impl MaskPattern {
                     result.push(mask_ch);
                     if ch == mask_ch {
                         text_index += 1;
+                        if text_index == chars_before {
+                            masked_cursor = Some(result.len());
+                        }
                         continue;
                     }
                 }
-                result.into()
+                let cursor = masked_cursor.unwrap_or(result.len());
+                (result.into(), cursor)
             }
-            Self::None => text.to_owned().into(),
+            Self::None => (text.to_owned().into(), cursor),
         }
     }
 
@@ -409,6 +437,18 @@ impl MaskPattern {
             Self::None => mask_text.to_owned(),
         }
     }
+}
+
+/// The byte offset in `text` after its `n`th character that `counts`, or the
+/// end of `text` when it has fewer.
+fn offset_after(text: &str, n: usize, counts: impl Fn(char) -> bool) -> usize {
+    let Some(n) = n.checked_sub(1) else {
+        return 0;
+    };
+    text.char_indices()
+        .filter(|(_, ch)| counts(*ch))
+        .nth(n)
+        .map_or(text.len(), |(ix, ch)| ix + ch.len_utf8())
 }
 
 #[inline]
@@ -733,5 +773,46 @@ mod tests {
         assert_eq!(normalize_number_input("12。5"), "12.5");
         // Other characters are kept as-is
         assert_eq!(normalize_number_input("ab 中 1"), "ab 中 1");
+    }
+
+    #[test]
+    fn test_mask_with_cursor() {
+        let mask = |pattern: &MaskPattern, text: &str, cursor: usize| {
+            let (masked, cursor) = pattern.mask_with_cursor(text, cursor);
+            (masked.to_string(), cursor)
+        };
+
+        // Separators the pattern inserts before the cursor move it, the
+        // ones after it do not.
+        let phone = MaskPattern::new("(999)999-999");
+        assert_eq!(mask(&phone, "1234", 4), ("(123)4".into(), 6));
+        assert_eq!(mask(&phone, "1234", 3), ("(123)4".into(), 4));
+        assert_eq!(mask(&phone, "(123)4", 3), ("(123)4".into(), 3));
+        assert_eq!(mask(&phone, "1234", 0), ("(123)4".into(), 0));
+        // Input the pattern drops leaves the cursor at the end.
+        assert_eq!(mask(&phone, "12a4", 4), ("(12".into(), 3));
+        let date = MaskPattern::new("9999年99月");
+        assert_eq!(mask(&date, "202412", 6), ("2024年12".into(), 9));
+
+        // Regrouping counts only the digits before the cursor.
+        let number = MaskPattern::number(Some('\u{2019}'));
+        assert_eq!(
+            mask(&number, "1\u{2019}34\u{2019}567", 4),
+            ("134\u{2019}567".into(), 1)
+        );
+        assert_eq!(mask(&number, "9234", 1), ("9\u{2019}234".into(), 1));
+        assert_eq!(mask(&number, "-1234", 1), ("-1\u{2019}234".into(), 1));
+        let number = MaskPattern::Number {
+            separator: Some(','),
+            fraction: Some(2),
+        };
+        assert_eq!(mask(&number, "1.2345", 6), ("1.23".into(), 4));
+
+        // Without a separator the number is not rewritten.
+        assert_eq!(
+            mask(&MaskPattern::number(None), "1234", 2),
+            ("1234".into(), 2)
+        );
+        assert_eq!(mask(&MaskPattern::None, "abc", 9), ("abc".into(), 3));
     }
 }
