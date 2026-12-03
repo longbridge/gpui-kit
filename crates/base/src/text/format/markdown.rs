@@ -1309,6 +1309,7 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
                         BlockNode::Root {
                             children: vec![block],
                             align: Some(align),
+                            indent: false,
                             span,
                         }
                     }
@@ -1545,6 +1546,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             Ok(el) => BlockNode::Root {
                 children: Arc::unwrap_or_clone(el.blocks),
                 align: None,
+                indent: false,
                 span: new_span(val.position, cx),
             },
             Err(err) => {

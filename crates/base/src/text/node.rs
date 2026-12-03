@@ -58,6 +58,8 @@ pub enum BlockNode {
         /// The `align` of an HTML block (`<p align="center">`), which lines
         /// up the text inside it. `None` keeps the surrounding alignment.
         align: Option<TextAlign>,
+        /// Whether its children are indented, as an HTML `<dd>` is.
+        indent: bool,
         span: Option<Span>,
     },
     Paragraph(Paragraph),
@@ -464,6 +466,7 @@ impl BlockNode {
             Self::Root {
                 mut children,
                 align: None,
+                indent: false,
                 ..
             } if children.len() == 1 => children.remove(0).compact(),
             _ => self,
@@ -4577,9 +4580,15 @@ impl BlockNode {
 
         match self {
             BlockNode::Root {
-                children, align, ..
+                children,
+                align,
+                indent,
+                ..
             } => div()
                 .when_some(*align, |this, align| this.text_align(align))
+                .when(*indent, |this| {
+                    this.pl(body_font_size(node_cx, window) * 1.4)
+                })
                 .children(children.into_iter().enumerate().map(move |(ix, node)| {
                     // A nested root (an HTML block container) continues the
                     // flow around it: until it shows a block of its own, it

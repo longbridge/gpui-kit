@@ -160,6 +160,7 @@ fn aligned(node: BlockNode, align: Option<TextAlign>) -> BlockNode {
         Some(align) => BlockNode::Root {
             children: vec![node],
             align: Some(align),
+            indent: false,
             span: None,
         },
         None => node,
@@ -551,6 +552,7 @@ fn parse_node(
                     Some(BlockNode::Root {
                         children,
                         align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -587,6 +589,7 @@ fn parse_node(
                     Some(BlockNode::Root {
                         children,
                         align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -669,6 +672,7 @@ fn parse_node(
                     Some(BlockNode::Root {
                         children,
                         align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -709,6 +713,7 @@ fn parse_node(
                     Some(BlockNode::Root {
                         children,
                         align: None,
+                        indent: false,
                         span: None,
                     })
                 }
@@ -734,13 +739,17 @@ fn parse_node(
                     }
                     consume_paragraph(&mut inner, paragraph);
 
-                    match block_align(attrs) {
-                        Some(align) if !inner.is_empty() => children.push(BlockNode::Root {
+                    let align = block_align(attrs);
+                    let indent = name.local == local_name!("dd");
+                    if !inner.is_empty() && (align.is_some() || indent) {
+                        children.push(BlockNode::Root {
                             children: inner,
-                            align: Some(align),
+                            align,
+                            indent,
                             span: None,
-                        }),
-                        _ => children.extend(inner),
+                        });
+                    } else {
+                        children.extend(inner);
                     }
 
                     if children.is_empty() {
@@ -749,6 +758,7 @@ fn parse_node(
                         Some(BlockNode::Root {
                             children,
                             align: None,
+                            indent: false,
                             span: None,
                         })
                     }
@@ -769,6 +779,7 @@ fn parse_node(
             Some(BlockNode::Root {
                 children,
                 align: None,
+                indent: false,
                 span: None,
             })
         }
@@ -1079,28 +1090,31 @@ mod tests {
     }
 
     /// The text of each paragraph and heading `html` parses to, with the
-    /// alignment of the innermost root around it.
-    fn aligned_texts(html: &str) -> Vec<(String, Option<TextAlign>)> {
+    /// alignment of the innermost root around it and the number of indented
+    /// roots around it.
+    fn block_texts(html: &str) -> Vec<(String, Option<TextAlign>, usize)> {
         fn walk(
             block: &BlockNode,
             align: Option<TextAlign>,
-            out: &mut Vec<(String, Option<TextAlign>)>,
+            depth: usize,
+            out: &mut Vec<(String, Option<TextAlign>, usize)>,
         ) {
             match block {
                 BlockNode::Root {
                     children,
                     align: inner,
+                    indent,
                     ..
                 } => {
                     for child in children {
-                        walk(child, inner.or(align), out);
+                        walk(child, inner.or(align), depth + usize::from(*indent), out);
                     }
                 }
                 BlockNode::Paragraph(paragraph)
                 | BlockNode::Heading {
                     children: paragraph,
                     ..
-                } => out.push((paragraph.text(), align)),
+                } => out.push((paragraph.text(), align, depth)),
                 _ => {}
             }
         }
@@ -1109,9 +1123,16 @@ mod tests {
         let document = super::parse(html, &mut cx).unwrap();
         let mut out = vec![];
         for block in document.blocks.iter() {
-            walk(block, None, &mut out);
+            walk(block, None, 0, &mut out);
         }
         out
+    }
+
+    fn aligned_texts(html: &str) -> Vec<(String, Option<TextAlign>)> {
+        block_texts(html)
+            .into_iter()
+            .map(|(text, align, _)| (text, align))
+            .collect()
     }
 
     #[test]
@@ -1152,6 +1173,35 @@ mod tests {
                 ("Term".to_string(), None),
                 ("Its description".to_string(), None),
             ]
+        );
+    }
+
+    #[test]
+    fn test_dd_is_indented() {
+        let text = |text: &str, align, depth| (text.to_string(), align, depth);
+        assert_eq!(
+            block_texts("<dl><dt>Term</dt><dd>Its description</dd></dl>"),
+            vec![text("Term", None, 0), text("Its description", None, 1)]
+        );
+        // The root of a lone `<dd>` is not compacted away.
+        assert_eq!(block_texts("<dd>Alone</dd>"), vec![text("Alone", None, 1)]);
+        assert_eq!(
+            block_texts("<dl><dt>A</dt><dd>B<dl><dt>C</dt><dd>D</dd></dl></dd></dl>"),
+            vec![
+                text("A", None, 0),
+                text("B", None, 1),
+                text("C", None, 1),
+                text("D", None, 2),
+            ]
+        );
+        let center = Some(TextAlign::Center);
+        assert_eq!(
+            block_texts(r#"<div align="center"><dl><dt>T</dt><dd>D</dd></dl></div>"#),
+            vec![text("T", center, 0), text("D", center, 1)]
+        );
+        assert_eq!(
+            block_texts(r#"<dl><dd align="right">D</dd></dl>"#),
+            vec![text("D", Some(TextAlign::Right), 1)]
         );
     }
 
