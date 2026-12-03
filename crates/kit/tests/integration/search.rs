@@ -15,7 +15,7 @@ gpui_kit::actions!(search_test, [Save]);
 struct Palette {
     state: Entity<CommandState>,
     placeholder: Option<SharedString>,
-    accessibility_label: Option<SharedString>,
+    aria_label: Option<SharedString>,
     confirmed: Vec<IndexPath>,
     cancellations: usize,
     saves: usize,
@@ -37,8 +37,8 @@ impl Render for Palette {
                     .when_some(self.placeholder.clone(), |this, placeholder| {
                         this.placeholder(placeholder)
                     })
-                    .when_some(self.accessibility_label.clone(), |this, label| {
-                        this.accessibility_label(label)
+                    .when_some(self.aria_label.clone(), |this, label| {
+                        this.aria_label(label)
                     })
                     .group(
                         CommandGroup::new()
@@ -79,7 +79,7 @@ fn palette(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<Pal
         let entity = cx.new(|cx| Palette {
             state: cx.new(|cx| CommandState::new(window, cx)),
             placeholder: None,
-            accessibility_label: None,
+            aria_label: None,
             confirmed: vec![],
             cancellations: 0,
             saves: 0,
@@ -180,7 +180,7 @@ fn command_search_name_is_independent_of_its_placeholder(cx: &mut TestAppContext
             ] {
                 view.update(cx, |view, cx| {
                     view.placeholder = Some(placeholder.into());
-                    view.accessibility_label = label.map(Into::into);
+                    view.aria_label = label.map(Into::into);
                     cx.notify();
                 });
                 window.render_frame(cx);

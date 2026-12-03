@@ -223,15 +223,15 @@ CommandItem::new().label("Profile")
 
 ### 搜索框的无障碍名称
 
-使用 `accessibility_label` 为搜索框设置稳定的无障碍名称，使其独立于可见的占位文本：
+使用 `aria_label` 为搜索框设置稳定的无障碍名称，使其独立于可见的占位文本：
 
 ```rust
 Command::new(&state)
     .placeholder("查找操作…")
-    .accessibility_label("搜索命令")
+    .aria_label("搜索命令")
 ```
 
-未设置 `accessibility_label` 时，搜索框使用占位文本作为无障碍名称。该名称仅用于搜索框；设置 `.searchable(false)` 时不会渲染搜索框。
+未设置 `aria_label` 时，搜索框使用占位文本作为无障碍名称。该名称仅用于搜索框；设置 `.searchable(false)` 时不会渲染搜索框。
 
 ## 自定义行与虚拟滚动
 
@@ -274,7 +274,7 @@ Command::new(&state).scroll_bounce(true)
 | `on_confirm` | `on_confirm<F>(F) -> Self`，使用相同的 `IndexPath` 回调约束；在确认的 Action 分发后运行。 |
 | `on_cancel` | `on_cancel<F>(F) -> Self`，其中 `F: Fn(&mut Window, &mut App) + 'static`，在 Escape 不会清空可搜索查询时，于 Cancel 传播前运行。 |
 | `placeholder` | `placeholder(impl Into<SharedString>) -> Self` 设置搜索框占位文本。 |
-| `accessibility_label` | `accessibility_label(impl Into<SharedString>) -> Self` 设置搜索框的无障碍名称；未设置时使用占位文本。 |
+| `aria_label` | `aria_label(impl Into<SharedString>) -> Self` 设置搜索框的无障碍名称；未设置时使用占位文本。 |
 | `empty` | `empty<F, E>(F) -> Self` 渲染无匹配时的自定义内容。 |
 | `max_h` | `max_h(impl Into<DefiniteLength>) -> Self` 设置列表最大高度。默认：`18.75rem`（300px）。 |
 | `bordered` | `bordered(bool) -> Self` 绘制外边框和圆角。默认：`true`。 |

@@ -18,7 +18,7 @@ pub(crate) type CommandSlot = dyn Fn(&CommandState, &mut Window, &mut App) -> An
 pub(crate) struct CommandOptions {
     pub(crate) style: StyleRefinement,
     pub(crate) placeholder: Option<SharedString>,
-    pub(crate) accessibility_label: Option<SharedString>,
+    pub(crate) aria_label: Option<SharedString>,
     pub(crate) empty: Option<Rc<CommandSlot>>,
     pub(crate) max_h: DefiniteLength,
     pub(crate) scroll_bounce: Option<bool>,
@@ -33,7 +33,7 @@ impl Default for CommandOptions {
         Self {
             style: StyleRefinement::default(),
             placeholder: None,
-            accessibility_label: None,
+            aria_label: None,
             empty: None,
             max_h: rems(18.75).into(),
             scroll_bounce: None,
@@ -199,8 +199,8 @@ impl Command {
     ///
     /// When unset, the search field uses its placeholder as its accessible name.
     /// Has no effect when [`Self::searchable`] is `false`.
-    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.options.accessibility_label = Some(label.into());
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.options.aria_label = Some(label.into());
         self
     }
 
