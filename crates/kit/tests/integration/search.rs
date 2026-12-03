@@ -4,13 +4,18 @@ use gpui_kit::component::{
     Disableable, IndexPath, Root,
     command::{Command, CommandGroup, CommandItem, CommandState},
 };
-use gpui_kit::test::{TestSupportExt, TestWindowExt};
-use gpui_kit::{AppContext, Context, Entity, TestAppContext, Window, div, prelude::*, px, size};
+use gpui_kit::test::{TestQueryExt, TestSupportExt, TestWindowExt};
+use gpui_kit::{
+    AppContext, Context, Entity, Role, SharedString, TestAppContext, Window, div, prelude::*, px,
+    size,
+};
 
 gpui_kit::actions!(search_test, [Save]);
 
 struct Palette {
     state: Entity<CommandState>,
+    placeholder: Option<SharedString>,
+    aria_label: Option<SharedString>,
     confirmed: Vec<IndexPath>,
     cancellations: usize,
     saves: usize,
@@ -29,6 +34,12 @@ impl Render for Palette {
             }))
             .child(
                 Command::new(&self.state)
+                    .when_some(self.placeholder.clone(), |this, placeholder| {
+                        this.placeholder(placeholder)
+                    })
+                    .when_some(self.aria_label.clone(), |this, label| {
+                        this.aria_label(label)
+                    })
                     .group(
                         CommandGroup::new()
                             .label("Files")
@@ -67,6 +78,8 @@ fn palette(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<Pal
     let (window, view) = common::open_window(cx, Some(size(px(640.), px(480.))), |window, cx| {
         let entity = cx.new(|cx| Palette {
             state: cx.new(|cx| CommandState::new(window, cx)),
+            placeholder: None,
+            aria_label: None,
             confirmed: vec![],
             cancellations: 0,
             saves: 0,
@@ -127,6 +140,59 @@ fn command_rows_are_named_after_their_items(cx: &mut TestAppContext) {
             let row = window.find(IndexPath::new(ix));
             assert_eq!(row.role(), Some(gpui_kit::Role::ListBoxOption));
             assert_eq!(row.label(), Some(name));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn command_search_name_is_independent_of_its_placeholder(cx: &mut TestAppContext) {
+    let (handle, view) = palette(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        for value in ["", "Save"] {
+            if !value.is_empty() {
+                window.input(value, cx);
+            }
+
+            for (label, placeholder, expected_name) in [
+                (None, "Find an action...", "Find an action..."),
+                (
+                    Some("Command search"),
+                    "Find an action...",
+                    "Command search",
+                ),
+                (
+                    Some("Command search"),
+                    "Search actions by name...",
+                    "Command search",
+                ),
+                (
+                    Some("Quick actions"),
+                    "Search actions by name...",
+                    "Quick actions",
+                ),
+                (Some(""), "Search actions by name...", ""),
+                (
+                    None,
+                    "Search actions by name...",
+                    "Search actions by name...",
+                ),
+            ] {
+                view.update(cx, |view, cx| {
+                    view.placeholder = Some(placeholder.into());
+                    view.aria_label = label.map(Into::into);
+                    cx.notify();
+                });
+                window.render_frame(cx);
+
+                let inputs = window.find_all_by_role(Role::TextInput);
+                assert_eq!(inputs.len(), 1);
+                let input = &inputs[0];
+                assert_eq!(input.label(), Some(expected_name));
+                assert_eq!(input.placeholder(), Some(placeholder));
+                assert_eq!(input.value(), Some(value));
+                assert_eq!(input.focused(), Some(true));
+            }
         }
     })
     .unwrap();
