@@ -10,8 +10,9 @@ use gpui::{
     GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
-    StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, TextStyleRefinement,
-    WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, TextAlign,
+    TextStyleRefinement, WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative,
+    rems,
 };
 use markdown::mdast;
 
@@ -54,6 +55,9 @@ pub enum BlockNode {
     /// Something like a Div container in HTML.
     Root {
         children: Vec<BlockNode>,
+        /// The `align` of an HTML block (`<p align="center">`), which lines
+        /// up the text inside it. `None` keeps the surrounding alignment.
+        align: Option<TextAlign>,
         span: Option<Span>,
     },
     Paragraph(Paragraph),
@@ -457,7 +461,11 @@ impl BlockNode {
     /// Combine all children, omitting the empt parent nodes.
     pub(super) fn compact(self) -> BlockNode {
         match self {
-            Self::Root { mut children, .. } if children.len() == 1 => children.remove(0).compact(),
+            Self::Root {
+                mut children,
+                align: None,
+                ..
+            } if children.len() == 1 => children.remove(0).compact(),
             _ => self,
         }
     }
@@ -4568,7 +4576,10 @@ impl BlockNode {
         let mb = block_gap(&options, &node_cx.style);
 
         match self {
-            BlockNode::Root { children, .. } => div()
+            BlockNode::Root {
+                children, align, ..
+            } => div()
+                .when_some(*align, |this, align| this.text_align(align))
                 .children(children.into_iter().enumerate().map(move |(ix, node)| {
                     // A nested root (an HTML block container) continues the
                     // flow around it: until it shows a block of its own, it
