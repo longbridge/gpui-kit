@@ -437,4 +437,94 @@ mod tests {
     fn one_line_node_is_not_a_fold() {
         assert!(fold_spans("sql", "SELECT 1;\n").is_empty());
     }
+
+    // The first-parse timings, through the real editor: a harness rendering
+    // the component `Editor` (which installs this adapter) on a test window,
+    // with fold candidates as the observable — they are read from the syntax
+    // tree, so they exist exactly when a parse has landed, synchronously or
+    // from the background.
+    #[cfg(feature = "tree-sitter-c")]
+    mod first_parse {
+        use gpui::{
+            AppContext as _, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+            VisualTestContext, Window, div,
+        };
+
+        use crate::input::{Editor, EditorState};
+
+        struct Harness {
+            state: Entity<EditorState>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(Editor::new(&self.state))
+            }
+        }
+
+        /// An editor for `text` with the C grammar and folding on, in a test
+        /// window that renders it.
+        fn editor<'a>(
+            cx: &'a mut TestAppContext,
+            text: String,
+        ) -> (Entity<EditorState>, &'a mut VisualTestContext) {
+            cx.update(crate::init);
+            let (harness, cx) = cx.add_window_view(move |window, cx| {
+                let state = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language("c")
+                        .folding(true)
+                        .default_value(text)
+                });
+                Harness { state }
+            });
+            let state = cx.update(|_, cx| harness.read(cx).state.clone());
+            (state, cx)
+        }
+
+        /// `count` three-line C functions, each one foldable node.  1,100 of
+        /// them (~42 KB) parse in ~5 ms, inside the first-parse budget but
+        /// past the 2 ms edit budget; 6,300 (~240 KB, under the 256 KB
+        /// sync-parse size cap) parse for well past the first-parse budget
+        /// even on a fast machine.
+        fn functions(count: usize) -> String {
+            (0..count)
+                .map(|i| format!("int f_{i}(int x) {{\n    return x + {i};\n}}\n"))
+                .collect()
+        }
+
+        /// A file within the first-parse budget is parsed in the first drawn
+        /// frame: its folds are known without any background work, so the
+        /// first frame is highlighted and shows no flash of plain text.
+        #[gpui::test]
+        fn a_file_within_the_first_parse_budget_parses_in_the_first_frame(cx: &mut TestAppContext) {
+            let (editor, mut cx) = editor(cx, functions(1100));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let folds = cx.update(|_, cx| editor.read(cx).fold_candidates().to_vec());
+            assert!(
+                !folds.is_empty(),
+                "the sync parse completed in the first frame"
+            );
+        }
+
+        /// A file past the budget starts its background parse immediately:
+        /// the tree (and the folds) land as soon as the background executor
+        /// runs, without waiting out the 150 ms edit debounce.  The clock is
+        /// never advanced, so a parse parked on the debounce timer cannot
+        /// land and the test fails.
+        #[gpui::test]
+        fn a_first_background_parse_does_not_wait_for_the_edit_debounce(cx: &mut TestAppContext) {
+            let (editor, mut cx) = editor(cx, functions(6300));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.cx.run_until_parked();
+
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.cx.run_until_parked();
+            let folds = cx.update(|_, cx| editor.read(cx).fold_candidates().to_vec());
+            assert!(
+                !folds.is_empty(),
+                "the background parse landed without the debounce"
+            );
+        }
+    }
 }
