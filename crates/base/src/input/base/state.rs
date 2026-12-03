@@ -5299,12 +5299,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }
 
             if !self.replaying_history && !self.mask_pattern.is_none() {
-                let mask_text = self.mask_pattern.mask(&pending_text);
+                let (mask_text, masked_offset) = self
+                    .mask_pattern
+                    .mask_with_cursor(&pending_text, new_offset);
                 mask_changed = mask_text.as_str() != pending_text;
                 self.text = Rope::from(mask_text.as_str());
-                let new_text_len =
-                    (new_text.len() + mask_text.len()).saturating_sub(pending_text.len());
-                new_offset = (range.start + new_text_len).min(mask_text.len());
+                new_offset = masked_offset;
             }
         }
 
@@ -8766,6 +8766,90 @@ mod tests {
                 assert_eq!(state.value(), "10");
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_number_input_cursor_counts_digits_across_separators(cx: &mut TestAppContext) {
+        // Separator, value, UTF-16 selection, replacement, masked value, cursor.
+        let cases = [
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                2..3,
+                "",
+                "134\u{2019}567",
+                1,
+            ),
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                2..4,
+                "9",
+                "194\u{2019}567",
+                2,
+            ),
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                3..4,
+                "",
+                "124\u{2019}567",
+                2,
+            ),
+            ('\u{a0}', "1\u{a0}234\u{a0}567", 2..4, "", "14\u{a0}567", 1),
+            (
+                '\u{a0}',
+                "1\u{a0}234\u{a0}567",
+                3..5,
+                "9",
+                "129\u{a0}567",
+                3,
+            ),
+            (',', "1,234,567", 2..3, "", "134,567", 1),
+            (',', "234", 0..0, "9", "9,234", 1),
+        ];
+        for (separator, value, selection, replacement, masked, cursor) in cases {
+            let input_view = InputView::build(cx, move |state| {
+                state.mask_pattern(MaskPattern::number(Some(separator)))
+            });
+            input_view
+                .window_handle
+                .update(cx, |_, window, cx| {
+                    input_view.input.update(cx, |state, cx| {
+                        state.set_value(value, window, cx);
+                        state.set_selected_text_range(selection.clone(), window, cx);
+                        state.replace_text_in_range(None, replacement, window, cx);
+                        assert_eq!(state.value(), masked, "{value:?} {selection:?}");
+                        assert_eq!(
+                            state.selected_range(),
+                            cursor..cursor,
+                            "{value:?} {selection:?}"
+                        );
+                    });
+                })
+                .unwrap();
+        }
+
+        // Backspace over a separator the mask puts back moves past it,
+        // instead of deleting it again on every press.
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::number(Some(',')))
+        });
+        input_view
+            .window_handle
+            .update(cx, |_, window, cx| {
+                input_view.input.update(cx, |state, cx| {
+                    state.set_value("1,234", window, cx);
+                    state.set_selected_range(2..2, cx);
+                    state.backspace(&Backspace, window, cx);
+                    assert_eq!(state.value(), "1,234");
+                    assert_eq!(state.selected_range(), 1..1);
+                    state.backspace(&Backspace, window, cx);
+                    assert_eq!(state.value(), "234");
+                    assert_eq!(state.selected_range(), 0..0);
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]
