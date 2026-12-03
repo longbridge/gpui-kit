@@ -7,9 +7,9 @@ use std::{
 
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, AvailableSpace, Bounds, Context, ElementId,
-    GlobalElementId, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
-    size,
+    Global, GlobalElementId, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    px, size,
 };
 pub use gpui_base::TooltipDefaults;
 use gpui_base::{
@@ -181,6 +181,27 @@ impl TooltipMotion {
     }
 }
 
+/// Whether a managed tooltip that takes over from another one animates from it.
+#[derive(Clone, Copy)]
+struct TooltipSwitchAnimation(bool);
+
+impl Global for TooltipSwitchAnimation {}
+
+/// Sets whether a managed tooltip that takes over from another one on the same
+/// row moves and resizes from it. On by default.
+///
+/// When off, the next tooltip shows in its own place at its own size at once.
+/// A tooltip that shows on its own still plays its enter animation.
+pub fn set_switch_animation(enabled: bool, cx: &mut App) {
+    cx.set_global(TooltipSwitchAnimation(enabled));
+}
+
+/// Whether a managed tooltip that takes over from another one animates from it.
+pub fn switch_animation(cx: &App) -> bool {
+    cx.try_global::<TooltipSwitchAnimation>()
+        .is_none_or(|setting| setting.0)
+}
+
 pub(crate) fn tooltip_renderer()
 -> impl Fn(AnyView, BaseTooltipTransition, &mut Window, &mut App) -> AnyElement + 'static {
     let motion = Rc::new(RefCell::new(TooltipMotion::default()));
@@ -210,7 +231,7 @@ fn render_tooltip(
             current,
         } => {
             let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
-            if !same_row {
+            if !same_row || !switch_animation(cx) {
                 return div()
                     .child(content_view)
                     .on_prepaint(record_size)
@@ -1100,5 +1121,37 @@ mod tests {
             short < middle && middle < long,
             "{short} < {middle} < {long}"
         );
+    }
+
+    #[gpui::test]
+    fn switching_tooltips_without_the_switch_animation_shows_the_new_width_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::init(cx);
+            crate::tooltip::set_switch_animation(false, cx);
+        });
+        let view = cx.new(|_| ShortAndLongTriggers);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| Root::new(view.clone(), window, cx))
+            })
+            .unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+
+        cx.simulate_mouse_move(point(px(250.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        let short = painted_width(&mut cx, 0);
+
+        cx.simulate_mouse_move(point(px(350.), px(25.)), None, Default::default());
+        cx.run_until_parked();
+        let start = painted_width(&mut cx, 1);
+        wait(&mut cx);
+        let long = painted_width(&mut cx, 1);
+
+        assert!(short < long, "{short} < {long}");
+        assert_eq!(start, long, "the switch shows the new width at once");
     }
 }
