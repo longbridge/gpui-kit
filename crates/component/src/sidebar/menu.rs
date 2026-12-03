@@ -325,6 +325,9 @@ impl SidebarMenuItem {
     /// Set a stable identity for the item. Without one an item is identified
     /// by its position, so the keyboard focus and an open submenu stay at that
     /// position when items are inserted or reordered before it.
+    ///
+    /// The id must be unique within its menu: two items with the same id share
+    /// the keyboard focus and a submenu's open state.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
         self
@@ -479,10 +482,11 @@ struct PreparedItem {
 
 impl SidebarMenuItem {
     /// The item's row id under its menu or parent item: its own id when it has
-    /// one, else its position.
+    /// one, else its position. The item's id is kept as it is, so an integer
+    /// id and a string id that read the same are two rows.
     fn row_id(&self, parent: &ElementId, ix: usize) -> ElementId {
         match &self.id {
-            Some(id) => ElementId::NamedChild(Arc::new(parent.clone()), id.to_string().into()),
+            Some(id) => ElementId::NamedChild(Arc::new(id.clone()), parent.to_string().into()),
             None => format!("{parent}-{ix}").into(),
         }
     }
@@ -776,6 +780,26 @@ mod tests {
         assert_eq!(
             SidebarMenuItem::new("Inbox").id("inbox").id,
             Some(ElementId::from("inbox"))
+        );
+    }
+
+    #[test]
+    fn an_integer_id_and_a_string_id_are_two_rows() {
+        let menu = ElementId::from("menu");
+        let row = |item: SidebarMenuItem| item.row_id(&menu, 0);
+
+        assert_ne!(
+            row(SidebarMenuItem::new("Five").id(5usize)),
+            row(SidebarMenuItem::new("Five").id("5"))
+        );
+        assert_ne!(
+            row(SidebarMenuItem::new("Inbox").id("inbox")),
+            row(SidebarMenuItem::new("Inbox")),
+            "an id is no position"
+        );
+        assert_eq!(
+            row(SidebarMenuItem::new("Inbox").id("inbox")),
+            row(SidebarMenuItem::new("Inbox, renamed").id("inbox"))
         );
     }
 
