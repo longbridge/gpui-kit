@@ -11652,6 +11652,90 @@ mod tests {
         assert_cursors(&mut cx, &view.input, "ax|b\nax|b\nax|b");
     }
 
+    /// `on_mac` where Up and Down go on to the document edges, `elsewhere` where the caret stays put.
+    fn past_the_edge(on_mac: usize, elsewhere: usize) -> usize {
+        if super::super::movement::PLAIN_MOVE_REACHES_EDGE {
+            on_mac
+        } else {
+            elsewhere
+        }
+    }
+
+    #[gpui::test]
+    fn test_up_and_down_past_the_first_and_last_row(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("ab\nab\nab", window, cx);
+                state.set_selected_range(4..4, cx);
+                state.focus(window, cx);
+            });
+        });
+        let cursor =
+            |cx: &mut VisualTestContext| view.input.read_with(cx, |state, _| state.cursor());
+
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), 1);
+        cx.simulate_keystrokes("up up");
+        assert_eq!(cursor(&mut cx), past_the_edge(0, 1));
+        // Like Shift-Up and Shift-Down, the move keeps its column through the edge.
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), 4);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), 7);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), past_the_edge(8, 7));
+    }
+
+    #[gpui::test]
+    fn test_up_and_down_past_the_first_and_last_wrapped_row(cx: &mut TestAppContext) {
+        struct Panel(Entity<crate::input::TextareaState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(crate::input::Textarea::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let text = "abcdef ".repeat(30);
+        let mut input = None;
+        let window = cx.open_window(size(px(120.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = crate::input::TextareaState::new(window, cx);
+                state.set_value(text.clone(), window, cx);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+        cx.run_until_parked();
+        let (second_row, last_row) = input.read_with(&cx, |state, _| {
+            let rows = &state.display_map.line(0).unwrap().wrapped_lines;
+            assert!(rows.len() > 2);
+            (rows[1].start, rows[rows.len() - 1].start)
+        });
+        let cursor = |cx: &mut VisualTestContext| input.read_with(cx, |state, _| state.cursor());
+        let place = |cx: &mut VisualTestContext, offset: usize| {
+            input.update(cx, |state, cx| state.set_selected_range(offset..offset, cx));
+        };
+
+        // A row of the same line above or below is not an edge.
+        place(&mut cx, second_row + 2);
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), 2);
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), past_the_edge(0, 2));
+
+        place(&mut cx, last_row + 2);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), past_the_edge(text.len(), last_row + 2));
+    }
+
     #[gpui::test]
     fn test_multi_cursor_platform_word_selection_dispatch(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
