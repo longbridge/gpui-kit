@@ -30,7 +30,15 @@ pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
     })
 }
 
+/// Budget of the synchronous parse while editing: an incremental reparse
+/// of valid code costs microseconds, and the cap keeps a pathological parse
+/// (error recovery on broken code) from stalling typing for long.
 const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
+/// Budget of a buffer's first synchronous parse, paid once during the
+/// first layout rather than per keystroke, so it can be larger: a file
+/// parsed within it is highlighted in the first drawn frame, with no
+/// flash of unhighlighted text.
+const FIRST_PARSE_TIMEOUT: Duration = Duration::from_millis(16);
 const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -45,6 +53,19 @@ impl TreeSitterInputHighlighter {
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// The synchronous parse budget: the larger first-parse budget while the
+    /// highlighter has no tree (including a retry before the background parse
+    /// of a first parse that missed the budget lands), the small edit budget
+    /// once it does.
+    fn parse_timeout(&self) -> Option<Duration> {
+        let first_parse = self.inner.borrow().tree().is_none();
+        Some(if first_parse {
+            FIRST_PARSE_TIMEOUT
+        } else {
+            SYNC_PARSE_TIMEOUT
+        })
     }
 
     /// Settle after the edits reached the tree: drop a pending background
@@ -166,13 +187,14 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         cx: &mut gpui::Context<EditorState>,
     ) {
         let edit = edit.map(to_tree_sitter_edit);
+        let timeout = self.parse_timeout();
         let completed = {
             let mut highlighter = self.inner.borrow_mut();
             if text.len() > SYNC_PARSE_MAX_BYTES {
                 highlighter.edit_tree(edit, text);
                 false
             } else {
-                highlighter.update(edit, text, Some(SYNC_PARSE_TIMEOUT))
+                highlighter.update(edit, text, timeout)
             }
         };
         self.finish_update(completed, text, folding, window, cx);
@@ -192,6 +214,7 @@ impl InputHighlighter for TreeSitterInputHighlighter {
             .iter()
             .map(|(edit, _)| to_tree_sitter_edit(*edit))
             .collect();
+        let timeout = self.parse_timeout();
         let completed = {
             let mut highlighter = self.inner.borrow_mut();
             if text.len() > SYNC_PARSE_MAX_BYTES {
@@ -200,7 +223,7 @@ impl InputHighlighter for TreeSitterInputHighlighter {
                 }
                 false
             } else {
-                highlighter.update_edits(&edits, text, Some(SYNC_PARSE_TIMEOUT))
+                highlighter.update_edits(&edits, text, timeout)
             }
         };
         self.finish_update(completed, text, folding, window, cx);
