@@ -77,10 +77,18 @@ impl TextSelector {
     ///
     /// Returns the start and end offsets of the selected word.
     pub(crate) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
-        let offset = text.clip_offset(offset, Bias::Left);
-        let Some(char) = text.char_at(offset) else {
-            return None;
-        };
+        let mut offset = text.clip_offset(offset, Bias::Left);
+        if offset == text.len() {
+            // A click past the last character, as on a Latin word or number that
+            // ends a right-to-left paragraph, selects the word ending there.
+            let last = text
+                .chars_at(offset)
+                .reversed()
+                .next()
+                .filter(|c| !matches!(c, '\n' | '\r'))?;
+            offset -= last.len_utf8();
+        }
+        let char = text.char_at(offset)?;
 
         let end = offset + char.len_utf8();
         let prev_chars = text.chars_at(offset).reversed().take(128);
@@ -140,6 +148,16 @@ mod tests {
             let actual = range.map(|r| rope.slice(r).to_string());
             let expect = expected.map(|s| s.to_string());
             assert_eq!(actual, expect, "line {}, column {}", line, column);
+        }
+    }
+
+    #[test]
+    fn test_word_range_rtl() {
+        for &(text, clicked, expected) in crate::text_boundary::tests::RTL_WORD_CASES {
+            let rope = Rope::from(text);
+            let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
+            let actual = TextSelector::word_range(&rope, offset).map(|r| rope.slice(r).to_string());
+            assert_eq!(actual.as_deref(), expected, "{text:?} at {offset}");
         }
     }
 
