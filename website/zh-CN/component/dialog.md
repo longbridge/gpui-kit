@@ -211,11 +211,12 @@ Button::new("submit")
     })
 ```
 
-要关闭的弹窗上面可能还叠着别的弹窗（例如它自己的任务结束时，用户已经在上层打开了另一个弹窗），这时把弹窗内某个元素的焦点句柄传给 `close_dialog_containing`。焦点留在上层弹窗里。
+`open_dialog` 返回一个 `DialogId`。保存它，之后可以关闭这个弹窗，即使上面已经叠了别的弹窗（例如它自己的任务结束时）。焦点留在上层弹窗里。
 
 ```rust
-// `focus_handle` 由要关闭的弹窗里的某个元素跟踪。
-window.close_dialog_containing(&focus_handle, cx);
+let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals"));
+// 之后，最后一个审批处理完时：
+window.close_dialog_by_id(id, cx);
 ```
 
 ## 声明式 API

@@ -1,6 +1,6 @@
 use crate::{
     ActiveTheme, ElementExt, Placement,
-    dialog::{ANIMATION_DURATION, Dialog, DialogMotion},
+    dialog::{ANIMATION_DURATION, Dialog, DialogId, DialogMotion},
     input::AnyInputState,
     native_menu::FallbackMenuOverlay,
     notification::{Notification, NotificationList},
@@ -431,7 +431,8 @@ impl WindowState {
         build: F,
         window: &mut Window,
         cx: &mut Context<'_, WindowState>,
-    ) where
+    ) -> DialogId
+    where
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     {
         let mut previous_focused_handle = window.focused(cx).map(|h| h.downgrade());
@@ -459,6 +460,7 @@ impl WindowState {
         // selection so it cannot linger (or be copied) under the modal.
         gpui_base::TextSelection::clear(window, cx);
         cx.notify();
+        DialogId(id)
     }
 
     /// Closes the newest dialog that is not already closing.
@@ -478,7 +480,7 @@ impl WindowState {
 
     /// Starts closing the dialog at stack index `ix` (exit transition or immediate removal)
     /// and returns the focus it was opened from, if still alive. Shared by the top-dialog
-    /// close and [`WindowState::close_dialog_containing`]; neither touches focus itself.
+    /// close and [`WindowState::close_dialog_by_id`]; neither touches focus itself.
     fn close_dialog_at(
         &mut self,
         ix: usize,
@@ -518,23 +520,23 @@ impl WindowState {
         cx.notify();
     }
 
-    /// Closes the newest open dialog whose focus subtree contains `handle` (a
-    /// dialog that is not already closing). Does nothing when no dialog matches.
+    /// Closes the dialog `id` returned by [`WindowState::open_dialog`]. Does nothing
+    /// when that dialog is already closed or closing.
     ///
     /// A top dialog closes exactly like [`WindowState::close_dialog`]. A buried one
     /// leaves focus where it is (the user may be typing in a dialog above it), and
     /// the dialog directly above inherits its `previous_focused_handle`, so the
     /// focus chain stays valid when that dialog closes later.
-    pub fn close_dialog_containing(
+    pub fn close_dialog_by_id(
         &mut self,
-        handle: &FocusHandle,
+        id: DialogId,
         window: &mut Window,
         cx: &mut Context<'_, WindowState>,
     ) {
         let Some(ix) = self
             .active_dialogs
             .iter()
-            .rposition(|dialog| !dialog.closing && dialog.focus_handle.contains(handle, window))
+            .position(|dialog| !dialog.closing && dialog.id == id.0)
         else {
             return;
         };
@@ -989,32 +991,26 @@ mod tests {
         cx.update(|window, cx| base.focus(window, cx));
         settle(cx);
 
-        for inner in [a.clone(), b.clone()] {
+        let mut ids = Vec::new();
+        for inner in [a, b.clone()] {
             let content = inner.clone();
-            cx.update(|window, cx| {
+            ids.push(cx.update(|window, cx| {
                 window.open_dialog(cx, move |dialog, _, _| {
                     dialog.child(div().track_focus(&content))
-                });
-            });
+                })
+            }));
             settle(cx);
             cx.update(|window, cx| inner.focus(window, cx));
             settle(cx);
         }
+        let (id_a, id_b) = (ids[0], ids[1]);
         cx.update(|window, cx| {
             assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 2);
             assert!(b.is_focused(window));
         });
 
-        // A handle outside every dialog matches nothing.
-        cx.update(|window, cx| window.close_dialog_containing(&base, cx));
-        settle(cx);
-        cx.update(|window, cx| {
-            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 2);
-            assert!(b.is_focused(window));
-        });
-
-        // Buried dialog (opened from `a`) closes; the top one keeps focus.
-        cx.update(|window, cx| window.close_dialog_containing(&a, cx));
+        // Buried dialog A closes; the top one keeps focus.
+        cx.update(|window, cx| window.close_dialog_by_id(id_a, cx));
         settle(cx);
         cx.update(|window, cx| {
             let state = WindowState::read(window, cx);
@@ -1023,8 +1019,16 @@ mod tests {
             assert!(b.is_focused(window));
         });
 
+        // Closing A again is a no-op.
+        cx.update(|window, cx| window.close_dialog_by_id(id_a, cx));
+        settle(cx);
+        cx.update(|window, cx| {
+            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 1);
+            assert!(b.is_focused(window));
+        });
+
         // Top dialog closes; focus returns to the base element the chain now points at.
-        cx.update(|window, cx| window.close_dialog_containing(&b, cx));
+        cx.update(|window, cx| window.close_dialog_by_id(id_b, cx));
         settle(cx);
         cx.update(|window, cx| {
             assert!(WindowState::read(window, cx).active_dialogs.is_empty());
@@ -1044,20 +1048,21 @@ mod tests {
             let view = cx.new(|_| FocusHost { base });
             crate::Root::new(view, window, cx)
         });
-        for inner in [a.clone(), b.clone()] {
+        let mut ids = Vec::new();
+        for inner in [a, b.clone()] {
             let content = inner.clone();
-            cx.update(|window, cx| {
+            ids.push(cx.update(|window, cx| {
                 window.open_dialog(cx, move |dialog, _, _| {
                     dialog.child(div().track_focus(&content))
-                });
-            });
+                })
+            }));
             cx.executor().advance_clock(Duration::from_secs(1));
             settle(cx);
             cx.update(|window, cx| inner.focus(window, cx));
             settle(cx);
         }
 
-        cx.update(|window, cx| window.close_dialog_containing(&a, cx));
+        cx.update(|window, cx| window.close_dialog_by_id(ids[0], cx));
         settle(cx);
         cx.update(|window, cx| {
             let state = WindowState::read(window, cx);

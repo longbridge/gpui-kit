@@ -235,11 +235,12 @@ Button::new("submit")
     })
 ```
 
-To close a dialog that may no longer be the top one, for example when its own work finishes while another dialog is open above it, pass a focus handle inside it to `close_dialog_containing`. Focus stays in the dialog above.
+`open_dialog` returns a `DialogId`. Keep it to close that dialog later, even when another dialog has been opened above it, for example when its own work finishes. Focus stays in the dialog above.
 
 ```rust
-// `focus_handle` is tracked by an element inside the dialog to close.
-window.close_dialog_containing(&focus_handle, cx);
+let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals"));
+// Later, when the last approval is resolved:
+window.close_dialog_by_id(id, cx);
 ```
 
 ## Declarative API
