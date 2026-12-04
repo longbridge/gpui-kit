@@ -72,7 +72,8 @@ A typed out-of-range value is kept while typing, and clamped on blur.
 Stepping follows the web behavior: a step that cannot move the value in the
 pressed direction (e.g. `↓` on a value at or below the `min`) does nothing,
 and the step button for that direction is disabled until the value or the
-range changes.
+range changes. With a `min`, an empty value has nothing to decrement either:
+`↓` leaves it empty, while `↑` starts it inside the range.
 
 ```rust
 let stepper_input = cx.new(|cx|
