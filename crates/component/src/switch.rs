@@ -1,6 +1,6 @@
 use crate::{
     ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
-    ThemeStyled as _, text::Text, tooltip::ComponentTooltip,
+    ThemeStyled as _, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
     App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
@@ -63,6 +63,16 @@ impl Switch {
     /// Set the label of the switch.
     pub fn label(mut self, label: impl Into<Text>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Set which side of the switch track the label appears on.
+    ///
+    /// Defaults to [`Side::Right`]. In right-to-left layouts, placement mirrors
+    /// logically so [`Side::Right`] remains after the track and [`Side::Left`]
+    /// remains before it.
+    pub fn label_side(mut self, side: Side) -> Self {
+        self.label_side = side;
         self
     }
 
@@ -178,7 +188,7 @@ impl RenderOnce for Switch {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        let focus_visible = is_focus_visible(&focus_handle, window);
 
         let checked_bg = self
             .color
@@ -286,7 +296,7 @@ impl RenderOnce for Switch {
                         })
                         // The ring hugs the track, not the row, so the label
                         // stays outside it.
-                        .when(is_focused && self.focus_ring_enabled, |this| {
+                        .when(focus_visible && self.focus_ring_enabled, |this| {
                             this.focus_ring_style(window, cx)
                         })
                         .map(|this| self.tooltip.apply(this))
@@ -471,6 +481,13 @@ mod tests {
         cx
     }
 
+    /// Moves focus the way Tab does. The harness has no Root, which binds Tab,
+    /// so press a key first to make the keyboard the last input.
+    fn keyboard_focus_next(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+    }
+
     #[gpui::test]
     fn focus_ring_hugs_the_track_when_the_switch_is_focused(cx: &mut TestAppContext) {
         let cx = focus_ring_harness(cx, false, true);
@@ -479,7 +496,7 @@ mod tests {
             "an unfocused switch draws no ring"
         );
 
-        cx.update(|window, cx| window.focus_next(cx));
+        keyboard_focus_next(cx);
         cx.update(|window, cx| {
             assert!(window.focused(cx).is_some());
             window.draw(cx).clear(cx);
@@ -498,9 +515,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn focus_not_from_the_keyboard_draws_no_ring(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, false, true);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            assert!(!window.last_input_was_keyboard());
+            window.draw(cx).clear(cx);
+        });
+
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "a switch focused by a click or by code draws no ring"
+        );
+    }
+
+    #[gpui::test]
     fn focus_ring_can_be_turned_off(cx: &mut TestAppContext) {
         let cx = focus_ring_harness(cx, false, false);
-        cx.update(|window, cx| window.focus_next(cx));
+        keyboard_focus_next(cx);
         cx.update(|window, cx| {
             assert!(window.focused(cx).is_some());
             window.draw(cx).clear(cx);
@@ -602,5 +635,48 @@ mod tests {
             .debug_bounds("switch-label")
             .expect("the Switch label must participate in prepaint");
         assert_eq!(bar.origin.y, label.origin.y);
+    }
+
+    #[gpui::test]
+    fn label_side_places_label_before_or_after_track(cx: &mut TestAppContext) {
+        struct LabelSideHarness {
+            side: Side,
+        }
+
+        impl Render for LabelSideHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .label_side(self.side),
+                )
+            }
+        }
+
+        assert_eq!(Switch::new("default").label_side, Side::Right);
+        assert_eq!(
+            Switch::new("left").label_side(Side::Left).label_side,
+            Side::Left
+        );
+
+        cx.update(crate::init);
+
+        let (_, cx_right) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Right });
+        cx_right.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_right = cx_right.debug_bounds("switch-bar").unwrap();
+        let label_right = cx_right.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_right.left() >= bar_right.right(),
+            "Side::Right must place the label to the right of the track in LTR"
+        );
+
+        let (_, cx_left) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Left });
+        cx_left.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_left = cx_left.debug_bounds("switch-bar").unwrap();
+        let label_left = cx_left.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_left.right() <= bar_left.left(),
+            "Side::Left must place the label to the left of the track in LTR"
+        );
     }
 }

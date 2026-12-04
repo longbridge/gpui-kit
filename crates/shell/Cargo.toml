@@ -1,7 +1,7 @@
 [package]
 name = "gpui-shell"
 description = "A scriptable application runtime for GPUI, built on gpui-base."
-version = "0.11.0"
+version = "0.12.0"
 keywords = ["desktop", "gpui", "javascript", "runtime"]
 license = "Apache-2.0"
 publish = true
@@ -18,6 +18,15 @@ name = "gpui-shell"
 path = "src/bin/gpui-shell.rs"
 
 [features]
+# The default engine, Zed's GPUI through the `gpui-pre` crates.
+gpui-pre = [
+    "dep:gpui",
+    "dep:gpui_platform",
+    "gpui-base/gpui-pre",
+    "gpui-fps/gpui-pre",
+    "gpui-component?/gpui-pre",
+    "gpui-kit/gpui-pre",
+]
 gpui-fast = [
     "dep:gpui-fast",
     "dep:gpui-fast-platform",
@@ -27,7 +36,7 @@ gpui-fast = [
     "gpui-kit/gpui-fast",
     "gpui-webview?/gpui-fast",
 ]
-default = ["quickjs", "components", "webview"]
+default = ["gpui-pre", "quickjs", "components", "webview"]
 # The `gpui-component` catalog (`gpui_shell::components`), which scripts import
 # as `"gpui-component"`. Without it the runtime binds `gpui-base` only and does
 # not depend on the styled component library at all.
@@ -49,10 +58,10 @@ quickjs = [
 ]
 
 [dependencies]
-gpui.workspace = true
+gpui = { workspace = true, optional = true }
 gpui-fast = { workspace = true, optional = true }
-gpui_platform.workspace = true
-gpui-fast-platform = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true, features = ["multithreaded"] }
+gpui-fast-platform = { workspace = true, optional = true, features = ["multithreaded"] }
 gpui-base = { workspace = true, features = ["inspector"] }
 gpui-fps.workspace = true
 gpui-component = { workspace = true, features = ["syntect"], optional = true }
@@ -60,8 +69,8 @@ gpui-webview = { workspace = true, optional = true }
 # Not named in the source: `gpui-webview` takes its GPUI types from the Kit, whose backend
 # follows the runtime's `gpui-fast`. It stays non-optional because GPUI's macros route their
 # paths through `gpui_kit` whenever the manifest lists it, enabled or not.
-gpui-kit = { path = "../kit", version = "0.11.0", default-features = false, features = ["x11"] }
-wry = { version = "0.53.3", package = "lb-wry", optional = true }
+gpui-kit = { path = "../kit", version = "0.12.0", default-features = false, features = ["x11"] }
+wry = { version = "0.57.3", optional = true }
 
 # Keep bindings, JIT runtime and vendored standard modules on the same crates.io release.
 rquickjs = { package = "quickjs-jit", version = "=0.14.1", features = [
@@ -99,7 +108,7 @@ serde_json.workspace = true
 smallvec.workspace = true
 smol.workspace = true
 # Only to find the files an SVG image references; GPUI's version, which renders it.
-usvg = { version = "0.46", default-features = false }
+usvg = { version = "0.49", default-features = false }
 tracing.workspace = true
 
 [dev-dependencies]

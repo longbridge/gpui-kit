@@ -221,6 +221,9 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.hide_context_menu(cx);
+        // The popover belongs to the text and caret it was asked about, so the
+        // edits, caret moves and blur that close the menus close it too.
+        state.dismiss_hover_popover(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -293,6 +296,7 @@ impl InputModeKind for EditorMode {
             .key_context("Input mode=editor")
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
     }
 }
@@ -372,6 +376,10 @@ impl crate::input::InputExtras for super::EditorExtras {
         self.decorations.iter().collect()
     }
 
+    fn decorations_revision(&self) -> u64 {
+        self.decorations.revision()
+    }
+
     fn range_decorations(&self, ranges: &[std::ops::Range<usize>]) -> Vec<&super::RangeDecoration> {
         self.range_decorations.intersecting(ranges)
     }
@@ -392,6 +400,26 @@ impl crate::input::InputExtras for super::EditorExtras {
 
     fn overview_ruler_revision(&self) -> u64 {
         self.overview_ruler_decorations.revision()
+    }
+
+    fn line_decorations(
+        &self,
+        rows: std::ops::Range<usize>,
+        cx: &App,
+    ) -> Vec<super::LineDecoration> {
+        self.line_decorations.query(rows, cx)
+    }
+
+    fn has_line_decorations(&self) -> bool {
+        self.line_decorations.has_any_provider()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        self.line_decorations.has_gutter_icons()
+    }
+
+    fn spacer_provider(&self) -> Option<std::rc::Rc<dyn super::SpacerProvider>> {
+        self.spacer_provider.clone()
     }
 
     fn semantic_token_styles(

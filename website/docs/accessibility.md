@@ -251,7 +251,9 @@ impl CounterControl {
 
 impl Render for CounterControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        // As with Button, only keyboard focus shows the ring; a click focuses
+        // the control without one.
+        let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let status = format!("Activations: {}", self.activations);
 
         div()
@@ -267,7 +269,7 @@ impl Render for CounterControl {
                     .track_focus(&self.focus)
                     .p_3()
                     .border_1()
-                    .when(focused, |control| control.focus_ring_style(window, cx))
+                    .when(focus_visible, |control| control.focus_ring_style(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activations += 1;
                         cx.notify();
@@ -295,11 +297,23 @@ fn main() {
 }
 ```
 
-The retained `FocusHandle` survives rerenders. Its `.tab_stop(true)` includes the control in Tab navigation, while `.track_focus(...)` registers the rendered node. The stable ID and `Role::Button` expose a control node, and `.aria_label(...)` names the operation. The focus ring is rendered only while that handle is focused. The single `.on_click(...)` listener changes the retained count and calls `cx.notify()`; GPUI routes primary pointer clicks, Enter/Space keyboard activation on the focused node, and AccessKit Click to that listener. Do not register a second `AccessibleAction::Click` for this node, or the command may run twice.
+The retained `FocusHandle` survives rerenders. Its `.tab_stop(true)` includes the control in Tab navigation, while `.track_focus(...)` registers the rendered node. The stable ID and `Role::Button` expose a control node, and `.aria_label(...)` names the operation. The focus ring is rendered only while that handle holds focus the user reached with the keyboard, so a pointer click activates the control without drawing it. The single `.on_click(...)` listener changes the retained count and calls `cx.notify()`; GPUI routes primary pointer clicks, Enter/Space keyboard activation on the focused node, and AccessKit Click to that listener. Do not register a second `AccessibleAction::Click` for this node, or the command may run twice.
 
 Check each path in the running window. A pointer click should change **Activations: 0** to **Activations: 1**. From outside the control, Tab to it and confirm the ring is visible; Enter should produce **Activations: 2**, and Space should produce **Activations: 3**. Tab away and Shift+Tab back to confirm it remains in the navigation order. With a platform accessibility inspector, find a Button named **Activate counter** and a Status whose label matches the visible count. Invoke the Button's accessible Click operation with the target assistive technology and confirm the count increases exactly once. A headless snapshot can check the role, name, and updated model, but cannot prove the ring is visible, the platform adapter exposes the node, or a screen reader announces the changing Status.
 
 If Tab skips the control, check both `.tab_stop(true)` on the retained handle and `.track_focus(...)` on the current rendered node. If its role or name is missing, check that the same node has a stable ID, role, and label. If an activation produces two increments, look for a second Click or key handler calling the same command. This exercise demonstrates one button-like control; for real application commands, prefer the standard Button, which also handles its other component states and styling.
+
+## Announce status changes
+
+`Role::Status` describes a node; it does not make platforms speak it when it changes. For a result the user should hear without moving focus, such as a save finishing or a search's result count, show it with a `LiveRegion`:
+
+```rust
+use gpui_kit::component::live_region::LiveRegion;
+
+LiveRegion::new("save-status", status).text_sm()
+```
+
+`LiveRegion` writes AccessKit's `live` property, which GPUI elements cannot set themselves, and names its text for every adapter: macOS announces the value, Windows and Linux the name. It draws its text and is the one node for it, so a reader browsing the view hears it once; style it like a `div`, or give it no size (`.absolute().size_0().overflow_hidden()`) to announce without showing anything. A region is announced when its text changes and when it first appears with text; empty text says nothing, and setting the same text again is silent. Keep its ID stable, since a new ID is a new node and is announced again. Announcements are polite and wait for current speech; `.assertive()` interrupts it and is for errors that block the current task.
 
 ## Custom `Element` implementations
 
@@ -329,7 +343,7 @@ Enable GPUI Kit's `test-support` feature for UI integration tests and import `gp
 
 `None` from a snapshot state reader means the property is unavailable, not `false`. In particular, `.disabled()` is `Some(true)` only if the node exposes that flag; test disabled behavior by attempting activation and checking that the result did not change. `ElementSnapshot::value()` reads a string accessibility value, not Slider's numeric value or painted text. Masked and password inputs intentionally expose no accessibility value. The current Input implementation registers `SetValue` when it is not disabled, including in read-only mode; its handler uses a programmatic replacement path. Do not treat `readonly(true)` as protection against this accessible write path without verifying the behavior you need. See [Testing](./test) for test setup, frame, and focus details.
 
-Headless snapshots read AccessKit properties produced by GPUI elements; they do not inspect the final platform adapter tree, a screen reader announcement, or pixels. Inspect the running app with assistive technology on each target platform for announcement order, focus movement, editing, and actions. In particular, verify that a changing `Role::Status` is actually announced rather than assuming its role alone guarantees a live announcement. Platform adapters differ, and [WebAssembly support](./webassembly.md) must be checked independently from native desktop behavior. Pair this with visual checks for focus contrast, readable text, target size, reduced motion, and information that must not depend on color alone; see [Design Guides](./design-guides).
+Headless snapshots read AccessKit properties produced by GPUI elements; they do not inspect the final platform adapter tree, a screen reader announcement, or pixels. Inspect the running app with assistive technology on each target platform for announcement order, focus movement, editing, and actions. In particular, verify that a changing status is actually announced: a `Role::Status` alone does not guarantee it, and a `LiveRegion` should be checked with a screen reader on each platform. Platform adapters differ, and [WebAssembly support](./webassembly.md) must be checked independently from native desktop behavior. Pair this with visual checks for focus contrast, readable text, target size, reduced motion, and information that must not depend on color alone; see [Design Guides](./design-guides).
 
 ### A practical acceptance pass
 

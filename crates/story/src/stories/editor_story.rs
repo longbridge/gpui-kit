@@ -1,13 +1,14 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, HighlightStyle, IntoElement, ParentElement, Pixels,
-    Render, SharedString, Styled, Task, Window, div, prelude::FluentBuilder as _, px, rems,
+    Render, SharedString, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    rems,
 };
 
 use gpui_kit::component::{
-    ActiveTheme, button::Button, h_flex, input::*, label::Label, menu::PopupMenuItem, tab::TabBar,
-    v_flex,
+    ActiveTheme, IconName, IconNamed as _, button::Button, h_flex, input::*, label::Label,
+    menu::PopupMenuItem, tab::TabBar, v_flex,
 };
 
 use crate::story_toolbar_group;
@@ -105,6 +106,7 @@ pub struct EditorStory {
     _range_decorations: RangeDecorationCollection,
     _gutter_decorations: GutterDecorationCollection,
     _overview_ruler_decorations: OverviewRulerDecorationCollection,
+    _line_decorations: LineDecorationCollection,
     active_tab: usize,
     readonly: bool,
     font_family: Option<SharedString>,
@@ -149,7 +151,7 @@ impl EditorStory {
         // WASM ships without tree-sitter grammars, so it swaps in the `syntect`
         // adapter below. Native keeps the built-in tree-sitter highlighter,
         // which parses incrementally on a background thread.
-        #[cfg(target_family = "wasm")]
+        #[cfg(all(target_family = "wasm", not(feature = "tree-sitter")))]
         {
             editor_state.update(cx, |state, cx| {
                 state.set_highlighter_factory(
@@ -162,7 +164,7 @@ impl EditorStory {
             });
         }
 
-        let decoration_text = "Decoration styles\nColor highlights important text.\nItalic adds emphasis.\nUnderline marks review text.\n\nFill: marks a tracked range.\n\nFrame: outlines a tracked range.";
+        let decoration_text = "Decoration styles\nColor highlights important text.\nItalic adds emphasis.\nUnderline marks review text.\n\nFill: marks a tracked range.\n\nFrame: outlines a tracked range.\n\nAdded: a line background and a gutter icon.\nRemoved: asked again on every frame.\nBookmark: a gutter icon alone.";
         let decorations_state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("text")
@@ -277,6 +279,10 @@ impl EditorStory {
                 cx,
             )
         });
+        let line_decorations = decorations_state.update(cx, |state, cx| {
+            state
+                .create_line_decorations_collection(Rc::new(LineIcons(cx.entity().downgrade())), cx)
+        });
 
         let completion_highlight = Rc::new(Cell::new(StoryCompletionHighlight::Prefix));
         let provider_highlight = completion_highlight.clone();
@@ -296,12 +302,53 @@ impl EditorStory {
             _range_decorations: range_decorations,
             _gutter_decorations: gutter_decorations,
             _overview_ruler_decorations: overview_ruler_decorations,
+            _line_decorations: line_decorations,
             active_tab: 0,
             readonly: false,
             font_family: None,
             font_size: cx.theme().mono_font_size,
             completion_highlight,
         }
+    }
+}
+
+/// Marks the rows of the Decorations tab that start with `Added:`, `Removed:`
+/// or `Bookmark:`, reading the text as it is when the editor asks.
+struct LineIcons(WeakEntity<EditorState>);
+
+impl LineDecorationProvider for LineIcons {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let Some(editor) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let text = editor.read(cx).text();
+        let theme = cx.theme();
+        rows.filter_map(|row| {
+            let line = text.slice_line(row).to_string();
+            let decoration = LineDecoration::new(row);
+            if line.starts_with("Added:") {
+                Some(
+                    decoration
+                        .with_background(theme.success.opacity(0.12))
+                        .with_gutter_icon(IconName::Plus.path(), theme.success),
+                )
+            } else if line.starts_with("Removed:") {
+                Some(
+                    decoration
+                        .with_background(theme.danger.opacity(0.12))
+                        .with_gutter_icon(IconName::Minus.path(), theme.danger),
+                )
+            } else if line.starts_with("Bookmark:") {
+                Some(decoration.with_gutter_icon(IconName::StarFill.path(), theme.info))
+            } else {
+                None
+            }
+        })
+        .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
     }
 }
 
@@ -492,7 +539,7 @@ impl CompletionProvider for StoryCompletions {
 
 /// A minimal [`InputHighlighter`] built on `syntect`, for WASM builds, which
 /// ship without tree-sitter grammars.
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", not(feature = "tree-sitter")))]
 mod syntect_highlighter {
     use std::{collections::HashMap, ops::Range, sync::LazyLock};
 

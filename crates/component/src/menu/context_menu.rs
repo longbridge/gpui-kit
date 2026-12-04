@@ -6,12 +6,46 @@ use std::{
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
     FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled, Subscription,
-    TouchPhase, Window, anchored, deferred, div, px,
+    InteractiveElement, IntoElement, KeyBinding, LayoutId, LongPressEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
+    Subscription, TouchPhase, Window, actions, anchored, deferred, div, point, px,
 };
 
 use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
+
+actions!(
+    menu,
+    [
+        /// Open the context menu of the focused element, as a right click on it
+        /// would. Bound to Shift+F10, the keyboard's way to a context menu on
+        /// Windows and Linux, and in macOS's accessibility keyboard navigation.
+        ShowContextMenu
+    ]
+);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("shift-f10", ShowContextMenu, None)]);
+}
+
+/// Where a trigger is, as last painted, for the keyboard to open its menu.
+pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
+
+/// Open the menu of `trigger` from the keyboard, at its bottom start corner
+/// (a pixel up, inside it: the trigger that holds the position draws the
+/// menu). Whether it had been painted, and so could be opened.
+pub(crate) fn open_from_keyboard(
+    trigger: &KeyboardTrigger,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(trigger) = trigger.borrow().clone() else {
+        return false;
+    };
+    let bounds = trigger.hitbox.bounds;
+    let at = point(bounds.left(), (bounds.bottom() - px(1.)).max(bounds.top()));
+    open_menu(&trigger, at, window, cx);
+    true
+}
 
 /// A extension trait for adding a context menu to an element.
 pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
@@ -19,6 +53,9 @@ pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
     ///
     /// This will changed the element to be `relative` positioned, and add a child `ContextMenu` element.
     /// Because the `ContextMenu` element is positioned `absolute`, it will not affect the layout of the parent element.
+    ///
+    /// The menu also opens from the keyboard ([`ShowContextMenu`], Shift+F10)
+    /// while focus is on the element or inside it.
     #[track_caller]
     fn context_menu(
         mut self,
@@ -27,6 +64,15 @@ pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
     where
         Self: Sized,
     {
+        let keyboard = KeyboardTrigger::default();
+        self.interactivity().on_action({
+            let keyboard = keyboard.clone();
+            move |_: &ShowContextMenu, window, cx| {
+                if !open_from_keyboard(&keyboard, window, cx) {
+                    cx.propagate();
+                }
+            }
+        });
         // The ID must be stable across renders, otherwise the element state
         // (open menu) is lost on every re-render.
         let caller = std::panic::Location::caller();
@@ -36,7 +82,9 @@ pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
             .clone()
             .map(|id| ElementId::Name(format!("context-menu-{:?}", id).into()))
             .unwrap_or_else(|| ElementId::CodeLocation(*caller));
-        ContextMenu::new(id, self).menu(f)
+        let mut menu = ContextMenu::new(id, self).menu(f);
+        menu.keyboard = keyboard;
+        menu
     }
 }
 
@@ -50,6 +98,7 @@ pub struct ContextMenu<E: ParentElement + Styled + Sized> {
     // This is not in use, just for style refinement forwarding.
     _ignore_style: StyleRefinement,
     anchor: Anchor,
+    keyboard: KeyboardTrigger,
 }
 
 impl<E: ParentElement + Styled> ContextMenu<E> {
@@ -61,7 +110,14 @@ impl<E: ParentElement + Styled> ContextMenu<E> {
             menu: None,
             anchor: Anchor::TopLeft,
             _ignore_style: StyleRefinement::default(),
+            keyboard: KeyboardTrigger::default(),
         }
+    }
+
+    /// Where this trigger is once painted, for the keyboard to open its
+    /// menu from outside the element (a list's chosen row, say).
+    pub(crate) fn keyboard_trigger(&self) -> KeyboardTrigger {
+        self.keyboard.clone()
     }
 
     /// Build the context menu using the given builder function.
@@ -357,71 +413,117 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
         window: &mut Window,
         cx: &mut App,
     ) {
-        let builder = self.menu.clone();
-        let shared_state = request_layout.shared_state.clone();
+        let trigger = Rc::new(Trigger {
+            shared_state: request_layout.shared_state.clone(),
+            builder: self.menu.clone(),
+            hitbox: hitbox.clone(),
+            parent: PAINTING_TRIGGER.with(|current| current.borrow().clone()),
+        });
 
         // A finger has no right button, so a long press opens the menu. This
         // listener goes in before the children paint, so an input inside the
         // trigger claims its long press first. Rich-text selection is handled
         // by the window layer, which runs later; yield over its text geometry.
         window.on_mouse_event({
-            let shared_state = shared_state.clone();
-            let builder = builder.clone();
-            let hitbox = hitbox.clone();
+            let trigger = trigger.clone();
             move |event: &LongPressEvent, phase, window, cx| {
                 if phase.bubble()
                     && event.phase == TouchPhase::Started
                     && !window.default_prevented()
-                    && hitbox.is_hovered(window)
+                    && trigger.hitbox.is_hovered(window)
                     && !gpui_base::TextSelection::is_selectable_at(event.start_position, window, cx)
                 {
                     window.prevent_default();
-                    open_menu(&shared_state, &builder, event.start_position, window, cx);
+                    open_menu(&trigger, event.start_position, window, cx);
                 }
             }
         });
 
         // Register before child paint so bubbling reaches the innermost
         // trigger first, after its input has had a chance to take focus.
-        let hitbox = hitbox.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Right && hitbox.is_hovered(window) {
-                cx.stop_propagation();
-                open_menu(&shared_state, &builder, event.position, window, cx);
+        window.on_mouse_event({
+            let trigger = trigger.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase.bubble()
+                    && event.button == MouseButton::Right
+                    && trigger.hitbox.is_hovered(window)
+                {
+                    cx.stop_propagation();
+                    open_menu(&trigger, event.position, window, cx);
+                }
             }
         });
 
+        *self.keyboard.borrow_mut() = Some(trigger.clone());
+
+        // Triggers painted inside this one record it as their parent, so an
+        // inner trigger with nothing to offer can hand the press outward.
+        let parent = PAINTING_TRIGGER.with(|current| current.replace(Some(trigger)));
         if let Some(element) = &mut request_layout.element {
             element.paint(window, cx);
         }
+        PAINTING_TRIGGER.with(|current| *current.borrow_mut() = parent);
     }
 }
 
 type MenuBuilder = dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
-/// Builds the menu and shows it at `position`.
-fn open_menu(
-    shared_state: &Rc<RefCell<ContextMenuSharedState>>,
-    builder: &Option<Rc<MenuBuilder>>,
-    position: Point<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    // Capture the focused element to restore focus to on dismiss.
-    // If focus is still on the previous menu, keep its captured focus.
-    let previous_focus_handle = window.focused(cx).and_then(|focused| {
-        let shared_state = shared_state.borrow();
-        match shared_state.menu_view.as_ref() {
-            Some(menu) if menu.read(cx).focus_handle == focused => {
-                menu.read(cx).previous_focus_handle.clone()
-            }
-            _ => Some(focused),
+/// A context menu trigger as painted in the current frame.
+pub(crate) struct Trigger {
+    shared_state: Rc<RefCell<ContextMenuSharedState>>,
+    builder: Option<Rc<MenuBuilder>>,
+    hitbox: Hitbox,
+    /// The trigger this one was painted inside, if any.
+    parent: Option<Rc<Trigger>>,
+}
+
+thread_local! {
+    /// The innermost trigger whose children are being painted.
+    static PAINTING_TRIGGER: RefCell<Option<Rc<Trigger>>> = const { RefCell::new(None) };
+}
+
+/// Opens the menu of the innermost trigger with something to offer at
+/// `position`, starting from `trigger`.
+///
+/// The innermost trigger stops the press so outer triggers never see it, but
+/// its builder may return an empty menu (a `DataTable` or `Tree` without a
+/// menu of its own does). The press then falls through to the enclosing
+/// triggers under the pointer, innermost first.
+fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    // A managed tooltip on the trigger (a Kit `Button`'s, say) only hides on a
+    // left press; the menu opening over it must not leave it up.
+    if let Some(overlay) = WindowState::tooltip_overlay(window, cx) {
+        overlay.update(cx, |overlay, cx| overlay.hide(cx));
+    }
+
+    let mut candidates = vec![trigger.clone()];
+    let mut parent = trigger.parent.clone();
+    while let Some(trigger) = parent {
+        if trigger.hitbox.is_hovered(window) {
+            candidates.push(trigger.clone());
         }
+        parent = trigger.parent.clone();
+    }
+
+    // Capture the focused element to restore focus to on dismiss.
+    // If focus is still on a previous menu, keep its captured focus.
+    let previous_focus_handle = window.focused(cx).and_then(|focused| {
+        candidates
+            .iter()
+            .find_map(|trigger| {
+                let shared_state = trigger.shared_state.borrow();
+                shared_state
+                    .menu_view
+                    .as_ref()
+                    .filter(|menu| menu.read(cx).focus_handle == focused)
+                    .map(|menu| menu.read(cx).previous_focus_handle.clone())
+            })
+            .unwrap_or(Some(focused))
     });
 
     // Retain the old menu's owner before clearing replacement state.
-    let previous_selection_input = {
-        let state = shared_state.borrow();
+    let previous_selection_input = candidates.iter().find_map(|trigger| {
+        let state = trigger.shared_state.borrow();
         let menu_focused = state.menu_view.as_ref().is_some_and(|menu| {
             let focus = menu.focus_handle(cx);
             focus.is_focused(window) || focus.contains_focused(window, cx)
@@ -431,22 +533,18 @@ fn open_menu(
             .as_ref()
             .filter(|input| menu_focused || input.focus_handle(cx).is_focused(window))
             .cloned()
-    };
-    {
-        let mut shared_state = shared_state.borrow_mut();
-        // Clear any existing menu view to allow immediate replacement
-        // Set the new position and open the menu
+    });
+    for trigger in &candidates {
+        // Clear any existing menu view to allow immediate replacement.
+        let mut shared_state = trigger.shared_state.borrow_mut();
         shared_state.menu_view = None;
         shared_state.selection_input = None;
         shared_state._subscription = None;
-        shared_state.position = position;
-        shared_state.open = true;
+        shared_state.open = false;
     }
 
     // Use defer to build the menu in the next frame, avoiding race conditions
     window.defer(cx, {
-        let shared_state = shared_state.clone();
-        let builder = builder.clone();
         move |window, cx| {
             // Resolve after pointer dispatch: the inner input has
             // now taken focus and published its state, even if it
@@ -456,12 +554,22 @@ fn open_menu(
                     .flatten()
                     .filter(|input| input.focus_handle(cx).is_focused(window))
                     .or(previous_selection_input);
-            let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                let Some(build) = &builder else {
-                    return menu;
-                };
-                build(menu, window, cx)
-            });
+            // An empty menu is never drawn, so nothing would dismiss it and
+            // hand focus back: skip it and leave focus where it is.
+            let Some((shared_state, menu)) = candidates.into_iter().find_map(|trigger| {
+                let builder = trigger.builder.clone()?;
+                let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                    builder(menu, window, cx)
+                });
+                (!menu.read(cx).is_empty()).then(|| (trigger.shared_state.clone(), menu))
+            }) else {
+                return;
+            };
+            {
+                let mut shared_state = shared_state.borrow_mut();
+                shared_state.position = position;
+                shared_state.open = true;
+            }
             let trigger_focus_handle = shared_state.borrow().trigger_focus_handle.clone();
             menu.update(cx, |menu, cx| {
                 menu.set_trigger_focus(trigger_focus_handle, cx);
@@ -620,6 +728,60 @@ mod tests {
         cx.update(|window, cx| {
             assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
         });
+    }
+
+    /// Focus inside a trigger: Shift+F10 opens its menu, as a right click
+    /// would, so a keyboard user reaches what the menu offers.
+    struct KeyboardRoot {
+        field: FocusHandle,
+        received: Rc<Cell<bool>>,
+    }
+
+    impl Render for KeyboardRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let received = self.received.clone();
+            div()
+                .size_full()
+                .on_action(move |_: &RemoveTab, _, _| received.set(true))
+                .child(
+                    div()
+                        .id("tab")
+                        .w(px(100.))
+                        .h(px(30.))
+                        .context_menu(|menu, _, _| menu.menu("Close", Box::new(RemoveTab)))
+                        .child(div().id("field").size_full().track_focus(&self.field)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn shift_f10_opens_the_menu_of_the_focused_element(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let received = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view({
+            let received = received.clone();
+            move |window, cx| {
+                let field = cx.focus_handle();
+                field.focus(window, cx);
+                KeyboardRoot { field, received }
+            }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+
+        assert!(
+            received.get(),
+            "Shift+F10 must open the menu, and its item run"
+        );
     }
 
     const CONTEXT: &str = "context_menu_test";
@@ -817,6 +979,53 @@ mod tests {
         });
     }
 
+    /// Focus in the content, beside a trigger whose builder has nothing to
+    /// offer.
+    struct EmptyMenuRoot {
+        content_focus: FocusHandle,
+    }
+
+    impl Render for EmptyMenuRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("content")
+                        .h(px(40.))
+                        .track_focus(&self.content_focus),
+                )
+                .child(div().id("tab").h(px(60.)).context_menu(|menu, _, _| menu))
+        }
+    }
+
+    /// A builder may have nothing to offer where the press landed. The empty
+    /// menu is never drawn, so nothing would dismiss it and hand focus back:
+    /// it must not take focus, or actions dispatched through focus have
+    /// nowhere to go until something else is focused.
+    #[gpui::test]
+    fn an_empty_menu_leaves_focus_where_it_was(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let content_focus = cx.focus_handle();
+            content_focus.focus(window, cx);
+            EmptyMenuRoot { content_focus }
+        });
+        let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        let press = point(px(50.), px(70.));
+        cx.simulate_mouse_down(press, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(press, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+    }
+
     #[gpui::test]
     fn shortcut_hint_is_painted_on_the_frame_the_menu_opens(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -850,6 +1059,79 @@ mod tests {
         assert!(
             cx.debug_bounds("kbd:ctrl-c").is_some(),
             "the shortcut hint must be painted on the same frame as its item"
+        );
+    }
+
+    use gpui::AppContext as _;
+    const TOOLTIP_MARK: u32 = 0x7a135e;
+
+    /// A trigger with a managed tooltip (as a Kit `Button` has) that also opens a context menu.
+    struct ManagedTrigger;
+
+    impl Render for ManagedTrigger {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::tooltip::ManagedTooltipExt as _;
+            div().size_full().child(
+                div()
+                    .id("trigger")
+                    .w(px(200.))
+                    .h(px(40.))
+                    .managed_tooltip(|_, cx| {
+                        cx.new(|_| crate::tooltip::Tooltip::new("Tip").bg(gpui::rgb(TOOLTIP_MARK)))
+                            .into()
+                    })
+                    .context_menu(|menu, _, _| menu.label("Item")),
+            )
+        }
+    }
+
+    fn tooltip_painted(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let mark: gpui::Background = gpui::rgb(TOOLTIP_MARK).into();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == mark)
+        })
+    }
+
+    fn wait(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn opening_the_menu_hides_the_triggers_managed_tooltip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let view = cx.new(|_| ManagedTrigger);
+                cx.new(|cx| crate::Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        _ = tooltip_painted(cx);
+
+        let at = point(px(50.), px(20.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        _ = tooltip_painted(cx);
+        wait(cx);
+        assert!(tooltip_painted(cx), "the tooltip shows after its delay");
+
+        cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(!tooltip_painted(cx), "opening the menu hides the tooltip");
+        wait(cx);
+        assert!(
+            !tooltip_painted(cx),
+            "and it stays hidden while the menu is open"
         );
     }
 }

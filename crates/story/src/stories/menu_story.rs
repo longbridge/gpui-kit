@@ -1,5 +1,5 @@
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Side, StyledExt,
+    ActiveTheme as _, Icon, IconName, Side, Sizable as _, Size, StyledExt,
     button::Button,
     h_flex,
     menu::{ContextMenuExt, DropdownMenu as _, PopupMenuItem},
@@ -113,6 +113,7 @@ impl Render for MenuStory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let check_side = self.check_side;
         let view = cx.entity();
+        let danger_view = view.clone();
 
         v_flex()
             .key_context(CONTEXT)
@@ -129,7 +130,7 @@ impl Render for MenuStory {
             .child(
                 section("Popup Menu")
                     .description(
-                        "Supports actions, links, checks, icons, custom rows, and nested menus.",
+                        "Supports actions, links, checks, icons, destructive items, custom rows, and nested menus.",
                     )
                     .max_w(px(640.))
                     .child(
@@ -160,6 +161,11 @@ impl Render for MenuStory {
                                     )
                                     .separator()
                                     .menu_with_icon("Search", IconName::Search, Box::new(SearchAll))
+                                    .menu_with_icon(
+                                        "Search (medium icon)",
+                                        Icon::new(IconName::Search).with_size(Size::Medium),
+                                        Box::new(SearchAll),
+                                    )
                                     .separator()
                                     .item(
                                         PopupMenuItem::element(|_, cx| {
@@ -170,6 +176,7 @@ impl Render for MenuStory {
                                                     .child("This is sub-title"),
                                             )
                                         })
+                                        .accessibility_label("Custom Element")
                                         .on_click(
                                             window.listener_for(&view, |this, _, _, cx| {
                                                 this.message = "You have clicked on custom element"
@@ -231,6 +238,55 @@ impl Render for MenuStory {
                                                     })
                                             })
                                     })
+                            }),
+                    )
+                    .child(
+                        Button::new("popup-menu-danger")
+                            .outline()
+                            .label("Destructive Actions")
+                            .dropdown_menu(move |this, window, _| {
+                                this.min_w(220.)
+                                    .menu_with_icon("Copy", IconName::Copy, Box::new(Copy))
+                                    .menu_with_icon("Search", IconName::Search, Box::new(SearchAll))
+                                    .item(PopupMenuItem::new("Rename").on_click(
+                                        window.listener_for(&danger_view, |this, _, _, cx| {
+                                            this.message = "You have clicked Rename".to_string();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new("Close")
+                                            .icon(IconName::Close)
+                                            .danger()
+                                            .on_click(window.listener_for(
+                                                &danger_view,
+                                                |this, _, _, cx| {
+                                                    this.message =
+                                                        "You have clicked Close".to_string();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("Delete")
+                                            .icon(IconName::Delete)
+                                            .danger()
+                                            .on_click(window.listener_for(
+                                                &danger_view,
+                                                |this, _, _, cx| {
+                                                    this.message =
+                                                        "You have clicked Delete".to_string();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("Delete Permanently")
+                                            .icon(IconName::Delete)
+                                            .danger()
+                                            .disabled(true),
+                                    )
                             }),
                     )
                     .child(self.message.clone()),

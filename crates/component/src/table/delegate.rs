@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, Stateful, Styled as _, Window, div,
+    App, Background, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, Stateful, Styled as _, Window, div,
 };
 
 use crate::{
@@ -30,6 +30,19 @@ pub trait TableDelegate: Sized + 'static {
         &mut self,
         col_ix: usize,
         sort: ColumnSort,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+    }
+
+    /// Sort by these column keys in priority order, highest priority first.
+    ///
+    /// Called for tables using [`TableState::multi_sort`]. An empty slice
+    /// restores the delegate's default order. The delegate owns the row data
+    /// and decides how to compare it, or how to request sorted rows remotely.
+    fn perform_multi_sort(
+        &mut self,
+        columns: &[(SharedString, ColumnSort)],
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
@@ -98,7 +111,18 @@ pub trait TableDelegate: Sized + 'static {
             .child(label.clone())
     }
 
-    /// Render the header cell at the given column index, default to the column name.
+    /// Override the background of a column's entire header cell, including
+    /// its padding, sort control and resize hit areas.
+    ///
+    /// Return `None` to inherit the header row's background.
+    fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+        None
+    }
+
+    /// Render the content of the header cell at the given column index.
+    ///
+    /// Defaults to the column name. For a fill across the entire cell, use
+    /// [`th_bg`](Self::th_bg).
     fn render_th(
         &mut self,
         col_ix: usize,
@@ -248,7 +272,8 @@ pub trait TableDelegate: Sized + 'static {
 
     /// Called when the visible range of the rows changed.
     ///
-    /// The range never ends past `rows_count`; a table whose rows drop to none
+    /// The range uses table row indices and excludes frozen leading rows.
+    /// It never ends past `rows_count`; a table whose rows drop to none
     /// reports `0..0`.
     ///
     /// NOTE: Make sure this method is fast, because it will be called frequently.

@@ -153,6 +153,17 @@ impl TableDelegate for LargeDataDelegate {
 }
 ```
 
+## 冻结顶部数据行
+
+创建 `TableState` 时调用 `.frozen_rows(2)`，将前两条数据行固定在表头下方。
+较矮的视口可能只冻结部分行，为滚动区留出空间。用 `frozen_row_count(cx)`
+读取实际冻结行数。视口或行高变化后请重新读取。用 `set_frozen_rows(count, cx)` 修改请求冻结的行数。
+排序和筛选可以改变排在顶部的数据。冻结区与滚动区共用列宽、固定列和横向滚动位置。
+
+`scroll_to_row` 和选中事件都使用表格行索引。`visible_range().rows()`
+和 `visible_rows_changed` 返回滚动区的可见范围。冻结行的范围为
+`0..state.frozen_row_count(cx)`。
+
 ## 排序
 
 排序逻辑需要由你的 `TableDelegate` 实现：
@@ -178,6 +189,16 @@ impl TableDelegate for MyTableDelegate {
     }
 }
 ```
+
+### 多列排序
+
+创建 `TableState` 时调用 `.multi_sort(true)`，并实现
+`TableDelegate::perform_multi_sort` 来排列数据行。回调按优先级从高到低
+传入列键和排序方向。切片为空时恢复默认顺序。排序箭头旁的数字表示优先级。
+点击排序按钮只按当前列排序，按住 Shift 点击则保留其他排序列。排序按钮
+获得焦点后，Enter 和 Shift+Enter 分别对应这两种操作。排序方向依次切换为
+降序、升序和取消排序。为每列指定唯一的 `Column::key`，拖动列
+后仍能保留排序优先级。自动调整列宽时，请为优先级数字预留空间。
 
 ## 右键菜单
 
@@ -416,6 +437,19 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+### 按列设置表头背景
+
+实现 `TableDelegate::th_bg` 可以填充整列表头，包括内边距以及排序控件和列宽调整手柄下方的区域。返回 `None` 时沿用表格的表头背景。
+
+```rust
+// 在 TableDelegate 实现中
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` 用于提供表头单元格的内容。
+
 ## 键盘快捷键
 
 ### 行选择模式
@@ -489,6 +523,13 @@ DataTable::new(&state)
 [TableSelection]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.TableSelection.html
 [ColumnSort]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnSort.html
 [ColumnFixed]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnFixed.html
+
+## 筛选、行分组与单元格编辑
+
+运行 `cargo run -p gpui-kit --example data_table_workflows`，查看带有两列筛选、
+可折叠仓库分组和可编辑数量的订单表。示例将应用数据和 `TableDelegate` 返回的
+可见行分开保存。修改筛选条件或折叠分组后，按行标识恢复选中项。单元格编辑
+按订单 ID 保存，显示索引只用于定位当前界面。
 
 ## 滚动回弹
 

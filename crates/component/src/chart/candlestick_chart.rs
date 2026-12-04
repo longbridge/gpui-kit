@@ -1,4 +1,4 @@
-use std::{hash::Hash, rc::Rc};
+use std::{cell::OnceCell, hash::Hash, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, ElementId, Hsla, IntoElement, Pixels, Point, SharedString, Window,
@@ -30,6 +30,10 @@ where
 {
     data: Vec<T>,
     x: Option<Rc<dyn Fn(&T) -> X>>,
+    /// This frame's x scale and the width it was prepared for, laid out on
+    /// first read. `prepaint` starts it, so the hit test, the highlight band
+    /// and the candles of one frame share it; `paint` takes it.
+    frame_x_scale: Option<(Pixels, OnceCell<ScaleBand<X>>)>,
     open: Option<Rc<dyn Fn(&T) -> Y>>,
     high: Option<Rc<dyn Fn(&T) -> Y>>,
     low: Option<Rc<dyn Fn(&T) -> Y>>,
@@ -42,6 +46,7 @@ where
     bullish: Option<Hsla>,
     bearish: Option<Hsla>,
     id: ElementId,
+    accessibility_label: Option<SharedString>,
     interactive: bool,
     appear: ChartAppear,
     tooltip_content: TooltipContent<T>,
@@ -60,6 +65,7 @@ where
         Self {
             data: data.into_iter().collect(),
             x: None,
+            frame_x_scale: None,
             open: None,
             high: None,
             low: None,
@@ -72,6 +78,7 @@ where
             bullish: None,
             bearish: None,
             id: caller_id(),
+            accessibility_label: None,
             interactive: true,
             appear: ChartAppear::default(),
             tooltip_content: TooltipContent::default(),
@@ -86,6 +93,18 @@ where
     /// state and one path cache. The id must be unique among those siblings.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Name this chart for assistive technology, such as screen readers.
+    ///
+    /// A chart paints its data directly, so without a label it has no
+    /// accessibility node and a screen reader passes over it. With one, it is an
+    /// image named by `label`: say what it shows, such as
+    /// `"CPU usage, last 60 seconds"`. Leave it unset for a chart that only
+    /// decorates, or one whose value is already in text next to it.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -266,6 +285,24 @@ where
         )
     }
 
+    /// Read the x scale for `bounds`: this frame's, laid out on first read,
+    /// when `prepaint` prepared one at the same width, or else a fresh one.
+    fn with_x_scale<R>(
+        &self,
+        bounds: Bounds<Pixels>,
+        read: impl FnOnce(&ScaleBand<X>) -> R,
+    ) -> Option<R> {
+        match &self.frame_x_scale {
+            Some((width, scale)) if *width == bounds.size.width => {
+                if scale.get().is_none() {
+                    let _ = scale.set(self.x_scale(bounds)?);
+                }
+                scale.get().map(read)
+            }
+            _ => self.x_scale(bounds).map(|x| read(&x)),
+        }
+    }
+
     /// The height of the plot area above the x-axis labels.
     fn plot_height(&self, bounds: Bounds<Pixels>) -> f32 {
         bounds.size.height.as_f32() - if self.x_axis { AXIS_GAP } else { 0. }
@@ -277,7 +314,20 @@ where
     X: Eq + Hash + Into<SharedString> + 'static,
     Y: PlotValue,
 {
+    fn prepaint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<AnyElement> {
+        // Lay the scale out only when read: a frame without hover leaves it to
+        // `paint`, and a prepaint that is retried does not traverse the data.
+        self.frame_x_scale = Some((bounds.size.width, OnceCell::new()));
+        vec![]
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let frame_x_scale = self.frame_x_scale.take();
         let (Some(x_fn), Some(open_fn), Some(high_fn), Some(low_fn), Some(close_fn)) = (
             self.x.as_ref(),
             self.open.as_ref(),
@@ -290,19 +340,23 @@ where
 
         let height = self.plot_height(bounds);
 
-        // X scale
-        let Some(x) = self.x_scale(bounds) else {
+        // X scale: the one hover laid out this frame, if it did.
+        let Some(x) = frame_x_scale
+            .filter(|(width, _)| *width == bounds.size.width)
+            .and_then(|(_, x)| x.into_inner())
+            .or_else(|| self.x_scale(bounds))
+        else {
             return;
         };
         let band_width = x.band_width();
 
         // Y scale
-        let all_values: Vec<Y> = self
-            .data
-            .iter()
-            .flat_map(|d| vec![high_fn(d), low_fn(d), open_fn(d), close_fn(d)])
-            .collect();
-        let y = ScaleLinear::new(all_values, [height, 10.]);
+        let y = ScaleLinear::new(
+            self.data
+                .iter()
+                .flat_map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
+            [height, 10.],
+        );
 
         // Draw X axis
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
@@ -339,7 +393,7 @@ where
 
         // The candles draw in from the left under a mask.
         let reveal = reveal_mask(bounds, 0., self.appear.get().progress());
-        window.with_content_mask(reveal, |window| {
+        let candles = |window: &mut Window| {
             for d in &self.data {
                 let x_tick = x.tick(&x_fn(d));
                 let Some(x_tick) = x_tick else {
@@ -398,11 +452,23 @@ where
 
                 window.paint_quad(fill(body_bounds, color));
             }
+        };
+        // In one layer the candles share a draw order, so GPUI does not look
+        // one up for each of their quads.
+        window.with_content_mask(reveal, |window| {
+            #[cfg(feature = "gpui-fast")]
+            window.paint_layer(bounds, candles);
+            #[cfg(not(feature = "gpui-fast"))]
+            window.paint_layer(candles);
         });
     }
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
+    }
+
+    fn accessibility_label(&self) -> Option<SharedString> {
+        self.accessibility_label.clone()
     }
 
     fn interactive(&self) -> bool {
@@ -424,22 +490,23 @@ where
         _cx: &App,
     ) -> Option<TooltipState> {
         let x_fn = self.x.as_ref()?;
-        let x = self.x_scale(bounds)?;
 
         // Ignore the x-axis label gutter so hovering the labels doesn't show a tooltip.
         if position.y.as_f32() > self.plot_height(bounds) {
             return None;
         }
 
-        let index = x.nearest_index(position.x.as_f32());
-        let d = self.data.get(index)?;
-        let center = x.tick(&x_fn(d))? + x.band_width() / 2.;
+        self.with_x_scale(bounds, |x| {
+            let index = x.nearest_index(position.x.as_f32());
+            let d = self.data.get(index)?;
+            let center = x.tick(&x_fn(d))? + x.band_width() / 2.;
 
-        Some(TooltipState::new(
-            index,
-            point(px(center), position.y),
-            vec![],
-        ))
+            Some(TooltipState::new(
+                index,
+                point(px(center), position.y),
+                vec![],
+            ))
+        })?
     }
 
     fn tooltip(
@@ -465,7 +532,7 @@ where
         // Highlight the hovered candle with a translucent band the width of its
         // slot, which glides between candles, confined to the plot area above the
         // axis labels.
-        let band_width = self.x_scale(bounds)?.band_width();
+        let band_width = self.with_x_scale(bounds, ScaleBand::band_width)?;
         let cross_line = CrossLine::new(state.cross_line)
             .span(0., self.plot_height(bounds))
             .band(px(band_width));
@@ -493,5 +560,188 @@ where
         )?;
 
         Some(tooltip.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, Render, Styled as _, TestAppContext, VisualTestContext, canvas, size};
+
+    use super::*;
+
+    const CANDLES: usize = 30;
+
+    type Chart = CandlestickChart<usize, SharedString, f64>;
+
+    fn chart(x_reads: Rc<Cell<usize>>) -> Chart {
+        CandlestickChart::new(0..CANDLES)
+            .x(move |i| {
+                x_reads.set(x_reads.get() + 1);
+                SharedString::from(i.to_string())
+            })
+            .open(|i| *i as f64)
+            .high(|i| *i as f64 + 2.)
+            .low(|i| *i as f64 - 1.)
+            .close(|i| *i as f64 + 1.)
+            .appear(false)
+    }
+
+    /// Counts the reads of the chart's x and of its tooltip title.
+    struct Candles {
+        x_reads: Rc<Cell<usize>>,
+        titles: Rc<Cell<usize>>,
+    }
+
+    impl Render for Candles {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let titles = self.titles.clone();
+            chart(self.x_reads.clone()).tooltip_title(move |i| {
+                titles.set(titles.get() + 1);
+                SharedString::from(i.to_string())
+            })
+        }
+    }
+
+    /// Hovering a candle shows its tooltip without another pass over the
+    /// data: the hit test, the highlight band and the candles share one scale.
+    #[gpui::test]
+    fn hover_lays_the_x_scale_out_once_a_frame(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            // Hover shows and hides at once, so no frame is caught mid-fade.
+            gpui_base::Theme::global_mut(cx).plot = gpui_base::PlotTheme::new();
+        });
+        let x_reads = Rc::new(Cell::new(0));
+        let titles = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Candles {
+            x_reads: x_reads.clone(),
+            titles: titles.clone(),
+        });
+        let reads_in_a_frame = |cx: &mut VisualTestContext| {
+            let before = x_reads.get();
+            cx.update(crate::test_redraw);
+            x_reads.get() - before
+        };
+
+        cx.simulate_mouse_move(point(px(-10.), px(-10.)), None, Default::default());
+        let still = reads_in_a_frame(cx);
+        assert_eq!(titles.get(), 0, "nothing is hovered");
+
+        cx.simulate_mouse_move(point(px(200.), px(100.)), None, Default::default());
+        let titles_before = titles.get();
+        let hovered = reads_in_a_frame(cx);
+        assert_eq!(titles.get() - titles_before, 1, "a candle's tooltip shows");
+        assert_eq!(
+            hovered,
+            still + 2,
+            "hover reads x only for the hovered datum's tick and fallback title, not another scale"
+        );
+    }
+
+    /// `prepaint` starts an empty slot without traversing the data, a retried
+    /// `prepaint` clears any earlier scale, and `paint` consumes the slot.
+    #[gpui::test]
+    fn frame_x_scale_is_lazy_in_prepaint_and_consumed_by_paint(cx: &mut TestAppContext) {
+        struct Harness {
+            ran: Rc<Cell<bool>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let ran = self.ran.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        let reads = Rc::new(Cell::new(0));
+                        let mut chart = chart(reads.clone()).x_axis(false).grid(false);
+
+                        chart.prepaint(bounds, window, cx);
+                        assert_eq!(reads.get(), 0, "prepaint alone does not traverse the data");
+                        assert!(
+                            chart
+                                .frame_x_scale
+                                .as_ref()
+                                .is_some_and(|(_, scale)| scale.get().is_none())
+                        );
+
+                        let state = chart
+                            .tooltip_state(point(px(150.), px(40.)), bounds, cx)
+                            .expect("cursor is over the plot");
+                        assert_eq!(reads.get(), CANDLES + 1);
+                        let _ = chart
+                            .tooltip(&state, point(px(150.), px(40.)), bounds, window, cx)
+                            .expect("tooltip builds from the shared scale");
+                        assert_eq!(reads.get(), CANDLES + 2, "tooltip reuses the cached scale");
+
+                        // A retried prepaint resets the slot without traversing the data.
+                        reads.set(0);
+                        chart.prepaint(bounds, window, cx);
+                        assert_eq!(reads.get(), 0);
+                        (chart, reads)
+                    },
+                    move |bounds, (mut chart, reads), window, cx| {
+                        chart.paint(bounds, window, cx);
+                        assert_eq!(reads.get(), CANDLES * 2, "paint lays out once and draws");
+                        assert!(chart.frame_x_scale.is_none(), "paint consumes the slot");
+                        ran.set(true);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let ran = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Harness { ran: ran.clone() });
+        cx.update(crate::test_redraw);
+        assert!(ran.get());
+    }
+
+    /// A scale prepared at one width never answers for another, so hit testing
+    /// and painting at a new width match a chart that was never prepared.
+    #[gpui::test]
+    fn a_prepared_x_scale_serves_only_its_width(cx: &mut TestAppContext) {
+        struct Harness {
+            ran: Rc<Cell<bool>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let ran = self.ran.clone();
+                canvas(
+                    move |_, window, cx| {
+                        let unused = || Rc::new(Cell::new(0));
+                        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+                        let wide = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.)));
+                        let cursor = point(px(90.), px(10.));
+                        let mut prepared = chart(unused());
+                        prepared.prepaint(narrow, window, cx);
+                        let hit = |chart: &Chart, bounds| {
+                            chart
+                                .tooltip_state(cursor, bounds, cx)
+                                .map(|state| (state.index, state.cross_line))
+                        };
+
+                        // Lay the narrow scale out first, so a stale one would be at hand.
+                        let at_narrow = hit(&prepared, narrow);
+                        let at_wide = hit(&prepared, wide);
+                        assert_ne!(at_narrow, at_wide);
+                        assert_eq!(at_wide, hit(&chart(unused()), wide));
+                        (prepared, wide)
+                    },
+                    move |_, (mut prepared, wide), window, cx| {
+                        prepared.paint(wide, window, cx);
+                        assert!(prepared.frame_x_scale.is_none());
+                        ran.set(true);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let ran = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Harness { ran: ran.clone() });
+        cx.update(crate::test_redraw);
+        assert!(ran.get());
     }
 }

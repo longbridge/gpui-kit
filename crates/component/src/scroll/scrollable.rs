@@ -181,7 +181,12 @@ where
             .map(|this| match self.axis {
                 ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
                 ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
-                ScrollbarAxis::Both => this.overflow_scroll(),
+                // A row stretches its items' height to its own, which would
+                // hold the content to the area's height: nothing would
+                // overflow vertically and the area would only scroll
+                // horizontally. Start-aligned, the content keeps its height
+                // and `min_size_full` still fills the area.
+                ScrollbarAxis::Both => this.flex_row().items_start().overflow_scroll(),
             })
             // On a single-axis area gpui otherwise remaps the other axis' delta
             // onto ours, so a purely horizontal swipe scrolls this vertically.
@@ -1028,6 +1033,40 @@ mod tests {
             px(10.)
         );
         assert!(last_after_scroll_x < last_initial_x);
+    }
+
+    struct OverflowScrollbarBothAxesTest;
+
+    impl Render for OverflowScrollbarBothAxesTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(100.)).h(px(80.)).child(
+                div().size_full().overflow_scrollbar().child(
+                    div()
+                        .w(px(300.))
+                        .h(px(300.))
+                        .debug_selector(|| "both-axes-content".to_string()),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn overflow_scrollbar_scrolls_both_axes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| OverflowScrollbarBothAxesTest);
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(initial.origin, point(px(0.), px(0.)));
+
+        scroll(cx, 10., 10., 0., -50.);
+        let after_vertical = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(after_vertical.origin, point(px(0.), px(-50.)));
+
+        scroll(cx, 10., 10., -40., 0.);
+        let after_horizontal = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(after_horizontal.origin, point(px(-40.), px(-50.)));
     }
 
     #[gpui::test]

@@ -5,6 +5,8 @@ use gpui_kit::component::{
     IndexPath,
     button::Button,
     list::{List, ListDelegate, ListItem, ListState},
+    menu::{ContextMenuExt, PopupMenu},
+    sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection, TableState},
     tree::{Tree, TreeItem, TreeState},
 };
@@ -13,6 +15,152 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, Modifiers, TestAppContext, Window, div, point,
     prelude::*, px, size,
 };
+
+#[gpui_kit::test]
+fn sidebar_menu_navigates_and_activates_with_one_tab_stop(cx: &mut TestAppContext) {
+    use gpui_kit::{ClickEvent, KeyboardButton};
+
+    struct SidebarNavigation {
+        activations: Vec<(&'static str, KeyboardButton)>,
+    }
+
+    impl Render for SidebarNavigation {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let item = |label| {
+                SidebarMenuItem::new(label).on_click(cx.listener(
+                    move |this, event: &ClickEvent, _, _| {
+                        if let ClickEvent::Keyboard(event) = event {
+                            this.activations.push((label, event.button));
+                            assert!(event.bounds.size.height > px(0.));
+                        }
+                    },
+                ))
+            };
+            div()
+                .flex_col()
+                .child(Button::new("before").label("Before"))
+                .child(
+                    SidebarMenu::new()
+                        .child(item("Disabled").disable(true))
+                        .child(item("Projects").children([item("Overview")]))
+                        .child(item("Inbox"))
+                        .render("sidebar-menu", window, cx),
+                )
+                .child(Button::new("after").label("After"))
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(320.), px(400.))), |_, cx| {
+        cx.new(|_| SidebarNavigation {
+            activations: Vec::new(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let expect_active_item = |window: &Window, label: &str| {
+            if window.is_a11y_active() {
+                let json = window.debug_a11y_tree_json().expect("accessibility tree");
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let active = tree["active_descendant_focus"]
+                    .as_str()
+                    .expect("focused tree item");
+                assert_eq!(tree["nodes"][active]["aria"]["label"], label);
+            }
+        };
+
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("sidebar-menu").focused(), Some(true));
+        expect_active_item(window, "Projects");
+
+        window.press("right", cx);
+        let projects_expanded = |window: &Window| {
+            window
+                .find_all("sidebar-item")
+                .into_iter()
+                .find(|row| row.label() == Some("Projects"))
+                .unwrap()
+                .expanded()
+        };
+        assert_eq!(projects_expanded(window), Some(true));
+        window.press("right", cx);
+        expect_active_item(window, "Overview");
+        window.press("enter", cx);
+        window.press("left", cx);
+        window.press("left", cx);
+        assert_eq!(projects_expanded(window), Some(false));
+        window.press("down", cx);
+        expect_active_item(window, "Inbox");
+        window.press("space", cx);
+        assert_eq!(
+            content.read(cx).activations,
+            [
+                ("Overview", KeyboardButton::Enter),
+                ("Inbox", KeyboardButton::Space),
+            ],
+        );
+
+        window.press("tab", cx);
+        assert_eq!(window.find("after").focused(), Some(true));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("sidebar-menu").focused(), Some(true));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_menu_keeps_keyboard_focus_on_an_item_by_its_id(cx: &mut TestAppContext) {
+    use gpui_kit::ClickEvent;
+
+    struct Accounts {
+        items: Vec<&'static str>,
+        activations: Vec<&'static str>,
+    }
+
+    impl Render for Accounts {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            SidebarMenu::new()
+                .children(self.items.iter().map(|&label| {
+                    SidebarMenuItem::new(label).id(label).on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, _| {
+                            if let ClickEvent::Keyboard(_) = event {
+                                this.activations.push(label);
+                            }
+                        },
+                    ))
+                }))
+                .render("sidebar-menu", window, cx)
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(320.), px(400.))), |_, cx| {
+        cx.new(|_| Accounts {
+            items: vec!["Alice", "Bob", "Carol"],
+            activations: Vec::new(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+
+        // An item comes in above the focused one, which moves down a place.
+        content.update(cx, |accounts, cx| {
+            accounts.items.insert(0, "Dave");
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(content.read(cx).activations, ["Carol"]);
+    })
+    .unwrap();
+}
 
 struct Files {
     tree: Entity<TreeState>,
@@ -57,6 +205,10 @@ fn tree_pointer_and_keyboard_expand_collapse_and_select_nodes(cx: &mut TestAppCo
         assert_eq!(window.find(0usize).selected(), Some(false));
     })
     .unwrap();
+}
+
+fn table_cell_id(row_ix: usize, col_ix: usize) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::from(("table-cell", ((row_ix as u64) << 32) | (col_ix as u64)))
 }
 
 struct Rows;
@@ -221,7 +373,7 @@ fn table_exposes_its_header_and_cells_to_assistive_technology(cx: &mut TestAppCo
             assert_eq!(header.role(), Some(gpui_kit::Role::ColumnHeader));
             assert_eq!(header.label(), Some(name));
         }
-        let cell = window.find("table-cell-3:1");
+        let cell = window.find(table_cell_id(3, 1));
         assert_eq!(cell.role(), Some(gpui_kit::Role::Cell));
         assert_eq!(cell.label(), Some("3:1"));
     })
@@ -462,6 +614,18 @@ fn resizing_a_column_in_a_scrolled_table_follows_the_pointer(cx: &mut TestAppCon
         window.render_frame(cx);
 
         assert_eq!(table.read(cx).col_width(2), Some(px(200.)));
+        // Shrinking at the right edge clamps the scroll offset and keeps
+        // visible body cells aligned with their column headers.
+        assert!(scroll.offset().x >= -scroll.max_offset().x);
+        for col_ix in [2usize, 3] {
+            let header = window.find(("col-header", col_ix)).bounds();
+            let cell = window.find(table_cell_id(0, col_ix)).bounds();
+            assert_eq!(cell.left(), header.left(), "col {col_ix} left mismatch");
+            assert_eq!(
+                cell.size.width, header.size.width,
+                "col {col_ix} width mismatch"
+            );
+        }
     })
     .unwrap();
 }
@@ -553,10 +717,10 @@ fn selectable_cells_report_their_selection(cx: &mut TestAppContext) {
         let table = content.read(cx).table.clone();
         table.update(cx, |table, cx| table.set_selected_cell(2, 1, cx));
         window.render_frame(cx);
-        let selected = window.find("table-cell-2:1");
+        let selected = window.find(table_cell_id(2, 1));
         assert_eq!(selected.role(), Some(gpui_kit::Role::GridCell));
         assert_eq!(selected.selected(), Some(true));
-        assert_eq!(window.find("table-cell-2:0").selected(), Some(false));
+        assert_eq!(window.find(table_cell_id(2, 0)).selected(), Some(false));
     })
     .unwrap();
 }
@@ -582,8 +746,12 @@ impl Render for RecordsBelowLabel {
 /// Right clicks the first cell of `row`, past the row header; the cells
 /// themselves are not observed.
 fn right_click_row(window: &mut Window, row: usize, cx: &mut App) {
-    use gpui_kit::InputEvent as _;
     let position = window.find(("row", row)).bounds().origin + point(px(100.), px(5.));
+    right_click_at(window, position, cx);
+}
+
+fn right_click_at(window: &mut Window, position: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut App) {
+    use gpui_kit::InputEvent as _;
     window.dispatch_event(
         gpui_kit::MouseMoveEvent {
             position,
@@ -1062,8 +1230,8 @@ fn table_pins_right_fixed_columns_while_scrolling(cx: &mut TestAppContext) {
     let (handle, table) = open_table_probe_with_delegate(cx, delegate, false);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let left_cell = window.find("table-cell:0:0").bounds();
-        let right_cell = window.find("table-cell:0:7").bounds();
+        let left_cell = window.find(table_cell_id(0, 0)).bounds();
+        let right_cell = window.find(table_cell_id(0, 7)).bounds();
         let right_header = window.find(("col-header", 7usize)).bounds();
         assert_eq!(right_header.left(), right_cell.left());
         assert!(
@@ -1079,8 +1247,8 @@ fn table_pins_right_fixed_columns_while_scrolling(cx: &mut TestAppContext) {
         table.update(cx, |table, cx| table.scroll_to_col(6, cx));
         window.render_frame(cx);
         assert!(table.read(cx).horizontal_scroll_handle.offset().x < px(0.));
-        assert_eq!(window.find("table-cell:0:0").bounds(), left_cell);
-        assert_eq!(window.find("table-cell:0:7").bounds(), right_cell);
+        assert_eq!(window.find(table_cell_id(0, 0)).bounds(), left_cell);
+        assert_eq!(window.find(table_cell_id(0, 7)).bounds(), right_cell);
         assert_eq!(
             window.find(("col-header", 7usize)).bounds().left(),
             right_cell.left()
@@ -1094,6 +1262,114 @@ fn table_pins_right_fixed_columns_while_scrolling(cx: &mut TestAppContext) {
             "reported a fixed column: {ranges:?}"
         );
         assert_eq!(ranges.last().map(|range| range.end), Some(6));
+    })
+    .unwrap();
+}
+
+/// Reordering columns of differing widths and switching to RTL keeps scrolled
+/// body cells aligned with their column headers alongside fixed columns.
+#[gpui_kit::test]
+fn table_aligns_body_cells_with_headers_after_reorder_and_rtl(cx: &mut TestAppContext) {
+    use gpui_kit::InputEvent as _;
+
+    let delegate = TableProbe {
+        columns_count: 8,
+        left_columns_count: 1,
+        right_columns_count: 1,
+        ..TableProbe::new(3)
+    };
+    let (handle, table) = open_table_probe_with_delegate(cx, delegate, false);
+    cx.update_window(handle, |_, window, cx| {
+        let assert_aligned = |window: &mut Window, cols: &[usize]| {
+            for &col_ix in cols {
+                let header = window.find(("col-header", col_ix)).bounds();
+                let cell = window.find(table_cell_id(0, col_ix)).bounds();
+                assert_eq!(cell.left(), header.left(), "col {col_ix} left mismatch");
+                assert_eq!(
+                    cell.size.width, header.size.width,
+                    "col {col_ix} width mismatch"
+                );
+            }
+        };
+        let drag = |window: &mut Window,
+                    start: gpui_kit::Point<gpui_kit::Pixels>,
+                    end: gpui_kit::Point<gpui_kit::Pixels>,
+                    cx: &mut App| {
+            let mouse_move = |position, pressed_button| gpui_kit::MouseMoveEvent {
+                position,
+                pressed_button,
+                modifiers: Default::default(),
+            };
+            window.dispatch_event(mouse_move(start, None).to_platform_input(), cx);
+            window.render_frame(cx);
+            window.dispatch_event(
+                gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position: start,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            for step in 1..=6 {
+                let t = step as f32 / 6.;
+                let pos = point(start.x + (end.x - start.x) * t, start.y);
+                window.dispatch_event(
+                    mouse_move(pos, Some(gpui_kit::MouseButton::Left)).to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            window.dispatch_event(
+                gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position: end,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        };
+
+        window.render_frame(cx);
+        // Resize column 1 narrower so reordering changes `col_origins` offsets.
+        let col1 = window.find(("col-header", 1usize)).bounds();
+        let handle_start = point(col1.right() - px(1.), col1.center().y);
+        drag(
+            window,
+            handle_start,
+            handle_start - point(px(60.), px(0.)),
+            cx,
+        );
+        assert_eq!(table.read(cx).col_width(1), Some(px(120.)));
+
+        // Drag column 1 past column 2's center (staying left of the right-fixed
+        // column) to reorder within the scrollable region.
+        let col1_center = window.find(("col-header", 1usize)).bounds().center();
+        let col2_drop_x = window.find(("col-header", 2usize)).bounds().center().x + px(20.);
+        drag(window, col1_center, point(col2_drop_x, col1_center.y), cx);
+        assert_eq!(table.read(cx).col_width(2), Some(px(120.)));
+        assert_aligned(window, &[0, 1, 2, 7]);
+
+        // Scroll horizontally after reorder and check alignment.
+        table.update(cx, |table, cx| table.scroll_to_col(6, cx));
+        window.render_frame(cx);
+        assert_aligned(window, &[0, 5, 6, 7]);
+
+        // Switch global layout direction to RTL and verify header/cell alignment.
+        gpui_kit::base::LayoutDirection::set_global(gpui_kit::base::LayoutDirection::Rtl, cx);
+        window.render_frame(cx);
+        assert_aligned(window, &[0, 5, 6, 7]);
+
+        table.update(cx, |table, cx| table.scroll_to_col(1, cx));
+        window.render_frame(cx);
+        assert_aligned(window, &[0, 1, 2, 7]);
+
+        gpui_kit::base::LayoutDirection::set_global(gpui_kit::base::LayoutDirection::Ltr, cx);
     })
     .unwrap();
 }
@@ -1317,4 +1593,179 @@ fn table_sort_icon_is_a_labelled_button_that_cycles_the_sort(cx: &mut TestAppCon
         assert_eq!(table.read(cx).selected_col(), Some(0));
     })
     .unwrap();
+}
+
+gpui_kit::actions!(collections_test, [Refresh]);
+
+/// Three rows, with an optional menu of the table's own on each row.
+struct FewRows {
+    row_menu: bool,
+}
+impl TableDelegate for FewRows {
+    fn columns_count(&self, _: &App) -> usize {
+        2
+    }
+    fn rows_count(&self, _: &App) -> usize {
+        3
+    }
+    fn column(&self, ix: usize, _: &App) -> Column {
+        Column::new(format!("column-{ix}"), format!("Column {ix}")).width(px(180.))
+    }
+    fn render_td(
+        &mut self,
+        row: usize,
+        col: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().child(format!("{row}:{col}"))
+    }
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        if self.row_menu {
+            menu.menu(format!("Open row {row_ix}"), Box::new(Refresh))
+        } else {
+            menu
+        }
+    }
+}
+
+/// A table inside a container with a menu of its own.
+struct RecordsInMenu {
+    table: Entity<TableState<FewRows>>,
+}
+impl Render for RecordsInMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("list")
+            .size_full()
+            .context_menu(|menu, _, _| menu.menu("Refresh", Box::new(Refresh)))
+            .child(DataTable::new(&self.table))
+    }
+}
+
+fn open_records_in_menu(row_menu: bool, cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
+    cx.update(gpui_kit::init);
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(320.))), move |window, cx| {
+        cx.new(|cx| RecordsInMenu {
+            table: cx.new(|cx| TableState::new(FewRows { row_menu }, window, cx)),
+        })
+    });
+    handle.into()
+}
+
+/// Right clicks at `position` and returns the labels of the menu that opens.
+fn menu_labels_at(
+    handle: gpui_kit::AnyWindowHandle,
+    position: impl Fn(&mut Window) -> gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let position = position(window);
+        right_click_at(window, position, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let labels = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let labels = ["Refresh", "Open row 0", "Open row 1", "Open row 2"]
+                .into_iter()
+                .filter(|label| {
+                    window.try_find("popup-menu").is_some()
+                        && window
+                            .within("popup-menu")
+                            .try_find_by_label(label)
+                            .is_some()
+                })
+                .map(String::from)
+                .collect();
+            if window.try_find("popup-menu").is_some() {
+                window.within("popup-menu").press("escape", cx);
+            }
+            labels
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_none());
+    })
+    .unwrap();
+    labels
+}
+
+fn row_point(window: &mut Window) -> gpui_kit::Point<gpui_kit::Pixels> {
+    window.find(("row", 1usize)).bounds().origin + point(px(100.), px(5.))
+}
+fn header_point(window: &mut Window) -> gpui_kit::Point<gpui_kit::Pixels> {
+    window.find(("row", 0usize)).bounds().origin + point(px(100.), px(-10.))
+}
+fn below_rows_point(window: &mut Window) -> gpui_kit::Point<gpui_kit::Pixels> {
+    window.find(("row", 2usize)).bounds().bottom_left() + point(px(100.), px(60.))
+}
+
+/// A table without a menu of its own must not take the right-click from a
+/// menu around it: on a row, on the header, or below the last row.
+#[gpui_kit::test]
+fn a_table_without_a_menu_leaves_right_clicks_to_the_menu_around_it(cx: &mut TestAppContext) {
+    let handle = open_records_in_menu(false, cx);
+    assert_eq!(menu_labels_at(handle, row_point, cx), ["Refresh"]);
+    assert_eq!(menu_labels_at(handle, header_point, cx), ["Refresh"]);
+    assert_eq!(menu_labels_at(handle, below_rows_point, cx), ["Refresh"]);
+}
+
+/// A table with a row menu keeps it for rows, and the menu around the table
+/// still opens on the header and below the last row, even right after a row
+/// was right clicked.
+#[gpui_kit::test]
+fn a_table_row_menu_wins_on_rows_only(cx: &mut TestAppContext) {
+    let handle = open_records_in_menu(true, cx);
+    assert_eq!(menu_labels_at(handle, row_point, cx), ["Open row 1"]);
+    assert_eq!(menu_labels_at(handle, header_point, cx), ["Refresh"]);
+    assert_eq!(menu_labels_at(handle, row_point, cx), ["Open row 1"]);
+    assert_eq!(menu_labels_at(handle, below_rows_point, cx), ["Refresh"]);
+}
+
+/// A tree without a menu builder leaves right clicks to the menu around it.
+struct FilesInMenu {
+    tree: Entity<TreeState>,
+}
+impl Render for FilesInMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("files")
+            .size_full()
+            .context_menu(|menu, _, _| menu.menu("Refresh", Box::new(Refresh)))
+            .child(Tree::new(&self.tree, |ix, entry, _, _, _| {
+                ListItem::new(("file", ix)).child(entry.item().label.clone())
+            }))
+    }
+}
+
+#[gpui_kit::test]
+fn a_tree_without_a_menu_leaves_right_clicks_to_the_menu_around_it(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, _) = common::open_window(cx, Some(size(px(480.), px(320.))), |_, cx| {
+        cx.new(|cx| FilesInMenu {
+            tree: cx.new(|cx| {
+                TreeState::new(cx).items(vec![
+                    TreeItem::new("src", "src"),
+                    TreeItem::new("tests", "tests"),
+                ])
+            }),
+        })
+    });
+    let labels = menu_labels_at(
+        handle.into(),
+        |window| window.find(0usize).bounds().center(),
+        cx,
+    );
+    assert_eq!(labels, ["Refresh"]);
 }

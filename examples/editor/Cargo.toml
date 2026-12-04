@@ -1,6 +1,6 @@
 [package]
 name = "example-editor"
-version = "0.11.0"
+version = "0.12.0"
 publish = false
 edition.workspace = true
 
@@ -13,7 +13,7 @@ jiff = "1.0"
 lsp-types.workspace = true
 serde_json.workspace = true
 smol.workspace = true
-tree-sitter-navi = "0.2.3"
+tree-sitter-navi = "0.2.4"
 
 [lints]
 workspace = true
