@@ -112,6 +112,56 @@ fn sidebar_menu_navigates_and_activates_with_one_tab_stop(cx: &mut TestAppContex
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn sidebar_menu_keeps_keyboard_focus_on_an_item_by_its_id(cx: &mut TestAppContext) {
+    use gpui_kit::ClickEvent;
+
+    struct Accounts {
+        items: Vec<&'static str>,
+        activations: Vec<&'static str>,
+    }
+
+    impl Render for Accounts {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            SidebarMenu::new()
+                .children(self.items.iter().map(|&label| {
+                    SidebarMenuItem::new(label).id(label).on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, _| {
+                            if let ClickEvent::Keyboard(_) = event {
+                                this.activations.push(label);
+                            }
+                        },
+                    ))
+                }))
+                .render("sidebar-menu", window, cx)
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(320.), px(400.))), |_, cx| {
+        cx.new(|_| Accounts {
+            items: vec!["Alice", "Bob", "Carol"],
+            activations: Vec::new(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+
+        // An item comes in above the focused one, which moves down a place.
+        content.update(cx, |accounts, cx| {
+            accounts.items.insert(0, "Dave");
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(content.read(cx).activations, ["Carol"]);
+    })
+    .unwrap();
+}
+
 struct Files {
     tree: Entity<TreeState>,
 }

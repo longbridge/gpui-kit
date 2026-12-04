@@ -891,7 +891,10 @@ impl DockArea {
     /// measurement while its untouched siblings kept file-era numbers, so the
     /// written ratio would match neither the file nor the screen. Reading the
     /// measurement for every slot of a split writes one internally consistent
-    /// set, which is what the old `StackPanel::dump` did.
+    /// set, which is what the old `StackPanel::dump` did. While a panel of a
+    /// split is hidden, the measurement of its siblings is stretched over its
+    /// space, so the split reports their preferred sizes instead
+    /// ([`ResizableState::layout_sizes`]).
     pub fn dump(&self, cx: &App) -> DockAreaState {
         let source = LivePanels::new(&self.panels, cx);
 
@@ -929,7 +932,7 @@ impl DockArea {
         let measured = self
             .splits
             .get(&node.id())
-            .map(|cached| cached.entity.read(cx).sizes().clone())
+            .map(|cached| cached.entity.read(cx).layout_sizes())
             .unwrap_or_default();
 
         let NodeKind::Split {

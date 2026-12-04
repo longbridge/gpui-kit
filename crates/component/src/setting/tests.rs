@@ -645,3 +645,55 @@ fn sections_head_the_pages_after_them_and_hide_without_results(cx: &mut TestAppC
     assert_eq!(sections("theme", cx), vec![(Some(0), vec![2])]);
     assert_eq!(sections("proxy", cx), vec![(Some(2), vec![3])]);
 }
+
+#[gpui::test]
+fn the_state_observer_follows_the_search_box(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
+    cx.update(|cx| {
+        crate::init(cx);
+        crate::Theme::global_mut(cx).font_size = px(16.);
+    });
+    let pages = vec![
+        SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+        SettingPage::new("Editor").group(SettingGroup::new().item(item("theme editor"))),
+    ];
+    let mut state = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let settings = cx.new(|cx| SettingsState::new(window, cx));
+        state = Some(settings.clone());
+        let view = cx.new(|_| StateHost {
+            pages,
+            state: settings,
+        });
+        Root::new(view, window, cx)
+    });
+    let state = state.unwrap();
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+
+    let notified = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let notified = notified.clone();
+        cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+    });
+
+    // Typing notifies the state, and the state reads back what was typed. The
+    // query keeps the General page, so the frame that follows does not move the
+    // selection and cannot be the source of the notification.
+    cx.update(|window, cx| {
+        let handle = state.read(cx).search_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    notified.set(0);
+    cx.simulate_input("language");
+    assert!(notified.get() > 0);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "language");
+
+    // A query set from outside notifies the observer too, as `set_value` emits
+    // no change event of its own.
+    notified.set(0);
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("theme", window, cx)));
+    assert!(notified.get() > 0);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "theme");
+}

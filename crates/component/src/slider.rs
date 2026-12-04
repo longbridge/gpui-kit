@@ -10,11 +10,15 @@ use gpui_base::{
 
 use gpui::{
     App, Axis, Background, Corners, DefiniteLength, ElementId, Entity, EntityId, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, relative, rems,
 };
 
+/// Offset that centers the 1rem thumb across the 0.375rem bar.
+const THUMB_CROSS_OFFSET: Rems = rems(-0.3125);
+/// Offset that centers the 1rem thumb on its value along the bar.
+const THUMB_MAIN_OFFSET: Rems = rems(-0.5);
 /// Width of the translucent ring that grows outside a hovered thumb.
 const THUMB_RING_WIDTH: Pixels = px(3.);
 /// Opacity of the fully grown thumb ring.
@@ -246,11 +250,17 @@ impl RenderOnce for Slider {
                 .disabled(self.disabled)
                 .when(!self.disabled, |this| {
                     this.absolute()
+                        // In rems, like the thumb (`size_4`) and the bar (`h_1p5`)
+                        // they center it on, so they hold at any rem size.
                         .when(axis.is_horizontal(), |this| {
-                            this.top(px(-5.)).inset_s(position, cx).ms(-px(8.), cx)
+                            this.top(THUMB_CROSS_OFFSET)
+                                .inset_s(position, cx)
+                                .ms(THUMB_MAIN_OFFSET, cx)
                         })
                         .when(axis.is_vertical(), |this| {
-                            this.bottom(position).left(px(-5.)).mb(-px(8.))
+                            this.bottom(position)
+                                .left(THUMB_CROSS_OFFSET)
+                                .mb(THUMB_MAIN_OFFSET)
                         })
                         .flex()
                         .items_center()

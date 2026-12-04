@@ -122,6 +122,10 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["syntect"] }
 
 With both enabled, `tree-sitter` is used.
 
+Both build for WebAssembly. There the `tree-sitter` grammars need a C toolchain
+that targets wasm32, and eight of them are not available yet; see
+[WebAssembly](../docs/webassembly.md#syntax-highlighting).
+
 ## Editor options
 
 ```rust
@@ -744,6 +748,10 @@ To preserve selection direction across editor views, save `selected_range()`
 and `is_selection_reversed()` together. Restore them with
 `set_selected_range_with_direction(range, reversed, cx)`. The range uses UTF-8
 byte offsets; `set_selected_range` continues to treat an empty range as a caret.
+
+With multiple cursors, save `selections()` instead and restore it with
+`set_selections(selections, cx)`. Each entry pairs a range with whether it is
+reversed, and the active selection comes first.
 
 ## Sizing to content
 

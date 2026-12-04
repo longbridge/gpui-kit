@@ -1101,7 +1101,9 @@ pub(crate) mod tests {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert
                     .title(String::from("Replace existing file?"))
-                    .description(SharedString::from("A file named report.csv already exists."))
+                    .description(SharedString::from(
+                        "A file named report.csv already exists.",
+                    ))
             })
         });
         cx.run_until_parked();
@@ -1128,7 +1130,10 @@ pub(crate) mod tests {
     fn only_plain_text_names_a_dialog() {
         assert_eq!(plain_text(&"Title").as_deref(), Some("Title"));
         assert_eq!(plain_text(&String::from("Title")).as_deref(), Some("Title"));
-        assert_eq!(plain_text(&SharedString::from("Title")).as_deref(), Some("Title"));
+        assert_eq!(
+            plain_text(&SharedString::from("Title")).as_deref(),
+            Some("Title")
+        );
         assert_eq!(plain_text(&div().child("Title")), None);
     }
 
@@ -1830,6 +1835,35 @@ pub(crate) mod tests {
             assert!(cancel.is_focused(window));
             assert!(!ok.is_focused(window));
         });
+    }
+
+    /// The button a dialog focuses on opening draws no focus ring, because
+    /// the user did not move focus there; the ring shows once they press Tab.
+    #[gpui::test]
+    fn the_button_focused_on_opening_shows_its_ring_only_after_tab(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let (cancel, ok) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        let (first, second) = (cancel.clone(), ok.clone());
+        open(cx, move |dialog, _, _| {
+            dialog.title("Delete?").child("body").footer(
+                div()
+                    .child(Button::new("cancel").label("Cancel").track_focus(&first))
+                    .child(Button::new("ok").label("Delete").track_focus(&second)),
+            )
+        });
+        cx.update(|window, _| assert!(cancel.is_focused(window)));
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "the button focused on opening draws no ring"
+        );
+
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        cx.update(|window, _| assert!(ok.is_focused(window)));
+        assert!(
+            cx.debug_bounds("focus-ring").is_some(),
+            "the button reached with Tab draws its ring"
+        );
     }
 
     /// A control the application focuses while opening the dialog keeps

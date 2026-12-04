@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use unicode_bidi::{BidiClass, bidi_class};
+
 #[derive(Clone, Copy)]
 enum CharacterKind {
     Word,
@@ -10,10 +12,7 @@ enum CharacterKind {
 
 impl From<char> for CharacterKind {
     fn from(character: char) -> Self {
-        if character == '_'
-            || character.is_ascii_alphanumeric()
-            || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
-        {
+        if is_word_character(character) {
             Self::Word
         } else if matches!(character, '\n' | '\r') {
             Self::Newline
@@ -23,6 +22,31 @@ impl From<char> for CharacterKind {
             Self::Other
         }
     }
+}
+
+/// Scripts are listed one by one rather than taken from `char::is_alphanumeric`,
+/// which would also join runs of CJK ideographs that have no spaces to break on.
+pub(crate) fn is_word_character(character: char) -> bool {
+    character == '_'
+        || character.is_ascii_alphanumeric()
+        || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
+        || is_hebrew_or_arabic_word_character(character)
+}
+
+/// Letters, digits and combining marks (niqqud, harakat) of the Hebrew and Arabic
+/// blocks. Their punctuation and symbols, such as `،` and `؟`, still break words.
+fn is_hebrew_or_arabic_word_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0590}'..='\u{05FF}' // Hebrew
+            | '\u{0600}'..='\u{06FF}' // Arabic
+            | '\u{0750}'..='\u{077F}' // Arabic Supplement
+            | '\u{0870}'..='\u{08FF}' // Arabic Extended-B, Arabic Extended-A
+            | '\u{FB1D}'..='\u{FB4F}' // Hebrew presentation forms
+            | '\u{FB50}'..='\u{FDFF}' // Arabic Presentation Forms-A
+            | '\u{FE70}'..='\u{FEFF}' // Arabic Presentation Forms-B
+            | '\u{10EC0}'..='\u{10EFF}' // Arabic Extended-C
+    ) && (character.is_alphanumeric() || bidi_class(character) == BidiClass::NSM)
 }
 
 pub(crate) fn word_range_from_chars(
@@ -53,7 +77,16 @@ pub(crate) fn word_range_from_chars(
 }
 
 pub(crate) fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
-    let offset = clip_offset_left(text, offset);
+    let mut offset = clip_offset_left(text, offset);
+    if offset == text.len() {
+        // A click past the last character, as on a Latin word or number that
+        // ends a right-to-left paragraph, selects the word ending there.
+        let last = text
+            .chars()
+            .next_back()
+            .filter(|c| !matches!(c, '\n' | '\r'))?;
+        offset -= last.len_utf8();
+    }
     let character = text[offset..].chars().next()?;
     let end = offset + character.len_utf8();
     Some(word_range_from_chars(
@@ -79,4 +112,43 @@ fn clip_offset_left(text: &str, offset: usize) -> usize {
         offset -= 1;
     }
     offset
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::word_range_at;
+
+    /// The text, where a double-click lands (at the start of the first match, or
+    /// at the end of the text for `None`), and the word it selects.
+    pub(crate) const RTL_WORD_CASES: &[(&str, Option<&str>, Option<&str>)] = &[
+        ("مرحبا بالعالم", Some("حبا"), Some("مرحبا")),
+        ("مرحبا بالعالم", Some("بالعالم"), Some("بالعالم")),
+        ("قَالَ مُحَمَّدٌ", Some("حَمَّدٌ"), Some("مُحَمَّدٌ")),
+        ("قَالَ مُحَمَّدٌ", Some("\u{064F}"), Some("مُحَمَّدٌ")),
+        ("שלום עולם", Some("לום"), Some("שלום")),
+        ("שָׁלוֹם עוֹלָם", Some("וֹלָם"), Some("עוֹלָם")),
+        ("مرحبا، كيف حالك؟", Some("حبا"), Some("مرحبا")),
+        ("مرحبا، كيف حالك؟", Some("،"), Some("،")),
+        ("مرحبا، كيف حالك؟", Some("حالك"), Some("حالك")),
+        ("العام ٢٠٢٦", Some("٢٠"), Some("٢٠٢٦")),
+        ("Hello مرحبا world", Some("مرحبا"), Some("مرحبا")),
+        ("Hello مرحبا world", Some("world"), Some("world")),
+        ("Hello שלום, world", Some("שלום"), Some("שלום")),
+        ("تجربة اللغة العربية 2026", None, Some("2026")),
+        ("مرحبا GPUI", None, Some("GPUI")),
+        ("שלום עולם", None, Some("עולם")),
+        ("hello ", None, Some(" ")),
+        ("", None, None),
+        ("مرحبا\n", None, None),
+        ("مرحبا\r\n", None, None),
+    ];
+
+    #[test]
+    fn test_word_range_at_rtl() {
+        for &(text, clicked, expected) in RTL_WORD_CASES {
+            let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
+            let actual = word_range_at(text, offset).map(|range| &text[range]);
+            assert_eq!(actual, expected, "{text:?} at {offset}");
+        }
+    }
 }
