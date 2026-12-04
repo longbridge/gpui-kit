@@ -64,6 +64,15 @@ v_virtual_list(entity, "rows", sizes, render)
     .with_item_to_measure_index(3)
 ```
 
+A list whose items fill it across its axis, as full-width rows fill a vertical list, gains nothing from that measure, which renders and lays out one more item every frame, in a call of your closure of its own. Turn it off, and the closure is called once per frame, for the visible items alone:
+
+```rust
+v_virtual_list(entity, "rows", sizes, render)
+    .with_cross_axis_measure(false)
+```
+
+The list then has no content across its axis beyond its own size: an item larger than the list there is clipped rather than scrolled to, and with `ListSizingBehavior::Infer` the list takes its size across the axis from its parent or its style alone.
+
 **`item_sizes.len()` is the item count.** The list renders exactly that many items; there is no separate count argument. If the vector disagrees with your data, the extra indices are still requested from your closure.
 
 `Rc<Vec<Size<Pixels>>>` is shared rather than owned so that rebuilding the element every frame does not reallocate the size table. Keep the `Rc` in your entity and clone the handle, rather than constructing the vector inside `render`.
@@ -143,5 +152,6 @@ cargo run -p gpui-base-examples -- virtual-list
 - Hold `item_sizes` and the scroll handle in your entity; rebuild neither during render.
 - Keep `item_sizes.len()` equal to your data length.
 - Point `with_item_to_measure_index` at a representative item if item 0 is not one.
+- Turn the measure off with `with_cross_axis_measure(false)` when every item fills the list across its axis.
 - Give the list a bounded parent, and `relative()` on that parent if you add a scrollbar.
 - Preserve logical order, item counts, and stable identity so assistive technology sees a coherent list across virtualization.

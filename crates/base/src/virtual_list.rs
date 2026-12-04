@@ -132,7 +132,7 @@ impl VirtualListScrollHandle {
 ///
 /// The `item_sizes` is the size of each row. Only the `height` is used; `width` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
-/// to the first item.
+/// to the first item, unless [`VirtualList::with_cross_axis_measure`] turns that off.
 ///
 /// See also [`h_virtual_list`]
 #[inline]
@@ -153,7 +153,7 @@ where
 ///
 /// The `item_sizes` is the size of each column. Only the `width` is used; `height` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
-/// to the first item.
+/// to the first item, unless [`VirtualList::with_cross_axis_measure`] turns that off.
 ///
 /// See also [`v_virtual_list`]
 #[inline]
@@ -252,6 +252,28 @@ impl VirtualList {
     /// Set the item index used to infer the list's cross-axis size.
     pub fn with_item_to_measure_index(mut self, index: usize) -> Self {
         self.item_to_measure_index = index;
+        self
+    }
+
+    /// Set whether the list measures an item to infer its size across its
+    /// axis, the width of a vertical list or the height of a horizontal one.
+    /// On by default.
+    ///
+    /// The measure renders and lays out the item named by
+    /// [`with_item_to_measure_index`](Self::with_item_to_measure_index) every
+    /// frame, in a call of the item renderer of its own, before the call for
+    /// the visible items. Turn it off for a list whose items fill the size its
+    /// parent gives it across the axis, such as a vertical list of full-width
+    /// rows: the measure gives such a list nothing, and without it the
+    /// renderer is called once per frame, for the visible items alone.
+    ///
+    /// Without the measure, the list's content takes no room across the axis
+    /// beyond the list's own size: an item larger than the list there is
+    /// clipped, with no scroll range to reach the rest, and under
+    /// [`ListSizingBehavior::Infer`] a list whose parent leaves that size to
+    /// its content collapses to zero across the axis.
+    pub fn with_cross_axis_measure(mut self, enabled: bool) -> Self {
+        self.measure_cross_axis = enabled;
         self
     }
 
@@ -1020,5 +1042,83 @@ mod tests {
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visible_ranges.borrow().is_empty());
+    }
+
+    /// Twenty 20 px rows that fill a 60 by 60 list, recording each range the
+    /// item renderer is asked for.
+    struct MeasureHarness {
+        cross_axis_measure: bool,
+        scroll_handle: VirtualListScrollHandle,
+        requested_ranges: Rc<RefCell<Vec<Range<usize>>>>,
+    }
+
+    impl Render for MeasureHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let requested_ranges = self.requested_ranges.clone();
+            v_virtual_list(
+                cx.entity(),
+                "virtual-list-measure",
+                Rc::new(vec![size(px(60.), px(20.)); 20]),
+                move |_, range, _, _| {
+                    requested_ranges.borrow_mut().push(range.clone());
+                    range.map(|_| div().w_full().h(px(20.))).collect::<Vec<_>>()
+                },
+            )
+            .with_cross_axis_measure(self.cross_axis_measure)
+            .track_scroll(&self.scroll_handle)
+            .w(px(60.))
+            .h(px(60.))
+        }
+    }
+
+    /// The ranges the item renderer is asked for in a draw at the top, then
+    /// in a draw after scrolling item 12 into view.
+    fn ranges_requested_per_draw(
+        cx: &mut TestAppContext,
+        cross_axis_measure: bool,
+    ) -> Vec<Vec<Range<usize>>> {
+        let scroll_handle = VirtualListScrollHandle::new();
+        let requested_ranges = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            let requested_ranges = requested_ranges.clone();
+            move |_, _| MeasureHarness {
+                cross_axis_measure,
+                scroll_handle,
+                requested_ranges,
+            }
+        });
+
+        let mut draws = Vec::new();
+        for scroll_to in [None, Some(12)] {
+            if let Some(ix) = scroll_to {
+                scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+            }
+            requested_ranges.borrow_mut().clear();
+            // A refresh, so that GPUI Fast renders the frame again rather
+            // than reusing the last one.
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            draws.push(requested_ranges.take());
+        }
+        draws
+    }
+
+    #[gpui::test]
+    fn a_list_without_the_cross_axis_measure_requests_only_the_visible_items(
+        cx: &mut TestAppContext,
+    ) {
+        // The measure asks for item 0 alone first, wherever the list is
+        // scrolled.
+        assert_eq!(
+            ranges_requested_per_draw(cx, true),
+            [vec![0..1, 0..5], vec![0..1, 10..15]]
+        );
+        assert_eq!(
+            ranges_requested_per_draw(cx, false),
+            [vec![0..5], vec![10..15]]
+        );
     }
 }

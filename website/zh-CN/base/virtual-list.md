@@ -35,6 +35,7 @@ v_virtual_list(cx.entity(), "customers", sizes, |_this, range, _window, _cx| {
 
 - 纵向列表只读取 `height`，横向列表只读取 `width`。
 - 交叉轴通过布局一个项目测量，默认使用第 0 项；不具代表性时调用 `.with_item_to_measure_index(3)`。
+- 每一项都在交叉轴上填满列表时（例如纵向列表中占满宽度的行），这次测量没有作用，却让每帧多渲染、多布局一项，并为此单独调用一次闭包。调用 `.with_cross_axis_measure(false)` 关闭测量后，闭包每帧只调用一次，只请求可见项。此时列表在交叉轴上没有超出自身尺寸的内容：在交叉轴上大于列表的项会被裁剪，无法滚动查看；使用 `ListSizingBehavior::Infer` 时，交叉轴尺寸只能由父级或样式给出。
 - `item_sizes.len()` 就是项目数，必须与数据一致。
 
 尺寸表使用 `Rc<Vec<Size<Pixels>>>`，应保存在 entity 中并只克隆句柄，不要在 `render` 中重建。
@@ -61,5 +62,6 @@ cargo run -p gpui-base-examples -- virtual-list
 
 - 在 entity 中保存尺寸表和滚动句柄。
 - 保持尺寸表与数据长度一致，并选择有代表性的测量项。
+- 每一项都在交叉轴上填满列表时，用 `with_cross_axis_measure(false)` 关闭测量。
 - 提供有边界的父级；添加滚动条时父级使用 `relative()`。
 - 保持逻辑顺序、项目数和稳定身份，让辅助技术获得连贯列表。
