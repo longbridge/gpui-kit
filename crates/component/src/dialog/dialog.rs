@@ -1996,6 +1996,45 @@ pub(crate) mod tests {
         cx.update(|window, _| assert!(panel.is_focused(window)));
     }
 
+    /// A sheet keeps focus on itself when it opens. When a control the user
+    /// focused leaves the tree, as when a list rebuilds its rows, focus
+    /// returns to the sheet, so Escape still closes it.
+    #[gpui::test]
+    fn removing_the_focused_control_in_a_sheet_keeps_escape_working(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let button = cx.update(|_, cx| cx.focus_handle());
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked, shown) = (button.clone(), show_button.clone());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(div().when(shown.get(), |this| {
+                        this.child(Button::new("row").label("Row").track_focus(&tracked))
+                    }))
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| button.focus(window, cx));
+        frame(cx);
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            let sheet = state
+                .active_sheet
+                .as_ref()
+                .expect("the sheet is still open");
+            assert!(sheet.focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_sheet.is_none()));
+    }
+
     /// The most opaque background painted at the surface's current bounds.
     fn surface_alpha(cx: &mut VisualTestContext) -> f32 {
         let bounds = cx.debug_bounds("dialog-0").unwrap();

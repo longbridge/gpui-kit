@@ -74,6 +74,13 @@ pub(crate) struct ActiveDialog {
     pub(crate) closing: bool,
 }
 
+#[cfg(test)]
+impl ActiveSheet {
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+}
+
 impl ActiveDialog {
     pub(crate) fn new(
         id: usize,
@@ -122,24 +129,32 @@ impl WindowState {
             sheet_size: None,
             pending_focus_restore: None,
             next_dialog_id: 0,
-            _focus_lost: cx.on_focus_lost(window, Self::restore_dialog_focus),
+            _focus_lost: cx.on_focus_lost(window, Self::restore_modal_focus),
         }
     }
 
-    /// Keeps focus inside the topmost open dialog when the focused element
-    /// leaves the tree, such as a control removed by a section switch.
+    /// Keeps focus inside the topmost open dialog, or the open sheet when no
+    /// dialog is open, when the focused element leaves the tree, such as a
+    /// control removed by a section switch or a list that rebuilds its rows.
     ///
     /// Focus goes to the closest ancestor of the lost element that is still
-    /// rendered inside the dialog, and otherwise to the dialog itself, so the
-    /// dialog's key bindings, Escape among them, keep reaching it.
-    fn restore_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = self.active_dialogs.iter().rev().find(|d| !d.closing) else {
+    /// rendered inside that dialog or sheet, and otherwise to the dialog or
+    /// sheet itself, so its key bindings, Escape among them, keep reaching it.
+    fn restore_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(container) = self
+            .active_dialogs
+            .iter()
+            .rev()
+            .find(|dialog| !dialog.closing)
+            .map(|dialog| &dialog.focus_handle)
+            .or_else(|| self.active_sheet.as_ref().map(|sheet| &sheet.focus_handle))
+        else {
             return;
         };
         let target = window
             .focus_lost_restore_target(cx)
-            .filter(|target| dialog.focus_handle.contains(target, window))
-            .unwrap_or_else(|| dialog.focus_handle.clone());
+            .filter(|target| container.contains(target, window))
+            .unwrap_or_else(|| container.clone());
         window.focus(&target, cx);
     }
 
