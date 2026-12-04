@@ -272,7 +272,8 @@ pub trait TableDelegate: Sized + 'static {
 
     /// Called when the visible range of the rows changed.
     ///
-    /// The range never ends past `rows_count`; a table whose rows drop to none
+    /// The range uses table row indices and excludes frozen leading rows.
+    /// It never ends past `rows_count`; a table whose rows drop to none
     /// reports `0..0`.
     ///
     /// NOTE: Make sure this method is fast, because it will be called frequently.
