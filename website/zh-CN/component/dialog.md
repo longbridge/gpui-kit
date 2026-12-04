@@ -211,6 +211,14 @@ Button::new("submit")
     })
 ```
 
+`open_dialog` 返回一个 `DialogId`。保存它，之后可以关闭这个弹窗，即使上面已经叠了别的弹窗（例如它自己的任务结束时）。焦点留在上层弹窗里。
+
+```rust
+let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals"));
+// 之后，最后一个审批处理完时：
+window.close_dialog_by_id(id, cx);
+```
+
 ## 声明式 API
 
 现在 Dialog 也支持声明式写法，可以通过 header、title、description、footer 等组件来组织内容。

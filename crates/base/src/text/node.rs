@@ -827,6 +827,13 @@ pub struct LinkMark {
     pub title: Option<SharedString>,
 }
 
+/// Baseline adjustment for spans marked `<sup>` or `<sub>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextScript {
+    Super,
+    Sub,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TextMark {
     pub bold: bool,
@@ -839,6 +846,7 @@ pub struct TextMark {
     /// `None` means the text is not highlighted.
     pub highlight: Option<Hsla>,
     pub link: Option<LinkMark>,
+    pub script: Option<TextScript>,
 }
 
 impl TextMark {
@@ -878,6 +886,16 @@ impl TextMark {
         self
     }
 
+    pub fn superscript(mut self) -> Self {
+        self.script = Some(TextScript::Super);
+        self
+    }
+
+    pub fn subscript(mut self) -> Self {
+        self.script = Some(TextScript::Sub);
+        self
+    }
+
     pub fn merge(&mut self, other: TextMark) {
         self.bold |= other.bold;
         self.italic |= other.italic;
@@ -889,6 +907,9 @@ impl TextMark {
         }
         if let Some(link) = other.link {
             self.link = Some(link);
+        }
+        if self.script.is_none() {
+            self.script = other.script;
         }
     }
 }
@@ -1123,6 +1144,12 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         // parsers, so fall back to the inline HTML `<u>` parses from.
         out = format!("<u>{}</u>", out);
     }
+    if let Some(script) = mark.script {
+        out = match script {
+            TextScript::Super => format!("<sup>{}</sup>", out),
+            TextScript::Sub => format!("<sub>{}</sub>", out),
+        };
+    }
     if mark.highlight.is_some() {
         out = format!("=={}==", out);
     }
@@ -1172,6 +1199,12 @@ impl MarkdownSource {
         }
         if mark.underline {
             layers.push(TextMark::default().underline());
+        }
+        if let Some(script) = mark.script {
+            layers.push(TextMark {
+                script: Some(script),
+                ..Default::default()
+            });
         }
         if mark.strikethrough {
             layers.push(TextMark::default().strikethrough());
@@ -2971,7 +3004,7 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 
 /// The highlight a text mark renders with. The link decoration is applied by
 /// the caller, which also has to record the link range.
-fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
+pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
@@ -3022,11 +3055,23 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
             highlight.color = Some(mark_text_color(color, cx.theme().tokens.colors.background));
         }
     }
+    let font_size_scale = match (mark.code, mark.script) {
+        (true, Some(_)) => Some(0.875 * 0.75),
+        (true, None) => Some(0.875),
+        (false, Some(_)) => Some(0.75),
+        (false, None) => None,
+    };
+    let baseline_shift_em = match mark.script {
+        Some(TextScript::Super) => Some(0.5),
+        Some(TextScript::Sub) => Some(-0.25),
+        None => None,
+    };
     InlineHighlight {
         style: highlight,
         font_family,
-        font_size_scale: mark.code.then_some(0.875),
+        font_size_scale,
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
+        baseline_shift_em,
     }
 }
 
@@ -3279,13 +3324,17 @@ impl Paragraph {
         }
         // Images are inline content: several of them share a line, as words
         // do, even with nothing between them. The plain path stacks them.
+        // A script mark needs the flow too: a plain `Inline` is one
+        // `StyledText`, and its runs cannot change font size or baseline.
         self.children.iter().any(|child| child.custom.is_some())
             || images > 1
             || (images > 0 && has_text)
-            || self
-                .children
-                .iter()
-                .any(|child| child.marks.iter().any(|(_, mark)| mark.code))
+            || self.children.iter().any(|child| {
+                child
+                    .marks
+                    .iter()
+                    .any(|(_, mark)| mark.code || mark.script.is_some())
+            })
     }
 
     /// The items an inline flow lays out for this paragraph. The text comes
@@ -3809,6 +3858,10 @@ impl Paragraph {
                     }
                     if style.highlight.is_some() {
                         text = format!("=={}==", &text_node.text[range.clone()]);
+                    }
+                    if style.script.is_some() {
+                        text = wrap_with_mark(&text_node.text[range.clone()], style);
+                        continue;
                     }
                     if let Some(link) = &style.link {
                         text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
@@ -7037,6 +7090,26 @@ mod tests {
         }
     }
 
+    /// Superscript and subscript change size and baseline, which a plain
+    /// `Inline` cannot paint, so a script mark takes the inline flow.
+    #[test]
+    fn a_paragraph_with_a_superscript_is_an_inline_flow() {
+        use crate::text::format::markdown;
+
+        let mut node_cx = NodeContext::default();
+        for (source, expected) in [
+            ("plain body", false),
+            ("mc<sup>2</sup>", true),
+            ("H<sub>2</sub>O", true),
+        ] {
+            let document = markdown::parse(source, &mut node_cx).unwrap();
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected a paragraph for {source}");
+            };
+            assert_eq!(paragraph.should_render_inline_flow(), expected, "{source}");
+        }
+    }
+
     fn image_paragraph(alt: &str, url: &str) -> Paragraph {
         let image = ImageNode {
             url: url.into(),
@@ -7136,6 +7209,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reconstruct_markdown_emits_sup_and_sub_tags() {
+        assert_eq!(
+            reconstruct_markdown("2", &[(0..1, TextMark::default().superscript())], 0..1),
+            "<sup>2</sup>"
+        );
+        assert_eq!(
+            reconstruct_markdown("2", &[(0..1, TextMark::default().subscript())], 0..1),
+            "<sub>2</sub>"
+        );
+    }
+
+    #[test]
+    fn paragraph_to_markdown_emits_superscript_link() {
+        let link = LinkMark {
+            url: "https://x.test/2".into(),
+            ..Default::default()
+        };
+        let children = vec![
+            InlineNode::new("2").marks(vec![(0..1, TextMark::default().superscript().link(link))]),
+        ];
+        let paragraph = paragraph_with_children(children);
+        assert_eq!(
+            paragraph.to_markdown().trim_end(),
+            "[<sup>2</sup>](https://x.test/2)"
+        );
+    }
+
+    #[test]
+    fn paragraph_to_markdown_emits_sup_and_sub_tags() {
+        let children = vec![
+            InlineNode::new("mc").marks(vec![(0..2, TextMark::default())]),
+            InlineNode::new("2").marks(vec![(0..1, TextMark::default().superscript())]),
+            InlineNode::new(" H").marks(vec![(0..2, TextMark::default())]),
+            InlineNode::new("2").marks(vec![(0..1, TextMark::default().subscript())]),
+            InlineNode::new("O").marks(vec![(0..1, TextMark::default())]),
+        ];
+        let paragraph = paragraph_with_children(children);
+        assert_eq!(paragraph.to_markdown(), "mc<sup>2</sup> H<sub>2</sub>O\n\n");
+    }
+
     /// Every mark round-trips, including the two Markdown has no plain syntax
     /// for.
     #[test]
@@ -7152,6 +7266,8 @@ mod tests {
         );
         // No Markdown syntax for underline, so it keeps the tag it came from.
         assert_eq!(wrap(TextMark::default().underline()), "<u>x</u>");
+        assert_eq!(wrap(TextMark::default().superscript()), "<sup>x</sup>");
+        assert_eq!(wrap(TextMark::default().subscript()), "<sub>x</sub>");
 
         // A link keeps its title, which Markdown carries after the URL.
         assert_eq!(

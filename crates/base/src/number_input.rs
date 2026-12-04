@@ -101,11 +101,12 @@ impl InputState {
 
 /// Whether `value` sits at or past `bound` in `action`'s direction.
 ///
-/// An empty or unparsable value is never at a bound, because stepping from it
-/// always moves into the range (see [`step_value`]).
+/// An empty or unparsable value has nothing to decrement, so it is at the
+/// `min`; incrementing it starts the value inside the range (see
+/// [`step_value`]).
 fn is_at_bound(value: &str, action: StepAction, bound: f64) -> bool {
     let Ok(value) = value.trim().parse::<f64>() else {
-        return false;
+        return action == StepAction::Decrement;
     };
     match action {
         StepAction::Increment => value >= bound,
@@ -408,6 +409,10 @@ impl RenderOnce for NumberInput {
 }
 
 /// Step a numeric string while preserving decimal precision and range direction.
+///
+/// Returns `None` when the step cannot move the value: at or past the bound in
+/// the pressed direction, or decrementing an empty or unparsable value while a
+/// `min` is set.
 pub fn step_value(
     value: &str,
     action: StepAction,
@@ -420,6 +425,9 @@ pub fn step_value(
     }
 
     let current = value.trim().parse::<f64>().ok();
+    if current.is_none() && action == StepAction::Decrement && min.is_some() {
+        return None;
+    }
     let mut new_value = match action {
         StepAction::Increment => current.unwrap_or(0.) + step,
         StepAction::Decrement => current.unwrap_or(0.) - step,
@@ -582,8 +590,11 @@ mod tests {
         assert!(!is_at_bound("0.1", StepAction::Decrement, 0.));
         assert!(!is_at_bound("1000", StepAction::Decrement, 10.));
 
-        // Stepping from an empty or intermediate value moves into the range.
+        // Incrementing an empty or intermediate value moves into the range,
+        // but with a `min` there is nothing to decrement.
         assert!(!is_at_bound("", StepAction::Increment, 0.));
-        assert!(!is_at_bound("-", StepAction::Decrement, 0.));
+        assert!(!is_at_bound("-", StepAction::Increment, 0.));
+        assert!(is_at_bound("", StepAction::Decrement, 0.));
+        assert!(is_at_bound("-", StepAction::Decrement, -10.));
     }
 }

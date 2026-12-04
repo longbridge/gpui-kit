@@ -652,6 +652,10 @@ Table:
     zh-CN: 按 %{column} 排序
     zh-HK: 按 %{column} 排序
     zh-TW: 依 %{column} 排序
+  SortPriority:
+    en: "Sort by %{column}, priority %{priority}"
+    zh-CN: "按 %{column} 排序，优先级 %{priority}"
+    zh-HK: "按 %{column} 排序，優先級 %{priority}"
 Chart:
   open:
     en: Open

@@ -37,7 +37,7 @@ use crate::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Copy, SelectAll},
-    scroll::{ScrollableMask, Scrollbar},
+    scroll::{ScrollableMask, Scrollbar, ScrollbarMode},
     v_flex,
 };
 use actions::*;
@@ -237,6 +237,7 @@ pub struct Diff {
     change_indicator: DiffChangeIndicator,
     change_background: bool,
     soft_wrap: bool,
+    horizontal_scrollbar_mode: Option<ScrollbarMode>,
     split_ratio: f32,
     header: HeaderSlots,
     annotations: Rc<Annotations>,
@@ -275,6 +276,7 @@ impl Diff {
             change_indicator: DiffChangeIndicator::default(),
             change_background: true,
             soft_wrap: false,
+            horizontal_scrollbar_mode: None,
             split_ratio: 0.5,
             header: HeaderSlots::default(),
             annotations: Rc::default(),
@@ -336,6 +338,11 @@ impl Diff {
     /// Default is false.
     pub fn soft_wrap(mut self, value: bool) -> Self {
         self.soft_wrap = value;
+        self
+    }
+    /// When the horizontal scrollbar shows. Default follows the theme.
+    pub fn horizontal_scrollbar_mode(mut self, mode: ScrollbarMode) -> Self {
+        self.horizontal_scrollbar_mode = Some(mode);
         self
     }
     /// Gives the original column this share of the width in split mode,
@@ -601,6 +608,7 @@ fn render_diff(
     };
     let mode = state.mode();
     let soft_wrap = props.soft_wrap;
+    let horizontal_scrollbar_mode = props.horizontal_scrollbar_mode;
     let marker_lane = !props.gutter_markers.is_empty() && props.gutter_marker_content.is_some();
     let lane_width = if marker_lane { row_height } else { px(0.) };
     let layout = LayoutKey::new(
@@ -780,7 +788,10 @@ fn render_diff(
                     .child(Scrollbar::vertical(&scrollbar).viewport_from_layout()),
             )
             .when(!soft_wrap, |this| {
-                this.child(Scrollbar::horizontal(&horizontal))
+                this.child(
+                    Scrollbar::horizontal(&horizontal)
+                        .when_some(horizontal_scrollbar_mode, Scrollbar::mode),
+                )
             })
         })
         // A line-number drag may finish anywhere, including outside the body.

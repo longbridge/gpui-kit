@@ -210,7 +210,7 @@ fn render_tooltip(
             current,
         } => {
             let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
-            if !same_row {
+            if !same_row || !TooltipDefaults::global(cx).move_transition() {
                 return div()
                     .child(content_view)
                     .on_prepaint(record_size)
@@ -1100,5 +1100,39 @@ mod tests {
             short < middle && middle < long,
             "{short} < {middle} < {long}"
         );
+    }
+
+    #[gpui::test]
+    fn switching_tooltips_without_the_move_transition_shows_the_new_width_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::init(cx);
+            super::TooltipDefaults::new()
+                .with_move_transition(false)
+                .install(cx);
+        });
+        let view = cx.new(|_| ShortAndLongTriggers);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| Root::new(view.clone(), window, cx))
+            })
+            .unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+
+        cx.simulate_mouse_move(point(px(250.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        let short = painted_width(&mut cx, 0);
+
+        cx.simulate_mouse_move(point(px(350.), px(25.)), None, Default::default());
+        cx.run_until_parked();
+        let start = painted_width(&mut cx, 1);
+        wait(&mut cx);
+        let long = painted_width(&mut cx, 1);
+
+        assert!(short < long, "{short} < {long}");
+        assert_eq!(start, long, "the switch shows the new width at once");
     }
 }

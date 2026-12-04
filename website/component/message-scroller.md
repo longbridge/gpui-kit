@@ -21,7 +21,7 @@ one state entity per scroller.
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    IntoElement as _, ParentElement as _, StyleRefinement, Styled as _,
+    IntoElement as _, ListAlignment, ParentElement as _, StyleRefinement, Styled as _,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
@@ -83,6 +83,25 @@ scroller.update(cx, |state, cx| {
 
 If rows were added or removed before `saved.item_ix` in between, move the
 index by that count first.
+
+## Short transcripts
+
+A transcript shorter than the viewport starts at the top by default. A
+messaging app that wants it at the bottom, next to the composer, sets the
+list's alignment when it creates the state:
+
+```rust
+let scroller = cx.new(|cx| {
+    MessageScrollerState::new(messages.len(), cx).with_alignment(ListAlignment::Bottom)
+});
+```
+
+A transcript taller than the viewport scrolls and follows its tail the same
+with either alignment. A bottom-aligned list keeps no row at its top while it
+shows its end, so there `logical_scroll_top()` reports `item_count()`, a
+position `scroll_to_offset(...)` refuses: a position saved at the end leaves
+the reader at the end, where `reset(...)` puts them. Scrolled away from the
+end, it reports the row at the top again.
 
 ## Render rows and an empty state
 
@@ -395,6 +414,7 @@ model around this component.
 | Method | Default/return | Purpose |
 | --- | --- | --- |
 | `new(item_count, cx)` | tail following enabled | Create state for the current row count. |
+| `with_alignment(alignment)` | `ListAlignment::Top` | Set where a transcript shorter than the viewport sits. |
 | `item_count()` | current count | Read the virtual-list row count. |
 | `is_scrolled_up()` | `false` until away from tail | Report whether a jump/new-content affordance is useful. |
 | `is_following_tail()` | `true` initially | Report whether appended rows are followed. |

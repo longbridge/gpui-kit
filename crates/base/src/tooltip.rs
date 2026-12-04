@@ -58,16 +58,19 @@ impl RenderOnce for Tooltip {
 pub struct TooltipDefaults {
     show_delay: Duration,
     grace_period: Duration,
+    move_transition: bool,
 }
 
 impl Global for TooltipDefaults {}
 
 impl TooltipDefaults {
-    /// Creates the Base defaults: a 500 ms show delay and a 300 ms grace period.
+    /// Creates the Base defaults: a 500 ms show delay, a 300 ms grace period
+    /// and the move transition on.
     pub fn new() -> Self {
         Self {
             show_delay: Duration::from_millis(500),
             grace_period: Duration::from_millis(300),
+            move_transition: true,
         }
     }
 
@@ -86,6 +89,15 @@ impl TooltipDefaults {
         self
     }
 
+    /// Sets whether a tooltip that takes over from another one moves and
+    /// resizes from it, or shows in its own place at once.
+    ///
+    /// A tooltip that shows on its own still plays its enter animation.
+    pub fn with_move_transition(mut self, enabled: bool) -> Self {
+        self.move_transition = enabled;
+        self
+    }
+
     /// How long the pointer must rest on a trigger before its tooltip shows.
     pub fn show_delay(&self) -> Duration {
         self.show_delay
@@ -94,6 +106,11 @@ impl TooltipDefaults {
     /// How long a tooltip stays after the pointer leaves its trigger.
     pub fn grace_period(&self) -> Duration {
         self.grace_period
+    }
+
+    /// Whether a tooltip that takes over from another one moves from it.
+    pub fn move_transition(&self) -> bool {
+        self.move_transition
     }
 
     /// Installs these defaults for the whole application.

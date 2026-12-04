@@ -97,6 +97,12 @@ SidebarMenuItem::new("Projects")
 
 右方向键展开子菜单，或移到其中第一个启用的子项。左方向键收起已展开的子菜单，或移到父项。界面从右向左布局时，左右键互换。Tab 和 Shift+Tab 按窗口的焦点顺序继续移动。
 
+菜单按位置记住当前焦点所在的菜单项。如果菜单项可能被插入或重新排序，请为每一项设置稳定的 `id`，焦点和已展开的子菜单就会留在原来的菜单项上：
+
+```rust
+SidebarMenuItem::new(account.name.clone()).id(account.id)
+```
+
 ### 多分组
 
 ```rust
