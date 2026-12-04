@@ -1938,6 +1938,64 @@ pub(crate) mod tests {
         cx.update(|window, _| assert!(background.is_focused(window)));
     }
 
+    /// When the focused control leaves the tree, as in a section switch,
+    /// focus returns to the dialog, so Escape still closes it.
+    #[gpui::test]
+    fn removing_the_focused_control_keeps_escape_working(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let button = cx.update(|_, cx| cx.focus_handle());
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked, shown) = (button.clone(), show_button.clone());
+        open(cx, move |dialog, _, _| {
+            dialog
+                .title("Settings")
+                .child(div().when(shown.get(), |this| {
+                    this.child(Button::new("theme").label("Theme").track_focus(&tracked))
+                }))
+        });
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            assert!(state.active_dialogs[0].focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_dialogs.is_empty()));
+    }
+
+    /// Focus lost inside a dialog goes to the closest focusable ancestor that
+    /// is still rendered, such as a panel the application tracks, before the
+    /// dialog itself.
+    #[gpui::test]
+    fn removing_the_focused_control_focuses_its_closest_remaining_ancestor(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let (panel, button) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked_panel, tracked_button, shown) =
+            (panel.clone(), button.clone(), show_button.clone());
+        open(cx, move |dialog, _, _| {
+            dialog
+                .title("Settings")
+                .child(div().track_focus(&tracked_panel).when(shown.get(), |this| {
+                    this.child(
+                        Button::new("theme")
+                            .label("Theme")
+                            .track_focus(&tracked_button),
+                    )
+                }))
+        });
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, _| assert!(panel.is_focused(window)));
+    }
+
     /// The most opaque background painted at the surface's current bounds.
     fn surface_alpha(cx: &mut VisualTestContext) -> f32 {
         let bounds = cx.debug_bounds("dialog-0").unwrap();

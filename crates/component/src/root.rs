@@ -12,8 +12,8 @@ use crate::{
 use gpui::{
     App, AppContext, Bounds, Context, DefiniteLength, DispatchPhase, ElementId, Entity,
     FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement as _, Pixels, Render, RenderOnce, Styled, WeakFocusHandle, Window, canvas,
-    deferred, div, prelude::FluentBuilder as _,
+    ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakFocusHandle, Window,
+    canvas, deferred, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{TextSelection, TextSelectionScopeId, motion::Presence};
 use std::{any::TypeId, cell::Cell, rc::Rc};
@@ -40,6 +40,7 @@ pub(crate) struct WindowState {
     pending_focus_restore: Option<WeakFocusHandle>,
     /// Source of stable dialog identities, including their rendered subtrees.
     next_dialog_id: usize,
+    _focus_lost: Subscription,
 }
 
 #[derive(Clone)]
@@ -121,7 +122,25 @@ impl WindowState {
             sheet_size: None,
             pending_focus_restore: None,
             next_dialog_id: 0,
+            _focus_lost: cx.on_focus_lost(window, Self::restore_dialog_focus),
         }
+    }
+
+    /// Keeps focus inside the topmost open dialog when the focused element
+    /// leaves the tree, such as a control removed by a section switch.
+    ///
+    /// Focus goes to the closest ancestor of the lost element that is still
+    /// rendered inside the dialog, and otherwise to the dialog itself, so the
+    /// dialog's key bindings, Escape among them, keep reaching it.
+    fn restore_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.active_dialogs.iter().rev().find(|d| !d.closing) else {
+            return;
+        };
+        let target = window
+            .focus_lost_restore_target(cx)
+            .filter(|target| dialog.focus_handle.contains(target, window))
+            .unwrap_or_else(|| dialog.focus_handle.clone());
+        window.focus(&target, cx);
     }
 
     fn entity(window: &Window, cx: &App) -> Option<Entity<Self>> {
