@@ -10222,7 +10222,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10991,7 +10991,8 @@ dependencies = [
 [[package]]
 name = "tree-sitter-navi"
 version = "0.2.4"
-source = "git+https://github.com/glani/tree-sitter-navi?branch=tree-sitter-0.27#8414d8f8700dba0be67be817dea734e07c83931f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e51e23c1628a8b6bc158fb06ecd945f59686610b99d49550118e7adb05067c95"
 dependencies = [
  "cc",
  "tree-sitter",
