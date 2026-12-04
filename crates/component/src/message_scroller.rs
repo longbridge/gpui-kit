@@ -22,6 +22,9 @@ const BOTTOM_FADE_TRANSITION: Duration = Duration::from_millis(200);
 /// [`MessageScroller::new`].
 pub struct MessageScrollerState {
     list_state: ListState,
+    /// The entity the list's scroll handler notifies, kept so that
+    /// [`Self::with_alignment`] can hand it to the list it makes.
+    entity: gpui::WeakEntity<Self>,
     uniform_item_height: Option<Pixels>,
     /// The hint still has to reach the list. GPUI's list drops every height
     /// hint on its first layout, so a hint is applied once it has laid out.
@@ -35,10 +38,24 @@ impl MessageScrollerState {
     /// handler can safely defer its entity update until GPUI has released the
     /// list's internal borrow.
     pub fn new(item_count: usize, cx: &mut Context<Self>) -> Self {
-        let list_state = ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW);
+        let entity = cx.weak_entity();
+        Self {
+            list_state: Self::list_state(item_count, ListAlignment::Top, &entity),
+            entity,
+            uniform_item_height: None,
+            uniform_item_height_pending: false,
+        }
+    }
+
+    fn list_state(
+        item_count: usize,
+        alignment: ListAlignment,
+        entity: &gpui::WeakEntity<Self>,
+    ) -> ListState {
+        let list_state = ListState::new(item_count, alignment, LIST_OVERDRAW);
         list_state.set_follow_mode(FollowMode::Tail);
 
-        let weak_state = cx.weak_entity();
+        let weak_state = entity.clone();
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
 
@@ -47,11 +64,7 @@ impl MessageScrollerState {
             });
         });
 
-        Self {
-            list_state,
-            uniform_item_height: None,
-            uniform_item_height_pending: false,
-        }
+        list_state
     }
 
     /// Estimate every row not yet measured at `height`, so the scrollbar is
@@ -66,6 +79,23 @@ impl MessageScrollerState {
     pub fn with_uniform_item_height(mut self, height: Pixels) -> Self {
         self.uniform_item_height = Some(height);
         self.uniform_item_height_pending = true;
+        self
+    }
+
+    /// Set where a transcript shorter than the viewport sits.
+    ///
+    /// [`ListAlignment::Top`], the default, starts it at the top of the
+    /// viewport. [`ListAlignment::Bottom`] ends it at the bottom, next to the
+    /// composer, as a messaging app does. A transcript taller than the
+    /// viewport scrolls and follows its tail the same with either.
+    ///
+    /// A bottom-aligned list keeps no row at its top while it shows its end,
+    /// so there [`Self::logical_scroll_top`] reports [`Self::item_count`], a
+    /// position [`Self::scroll_to_offset`] refuses. Scrolled away from the
+    /// end, it reports the row at the top again.
+    pub fn with_alignment(mut self, alignment: ListAlignment) -> Self {
+        let item_count = self.list_state.item_count();
+        self.list_state = Self::list_state(item_count, alignment, &self.entity);
         self
     }
 
@@ -92,7 +122,9 @@ impl MessageScrollerState {
     /// Wheel, trackpad, and scrollbar scrolls, [`Self::scroll_to_item`] and
     /// [`Self::scroll_to_offset`] update it at once. [`Self::scroll_to_end`]
     /// and tail following settle it when the list next lays out; right after
-    /// `scroll_to_end`, `item_ix` is [`Self::item_count`] until then.
+    /// `scroll_to_end`, `item_ix` is [`Self::item_count`] until then. A list
+    /// set to [`ListAlignment::Bottom`] keeps that `item_ix` for as long as it
+    /// shows its end ([`Self::with_alignment`]).
     pub fn logical_scroll_top(&self) -> ListOffset {
         self.list_state.logical_scroll_top()
     }
@@ -743,6 +775,130 @@ mod tests {
         draw(cx);
         let top = cx.update(|_, cx| state.read(cx).logical_scroll_top());
         assert_eq!((top.item_ix, top.offset_in_item), (10, px(17.)));
+    }
+
+    /// A view whose rows record where they are painted: at the end of a
+    /// bottom-aligned list, the list's `bounds_for_item` knows no row.
+    struct PaintedRowsHarness {
+        state: Entity<MessageScrollerState>,
+        painted: std::rc::Rc<std::cell::RefCell<Vec<(usize, gpui::Bounds<Pixels>)>>>,
+    }
+
+    impl gpui::Render for PaintedRowsHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let painted = self.painted.clone();
+            div().size(px(400.)).child(
+                MessageScroller::new("messages", self.state.clone(), move |index, _, _| {
+                    let painted = painted.clone();
+                    div().h(px(40.)).child(
+                        gpui::canvas(
+                            move |bounds, _, _| painted.borrow_mut().push((index, bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    )
+                })
+                .scrollbar(false)
+                .jump_button(false),
+            )
+        }
+    }
+
+    /// The bottom of the last row, from the top of the viewport, once a list
+    /// of `rows` rows with `alignment` is drawn at its followed tail.
+    fn transcript_end(
+        rows: usize,
+        alignment: ListAlignment,
+        cx: &mut gpui::TestAppContext,
+    ) -> Pixels {
+        let state = cx.new(|cx| MessageScrollerState::new(rows, cx).with_alignment(alignment));
+        let painted = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            let painted = painted.clone();
+            move |_, _| PaintedRowsHarness { state, painted }
+        });
+        cx.run_until_parked();
+        painted.borrow_mut().clear();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let viewport = cx.update(|_, cx| state.read(cx).list_state.viewport_bounds());
+        let end = painted
+            .borrow()
+            .iter()
+            .rfind(|(index, _)| index + 1 == rows)
+            .map(|(_, bounds)| bounds.bottom());
+        end.expect("the last row is painted") - viewport.top()
+    }
+
+    /// A transcript shorter than the viewport ends where a long one ends at
+    /// its tail once the list is bottom-aligned, and starts at the top by
+    /// default.
+    #[gpui::test]
+    fn a_bottom_aligned_short_transcript_ends_at_the_bottom(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let long = transcript_end(30, ListAlignment::Top, cx);
+        assert_eq!(transcript_end(30, ListAlignment::Bottom, cx), long);
+        assert_eq!(transcript_end(2, ListAlignment::Bottom, cx), long);
+
+        let short = transcript_end(2, ListAlignment::Top, cx);
+        assert!(
+            short < long - px(200.),
+            "a short transcript starts at the top by default, and ends at {short:?}"
+        );
+    }
+
+    /// At its end a bottom-aligned list keeps no row at its top, so
+    /// `logical_scroll_top` reports the row count there, and the row at the
+    /// top once the reader scrolls away.
+    #[gpui::test]
+    fn a_bottom_aligned_list_reports_its_end_as_the_row_count(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state =
+            cx.new(|cx| MessageScrollerState::new(30, cx).with_alignment(ListAlignment::Bottom));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| ScrollerHarness { state }
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+        let top = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| state.read(cx).logical_scroll_top())
+        };
+        let wheel = |cx: &mut gpui::VisualTestContext, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(200.), px(200.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
+                ..Default::default()
+            });
+        };
+        draw(cx);
+
+        let end = top(cx);
+        assert_eq!((end.item_ix, end.offset_in_item), (30, px(0.)));
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                assert!(state.is_following_tail());
+                assert!(!state.is_scrolled_up());
+                assert!(!state.scroll_to_offset(end, cx));
+            })
+        });
+
+        // A wheel scroll up by one row: its 40px and the 32px gap after it.
+        wheel(cx, 72.);
+        let away = top(cx);
+        assert!(away.item_ix < 30, "the row at the top once away: {away:?}");
+        cx.update(|_, cx| assert!(state.read(cx).is_scrolled_up()));
+
+        wheel(cx, -10_000.);
+        draw(cx);
+        assert_eq!(top(cx).item_ix, 30);
+        cx.update(|_, cx| assert!(state.read(cx).is_following_tail()));
     }
 
     /// A scrollbar drag to the bottom of the track must reach the end of the
