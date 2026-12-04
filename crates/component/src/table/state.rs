@@ -2190,10 +2190,9 @@ where
 
         h_flex()
             .h_full()
-            .when_some(
-                self.delegate.column_header_background(col_ix, cx),
-                |header, background| header.bg(background),
-            )
+            .when_some(self.delegate.th_bg(col_ix, cx), |header, background| {
+                header.bg(background)
+            })
             .child(
                 self.render_cell(None, col_ix, window, cx)
                     // A header given its own height may be shorter than a
@@ -3350,7 +3349,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn column_header_background_paints_the_full_cell(cx: &mut TestAppContext) {
+    fn th_bg_paints_the_full_header_cell(cx: &mut TestAppContext) {
         use gpui::{Background, rgb};
 
         struct HeaderBackgrounds;
@@ -3375,7 +3374,7 @@ mod tests {
                 }
             }
 
-            fn column_header_background(&self, index: usize, _: &App) -> Option<Background> {
+            fn th_bg(&self, index: usize, _: &App) -> Option<Background> {
                 match index {
                     0 => Some(rgb(0x224466).into()),
                     1 => Some(rgb(0x663322).into()),
@@ -3410,7 +3409,7 @@ mod tests {
             window.draw(cx).clear(cx);
             let table = view.read(cx).0.read(cx);
             for index in 0..2 {
-                let color = table.delegate.column_header_background(index, cx).unwrap();
+                let color = table.delegate.th_bg(index, cx).unwrap();
                 let bounds = table.col_groups[index].bounds.scale(window.scale_factor());
                 let fills: Vec<_> = window
                     .painted_quads()

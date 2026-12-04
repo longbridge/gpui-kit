@@ -418,11 +418,11 @@ DataTable::new(&state)
 
 ### 按列设置表头背景
 
-实现 `TableDelegate::column_header_background` 可以填充整列表头，包括内边距以及排序控件和列宽调整手柄下方的区域。返回 `None` 时沿用表格的表头背景。
+实现 `TableDelegate::th_bg` 可以填充整列表头，包括内边距以及排序控件和列宽调整手柄下方的区域。返回 `None` 时沿用表格的表头背景。
 
 ```rust
 // 在 TableDelegate 实现中
-fn column_header_background(&self, col_ix: usize, cx: &App) -> Option<Background> {
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
     (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
 }
 ```

@@ -102,14 +102,14 @@ pub trait TableDelegate: Sized + 'static {
     /// its padding, sort control and resize hit areas.
     ///
     /// Return `None` to inherit the header row's background.
-    fn column_header_background(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
         None
     }
 
     /// Render the content of the header cell at the given column index.
     ///
     /// Defaults to the column name. For a fill across the entire cell, use
-    /// [`column_header_background`](Self::column_header_background).
+    /// [`th_bg`](Self::th_bg).
     fn render_th(
         &mut self,
         col_ix: usize,
