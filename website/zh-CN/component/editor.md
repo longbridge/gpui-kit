@@ -102,6 +102,8 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["syntect"] }
 
 两者同时启用时使用 `tree-sitter`。
 
+两者都可以构建到 WebAssembly。在该目标上，`tree-sitter` 的 grammar 需要支持 wasm32 的 C 工具链，并且其中八种暂时无法使用，详见 [WebAssembly](../docs/webassembly.md#语法高亮)。
+
 ## 编辑器选项
 
 ```rust
@@ -608,6 +610,9 @@ editor.update(cx, |state, cx| {
 需要在编辑器视图之间保留选区方向时，请一起保存 `selected_range()` 和
 `is_selection_reversed()`，再通过 `set_selected_range_with_direction(range, reversed, cx)`
 恢复。范围使用 UTF-8 字节偏移；`set_selected_range` 仍将空范围视为光标位置。
+
+有多个光标时，请改为保存 `selections()`，再通过 `set_selections(selections, cx)` 恢复。
+每个选区由范围和是否反向组成，当前活动的选区排在第一个。
 
 ## 按内容定高
 

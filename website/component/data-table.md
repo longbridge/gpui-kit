@@ -533,7 +533,29 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+#### Per-Column Header Backgrounds
+
+Implement `TableDelegate::th_bg` to fill a whole column header, including its padding and the areas behind its sort control and resize handles. Return `None` to use the table header's background.
+
+```rust
+// In your TableDelegate implementation
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` supplies the content of the header cell.
+
 ## Examples
+
+### Filtering, row groups, and inline editing
+
+Run `cargo run -p gpui-kit --example data_table_workflows` for an order table
+with two column filters, collapsible warehouse groups, and editable quantities.
+It keeps application records separate from the visible rows returned by
+`TableDelegate`. Changing a filter or collapsing a group reconciles selection by
+row identity. The inline editor commits by order ID, so a display index never
+acts as the write target.
 
 ### Financial Data Table
 

@@ -426,6 +426,19 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+### 按列设置表头背景
+
+实现 `TableDelegate::th_bg` 可以填充整列表头，包括内边距以及排序控件和列宽调整手柄下方的区域。返回 `None` 时沿用表格的表头背景。
+
+```rust
+// 在 TableDelegate 实现中
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` 用于提供表头单元格的内容。
+
 ## 键盘快捷键
 
 ### 行选择模式
@@ -499,6 +512,13 @@ DataTable::new(&state)
 [TableSelection]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.TableSelection.html
 [ColumnSort]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnSort.html
 [ColumnFixed]: https://docs.rs/gpui-component/latest/gpui_component/table/enum.ColumnFixed.html
+
+## 筛选、行分组与单元格编辑
+
+运行 `cargo run -p gpui-kit --example data_table_workflows`，查看带有两列筛选、
+可折叠仓库分组和可编辑数量的订单表。示例将应用数据和 `TableDelegate` 返回的
+可见行分开保存。修改筛选条件或折叠分组后，按行标识恢复选中项。单元格编辑
+按订单 ID 保存，显示索引只用于定位当前界面。
 
 ## 滚动回弹
 

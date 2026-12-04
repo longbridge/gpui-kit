@@ -6,6 +6,7 @@ use gpui_kit::component::{
     button::Button,
     list::{List, ListDelegate, ListItem, ListState},
     menu::{ContextMenuExt, PopupMenu},
+    sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection, TableState},
     tree::{Tree, TreeItem, TreeState},
 };
@@ -14,6 +15,152 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, Modifiers, TestAppContext, Window, div, point,
     prelude::*, px, size,
 };
+
+#[gpui_kit::test]
+fn sidebar_menu_navigates_and_activates_with_one_tab_stop(cx: &mut TestAppContext) {
+    use gpui_kit::{ClickEvent, KeyboardButton};
+
+    struct SidebarNavigation {
+        activations: Vec<(&'static str, KeyboardButton)>,
+    }
+
+    impl Render for SidebarNavigation {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let item = |label| {
+                SidebarMenuItem::new(label).on_click(cx.listener(
+                    move |this, event: &ClickEvent, _, _| {
+                        if let ClickEvent::Keyboard(event) = event {
+                            this.activations.push((label, event.button));
+                            assert!(event.bounds.size.height > px(0.));
+                        }
+                    },
+                ))
+            };
+            div()
+                .flex_col()
+                .child(Button::new("before").label("Before"))
+                .child(
+                    SidebarMenu::new()
+                        .child(item("Disabled").disable(true))
+                        .child(item("Projects").children([item("Overview")]))
+                        .child(item("Inbox"))
+                        .render("sidebar-menu", window, cx),
+                )
+                .child(Button::new("after").label("After"))
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(320.), px(400.))), |_, cx| {
+        cx.new(|_| SidebarNavigation {
+            activations: Vec::new(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let expect_active_item = |window: &Window, label: &str| {
+            if window.is_a11y_active() {
+                let json = window.debug_a11y_tree_json().expect("accessibility tree");
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let active = tree["active_descendant_focus"]
+                    .as_str()
+                    .expect("focused tree item");
+                assert_eq!(tree["nodes"][active]["aria"]["label"], label);
+            }
+        };
+
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("sidebar-menu").focused(), Some(true));
+        expect_active_item(window, "Projects");
+
+        window.press("right", cx);
+        let projects_expanded = |window: &Window| {
+            window
+                .find_all("sidebar-item")
+                .into_iter()
+                .find(|row| row.label() == Some("Projects"))
+                .unwrap()
+                .expanded()
+        };
+        assert_eq!(projects_expanded(window), Some(true));
+        window.press("right", cx);
+        expect_active_item(window, "Overview");
+        window.press("enter", cx);
+        window.press("left", cx);
+        window.press("left", cx);
+        assert_eq!(projects_expanded(window), Some(false));
+        window.press("down", cx);
+        expect_active_item(window, "Inbox");
+        window.press("space", cx);
+        assert_eq!(
+            content.read(cx).activations,
+            [
+                ("Overview", KeyboardButton::Enter),
+                ("Inbox", KeyboardButton::Space),
+            ],
+        );
+
+        window.press("tab", cx);
+        assert_eq!(window.find("after").focused(), Some(true));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("sidebar-menu").focused(), Some(true));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_menu_keeps_keyboard_focus_on_an_item_by_its_id(cx: &mut TestAppContext) {
+    use gpui_kit::ClickEvent;
+
+    struct Accounts {
+        items: Vec<&'static str>,
+        activations: Vec<&'static str>,
+    }
+
+    impl Render for Accounts {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            SidebarMenu::new()
+                .children(self.items.iter().map(|&label| {
+                    SidebarMenuItem::new(label).id(label).on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, _| {
+                            if let ClickEvent::Keyboard(_) = event {
+                                this.activations.push(label);
+                            }
+                        },
+                    ))
+                }))
+                .render("sidebar-menu", window, cx)
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(320.), px(400.))), |_, cx| {
+        cx.new(|_| Accounts {
+            items: vec!["Alice", "Bob", "Carol"],
+            activations: Vec::new(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+
+        // An item comes in above the focused one, which moves down a place.
+        content.update(cx, |accounts, cx| {
+            accounts.items.insert(0, "Dave");
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(content.read(cx).activations, ["Carol"]);
+    })
+    .unwrap();
+}
 
 struct Files {
     tree: Entity<TreeState>,

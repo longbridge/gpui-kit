@@ -1,8 +1,8 @@
 pub use crate::component_traits::{Collapsible, Disableable, Selectable};
 pub use crate::sizing::{Sizable, Size, StyleSized};
 use gpui::{
-    App, BoxShadow, Corners, Edges, Hsla, InteractiveElement as _, ParentElement, Pixels,
-    StyleRefinement, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
+    App, BoxShadow, Corners, Edges, FocusHandle, Hsla, InteractiveElement as _, ParentElement,
+    Pixels, StyleRefinement, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{FocusableExt, RoleOverride, StyledExt, box_shadow, h_flex, v_flex};
 
@@ -243,6 +243,17 @@ pub(crate) enum FocusLine {
     /// Just outside the edge, in the `ring` colour. For elements with no
     /// padding, where a line on the edge would touch their text.
     Outside,
+}
+
+/// Whether a control that acts on a click should show that `focus_handle`
+/// holds focus: only when the last input was the keyboard, as CSS
+/// `:focus-visible` decides for buttons and checkboxes. A click, or the focus
+/// a dialog hands its first control when it opens, draws no ring.
+///
+/// Text fields don't use this. Their ring marks where typing goes, so they
+/// show it however they got focus.
+pub(crate) fn is_focus_visible(focus_handle: &FocusHandle, window: &Window) -> bool {
+    focus_handle.is_focused(window) && window.last_input_was_keyboard()
 }
 
 /// Style a focused element as [`ThemeStyled::focus_ring_style`] does, with

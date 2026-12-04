@@ -979,6 +979,9 @@ impl Render for CommandState {
                         .child(
                             Input::new(&self.query_input)
                                 .with_size(self.options.size)
+                                .when_some(self.options.aria_label.clone(), |this, label| {
+                                    this.aria_label(label)
+                                })
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .text_color(cx.theme().muted_foreground),

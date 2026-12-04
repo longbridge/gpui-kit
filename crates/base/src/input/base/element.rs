@@ -1,6 +1,6 @@
 use crate::input::{
-    DisplayMap, EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind,
-    OverviewRulerLane,
+    DiagnosticColors, DiagnosticEntry, DiagnosticSeverity, DiagnosticTag, DisplayMap,
+    EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind, OverviewRulerLane,
 };
 use gpui::Corners;
 use gpui::Half;
@@ -12,9 +12,9 @@ use gpui::{
 use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Path,
-    Pixels, Point, Position, ShapedLine, SharedString, Size, Style, Styled as _, TextAlign,
-    TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window, fill, point, px,
-    relative, size,
+    Pixels, Point, Position, ShapedLine, SharedString, Size, StrikethroughStyle, Style,
+    Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
+    fill, point, px, relative, size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -36,24 +36,70 @@ use super::{
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
 };
 
+#[cfg(test)]
+#[path = "diagnostic_tests.rs"]
+mod diagnostic_tests;
+
+const UNNECESSARY_DIAGNOSTIC_FADE_OUT: f32 = 0.5;
+
 fn diagnostic_highlight_style(
-    severity: crate::input::DiagnosticSeverity,
-    colors: crate::input::DiagnosticColors,
+    severity: DiagnosticSeverity,
+    tags: &[DiagnosticTag],
+    colors: DiagnosticColors,
 ) -> HighlightStyle {
+    let unnecessary = tags.contains(&DiagnosticTag::UNNECESSARY);
+    let deprecated = tags.contains(&DiagnosticTag::DEPRECATED);
+    let tagged_hint = severity == DiagnosticSeverity::Hint && (unnecessary || deprecated);
     let color = match severity {
-        crate::input::DiagnosticSeverity::Error => colors.error,
-        crate::input::DiagnosticSeverity::Warning => colors.warning,
-        crate::input::DiagnosticSeverity::Info => colors.info,
-        crate::input::DiagnosticSeverity::Hint => colors.hint,
+        DiagnosticSeverity::Error => colors.error,
+        DiagnosticSeverity::Warning => colors.warning,
+        DiagnosticSeverity::Info => colors.info,
+        DiagnosticSeverity::Hint => colors.hint,
     };
     HighlightStyle {
-        underline: Some(UnderlineStyle {
+        underline: (!tagged_hint).then_some(UnderlineStyle {
             color: Some(color),
             thickness: px(1.),
             wavy: true,
         }),
+        strikethrough: deprecated.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
+        fade_out: unnecessary.then_some(UNNECESSARY_DIAGNOSTIC_FADE_OUT),
         ..Default::default()
     }
+}
+
+fn diagnostic_highlights<'a>(
+    diagnostics: impl Iterator<Item = &'a DiagnosticEntry>,
+    colors: DiagnosticColors,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut faded_count = 0;
+    let mut styles = diagnostics
+        .map(|entry| {
+            let style = diagnostic_highlight_style(
+                entry.severity,
+                entry.tags.as_deref().unwrap_or_default(),
+                colors,
+            );
+            faded_count += usize::from(style.fade_out.is_some());
+            (entry.range.clone(), style)
+        })
+        .collect::<Vec<_>>();
+
+    if faded_count > 1 {
+        // GPUI combines fade factors cumulatively. Merge diagnostic ranges first
+        // so overlapping Unnecessary tags fade each byte only once.
+        styles = combine_highlights([], styles);
+        for (_, style) in &mut styles {
+            if style.fade_out.is_some() {
+                style.fade_out = Some(UNNECESSARY_DIAGNOSTIC_FADE_OUT);
+            }
+        }
+    }
+
+    styles
 }
 
 const BOTTOM_MARGIN_ROWS: usize = 3;
@@ -3361,7 +3407,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             _ => {
                 // The words misspelled, under every decoration the app set.
                 let style = diagnostic_highlight_style(
-                    crate::input::DiagnosticSeverity::Error,
+                    DiagnosticSeverity::Error,
+                    &[],
                     state.editor_style.diagnostics,
                 );
                 let misspelled: Vec<_> = (state.misspellings_shown(cx).into_iter())
@@ -3454,15 +3501,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             flush_range(start_line, line, false, &mut styles);
         }
 
-        let diagnostic_styles: Vec<_> = diagnostics
-            .range(visible_byte_range.clone())
-            .map(|entry| {
-                (
-                    entry.range.clone(),
-                    diagnostic_highlight_style(entry.severity, state.editor_style.diagnostics),
-                )
-            })
-            .collect();
+        let diagnostic_styles = diagnostic_highlights(
+            diagnostics.range(visible_byte_range.clone()),
+            state.editor_style.diagnostics,
+        );
 
         // Range semantic tokens, resolved from the LSP provider's cached
         // result through the active highlight theme so it shares the same
@@ -3721,6 +3763,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        // A new font re-wraps the text at the same width: an auto-growing
+        // field takes the new row count now, before its height is laid out,
+        // rather than from a later frame (a notify raised during paint is
+        // dropped with the frame's dirty flags).
+        if self.state.read(cx).mode.is_auto_grow() {
+            let style = window.text_style();
+            let font = style.font();
+            let text_size = style.font_size.to_pixels(window.rem_size());
+            self.state.update(cx, |state, cx| {
+                let rows = state.display_map.wrap_row_count();
+                state.display_map.set_font(font, text_size, cx);
+                if state.display_map.wrap_row_count() != rows {
+                    state.mode.update_auto_grow(&state.display_map);
+                }
+            });
+        }
+
         let state = self.state.read(cx);
         let line_height = window.line_height();
 
@@ -5189,6 +5248,64 @@ mod tests {
         AppContext as _, Context, EntityInputHandler as _, ListAlignment, ListOffset, ListState,
         Render, TestAppContext, VisualTestContext, div, list,
     };
+
+    struct FontSizeHarness(Entity<crate::input::TextareaState>, Pixels);
+
+    impl Render for FontSizeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().text_size(self.1).child(
+                div()
+                    .w(px(240.))
+                    .child(crate::input::Textarea::new(&self.0)),
+            )
+        }
+    }
+
+    /// A larger font at the same width re-wraps the text into more rows: an
+    /// auto-growing field takes their height without any other redraw.
+    #[gpui::test]
+    fn auto_grow_textarea_follows_rewrap_at_unchanged_width(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "5277e49f-ad10-4d1c-9ce1-0123456789ab-5277e49f-ad10-4d1c-9ce1-0123456789ab";
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            FontSizeHarness(
+                cx.new(|cx| {
+                    crate::input::TextareaState::new(window, cx)
+                        .auto_grow(1, 20)
+                        .default_value(long)
+                }),
+                px(12.),
+            )
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        view.update(cx, |view, cx| {
+            view.1 = px(24.);
+            cx.notify();
+        });
+        // Only the event loop and the frames the input itself asks for.
+        cx.run_until_parked();
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            cx.run_until_parked();
+        }
+        let (height, line, wrapped) = field.read_with(cx, |f, _| {
+            (
+                f.text_bounds().unwrap().size.height,
+                f.line_height().unwrap(),
+                f.display_map().wrap_row_count(),
+            )
+        });
+        assert!(wrapped > 4, "{wrapped} rows");
+        assert!(
+            height >= line * wrapped as f32 - px(0.01),
+            "{height:?} for {wrapped} rows of {line:?}"
+        );
+    }
 
     #[test]
     fn line_number_column_stays_at_three_digits_then_grows_up_to_nine() {

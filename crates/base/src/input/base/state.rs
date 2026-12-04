@@ -808,6 +808,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_bounds
     }
 
+    /// The width the gutter reserved for line numbers in the last layout.
+    ///
+    /// Zero when line numbers are off or before the first frame is laid out.
+    /// Overlays that align to the text (page guides, column rulers) can add it
+    /// to `text_bounds().origin.x` instead of guessing the gutter.
+    pub fn line_number_width(&self) -> Pixels {
+        self.last_layout
+            .as_ref()
+            .map_or(px(0.), |layout| layout.line_number_width)
+    }
+
     /// The cached display map for querying wrapped rows and display positions.
     ///
     /// Reading this does not prepare text or force layout. Before the first
@@ -3036,6 +3047,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.auto_scroll.stop();
     }
 
+    /// Pressing the secondary modifier over a symbol arms go-to-definition at
+    /// the pointer, so Cmd/Ctrl+click works without moving the mouse first.
+    fn on_modifiers_changed(
+        &mut self,
+        event: &gpui::ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if !self.is_code_editor() || event.modifiers.alt || !event.modifiers.secondary(cx) {
+            return;
+        }
+        let position = window.mouse_position();
+        if !self.input_bounds.contains(&position) {
+            return;
+        }
+        let (offset, _) = self.index_for_mouse_position(position);
+        M::on_hover_definition(self, offset, window, cx);
+    }
+
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -3635,6 +3666,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn replay_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
+            cx.propagate();
             return;
         }
         let replay = if undo {
@@ -3643,6 +3675,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.undo_manager.redo()
         };
         let Some(replay) = replay else {
+            // Nothing to replay: let an enclosing view handle the action.
+            cx.propagate();
             return;
         };
         let token_aware = self.inline_tokens.is_some()
@@ -3852,6 +3886,57 @@ impl<M: InputModeKind> InputBaseState<M> {
         !selection.is_empty() && selection.reversed
     }
 
+    /// Returns every selection as a UTF-8 byte range and whether it is reversed,
+    /// with the active selection first and the others in text order.
+    ///
+    /// Pass the result to [`Self::set_selections`] to restore them. As with
+    /// [`Self::is_selection_reversed`], collapsed selections are not reversed.
+    pub fn selections(&self) -> Vec<(Range<usize>, bool)> {
+        let mut selections: Vec<_> = self
+            .selections
+            .iter()
+            .map(|selection| {
+                let reversed = !selection.is_empty() && selection.reversed;
+                (selection.start..selection.end, reversed)
+            })
+            .collect();
+        selections[1..].sort_by_key(|(range, _)| range.start);
+        selections
+    }
+
+    /// Replace every selection, taking the shape [`Self::selections`] returns:
+    /// UTF-8 byte ranges with their direction, the active selection first.
+    ///
+    /// The first selection is set as [`Self::set_selected_range_with_direction`]
+    /// sets it, and the others are clipped as [`Self::add_selection`] clips
+    /// them. Overlapping selections are merged, keeping the active one. On a
+    /// single-line input only the first selection is used, and an empty list
+    /// changes nothing.
+    pub fn set_selections(
+        &mut self,
+        selections: Vec<(Range<usize>, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut selections = selections.into_iter();
+        let Some((range, reversed)) = selections.next() else {
+            return;
+        };
+        self.set_selected_range_with_direction(range, reversed, cx);
+        if !self.is_multi_line() {
+            return;
+        }
+
+        for (range, reversed) in selections {
+            let range = self.clip_selection_range(range);
+            let id = self.selections.generate_id();
+            let mut selection = CursorSelection::new(id, range.start, range.end);
+            selection.reversed = reversed && !selection.is_empty();
+            selection.column_anchor = self.preferred_column_for(selection.cursor_offset());
+            self.selections.add(selection);
+        }
+        self.selections.merge_overlapping();
+    }
+
     pub fn select_all(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
@@ -3911,16 +3996,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let range = self.normalize_token_range(range);
-        let end_bias = if range.start == range.end {
-            Bias::Left
-        } else {
-            Bias::Right
-        };
-        let start = self.cursor_boundary(range.start, Bias::Left);
-        // Match set_selected_range: expand UTF-8 boundaries first, then place
-        // the selection endpoint without splitting a CRLF newline.
-        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
+        let Range { start, end } = self.clip_selection_range(range);
 
         for sel in self.selections.iter() {
             if sel.start <= start && end <= sel.end {
@@ -3940,6 +4016,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.merge_overlapping();
         self.scroll_to(end, None, cx);
         cx.notify();
+    }
+
+    /// Clip a range for an additional selection, matching `set_selected_range`:
+    /// expand UTF-8 boundaries first, then place each endpoint without
+    /// splitting a CRLF newline.
+    fn clip_selection_range(&self, range: Range<usize>) -> Range<usize> {
+        let range = self.normalize_token_range(range);
+        let end_bias = if range.start == range.end {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        let start = self.cursor_boundary(range.start, Bias::Left);
+        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
+        start..end
     }
 
     /// Resolve a mouse position to a byte offset in the text.
@@ -5219,12 +5310,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }
 
             if !self.replaying_history && !self.mask_pattern.is_none() {
-                let mask_text = self.mask_pattern.mask(&pending_text);
+                let (mask_text, masked_offset) = self
+                    .mask_pattern
+                    .mask_with_cursor(&pending_text, new_offset);
                 mask_changed = mask_text.as_str() != pending_text;
                 self.text = Rope::from(mask_text.as_str());
-                let new_text_len =
-                    (new_text.len() + mask_text.len()).saturating_sub(pending_text.len());
-                new_offset = (range.start + new_text_len).min(mask_text.len());
+                new_offset = masked_offset;
             }
         }
 
@@ -5757,7 +5848,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
             .on_scroll(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(self.is_multi_line() && !self.disabled, |this| {
-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+                this.on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             })
             .when(!self.disabled, |this| {
                 if self.is_multi_line() && window.modifiers().alt {
@@ -6161,6 +6252,55 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_reach_the_parent_only_without_a_step_to_replay(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        /// A parent that counts the undo and redo actions that reach it.
+        struct UndoParent {
+            input: Entity<InputBaseState<InputMode>>,
+            undos: Rc<Cell<usize>>,
+            redos: Rc<Cell<usize>>,
+        }
+
+        impl Render for UndoParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (undos, redos) = (self.undos.clone(), self.redos.clone());
+                div()
+                    .size_full()
+                    .on_action(move |_: &Undo, _, _| undos.set(undos.get() + 1))
+                    .on_action(move |_: &Redo, _, _| redos.set(redos.get() + 1))
+                    .child(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (undos, redos) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (parent, cx) = cx.add_window_view(|window, cx| UndoParent {
+            input: cx.new(|cx| crate::input::InputState::new(window, cx)),
+            undos: undos.clone(),
+            redos: redos.clone(),
+        });
+        let input = parent.read_with(cx, |parent, _| parent.input.clone());
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        // An editable input with no history passes both actions on.
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!((undos.get(), redos.get()), (1, 1));
+
+        // With a typed step, the input replays it and keeps the action.
+        cx.simulate_input("a");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
+        assert_eq!((undos.get(), redos.get()), (1, 1));
     }
 
     #[gpui::test]
@@ -8637,6 +8777,90 @@ mod tests {
                 assert_eq!(state.value(), "10");
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_number_input_cursor_counts_digits_across_separators(cx: &mut TestAppContext) {
+        // Separator, value, UTF-16 selection, replacement, masked value, cursor.
+        let cases = [
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                2..3,
+                "",
+                "134\u{2019}567",
+                1,
+            ),
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                2..4,
+                "9",
+                "194\u{2019}567",
+                2,
+            ),
+            (
+                '\u{2019}',
+                "1\u{2019}234\u{2019}567",
+                3..4,
+                "",
+                "124\u{2019}567",
+                2,
+            ),
+            ('\u{a0}', "1\u{a0}234\u{a0}567", 2..4, "", "14\u{a0}567", 1),
+            (
+                '\u{a0}',
+                "1\u{a0}234\u{a0}567",
+                3..5,
+                "9",
+                "129\u{a0}567",
+                3,
+            ),
+            (',', "1,234,567", 2..3, "", "134,567", 1),
+            (',', "234", 0..0, "9", "9,234", 1),
+        ];
+        for (separator, value, selection, replacement, masked, cursor) in cases {
+            let input_view = InputView::build(cx, move |state| {
+                state.mask_pattern(MaskPattern::number(Some(separator)))
+            });
+            input_view
+                .window_handle
+                .update(cx, |_, window, cx| {
+                    input_view.input.update(cx, |state, cx| {
+                        state.set_value(value, window, cx);
+                        state.set_selected_text_range(selection.clone(), window, cx);
+                        state.replace_text_in_range(None, replacement, window, cx);
+                        assert_eq!(state.value(), masked, "{value:?} {selection:?}");
+                        assert_eq!(
+                            state.selected_range(),
+                            cursor..cursor,
+                            "{value:?} {selection:?}"
+                        );
+                    });
+                })
+                .unwrap();
+        }
+
+        // Backspace over a separator the mask puts back moves past it,
+        // instead of deleting it again on every press.
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::number(Some(',')))
+        });
+        input_view
+            .window_handle
+            .update(cx, |_, window, cx| {
+                input_view.input.update(cx, |state, cx| {
+                    state.set_value("1,234", window, cx);
+                    state.set_selected_range(2..2, cx);
+                    state.backspace(&Backspace, window, cx);
+                    assert_eq!(state.value(), "1,234");
+                    assert_eq!(state.selected_range(), 1..1);
+                    state.backspace(&Backspace, window, cx);
+                    assert_eq!(state.value(), "234");
+                    assert_eq!(state.selected_range(), 0..0);
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -11523,6 +11747,90 @@ mod tests {
         assert_cursors(&mut cx, &view.input, "ax|b\nax|b\nax|b");
     }
 
+    /// `on_mac` where Up and Down go on to the document edges, `elsewhere` where the caret stays put.
+    fn past_the_edge(on_mac: usize, elsewhere: usize) -> usize {
+        if super::super::movement::PLAIN_MOVE_REACHES_EDGE {
+            on_mac
+        } else {
+            elsewhere
+        }
+    }
+
+    #[gpui::test]
+    fn test_up_and_down_past_the_first_and_last_row(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("ab\nab\nab", window, cx);
+                state.set_selected_range(4..4, cx);
+                state.focus(window, cx);
+            });
+        });
+        let cursor =
+            |cx: &mut VisualTestContext| view.input.read_with(cx, |state, _| state.cursor());
+
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), 1);
+        cx.simulate_keystrokes("up up");
+        assert_eq!(cursor(&mut cx), past_the_edge(0, 1));
+        // Like Shift-Up and Shift-Down, the move keeps its column through the edge.
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), 4);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), 7);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), past_the_edge(8, 7));
+    }
+
+    #[gpui::test]
+    fn test_up_and_down_past_the_first_and_last_wrapped_row(cx: &mut TestAppContext) {
+        struct Panel(Entity<crate::input::TextareaState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(crate::input::Textarea::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let text = "abcdef ".repeat(30);
+        let mut input = None;
+        let window = cx.open_window(size(px(120.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = crate::input::TextareaState::new(window, cx);
+                state.set_value(text.clone(), window, cx);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+        cx.run_until_parked();
+        let (second_row, last_row) = input.read_with(&cx, |state, _| {
+            let rows = &state.display_map.line(0).unwrap().wrapped_lines;
+            assert!(rows.len() > 2);
+            (rows[1].start, rows[rows.len() - 1].start)
+        });
+        let cursor = |cx: &mut VisualTestContext| input.read_with(cx, |state, _| state.cursor());
+        let place = |cx: &mut VisualTestContext, offset: usize| {
+            input.update(cx, |state, cx| state.set_selected_range(offset..offset, cx));
+        };
+
+        // A row of the same line above or below is not an edge.
+        place(&mut cx, second_row + 2);
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), 2);
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&mut cx), past_the_edge(0, 2));
+
+        place(&mut cx, last_row + 2);
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor(&mut cx), past_the_edge(text.len(), last_row + 2));
+    }
+
     #[gpui::test]
     fn test_multi_cursor_platform_word_selection_dispatch(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
@@ -11614,6 +11922,106 @@ mod tests {
         );
         view.input
             .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 2));
+    }
+
+    #[gpui::test]
+    fn test_selections_round_trip_with_directions(cx: &mut TestAppContext) {
+        let view =
+            InputView::build_editor(cx, |state| state.default_value("one two three four five"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        // The active selection is reversed and not the first in the text, and
+        // a collapsed caret asks to be reversed.
+        let expected = vec![(8..13, true), (0..3, false), (5..5, false), (19..23, true)];
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                assert_eq!(state.selections(), vec![(0..0, false)]);
+
+                state.set_selections(
+                    vec![(8..13, true), (19..23, true), (5..5, true), (0..3, false)],
+                    cx,
+                );
+                assert_eq!(state.selections(), expected);
+                assert_eq!(state.selected_range(), 8..13);
+                assert!(state.is_selection_reversed());
+                assert_eq!(state.cursor(), 8);
+
+                let saved = state.selections();
+                state.set_selections(saved, cx);
+                assert_eq!(state.selections(), expected);
+            });
+        });
+        // The restored selections are live: typing replaces each of them.
+        cx.simulate_keystrokes("x");
+        view.input.update_in(&mut cx, |state, window, cx| {
+            assert_eq!(state.value(), "x txwo x four x");
+            state.undo(&Undo, window, cx);
+            assert_eq!(state.value(), "one two three four five");
+            assert_eq!(state.selections(), expected);
+
+            // Each caret extends from the end its direction puts it on.
+            state.select_right(&SelectRight, window, cx);
+            assert_eq!(
+                state.selections(),
+                vec![(9..13, true), (0..4, false), (5..6, false), (20..23, true)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_set_selections_clips_and_merges(cx: &mut TestAppContext) {
+        let view = InputView::build_textarea(cx, |state| state.default_value("abcdef\r\nxyz"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+
+                // Overlapping selections merge into the active one, which
+                // keeps its direction.
+                state.set_selections(vec![(2..5, true), (0..3, false), (4..6, false)], cx);
+                assert_eq!(state.selections(), vec![(0..6, true)]);
+
+                // A collapsed caret is not reversed, so merging it into a
+                // forward selection keeps that selection forward.
+                state.set_selections(vec![(0..1, false), (3..3, true), (3..5, false)], cx);
+                assert_eq!(state.selections(), vec![(0..1, false), (3..5, false)]);
+
+                // Offsets past the end are clipped, and a caret inside CRLF
+                // moves before it, as with `add_selection`.
+                state.set_selections(vec![(9..9, false), (7..7, false), (20..30, true)], cx);
+                assert_eq!(
+                    state.selections(),
+                    vec![(9..9, false), (6..6, false), (11..11, false)]
+                );
+
+                // An empty list keeps the current selections.
+                state.set_selections(Vec::new(), cx);
+                assert_eq!(state.selections().len(), 3);
+
+                // Setting one range still removes the other cursors.
+                state.set_selected_range(1..2, cx);
+                assert_eq!(state.selections(), vec![(1..2, false)]);
+
+                // A selection shrunk back to a caret reads as not reversed.
+                state.select_left(&SelectLeft, window, cx);
+                state.select_left(&SelectLeft, window, cx);
+                state.select_right(&SelectRight, window, cx);
+                assert_eq!(state.selections(), vec![(1..1, false)]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_set_selections_keeps_first_on_single_line(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.default_value("one two"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.set_selections(vec![(4..7, true), (0..3, false)], cx);
+                assert_eq!(state.selections(), vec![(4..7, true)]);
+            });
+        });
     }
 
     #[gpui::test]
@@ -13968,13 +14376,17 @@ impl InputBaseState<crate::input::InputMode> {
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
-    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_min = min;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Update the maximum value after construction. See [`Self::max`].
-    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_max = max;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Set true to show spinner at the input right.

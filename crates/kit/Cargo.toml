@@ -106,6 +106,10 @@ jiff = "1.0"
 lsp-types.workspace = true
 serde_json.workspace = true
 
+[[example]]
+name = "data_table_workflows"
+required-features = ["component", "assets"]
+
 [[test]]
 name = "ui"
 required-features = ["test-support", "component"]

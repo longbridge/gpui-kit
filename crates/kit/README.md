@@ -4,20 +4,29 @@ One dependency for building desktop applications with GPUI:
 
 ```toml
 [dependencies]
-gpui-kit = "0.7"
+gpui-kit = "0.12"
 ```
 
 Enable the optional GPUI Fast backend without changing application imports:
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.7", features = ["gpui-fast"] }
+gpui-kit = { version = "0.12", features = ["gpui-fast"] }
 ```
 
 This selects GPUI Fast 0.1.x for the core, platforms, and every enabled Kit layer.
 `gpui_kit::*`, selective macro imports, and `#[gpui_kit::test]` keep working;
-no `[patch]` or `extern crate` alias is needed. Cargo features are additive, so
-upstream packages remain build dependencies while Kit exposes only Fast types.
+no `[patch]` or `extern crate` alias is needed. The default `gpui-pre` feature
+selects upstream GPUI. To build with Fast alone, turn default features off and
+explicitly enable the backend and layers you use:
+
+```toml
+[dependencies]
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+```
+
+Cargo features are additive: upstream packages still compile if any dependency
+in the graph enables `gpui-pre`. Kit exposes Fast types when `gpui-fast` is enabled.
 
 `gpui-kit` depends on the matching set of GPUI crates, so an application
 never lists GPUI itself. `use gpui_kit::*;` is GPUI, and each layer is
