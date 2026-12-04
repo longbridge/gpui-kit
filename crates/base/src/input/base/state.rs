@@ -808,6 +808,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_bounds
     }
 
+    /// The width the gutter reserved for line numbers in the last layout.
+    ///
+    /// Zero when line numbers are off or before the first frame is laid out.
+    /// Overlays that align to the text (page guides, column rulers) can add it
+    /// to `text_bounds().origin.x` instead of guessing the gutter.
+    pub fn line_number_width(&self) -> Pixels {
+        self.last_layout
+            .as_ref()
+            .map_or(px(0.), |layout| layout.line_number_width)
+    }
+
     /// The cached display map for querying wrapped rows and display positions.
     ///
     /// Reading this does not prepare text or force layout. Before the first
