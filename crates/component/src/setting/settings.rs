@@ -5,7 +5,7 @@ use crate::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     group_box::GroupBoxVariant,
     h_resizable,
-    input::{Escape, Input, InputState},
+    input::{Escape, Input, InputEvent, InputState},
     resizable_panel,
     setting::SettingPage,
     sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem},
@@ -13,8 +13,8 @@ use crate::{
 use gpui::{
     App, AppContext as _, Axis, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, container_query, div, prelude::FluentBuilder as _, px,
-    relative,
+    StyleRefinement, Styled, Subscription, Window, container_query, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 
@@ -446,6 +446,7 @@ pub struct SettingsState {
     /// If set, defer scrolling to this group index after rendering.
     pub(super) deferred_scroll_group_ix: Option<usize>,
     pub(super) search_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for SettingsState {
@@ -470,11 +471,17 @@ impl SettingsState {
                 .placeholder(t!("Settings.search_placeholder"))
                 .default_value("")
         });
+        let _subscriptions = vec![cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })];
 
         Self {
             search_input,
             selected_index,
             deferred_scroll_group_ix: None,
+            _subscriptions,
         }
     }
 
@@ -496,7 +503,16 @@ impl SettingsState {
         cx.notify();
     }
 
+    /// The text of the search box: what is typed, or what
+    /// [`Self::set_query`] set.
+    pub fn query(&self, cx: &App) -> SharedString {
+        self.search_input.read(cx).value()
+    }
+
     /// Search the settings for the given text, as if typed in the search box.
+    ///
+    /// `set_value` does not emit [`InputEvent::Change`], so this notifies the
+    /// state itself, and an observer follows the query however it was set.
     pub fn set_query(
         &mut self,
         query: impl Into<SharedString>,
@@ -506,6 +522,7 @@ impl SettingsState {
         let query = query.into();
         self.search_input
             .update(cx, |input, cx| input.set_value(query, window, cx));
+        cx.notify();
     }
 }
 
