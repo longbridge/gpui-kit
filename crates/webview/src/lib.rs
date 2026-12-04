@@ -141,8 +141,14 @@ impl WebView {
                 }
             })
         });
+        // Composition already dispatches clicks on native views to GPUI.
+        #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
+        let forward_input = composition.is_none();
+        #[cfg(all(not(feature = "gpui-fast"), target_os = "macos"))]
+        let forward_input = true;
         #[cfg(target_os = "macos")]
-        let _page_clicks = macos::forward_mouse_down(&webview, focus_handle.clone(), window, cx);
+        let _page_clicks =
+            macos::forward_mouse_down(&webview, focus_handle.clone(), forward_input, window, cx);
         let webview = Rc::new(webview);
         // Focus moved from code, or to a GPUI view above the page, does not move the
         // first responder; without this, typing would keep going to the page.
@@ -151,7 +157,7 @@ impl WebView {
             let page = Rc::downgrade(&webview);
             window.on_focus_out(&focus_handle, cx, move |_, _, _| {
                 if let Some(page) = page.upgrade() {
-                    let _ = page.focus_parent();
+                    macos::release_keyboard(&page);
                 }
             })
         };
@@ -311,7 +317,12 @@ impl WebView {
                 self.release_keyboard();
                 Ok(())
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            {
+                macos::release_keyboard(&self.webview);
+                Ok(())
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             self.webview.focus_parent()
         } else {
             Ok(())
@@ -600,7 +611,9 @@ impl Element for WebViewElement {
                     if let Some(host) = host {
                         linux::keyboard::release(&linux::keyboard::page(&webview), host);
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(target_os = "macos")]
+                    macos::release_keyboard(&webview);
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let _ = webview.focus_parent();
                 }
             });
