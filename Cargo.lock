@@ -3923,6 +3923,7 @@ dependencies = [
  "gpui-fast",
  "gpui-kit-assets",
  "gpui-pre",
+ "gpui-pre-apple",
  "gpui-pre-macros",
  "gpui-pre-sum-tree",
  "indoc",

@@ -68,6 +68,7 @@ story = { path = "crates/story" }
 # fails CI when a pin is not exact.
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.15" }
 gpui_web = { package = "gpui-pre-web", version = "=0.3.15", default-features = false }
 # Fast is optional; existing crates select it through their gpui-fast feature.
 # Explicit package fields make Cargo use these dependency keys as Rust crate names;

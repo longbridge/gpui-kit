@@ -273,6 +273,12 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui-fast = { workspace = true, features = ["test-support"] }
 indoc = "2"
 
+# The theme font-probe tests borrow the platform's real text system.
+# runtime_shaders keeps the crate's build script from needing a full Xcode
+# toolchain (the workspace's gpui_platform enables it everywhere else).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
 [lints]
 workspace = true
 
