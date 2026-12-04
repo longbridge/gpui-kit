@@ -1,6 +1,5 @@
 use gpui::{
-    App, Background, Bounds, ContentMask, Corners, PaintQuad, Pixels, Point, Size, Window, fill,
-    point, px,
+    App, Background, Bounds, Corners, PaintQuad, Pixels, Point, Size, Window, fill, point, px,
 };
 
 use crate::plot::{
@@ -235,26 +234,6 @@ impl<T> Bar<T> {
         for quad in graph {
             window.paint_quad(quad);
         }
-        labels.paint(bounds, window, cx);
-    }
-
-    /// Paint the Bar with its bars clipped to `clip` and its labels unclipped.
-    ///
-    /// A label sits just past its bar's value end, so a chart that clips the
-    /// bars to a pinned range would otherwise cut off the labels at that edge.
-    pub fn paint_clipped(
-        &self,
-        bounds: &Bounds<Pixels>,
-        clip: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let (graph, labels) = self.path(bounds);
-        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            for quad in graph {
-                window.paint_quad(quad);
-            }
-        });
         labels.paint(bounds, window, cx);
     }
 }

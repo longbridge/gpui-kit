@@ -56,7 +56,6 @@ where
     value_axis_label_placement: AxisLabelPlacement,
     value_tick_count: usize,
     value_tick_format: Option<TickFormat>,
-    value_domain: Option<(V, V)>,
     band_count: Option<usize>,
     band_tick_count: Option<usize>,
     grid: bool,
@@ -106,7 +105,6 @@ where
             value_axis_label_placement: AxisLabelPlacement::default(),
             value_tick_count: 5,
             value_tick_format: None,
-            value_domain: None,
             band_count: None,
             band_tick_count: None,
             grid: true,
@@ -392,20 +390,6 @@ where
         self
     }
 
-    /// Pin the value axis to `min..=max` instead of fitting the bars from zero.
-    ///
-    /// Named for the value axis rather than `y`, because a horizontal bar
-    /// chart's value axis is the x axis. The semantics match
-    /// [`LineChart::y_domain`](crate::chart::LineChart::y_domain):
-    /// the range is not widened to take in the data or zero, a value outside it
-    /// is clipped at the edge of the range, and nothing is drawn when `min`
-    /// equals `max`. Bars still grow from zero, so when the range leaves zero
-    /// out, the bars start from zero's position, clipped to the range.
-    pub fn value_domain(mut self, min: V, max: V) -> Self {
-        self.value_domain = Some((min, max));
-        self
-    }
-
     /// Set the text of each value-axis tick label from the value at its tick.
     ///
     /// Default is whole numbers bare and the rest to one decimal.
@@ -577,13 +561,11 @@ where
             BarAlignment::Left => (band_gap, value_dim - value_end_gap),
             BarAlignment::Right => (value_dim - band_gap, value_end_gap),
         };
-        let scale = match self.value_domain {
-            Some((min, max)) => ScaleLinear::new([min, max], [baseline, far]),
-            None => ScaleLinear::new(
-                self.data.iter().map(|v| value_fn(v)).chain(Some(V::zero())),
-                [baseline, far],
-            ),
-        };
+        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
+        let scale = ScaleLinear::new(
+            [V::from_str_radix(&lo.to_string(), 10).ok()?, V::from_str_radix(&hi.to_string(), 10).ok()?],
+            [baseline, far],
+        );
         Some((scale, baseline, far))
     }
 
@@ -682,23 +664,22 @@ where
         self.band_count.unwrap_or(0).max(self.data.len())
     }
 
+    /// The data plus zero, widened outward to round tick steps (d3 `nice`).
+    fn nice_value_extent(&self, value_fn: &dyn Fn(&T) -> V) -> (f32, f32) {
+        let (lo, hi) = self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
+            let f = value_fn(v).to_f32().unwrap_or(0.);
+            (lo.min(f), hi.max(f))
+        });
+        nice_extent(lo, hi, self.value_tick_count)
+    }
+
     /// The value-axis tick label text, from the domain maximum at the far end
     /// down to the minimum at the baseline, matching the value scale.
     fn value_tick_labels(&self) -> Vec<SharedString> {
         let Some(value_fn) = self.value.as_ref() else {
             return vec![];
         };
-        // The data plus zero, or the pinned domain, as `value_scale` spans.
-        let (lo, hi) = match self.value_domain {
-            Some((min, max)) => {
-                let (min, max) = (min.to_f32().unwrap_or(0.), max.to_f32().unwrap_or(0.));
-                (min.min(max), min.max(max))
-            }
-            None => self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
-                let f = value_fn(v).to_f32().unwrap_or(0.);
-                (lo.min(f), hi.max(f))
-            }),
-        };
+        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
         let steps = (self.value_tick_count - 1) as f32;
         (0..self.value_tick_count)
             .map(|i| {
@@ -1068,12 +1049,7 @@ where
                 BarAlignment::Left => TextAlign::Left,
                 BarAlignment::Right => TextAlign::Right,
             };
-            let value_fn_for_label = value_fn.clone();
-            let value_domain = self.value_domain;
             bar = bar.label(move |d, p| {
-                if !value_label_shown(value_fn_for_label(d), value_domain) {
-                    return vec![];
-                }
                 // A value label rides the end of its bar and fades in with it.
                 let color = label_color_fn
                     .as_ref()
@@ -1083,27 +1059,7 @@ where
             });
         }
 
-        // A pinned domain clips the bars to its range, as a line is clipped to
-        // its y domain. The bars still grow from zero, which may lie outside it.
-        // Labels sit just past each bar's end, so they are painted unclipped.
-        let clip = self.value_domain.is_some().then(|| {
-            let (near, far_edge) = (baseline.min(far), baseline.max(far));
-            if is_horizontal {
-                Bounds {
-                    origin: point(bounds.origin.x + px(near), bounds.origin.y),
-                    size: Size::new(px(far_edge - near), bounds.size.height),
-                }
-            } else {
-                Bounds {
-                    origin: point(bounds.origin.x, bounds.origin.y + px(near)),
-                    size: Size::new(bounds.size.width, px(far_edge - near)),
-                }
-            }
-        });
-        match clip {
-            Some(clip) => bar.paint_clipped(&bounds, clip, window, cx),
-            None => bar.paint(&bounds, window, cx),
-        }
+        bar.paint(&bounds, window, cx);
         if let Some(labels) = inside_labels {
             labels.paint(&bounds, window, cx);
         }
@@ -1350,21 +1306,6 @@ fn clip_stops_to_bar(stops: [LinearColorStop; 2]) -> [LinearColorStop; 2] {
     [new_a, new_b]
 }
 
-/// Whether a value's label is drawn under a pinned domain.
-///
-/// The bars are clipped to the domain, so a value outside it sits at the edge
-/// with its label floating past the plot. Such a label is dropped; with no
-/// domain every label is drawn.
-fn value_label_shown<V: PartialOrd + Copy>(value: V, domain: Option<(V, V)>) -> bool {
-    match domain {
-        Some((min, max)) => {
-            let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-            value >= lo && value <= hi
-        }
-        None => true,
-    }
-}
-
 /// Whether a vertical bar's category label belongs below the zero line.
 ///
 /// A bar grows away from the zero line, so its label goes on the side the bar
@@ -1386,8 +1327,40 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Widen `lo..hi` outward so `count` evenly spaced ticks land on 1, 2, 2.5 or 5
+/// times a power of ten.
+fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
+    let steps = count.saturating_sub(1).max(1) as f32;
+    let span = hi - lo;
+    if !(span > 0.) || !span.is_finite() {
+        return (lo, hi);
+    }
+    let raw = span / steps;
+    let pow = 10f32.powf(raw.log10().floor());
+    for m in [1., 2., 2.5, 5., 10.] {
+        let step = m * pow;
+        let (nlo, nhi) = ((lo / step).floor() * step, (hi / step).ceil() * step);
+        if (nhi - nlo) / step <= steps + 1e-3 {
+            // Keep the tick count: grow the side away from zero if a step is spare.
+            let spare = steps - ((nhi - nlo) / step).round();
+            return if nlo < 0. && nhi <= 0. { (nlo - spare * step, nhi) } else { (nlo, nhi + spare * step) };
+        }
+    }
+    (lo, hi)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nice_extent_rounds_the_axis() {
+        use super::nice_extent;
+        assert_eq!(nice_extent(0., 9834., 3), (0., 10000.));
+        assert_eq!(nice_extent(0., 9834., 5), (0., 10000.));
+        assert_eq!(nice_extent(0., 87., 5), (0., 100.));
+        let (lo, hi) = nice_extent(-30., 87., 5);
+        assert!(lo <= -30. && hi >= 87., "{lo} {hi}");
+    }
+
     use super::*;
 
     #[test]
@@ -1465,44 +1438,6 @@ mod tests {
 
         // Labels spread over every band, so they stay put as the data grows.
         assert_eq!(money.band_count(12).band_slots(), 12);
-    }
-
-    #[test]
-    fn value_label_is_dropped_outside_a_pinned_domain() {
-        let domain = Some((0., 10000.));
-        // The domain's top is inside the range, so its label stays.
-        assert!(value_label_shown(10000., domain));
-        assert!(value_label_shown(0., domain));
-        // Past either end, the bar is clipped to the edge and its label goes.
-        assert!(!value_label_shown(10001., domain));
-        assert!(!value_label_shown(-1., domain));
-
-        // A reversed domain covers the same range.
-        assert!(value_label_shown(5000., Some((10000., 0.))));
-
-        // Without a domain every label is drawn.
-        assert!(value_label_shown(10001., None));
-        assert!(value_label_shown(-1., None));
-    }
-
-    #[test]
-    fn value_domain_pins_the_top_tick() {
-        let bars = || {
-            BarChart::new([9834.])
-                .band(|v| format!("{v}"))
-                .value(|v| *v)
-                .value_tick_count(3)
-        };
-        assert_eq!(bars().value_tick_labels()[0], "9834");
-        assert_eq!(
-            bars().value_domain(0., 10000.).value_tick_labels()[0],
-            "10000"
-        );
-        // Pinned, not widened: a range below the data keeps its own top tick.
-        assert_eq!(
-            bars().value_domain(0., 5000.).value_tick_labels()[0],
-            "5000"
-        );
     }
 
     #[test]
