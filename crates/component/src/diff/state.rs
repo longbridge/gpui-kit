@@ -92,6 +92,13 @@ pub enum DiffEvent {
     /// The user resolved a merge conflict, or undid its resolution; read it
     /// with [`DiffState::conflict_resolution`].
     ConflictResolved(SharedString, usize),
+    /// The viewport moved by a wheel scroll. The body's scroll-bounce
+    /// wrapper owns the wheel input and moves the list without the state
+    /// knowing, so observers that track which lines are visible
+    /// ([`DiffState::top_visible_line`]) are told here. Every other scroll
+    /// path (scrollbar, keyboard, `scroll_to_line`) notifies observers
+    /// already.
+    Scrolled,
 }
 
 /// Inputs that determine row heights and content width.
@@ -961,6 +968,79 @@ impl DiffState {
     /// there to scroll to.
     pub fn has_line(&self, position: &DiffLinePosition) -> bool {
         self.line_index(position).is_some()
+    }
+
+    /// The source line on `side` the viewport is at: the line of the
+    /// topmost visible row that carries one or, when the viewport shows
+    /// no row of that side (it is inside the other side's added or
+    /// removed run), the last line of the side above the viewport.
+    ///
+    /// Rows that carry no line on that side — file headers, hunk
+    /// headings, folds, and the other side's changes — are skipped, so a
+    /// fold at the top reads as the first line below it. `None` before
+    /// the first layout, and at the very top of a patch whose first rows
+    /// carry no line of the side. Follow the viewport with
+    /// [`DiffEvent::Scrolled`]: the wheel input belongs to the body's
+    /// bounce wrapper, which moves the list without the state knowing.
+    pub fn top_visible_line(&self, side: DiffSide) -> Option<DiffLinePosition> {
+        // A stale offset can sit past the rows (a rebuild that shrank
+        // them before the list measured again); nothing is visible then,
+        // and the walk below reads every row there is.
+        let top = self.list.logical_scroll_top().item_ix.min(self.rows.len());
+        let viewport_bottom = self.list.viewport_bounds().bottom();
+        let carried = |row: &DisplayRow| -> Option<(usize, usize)> {
+            let DisplayRow::Code {
+                file,
+                original,
+                modified,
+                ..
+            } = row
+            else {
+                return None;
+            };
+            match side {
+                DiffSide::Original => original.map(|line| (*file, line)),
+                DiffSide::Modified => modified.map(|line| (*file, line)),
+            }
+        };
+        // Downward, through the rows the list has rendered inside the
+        // viewport: the first that carries a line on the side is the top
+        // line a reader sees on it. The walk stops at the first row past
+        // the viewport, so the other side's long runs are not skipped
+        // into.
+        for (ix, row) in self.rows.iter().enumerate().skip(top) {
+            let Some(bounds) = self.list.bounds_for_item(ix) else {
+                break;
+            };
+            if bounds.top() >= viewport_bottom {
+                break;
+            }
+            if let Some((file, line_ix)) = carried(row) {
+                return self.line_position(file, side, line_ix);
+            }
+        }
+        // The viewport shows no row of the side: the position is the
+        // last line of it above the viewport.
+        self.rows[..top]
+            .iter()
+            .rev()
+            .filter_map(|row| carried(row))
+            .find_map(|(file, line_ix)| self.line_position(file, side, line_ix))
+    }
+
+    /// The position of `line_ix` on `side` of the file at `file`.
+    fn line_position(
+        &self,
+        file: usize,
+        side: DiffSide,
+        line_ix: usize,
+    ) -> Option<DiffLinePosition> {
+        let file = self.files.get(file)?;
+        Some(DiffLinePosition::new(
+            file.path().clone(),
+            side,
+            file.line_number(side, line_ix),
+        ))
     }
 
     /// Scrolls up by the pinned header bar's height, so a line revealed at
