@@ -820,7 +820,10 @@ mod tests {
         });
         cx.run_until_parked();
         painted.borrow_mut().clear();
+        // GPUI Fast reuses the last frame when nothing changed, and then
+        // paints no row again, so the draw asks for a new frame.
         cx.update(|window, cx| {
+            window.refresh();
             _ = window.draw(cx);
         });
         let viewport = cx.update(|_, cx| state.read(cx).list_state.viewport_bounds());
