@@ -521,6 +521,19 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+#### Per-Column Header Backgrounds
+
+Implement `TableDelegate::th_bg` to fill a whole column header, including its padding and the areas behind its sort control and resize handles. Return `None` to use the table header's background.
+
+```rust
+// In your TableDelegate implementation
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` supplies the content of the header cell.
+
 ## Examples
 
 ### Filtering, row groups, and inline editing

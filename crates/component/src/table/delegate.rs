@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, Stateful, Styled as _, Window, div,
+    App, Background, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, Stateful, Styled as _, Window, div,
 };
 
 use crate::{
@@ -98,7 +98,18 @@ pub trait TableDelegate: Sized + 'static {
             .child(label.clone())
     }
 
-    /// Render the header cell at the given column index, default to the column name.
+    /// Override the background of a column's entire header cell, including
+    /// its padding, sort control and resize hit areas.
+    ///
+    /// Return `None` to inherit the header row's background.
+    fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+        None
+    }
+
+    /// Render the content of the header cell at the given column index.
+    ///
+    /// Defaults to the column name. For a fill across the entire cell, use
+    /// [`th_bg`](Self::th_bg).
     fn render_th(
         &mut self,
         col_ix: usize,

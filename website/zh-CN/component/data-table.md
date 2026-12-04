@@ -416,6 +416,19 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+### 按列设置表头背景
+
+实现 `TableDelegate::th_bg` 可以填充整列表头，包括内边距以及排序控件和列宽调整手柄下方的区域。返回 `None` 时沿用表格的表头背景。
+
+```rust
+// 在 TableDelegate 实现中
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` 用于提供表头单元格的内容。
+
 ## 键盘快捷键
 
 ### 行选择模式
