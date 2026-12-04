@@ -140,15 +140,15 @@ impl WindowState {
     /// Focus goes to the closest ancestor of the lost element that is still
     /// rendered inside that dialog or sheet, and otherwise to the dialog or
     /// sheet itself, so its key bindings, Escape among them, keep reaching it.
+    ///
+    /// A dialog closing through its exit transition clears focus on purpose
+    /// and gives it back to its trigger when the transition ends, so focus is
+    /// left alone while that restoration is pending.
     fn restore_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(container) = self
-            .active_dialogs
-            .iter()
-            .rev()
-            .find(|dialog| !dialog.closing)
-            .map(|dialog| &dialog.focus_handle)
-            .or_else(|| self.active_sheet.as_ref().map(|sheet| &sheet.focus_handle))
-        else {
+        if self.pending_focus_restore.is_some() {
+            return;
+        }
+        let Some(container) = self.modal_focus_container() else {
             return;
         };
         let target = window
@@ -156,6 +156,20 @@ impl WindowState {
             .filter(|target| container.contains(target, window))
             .unwrap_or_else(|| container.clone());
         window.focus(&target, cx);
+        // GPUI does not redraw for focus moved by a focus-lost listener, so
+        // the new focus would not show until something else redraws.
+        window.defer(cx, |window, _| window.refresh());
+    }
+
+    /// The overlay that must hold focus: the topmost dialog that is not
+    /// closing, or the open sheet when no dialog is open.
+    fn modal_focus_container(&self) -> Option<&FocusHandle> {
+        self.active_dialogs
+            .iter()
+            .rev()
+            .find(|dialog| !dialog.closing)
+            .map(|dialog| &dialog.focus_handle)
+            .or_else(|| self.active_sheet.as_ref().map(|sheet| &sheet.focus_handle))
     }
 
     fn entity(window: &Window, cx: &App) -> Option<Entity<Self>> {
@@ -623,7 +637,14 @@ impl WindowState {
                     // during the animation, and nothing else has taken the
                     // focus since the dialog blurred the window on close.
                     if current_open_dialogs == open_dialogs && window.focused(cx).is_none() {
-                        window.focus(&handle, cx);
+                        // Confirming can remove the control that opened the
+                        // dialog; focus the overlay below it instead.
+                        let target = Some(&handle)
+                            .filter(|handle| handle.is_rendered(window))
+                            .or_else(|| this.modal_focus_container())
+                            .unwrap_or(&handle)
+                            .clone();
+                        window.focus(&target, cx);
                     }
                     this.pending_focus_restore = None;
                 });

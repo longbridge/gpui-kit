@@ -1978,22 +1978,139 @@ pub(crate) mod tests {
         let show_button = Rc::new(Cell::new(true));
         let (tracked_panel, tracked_button, shown) =
             (panel.clone(), button.clone(), show_button.clone());
-        open(cx, move |dialog, _, _| {
-            dialog
-                .title("Settings")
-                .child(div().track_focus(&tracked_panel).when(shown.get(), |this| {
-                    this.child(
-                        Button::new("theme")
-                            .label("Theme")
-                            .track_focus(&tracked_button),
-                    )
-                }))
+        open(cx, move |dialog, window, _| {
+            let panel_focused = tracked_panel.is_focused(window);
+            dialog.title("Settings").child(
+                div()
+                    .track_focus(&tracked_panel)
+                    .when(panel_focused, |this| {
+                        this.child(div().size_1().debug_selector(|| "panel-focused".into()))
+                    })
+                    .when(shown.get(), |this| {
+                        this.child(
+                            Button::new("theme")
+                                .label("Theme")
+                                .track_focus(&tracked_button),
+                        )
+                    }),
+            )
         });
         cx.update(|window, _| assert!(button.is_focused(window)));
 
         show_button.set(false);
         frame(cx);
         cx.update(|window, _| assert!(panel.is_focused(window)));
+        assert!(
+            cx.debug_bounds("panel-focused").is_some(),
+            "a frame is drawn with the recovered focus"
+        );
+    }
+
+    /// Confirming a dialog stacked on another gives the focus back to the
+    /// control that opened it once the exit transition ends, rather than to
+    /// the dialog below.
+    #[gpui::test]
+    fn a_deferred_close_above_a_dialog_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let tracked = trigger.clone();
+        open(cx, move |dialog, _, _| {
+            dialog
+                .title("Below")
+                .child(Button::new("trigger").label("Delete").track_focus(&tracked))
+        });
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+    }
+
+    /// Confirming a dialog opened from a sheet gives the focus back to the
+    /// control in the sheet that opened it, rather than to the sheet.
+    #[gpui::test]
+    fn a_deferred_close_above_a_sheet_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let tracked = trigger.clone();
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(Button::new("trigger").label("Delete").track_focus(&tracked))
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+    }
+
+    /// When confirming removes the control that opened the dialog, as a
+    /// "Delete this row?" confirmation does, focus goes to the sheet below
+    /// once the exit transition ends, so Escape still closes it.
+    #[gpui::test]
+    fn a_deferred_close_that_removes_its_trigger_focuses_the_sheet(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let show_trigger = Rc::new(Cell::new(true));
+        let (tracked, shown) = (trigger.clone(), show_trigger.clone());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(div().when(shown.get(), |this| {
+                        this.child(Button::new("trigger").label("Delete").track_focus(&tracked))
+                    }))
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| {
+            dialog.title("Delete this row?").child("body")
+        });
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        show_trigger.set(false);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            let sheet = state
+                .active_sheet
+                .as_ref()
+                .expect("the sheet is still open");
+            assert!(sheet.focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_sheet.is_none()));
     }
 
     /// A sheet keeps focus on itself when it opens. When a control the user
