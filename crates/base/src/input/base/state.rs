@@ -13691,9 +13691,9 @@ mod tests {
             input.update(cx, |state, cx| {
                 state.set_indent_with_tab(false, cx);
                 state.indent_inline(&IndentInline, window, cx);
-                assert_eq!(state.text().to_string(), "\tabc");
             });
         });
+        assert_cursors(&mut cx, &input, "\t|abc");
     }
 
     #[gpui::test]
