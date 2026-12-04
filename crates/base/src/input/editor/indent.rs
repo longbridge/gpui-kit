@@ -212,6 +212,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::accept_inline_completion(self, window, cx) {
             return;
         }
+        if !self.indent_with_tab {
+            self.insert("\t", window, cx);
+            return;
+        }
         self.indent(false, window, cx);
     }
 
