@@ -211,6 +211,18 @@ impl TableDelegate for MyTableDelegate {
 }
 ```
 
+### Multi-column sorting
+
+Build the state with `.multi_sort(true)` and implement
+`TableDelegate::perform_multi_sort` to order your rows. The callback receives
+column keys and directions in descending order of priority. An empty slice
+restores your default ordering. Sort indicators show priority next to the arrow.
+Click a sort control to use that column alone, or Shift-click to change that
+column while preserving the others. On a focused sort control, Enter replaces
+the ordering and Shift+Enter extends it. Directions cycle descending, ascending,
+and unsorted. Use unique `Column::key` values so the order follows column
+reordering. When fitting a column, leave room for its priority number.
+
 ### ContextMenu
 
 ```rust

@@ -15,10 +15,10 @@ use crate::{
 use gpui::{
     AnyElement, AppContext, AvailableSpace, Axis, Bounds, ClickEvent, ContentMask, Context, Div,
     DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Task, TextAlign, UniformListScrollHandle, Window, div,
-    point, prelude::FluentBuilder, px, size, uniform_list,
+    GlobalElementId, InteractiveElement, IntoElement, KeyDownEvent, ListSizingBehavior,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, TextAlign,
+    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder, px, size, uniform_list,
 };
 use rust_i18n::t;
 use smallvec::SmallVec;
@@ -445,6 +445,8 @@ pub struct TableState<D: TableDelegate> {
     pub row_header: bool,
     /// Whether the table can sort.
     pub sortable: bool,
+    /// Active sort keys in priority order. `None` uses single-column sorting.
+    sort_columns: Option<Vec<(SharedString, ColumnSort)>>,
     /// Whether the table can resize columns.
     pub col_resizable: bool,
     /// Whether the table can move columns.
@@ -530,6 +532,7 @@ where
             cell_selectable: false,
             row_header: true,
             sortable: true,
+            sort_columns: None,
             col_movable: true,
             col_resizable: true,
             col_fixed: true,
@@ -572,6 +575,25 @@ where
     /// Set to enable/disable column sortable, default true
     pub fn sortable(mut self, sortable: bool) -> Self {
         self.sortable = sortable;
+        self
+    }
+
+    /// Enable multi-column sorting. Shift-click a sort control to add,
+    /// change or remove a secondary sort without clearing other columns.
+    ///
+    /// A plain click replaces the ordering. Initially sorted columns are
+    /// ordered left to right. Implement [`TableDelegate::perform_multi_sort`]
+    /// to apply the resulting order. Single-column sorting is the default.
+    pub fn multi_sort(mut self, enabled: bool) -> Self {
+        self.sort_columns = enabled.then(|| {
+            self.col_groups
+                .iter()
+                .filter_map(|group| {
+                    let sort = group.column.sort?;
+                    (sort != ColumnSort::Default).then(|| (group.column.key.clone(), sort))
+                })
+                .collect()
+        });
         self
     }
 
@@ -978,6 +1000,13 @@ where
             })
             .collect();
 
+        if let Some(columns) = &mut self.sort_columns {
+            columns.retain(|(key, _)| {
+                self.col_groups
+                    .iter()
+                    .any(|group| group.column.key == *key && group.column.sort.is_some())
+            });
+        }
         self.rebuild_col_origins();
         self.update_header_layout(cx);
     }
@@ -1619,23 +1648,51 @@ where
         changed
     }
 
-    fn perform_sort(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.sortable {
             return;
         }
 
-        let sort = self.col_groups.get(col_ix).and_then(|g| g.column.sort);
-        if sort.is_none() {
+        let Some(column) = self.col_groups.get(col_ix).map(|group| &group.column) else {
             return;
-        }
+        };
+        let Some(sort) = column.sort else {
+            return;
+        };
 
-        let sort = sort.unwrap();
-        let sort = match sort {
+        let next = |sort| match sort {
             ColumnSort::Ascending => ColumnSort::Default,
             ColumnSort::Descending => ColumnSort::Ascending,
             ColumnSort::Default => ColumnSort::Descending,
         };
 
+        if let Some(columns) = &mut self.sort_columns {
+            let index = columns.iter().position(|(key, _)| key == &column.key);
+            let current = index.map_or(ColumnSort::Default, |index| columns[index].1);
+            let sort = next(current);
+            if !extend {
+                columns.clear();
+            }
+            match (extend.then_some(index).flatten(), sort) {
+                (Some(index), ColumnSort::Default) => {
+                    columns.remove(index);
+                }
+                (Some(index), sort) => columns[index].1 = sort,
+                (None, ColumnSort::Default) => {}
+                (None, sort) => columns.push((column.key.clone(), sort)),
+            }
+            self.delegate.perform_multi_sort(columns, window, cx);
+            cx.notify();
+            return;
+        }
+
+        let sort = next(sort);
         for (ix, col_group) in self.col_groups.iter_mut().enumerate() {
             if ix == col_ix {
                 col_group.column.sort = Some(sort);
@@ -2145,6 +2202,27 @@ where
             return None;
         };
 
+        let (sort, priority) = if let Some(columns) = &self.sort_columns {
+            columns
+                .iter()
+                .enumerate()
+                .find(|(_, (key, _))| key == &col_group.column.key)
+                .map_or((ColumnSort::Default, None), |(index, (_, sort))| {
+                    (*sort, Some(index + 1))
+                })
+        } else {
+            (sort, None)
+        };
+        let label = match priority {
+            Some(priority) => t!(
+                "Table.SortPriority",
+                column = col_group.column.name,
+                priority = priority
+            )
+            .to_string(),
+            None => t!("Table.SortBy", column = col_group.column.name).to_string(),
+        };
+
         let (icon, is_on) = match sort {
             ColumnSort::Ascending => (IconName::SortAscending, true),
             ColumnSort::Descending => (IconName::SortDescending, true),
@@ -2156,7 +2234,21 @@ where
                 .id(("icon-sort", col_ix))
                 .test_support()
                 .role(gpui::Role::Button)
-                .aria_label(t!("Table.SortBy", column = col_group.column.name).to_string())
+                .aria_label(label)
+                .when(self.sort_columns.is_some(), |this| {
+                    let focus_color = cx.theme().tokens.secondary_active;
+                    this.focusable()
+                        .tab_index(0)
+                        .focus_visible(move |style| style.bg(focus_color).opacity(1.))
+                        .on_key_down(cx.listener(move |table, event: &KeyDownEvent, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "enter" && key.modifiers.shift && !event.is_held {
+                                table.perform_sort(col_ix, true, window, cx);
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                        }))
+                })
                 .p(px(2.))
                 .rounded(cx.theme().radius / 2.)
                 .map(|this| match is_on {
@@ -2165,14 +2257,19 @@ where
                 })
                 .hover(|this| this.bg(cx.theme().tokens.secondary).opacity(7.))
                 .active(|this| this.bg(cx.theme().tokens.secondary_active).opacity(1.))
-                .on_click(
-                    cx.listener(move |table, _, window, cx| table.perform_sort(col_ix, window, cx)),
-                )
+                .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
+                    table.perform_sort(col_ix, event.modifiers().shift, window, cx);
+                }))
                 .child(
                     Icon::new(icon)
                         .size_3()
                         .text_color(cx.theme().secondary_foreground),
-                ),
+                )
+                .when_some(priority, |this, priority| {
+                    this.flex()
+                        .items_center()
+                        .child(div().text_xs().child(priority.to_string()))
+                }),
         )
     }
 
@@ -3419,6 +3516,120 @@ mod tests {
                     .collect();
                 assert_eq!(fills, [bounds], "full background of column {index}");
             }
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn shift_sort_keeps_priority_after_columns_move(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+
+        struct SortDelegate {
+            keys: Vec<&'static str>,
+            order: Vec<(SharedString, ColumnSort)>,
+        }
+
+        impl TableDelegate for SortDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                self.keys.len()
+            }
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+            fn column(&self, col: usize, _: &App) -> Column {
+                Column::new(self.keys[col], self.keys[col])
+                    .width(px(115.))
+                    .sortable()
+            }
+            fn move_column(
+                &mut self,
+                from: usize,
+                to: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) {
+                let key = self.keys.remove(from);
+                self.keys.insert(to, key);
+            }
+            fn perform_multi_sort(
+                &mut self,
+                columns: &[(SharedString, ColumnSort)],
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) {
+                self.order = columns.to_vec();
+            }
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct SortTable(Entity<TableState<SortDelegate>>);
+        impl Render for SortTable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(380.)).h(px(180.)).child(DataTable::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            SortTable(cx.new(|cx| {
+                let delegate = SortDelegate {
+                    keys: vec!["region", "price", "name"],
+                    order: Vec::new(),
+                };
+                TableState::new(delegate, window, cx).multi_sort(true)
+            }))
+        });
+        let table = view.read_with(cx, |view, _| view.0.clone());
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let click_sort = |cx: &mut gpui::VisualTestContext, column: usize, modifiers| {
+            let center = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                gpui_base::test_support::find(window, &[], &("icon-sort", column).into())
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_click(center, modifiers);
+        };
+
+        click_sort(cx, 0, Modifiers::default());
+        click_sort(cx, 1, shift);
+        use ColumnSort::{Ascending, Descending};
+        table.read_with(cx, |table, _| {
+            assert_eq!(
+                table.delegate.order,
+                [("region".into(), Descending), ("price".into(), Descending)],
+            );
+        });
+
+        cx.update(|window, cx| table.update(cx, |table, cx| table.move_column(1, 0, window, cx)));
+        click_sort(cx, 0, shift);
+        table.read_with(cx, |table, _| {
+            assert_eq!(
+                table.delegate.order,
+                [("region".into(), Descending), ("price".into(), Ascending)],
+            );
+        });
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("shift-enter");
+        table.read_with(cx, |table, _| {
+            assert_eq!(table.delegate.order, [("region".into(), Descending)]);
+        });
+        click_sort(cx, 2, Modifiers::default());
+        table.read_with(cx, |table, _| {
+            assert_eq!(table.delegate.order, [("name".into(), Descending)]);
         });
     }
 

@@ -179,6 +179,16 @@ impl TableDelegate for MyTableDelegate {
 }
 ```
 
+### 多列排序
+
+创建 `TableState` 时调用 `.multi_sort(true)`，并实现
+`TableDelegate::perform_multi_sort` 来排列数据行。回调按优先级从高到低
+传入列键和排序方向。切片为空时恢复默认顺序。排序箭头旁的数字表示优先级。
+点击排序按钮只按当前列排序，按住 Shift 点击则保留其他排序列。排序按钮
+获得焦点后，Enter 和 Shift+Enter 分别对应这两种操作。排序方向依次切换为
+降序、升序和取消排序。为每列指定唯一的 `Column::key`，拖动列
+后仍能保留排序优先级。自动调整列宽时，请为优先级数字预留空间。
+
 ## 右键菜单
 
 你可以为行或单元格提供右键菜单：

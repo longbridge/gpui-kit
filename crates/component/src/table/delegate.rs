@@ -35,6 +35,19 @@ pub trait TableDelegate: Sized + 'static {
     ) {
     }
 
+    /// Sort by these column keys in priority order, highest priority first.
+    ///
+    /// Called for tables using [`TableState::multi_sort`]. An empty slice
+    /// restores the delegate's default order. The delegate owns the row data
+    /// and decides how to compare it, or how to request sorted rows remotely.
+    fn perform_multi_sort(
+        &mut self,
+        columns: &[(SharedString, ColumnSort)],
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+    }
+
     /// Return the width the content of column `col_ix` needs to be read
     /// whole, or `None` to leave the column as it is.
     ///
