@@ -3621,7 +3621,13 @@ mod tests {
 
         impl Render for HeaderTable {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(380.)).h(px(140.)).child(DataTable::new(&self.0))
+                // A bordered table rounds the scrolling header, and GPUI Fast
+                // paints a rounded clip's content into a clip group that
+                // `painted_quads` does not list.
+                div()
+                    .w(px(380.))
+                    .h(px(140.))
+                    .child(DataTable::new(&self.0).bordered(false))
             }
         }
 
