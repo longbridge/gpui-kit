@@ -28,7 +28,7 @@ use ropey::Rope;
 
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
-use super::lsp::{ContextMenuContent, HoverDefinition, InlineCompletion};
+use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
 use super::spacers::SpacerProvider;
 use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
@@ -48,13 +48,34 @@ pub struct TextareaMode;
 /// Source code, with language features: the mode of [`crate::input::EditorState`].
 pub struct EditorMode;
 
-mod sealed {
-    pub trait Sealed {}
+pub(crate) mod sealed {
+    use super::{Inlay, InputBaseState, InputModeKind, Window};
+
+    /// Also holds the hooks the shared element calls that are not public API,
+    /// since code outside the crate cannot name this trait.
+    pub trait Sealed {
+        /// Inlay hints to draw between the characters, sorted by offset.
+        fn inlay_hints(_state: &InputBaseState<Self>) -> &[Inlay]
+        where
+            Self: InputModeKind,
+        {
+            &[]
+        }
+
+        /// Gives soft wrap the width of each inlay hint before layout.
+        fn sync_inlay_hint_widths(
+            _state: &mut InputBaseState<Self>,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<InputBaseState<Self>>,
+        ) where
+            Self: InputModeKind,
+        {
+        }
+    }
 }
 
 impl sealed::Sealed for InputMode {}
 impl sealed::Sealed for TextareaMode {}
-impl sealed::Sealed for EditorMode {}
 
 /// The modes whose layout spans more than one line: [`TextareaMode`] and
 /// [`EditorMode`].
