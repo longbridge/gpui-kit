@@ -19,6 +19,7 @@ use gpui_base::TestSupportExt as _;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 type ItemClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -223,13 +224,9 @@ impl SidebarItem for SidebarMenu {
             .into_iter()
             .enumerate()
             .map(|(ix, item)| {
-                item.collapsed(self.collapsed).prepare(
-                    format!("{id}-{ix}").into(),
-                    None,
-                    &mut rows,
-                    window,
-                    cx,
-                )
+                let row_id = item.row_id(&id, ix);
+                item.collapsed(self.collapsed)
+                    .prepare(row_id, None, &mut rows, window, cx)
             })
             .collect();
         let remembered = focus.read(cx).item.as_ref();
@@ -284,6 +281,7 @@ impl Styled for SidebarMenu {
 /// Menu item for the [`SidebarMenu`]
 #[derive(Clone)]
 pub struct SidebarMenuItem {
+    id: Option<ElementId>,
     icon: Option<Icon>,
     label: SharedString,
     accessibility_label: Option<SharedString>,
@@ -305,6 +303,7 @@ impl SidebarMenuItem {
     /// Create a new [`SidebarMenuItem`] with a label.
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             icon: None,
             label: label.into(),
             accessibility_label: None,
@@ -321,6 +320,17 @@ impl SidebarMenuItem {
             disabled: false,
             context_menu: None,
         }
+    }
+
+    /// Set a stable identity for the item. Without one an item is identified
+    /// by its position, so the keyboard focus and an open submenu stay at that
+    /// position when items are inserted or reordered before it.
+    ///
+    /// The id must be unique within its menu: two items with the same id share
+    /// the keyboard focus and a submenu's open state.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Set the icon for the menu item
@@ -471,6 +481,16 @@ struct PreparedItem {
 }
 
 impl SidebarMenuItem {
+    /// The item's row id under its menu or parent item: its own id when it has
+    /// one, else its position. The item's id is kept as it is, so an integer
+    /// id and a string id that read the same are two rows.
+    fn row_id(&self, parent: &ElementId, ix: usize) -> ElementId {
+        match &self.id {
+            Some(id) => ElementId::NamedChild(Arc::new(id.clone()), parent.to_string().into()),
+            None => format!("{parent}-{ix}").into(),
+        }
+    }
+
     fn prepare(
         mut self,
         id: ElementId,
@@ -504,13 +524,8 @@ impl SidebarMenuItem {
                 .into_iter()
                 .enumerate()
                 .map(|(ix, item)| {
-                    item.prepare(
-                        format!("{}-{ix}", row.id).into(),
-                        Some(index),
-                        rows,
-                        window,
-                        cx,
-                    )
+                    let row_id = item.row_id(&row.id, ix);
+                    item.prepare(row_id, Some(index), rows, window, cx)
                 })
                 .collect()
         } else {
@@ -758,6 +773,35 @@ mod tests {
 
         assert!(expanded.collapsed_tooltip().is_none());
         assert!(iconless.collapsed_tooltip().is_none());
+    }
+
+    #[test]
+    fn stores_an_explicit_item_id() {
+        assert_eq!(SidebarMenuItem::new("Inbox").id, None);
+        assert_eq!(
+            SidebarMenuItem::new("Inbox").id("inbox").id,
+            Some(ElementId::from("inbox"))
+        );
+    }
+
+    #[test]
+    fn an_integer_id_and_a_string_id_are_two_rows() {
+        let menu = ElementId::from("menu");
+        let row = |item: SidebarMenuItem| item.row_id(&menu, 0);
+
+        assert_ne!(
+            row(SidebarMenuItem::new("Five").id(5usize)),
+            row(SidebarMenuItem::new("Five").id("5"))
+        );
+        assert_ne!(
+            row(SidebarMenuItem::new("Inbox").id("inbox")),
+            row(SidebarMenuItem::new("Inbox")),
+            "an id is no position"
+        );
+        assert_eq!(
+            row(SidebarMenuItem::new("Inbox").id("inbox")),
+            row(SidebarMenuItem::new("Inbox, renamed").id("inbox"))
+        );
     }
 
     #[test]
