@@ -1619,7 +1619,18 @@ impl LineLayout {
         let space_indicator_offset = indicators.space.width.half();
 
         for (line_index, wrapped_line) in self.wrapped_lines.iter().enumerate() {
-            for (relative_offset, c) in wrapped_line.text.char_indices() {
+            // A windowed long line only indicates whitespace it painted.
+            let ranges = if wrapped_line.is_windowed() {
+                wrapped_line.shaped_ranges()
+            } else {
+                vec![0..wrapped_line.text.len()]
+            };
+            let chars = ranges.into_iter().flat_map(|range| {
+                wrapped_line.text[range.clone()]
+                    .char_indices()
+                    .map(move |(ix, c)| (range.start + ix, c))
+            });
+            for (relative_offset, c) in chars {
                 if matches!(c, ' ' | '\t') {
                     let is_tab = c == '\t';
                     let start_x = wrapped_line.x_for_index(relative_offset);
