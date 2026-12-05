@@ -139,6 +139,16 @@ let percent_slider = cx.new(|_| {
 });
 ```
 
+To change the range after the state is made, such as for a seek bar whose media length is known only once playback starts, call `set_min`, `set_max` and `set_step` on the state:
+
+```rust
+seek_state.update(cx, |state, cx| {
+    state.set_max(length.as_secs_f32(), window, cx);
+});
+```
+
+The thumb moves to its value's place in the new range. A value outside the range stays as it is, and its thumb stands at the nearer end. With `ValueMapping::Logarithmic`, `min` must stay below `max` after each call: set `max` first to move the range up, and `min` first to move it down.
+
 ### Disabled State
 
 ```rust
