@@ -1332,7 +1332,7 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
 fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
     let steps = count.saturating_sub(1).max(1) as f32;
     let span = hi - lo;
-    if !(span > 0.) || !span.is_finite() {
+    if !(span.is_finite() && span > 0.) {
         return (lo, hi);
     }
     let raw = span / steps;
