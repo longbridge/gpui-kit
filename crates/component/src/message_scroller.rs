@@ -819,7 +819,8 @@ mod tests {
             move |_, _| PaintedRowsHarness { state, painted }
         });
         cx.run_until_parked();
-        painted.borrow_mut().clear();
+        // Keep earlier records: GPUI Fast reuses an unchanged row's prepaint on
+        // a redraw, so the row records no bounds again. The latest entry wins.
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
