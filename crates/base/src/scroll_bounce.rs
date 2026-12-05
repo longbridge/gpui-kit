@@ -143,6 +143,8 @@ impl ScrollBounceMotion {
 pub struct ScrollBounce {
     id: ElementId,
     handle: Rc<dyn ScrollbarHandle>,
+    /// The [`ScrollKey`] of a handle that identifies its area.
+    key: Option<ScrollKey>,
     child: AnyElement,
     enabled: bool,
     scroll_wheel: bool,
@@ -156,9 +158,13 @@ impl ScrollBounce {
         handle: &H,
         child: impl IntoElement,
     ) -> Self {
+        let key = (handle as &dyn std::any::Any)
+            .downcast_ref::<crate::VirtualListScrollHandle>()
+            .map(|handle| handle.scroll_key());
         Self {
             id: id.into(),
             handle: Rc::new(handle.clone()),
+            key,
             child: child.into_any_element(),
             enabled: Self::enabled_by_default(),
             scroll_wheel: true,
@@ -253,20 +259,34 @@ const MOMENTUM_GAP: Duration = Duration::from_millis(250);
 /// to write. Each then acts, from the inside out, only if it is still the
 /// one written.
 #[derive(Default)]
-struct ScrollOwner(Option<HitboxId>);
+struct ScrollOwner(Option<(HitboxId, Option<ScrollKey>)>);
+
+/// Identifies the scroll state an area scrolls, so that an area can tell
+/// a [`ScrollBounce`] around it that scrolls the area itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScrollKey(pub(crate) *const ());
 
 impl Global for ScrollOwner {}
 
-/// Take the current wheel event from the scroll areas around `hitbox`.
+/// Take the current wheel event from the scroll areas around `hitbox`;
+/// `key` identifies the scroll state the area scrolls, when known.
 /// Call it in the capture phase, from a listener registered before the
 /// children paint, whenever the area would scroll for the event.
-pub(crate) fn claim_scroll(hitbox: HitboxId, cx: &mut App) {
-    cx.default_global::<ScrollOwner>().0 = Some(hitbox);
+pub(crate) fn claim_scroll(hitbox: HitboxId, key: Option<ScrollKey>, cx: &mut App) {
+    cx.default_global::<ScrollOwner>().0 = Some((hitbox, key));
 }
 
-fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
+pub(crate) fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
     cx.try_global::<ScrollOwner>()
-        .is_some_and(|owner| owner.0 == Some(hitbox))
+        .is_some_and(|owner| owner.0.is_some_and(|(id, _)| id == hitbox))
+}
+
+/// Whether the current owner scrolls the state `key` identifies: a
+/// [`ScrollBounce`] on an area's own handle scrolls that area, and keeps
+/// the wheel.
+pub(crate) fn owner_scrolls(key: ScrollKey, cx: &App) -> bool {
+    cx.try_global::<ScrollOwner>()
+        .is_some_and(|owner| owner.0.is_some_and(|(_, k)| k == Some(key)))
 }
 
 /// `ScrollbarHandle` has no `max_offset`; recover it from the definition
@@ -378,12 +398,13 @@ impl Element for ScrollBounce {
         if self.scroll_wheel {
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
+            let key = self.key;
             window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && hitbox.should_handle_scroll(window)
                     && max_scroll_extent(handle.as_ref()) > px(0.)
                 {
-                    claim_scroll(hitbox, cx);
+                    claim_scroll(hitbox, key, cx);
                 }
             });
         }
