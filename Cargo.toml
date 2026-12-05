@@ -76,10 +76,10 @@ gpui_web = { package = "gpui-pre-web", version = "=0.3.15", default-features = f
 # Draft only: GPUI Fast from longbridge/gpui-fast#225 until it is released. The
 # repository's crates are `gpui`, `gpui_platform` and `gpui_web`, published as
 # `gpui-fast`, `gpui-fast-platform` and `gpui-fast-web`. Restore the crates.io
-# requirements, the profile overrides and remove `[patch.crates-io]` below.
-gpui-fast = { package = "gpui", git = "https://github.com/longbridge/gpui-fast", rev = "d92cfeeeb7371a2cea7e8e2535b1f78516d9f108", features = ["windows-manifest-provided-by-host"] }
-gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/longbridge/gpui-fast", rev = "d92cfeeeb7371a2cea7e8e2535b1f78516d9f108", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui-fast-web = { package = "gpui_web", git = "https://github.com/longbridge/gpui-fast", rev = "d92cfeeeb7371a2cea7e8e2535b1f78516d9f108", default-features = false }
+# requirements and the profile overrides.
+gpui-fast = { package = "gpui", git = "https://github.com/longbridge/gpui-fast", rev = "7c51b4cbdca5f3839eaec2d04c90c8fe7b9607e8", features = ["windows-manifest-provided-by-host"] }
+gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/longbridge/gpui-fast", rev = "7c51b4cbdca5f3839eaec2d04c90c8fe7b9607e8", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui-fast-web = { package = "gpui_web", git = "https://github.com/longbridge/gpui-fast", rev = "7c51b4cbdca5f3839eaec2d04c90c8fe7b9607e8", default-features = false }
 gpui_macros = { package = "gpui-pre-macros", version = "=0.3.15" }
 reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
 sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.15" }
@@ -201,9 +201,3 @@ consts = "consts"
 
 [workspace.metadata.cargo-machete]
 ignored = ["log", "anyhow", "serde"]
-
-# Draft only: GPUI Fast's Windows backend needs its vendored `accesskit_windows`
-# (the published crate plus `Adapter::root_provider`), which its own workspace
-# patches in and a dependent does not inherit.
-[patch.crates-io]
-accesskit_windows = { git = "https://github.com/longbridge/gpui-fast", rev = "d92cfeeeb7371a2cea7e8e2535b1f78516d9f108" }
