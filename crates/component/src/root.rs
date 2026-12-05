@@ -12,8 +12,8 @@ use crate::{
 use gpui::{
     App, AppContext, Bounds, Context, DefiniteLength, DispatchPhase, ElementId, Entity,
     FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement as _, Pixels, Render, RenderOnce, Styled, WeakFocusHandle, Window, canvas,
-    deferred, div, prelude::FluentBuilder as _,
+    ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakFocusHandle, Window,
+    canvas, deferred, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{TextSelection, TextSelectionScopeId, motion::Presence};
 use std::{any::TypeId, cell::Cell, rc::Rc};
@@ -40,6 +40,7 @@ pub(crate) struct WindowState {
     pending_focus_restore: Option<WeakFocusHandle>,
     /// Source of stable dialog identities, including their rendered subtrees.
     next_dialog_id: usize,
+    _focus_lost: Subscription,
 }
 
 #[derive(Clone)]
@@ -71,6 +72,13 @@ pub(crate) struct ActiveDialog {
     initial_focus_pending: Rc<Cell<bool>>,
     /// Retained after closing until its exit transition finishes.
     pub(crate) closing: bool,
+}
+
+#[cfg(test)]
+impl ActiveSheet {
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
 }
 
 impl ActiveDialog {
@@ -121,7 +129,47 @@ impl WindowState {
             sheet_size: None,
             pending_focus_restore: None,
             next_dialog_id: 0,
+            _focus_lost: cx.on_focus_lost(window, Self::restore_modal_focus),
         }
+    }
+
+    /// Keeps focus inside the topmost open dialog, or the open sheet when no
+    /// dialog is open, when the focused element leaves the tree, such as a
+    /// control removed by a section switch or a list that rebuilds its rows.
+    ///
+    /// Focus goes to the closest ancestor of the lost element that is still
+    /// rendered inside that dialog or sheet, and otherwise to the dialog or
+    /// sheet itself, so its key bindings, Escape among them, keep reaching it.
+    ///
+    /// A dialog closing through its exit transition clears focus on purpose
+    /// and gives it back to its trigger when the transition ends, so focus is
+    /// left alone while that restoration is pending.
+    fn restore_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_focus_restore.is_some() {
+            return;
+        }
+        let Some(container) = self.modal_focus_container() else {
+            return;
+        };
+        let target = window
+            .focus_lost_restore_target(cx)
+            .filter(|target| container.contains(target, window))
+            .unwrap_or_else(|| container.clone());
+        window.focus(&target, cx);
+        // GPUI does not redraw for focus moved by a focus-lost listener, so
+        // the new focus would not show until something else redraws.
+        window.defer(cx, |window, _| window.refresh());
+    }
+
+    /// The overlay that must hold focus: the topmost dialog that is not
+    /// closing, or the open sheet when no dialog is open.
+    fn modal_focus_container(&self) -> Option<&FocusHandle> {
+        self.active_dialogs
+            .iter()
+            .rev()
+            .find(|dialog| !dialog.closing)
+            .map(|dialog| &dialog.focus_handle)
+            .or_else(|| self.active_sheet.as_ref().map(|sheet| &sheet.focus_handle))
     }
 
     fn entity(window: &Window, cx: &App) -> Option<Entity<Self>> {
@@ -589,7 +637,14 @@ impl WindowState {
                     // during the animation, and nothing else has taken the
                     // focus since the dialog blurred the window on close.
                     if current_open_dialogs == open_dialogs && window.focused(cx).is_none() {
-                        window.focus(&handle, cx);
+                        // Confirming can remove the control that opened the
+                        // dialog; focus the overlay below it instead.
+                        let target = Some(&handle)
+                            .filter(|handle| handle.is_rendered(window))
+                            .or_else(|| this.modal_focus_container())
+                            .unwrap_or(&handle)
+                            .clone();
+                        window.focus(&target, cx);
                     }
                     this.pending_focus_restore = None;
                 });
