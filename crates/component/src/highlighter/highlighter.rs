@@ -1792,6 +1792,83 @@ mod tests {
         }
     }
 
+    /// A C-shaped sample highlights through "cpp": the C++ grammar is a
+    /// superset of the C grammar's node types, but tree-sitter-cpp's own
+    /// query covers only the C++-specific nodes, so the C query must be
+    /// chained under it for comments, strings, numbers and primitive
+    /// types to capture. The C++-specific rules keep winning where the
+    /// two queries overlap: a template function's name stays a function,
+    /// not the variable the C query's identifier rule would make it.
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_cpp_highlights_c_shaped_constructs() {
+        let cpp = "template <typename T> T identity(T x) { return x; }\nchar *s = \"hi\";\n/* a comment */ int n = 7;\n";
+
+        let rope = Rope::from_str(cpp);
+        let mut highlighter = SyntaxHighlighter::new("cpp");
+        highlighter.update(None, &rope, None);
+
+        let highlights = highlighter.match_styles(0..cpp.len());
+        assert!(
+            has_highlight_covering(&highlights, cpp, "/* a comment */", "comment"),
+            "C-style comments should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "\"hi\"", "string"),
+            "C-style string literals should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "7", "number"),
+            "C-style numbers should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "identity", "function"),
+            "the C++ query's template-function rule should keep capturing"
+        );
+
+        // Through a theme, the sample is styled per token instead of as
+        // one unstyled range, and the chain does not disturb the
+        // C++-specific captures: the template function's name keeps the
+        // function colour where the C query's identifier rule captures
+        // the same node as a variable (Default Light colours the two
+        // differently), and a C++-only keyword keeps its colour.
+        let theme = HighlightTheme::default_light();
+        let styles = highlighter.styles(&(0..cpp.len()), theme.as_ref());
+        let color_of = |text: &str| {
+            let start = cpp.find(text).unwrap();
+            styles
+                .iter()
+                .find(|(range, _)| range.start <= start && range.end >= start + text.len())
+                .and_then(|(_, style)| style.color)
+        };
+        let theme_color = |name: &str| theme.style(name).and_then(|style| style.color);
+        assert_eq!(
+            color_of("/* a comment */"),
+            theme_color("comment"),
+            "the comment is styled with the theme's comment colour"
+        );
+        assert_eq!(
+            color_of("\"hi\""),
+            theme_color("string"),
+            "the string literal is styled with the theme's string colour"
+        );
+        assert_eq!(
+            color_of("7"),
+            theme_color("number"),
+            "the number is styled with the theme's number colour"
+        );
+        assert_eq!(
+            color_of("identity"),
+            theme_color("function"),
+            "the template function's name keeps the function colour, not the variable colour the C query's identifier rule would give it"
+        );
+        assert_eq!(
+            color_of("typename"),
+            theme_color("keyword"),
+            "the C++-only keyword keeps its colour through the chain"
+        );
+    }
+
     #[test]
     #[cfg(feature = "tree-sitter-languages")]
     fn test_html_style_injects_css_highlights() {

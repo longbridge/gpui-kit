@@ -91,7 +91,9 @@ tree-sitter-astro = ["tree-sitter", "dep:tree-sitter-astro-next"]
 tree-sitter-bash = ["tree-sitter", "dep:tree-sitter-bash"]
 tree-sitter-c = ["tree-sitter", "dep:tree-sitter-c"]
 tree-sitter-cmake = ["tree-sitter", "dep:tree-sitter-cmake"]
-tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp"]
+# The C++ highlight query chains tree-sitter-c's under the C++-specific
+# rules, so the C++ feature pulls the C grammar's query in.
+tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp", "tree-sitter-c"]
 tree-sitter-csharp = ["tree-sitter", "dep:tree-sitter-c-sharp"]
 tree-sitter-css = ["tree-sitter", "dep:tree-sitter-css"]
 tree-sitter-diff = ["tree-sitter", "dep:tree-sitter-diff"]
