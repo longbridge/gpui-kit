@@ -10,6 +10,7 @@ use jiff::civil::{self, Weekday};
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -850,7 +851,8 @@ impl RenderOnce for DatePicker {
                             ),
                         cx,
                     ))
-                    .with_priority(gpui_base::POPUP_PRIORITY),
+                    .with_priority(gpui_base::POPUP_PRIORITY)
+                    .extend_beyond_window(),
                 )
             })
     }

@@ -1,0 +1,40 @@
+//! Popup layers that extend past their window.
+//!
+//! With GPUI Fast, a `deferred` layer can be shown beyond its window where the
+//! platform can draw there; its input, focus and accessibility stay the
+//! window's. The default engine cannot, and the layer stays in the window.
+
+use gpui::{Bounds, Deferred, Pixels, Window};
+
+/// Lets a popup layer extend past its window.
+pub(crate) trait ExtendBeyondWindow {
+    /// Shows the layer beyond its window where the engine and platform can,
+    /// in the window elsewhere.
+    fn extend_beyond_window(self) -> Self;
+}
+
+impl ExtendBeyondWindow for Deferred {
+    #[cfg(feature = "gpui-fast")]
+    fn extend_beyond_window(self) -> Self {
+        self.beyond_window()
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    fn extend_beyond_window(self) -> Self {
+        self
+    }
+}
+
+/// While a layer shown beyond its window prepaints: the area it may be placed
+/// in, in window coordinates. `None` for a layer in the window.
+#[cfg(feature = "gpui-fast")]
+pub(crate) fn beyond_window_area(window: &Window) -> Option<Bounds<Pixels>> {
+    window.beyond_window_area()
+}
+
+/// While a layer shown beyond its window prepaints: the area it may be placed
+/// in, in window coordinates. `None` for a layer in the window.
+#[cfg(not(feature = "gpui-fast"))]
+pub(crate) fn beyond_window_area(_: &Window) -> Option<Bounds<Pixels>> {
+    None
+}

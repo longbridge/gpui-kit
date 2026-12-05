@@ -225,26 +225,47 @@ struct DeferredMenu {
 }
 
 impl DeferredMenu {
+    #[cfg(not(feature = "gpui-fast"))]
     fn build_menu(&self, window: &mut Window) -> AnyElement {
-        deferred(
-            anchored().child(
-                div()
-                    .w(window.bounds().size.width)
-                    .h(window.bounds().size.height)
-                    .on_scroll(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        anchored()
-                            .position(self.position)
-                            .snap_to_window_with_margin(px(8.))
-                            .anchor(self.anchor)
-                            .child(self.menu_view.clone()),
-                    ),
-            ),
-        )
-        .with_priority(gpui_base::POPUP_PRIORITY)
-        .into_any()
+        deferred(anchored().child(Self::scroll_blocker(window).child(self.menu())))
+            .with_priority(gpui_base::POPUP_PRIORITY)
+            .into_any()
+    }
+
+    /// The menu is shown beyond the window, in a layer of its own; the scroll
+    /// blocker stays over the window in another.
+    #[cfg(feature = "gpui-fast")]
+    fn build_menu(&self, window: &mut Window) -> AnyElement {
+        div()
+            .child(
+                deferred(anchored().child(Self::scroll_blocker(window)))
+                    .with_priority(gpui_base::POPUP_PRIORITY),
+            )
+            .child(
+                deferred(self.menu())
+                    .with_priority(gpui_base::POPUP_PRIORITY)
+                    .beyond_window(),
+            )
+            .into_any_element()
+    }
+
+    fn menu(&self) -> impl IntoElement + use<> {
+        anchored()
+            .position(self.position)
+            .snap_to_window_with_margin(px(8.))
+            .anchor(self.anchor)
+            .child(self.menu_view.clone())
+    }
+
+    /// Covers the window, so that what is behind the open menu does not
+    /// scroll.
+    fn scroll_blocker(window: &Window) -> gpui::Div {
+        div()
+            .w(window.bounds().size.width)
+            .h(window.bounds().size.height)
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
     }
 }
 

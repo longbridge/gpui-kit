@@ -12,6 +12,7 @@ use gpui::{
 use gpui_base::{DeferredPopover, GlobalState};
 
 use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
     list::{List, ListDelegate, ListEvent, ListState},
@@ -424,6 +425,7 @@ fn popup(
         cx,
     ))
     .with_priority(gpui_base::POPUP_PRIORITY)
+    .extend_beyond_window()
     .into_any_element()
 }
 
