@@ -2,8 +2,8 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, Entity,
-    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render,
-    Style, StyleRefinement, Styled, Window, deferred, div, point, px,
+    InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels,
+    Point, Render, Style, StyleRefinement, Styled, Window, deferred, div, point, px,
 };
 
 use gpui_base::TestSupportExt as _;
@@ -296,11 +296,23 @@ impl Element for PopoverSurface {
         };
         content.paint(window, cx);
 
-        // The pointer leaving the trigger and the popover closes it.
-        let editor = self.editor.clone();
+        // The pointer leaving the trigger and the popover, and the gap between
+        // them, closes it.
         let keep_open_region = self.trigger_bounds.union(bounds);
-        window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-            if !keep_open_region.contains(&event.position) {
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            move |event: &MouseMoveEvent, _, _, cx| {
+                if !keep_open_region.contains(&event.position) {
+                    editor.update(cx, |editor, cx| editor.clear_hover_state(cx));
+                }
+            }
+        });
+        // So does it leaving the window, also from the popover's part beyond
+        // it, which no move in the window follows.
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseExitEvent, _, window, cx| {
+            let viewport = Bounds::new(Point::default(), window.viewport_size());
+            if !viewport.contains(&event.position) || !keep_open_region.contains(&event.position) {
                 editor.update(cx, |editor, cx| editor.clear_hover_state(cx));
             }
         })
@@ -411,6 +423,59 @@ mod tests {
             Default::default(),
         );
         assert!(!shown(&mut cx), "a press outside it");
+    }
+
+    /// The pointer leaving the window closes the popover with no move
+    /// outside it first; an exit onto it, as from its own panel, does not.
+    #[gpui::test]
+    fn the_hover_popover_closes_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
+        let (state, mut cx) = hover(cx, 400.);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| state.read(cx).hover_popover().is_some())
+        };
+        let bounds = popover(&mut cx).expect("the popover is shown");
+        let exit = |position| MouseExitEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        };
+
+        cx.simulate_event(exit(bounds.center()));
+        assert!(shown(&mut cx), "an exit onto the popover");
+
+        cx.simulate_event(exit(point(px(-10.), px(350.))));
+        assert!(!shown(&mut cx), "an exit outside it");
+    }
+
+    /// Leaving the window from the popover's part beyond it closes the
+    /// popover, though the pointer was last on the popover.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn the_hover_popover_closes_when_the_pointer_leaves_its_part_beyond_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (state, mut cx) = hover(cx, 80.);
+        cx.update(|window, _| {
+            window.simulate_popup_room(Some(Bounds::new(
+                point(px(-500.), px(-500.)),
+                size(px(2000.), px(2000.)),
+            )))
+        });
+        draw(&mut cx, &state);
+        let beyond = popover(&mut cx).expect("the popover is shown");
+        let y = if beyond.top() < px(0.) {
+            beyond.top() + px(1.)
+        } else {
+            beyond.bottom() - px(1.)
+        };
+        assert!(y < px(0.) || y > px(80.), "{beyond:?}");
+
+        cx.simulate_event(MouseExitEvent {
+            position: point(beyond.center().x, y),
+            pressed_button: None,
+            modifiers: Default::default(),
+        });
+        assert!(cx.update(|_, cx| state.read(cx).hover_popover().is_none()));
     }
 
     /// Placed while its layer prepaints, the popover fits the area beyond the
