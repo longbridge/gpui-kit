@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::{Placement, Positioner};
+use crate::{Placement, Positioner, beyond_window::ExtendBeyondWindow as _};
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
@@ -373,6 +373,7 @@ impl Render for TooltipOverlay {
                 )),
         )
         .with_priority(TOOLTIP_PRIORITY)
+        .extend_beyond_window()
         .into_any_element()
     }
 }

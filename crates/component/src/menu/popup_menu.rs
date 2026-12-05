@@ -1,6 +1,7 @@
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
+use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -348,6 +349,9 @@ pub struct PopupMenu {
     max_width: Option<Pixels>,
     max_height: Option<Pixels>,
     bounds: Bounds<Pixels>,
+    /// Where the menu may be placed beyond its window, as of its last
+    /// prepaint; `None` in the window.
+    beyond_window_area: Option<Bounds<Pixels>>,
     size: Size,
     check_side: Side,
     /// Indexes of the items added as options that can be checked, so an
@@ -403,6 +407,7 @@ impl PopupMenu {
             check_side: Side::Left,
             checkable: HashSet::new(),
             bounds: Bounds::default(),
+            beyond_window_area: None,
             scrollable: false,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             scroll_handle: ScrollHandle::default(),
@@ -1352,12 +1357,15 @@ impl PopupMenu {
             .filter(|width| *width > Pixels::ZERO)
             .unwrap_or(bounds.size.width);
         let rem_size = window.rem_size();
+        let area = self.beyond_window_area;
         // A submenu opens on the end side: right in LTR, left in RTL, and
-        // flips only when it would run past the window on that side.
+        // flips only when it would run past the window, or the area beyond it
+        // the menu is shown in, on that side.
         let open_left = if LayoutDirection::global(cx).is_rtl() {
-            bounds.left() - submenu_width >= Pixels::ZERO
+            bounds.left() - submenu_width >= area.map_or(Pixels::ZERO, |area| area.left())
         } else {
-            bounds.right() + submenu_width > window.viewport_size().width
+            bounds.right() + submenu_width
+                > area.map_or(window.viewport_size().width, |area| area.right())
         };
         let (anchor, left) = if open_left {
             (Anchor::TopRight, -rems(1.).to_pixels(rem_size))
@@ -1368,7 +1376,8 @@ impl PopupMenu {
             )
         };
 
-        let is_bottom_pos = bounds.origin.y + bounds.size.height > window.bounds().size.height;
+        let is_bottom_pos = bounds.origin.y + bounds.size.height
+            > area.map_or(window.bounds().size.height, |area| area.bottom());
         self.submenu_anchor = if is_bottom_pos {
             (anchor.other_side_along(gpui::Axis::Vertical), left)
         } else {
@@ -1651,6 +1660,7 @@ impl PopupMenu {
                                 .snap_to_window_with_margin(Edges::all(EDGE_PADDING)),
                         )
                         .with_priority(self.priority + 1)
+                        .extend_beyond_window()
                     })
                 }),
         }
@@ -1794,10 +1804,11 @@ impl Render for PopupMenu {
             // the probe is a full-size absolute child, which would count as
             // scrollable content there and, with the container's padding added
             // on top, leave a menu that fits scrollable by that padding.
-            .on_prepaint(move |bounds, _, cx| {
+            .on_prepaint(move |bounds, window, cx| {
                 view.update(cx, |menu, cx| {
                     let width_changed = menu.bounds.size.width != bounds.size.width;
                     menu.bounds = bounds;
+                    menu.beyond_window_area = beyond_window_area(window);
                     if width_changed {
                         if let Some(parent) = menu
                             .parent_menu
