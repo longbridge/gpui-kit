@@ -27,6 +27,9 @@ pub trait ElementExt: ParentElement + Sized {
     }
 
     /// Invokes `callback` during prepaint with this element's resolved bounds.
+    ///
+    /// `cx.notify()` from this callback is dropped while drawing. To render the
+    /// view again after changing its state, notify it from `window.on_next_frame`.
     fn on_prepaint<F>(self, callback: F) -> Self
     where
         F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static,
