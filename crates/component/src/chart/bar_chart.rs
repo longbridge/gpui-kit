@@ -563,7 +563,10 @@ where
         };
         let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
         let scale = ScaleLinear::new(
-            [V::from_str_radix(&lo.to_string(), 10).ok()?, V::from_str_radix(&hi.to_string(), 10).ok()?],
+            [
+                V::from_str_radix(&lo.to_string(), 10).ok()?,
+                V::from_str_radix(&hi.to_string(), 10).ok()?,
+            ],
             [baseline, far],
         );
         Some((scale, baseline, far))
@@ -1332,7 +1335,8 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
 fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
     let steps = count.saturating_sub(1).max(1) as f32;
     let span = hi - lo;
-    if !(span > 0.) || !span.is_finite() {
+    // `is_finite` also rejects NaN, which `<=` lets through.
+    if !span.is_finite() || span <= 0. {
         return (lo, hi);
     }
     let raw = span / steps;
@@ -1343,7 +1347,11 @@ fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
         if (nhi - nlo) / step <= steps + 1e-3 {
             // Keep the tick count: grow the side away from zero if a step is spare.
             let spare = steps - ((nhi - nlo) / step).round();
-            return if nlo < 0. && nhi <= 0. { (nlo - spare * step, nhi) } else { (nlo, nhi + spare * step) };
+            return if nlo < 0. && nhi <= 0. {
+                (nlo - spare * step, nhi)
+            } else {
+                (nlo, nhi + spare * step)
+            };
         }
     }
     (lo, hi)
