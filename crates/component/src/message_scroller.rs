@@ -829,7 +829,10 @@ mod tests {
         });
         cx.run_until_parked();
         painted.borrow_mut().clear();
+        // Refresh first: GPUI Fast reuses a clean frame without prepainting
+        // its rows again, which would leave `painted` empty.
         cx.update(|window, cx| {
+            window.refresh();
             _ = window.draw(cx);
         });
         let viewport = cx.update(|_, cx| state.read(cx).list_state.viewport_bounds());
