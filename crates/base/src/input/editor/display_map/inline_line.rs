@@ -1,18 +1,28 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
+
+use super::cell_index::CellIndex;
 
 pub(crate) struct InlineFragment {
     pub(crate) range: Range<usize>,
     pub(crate) x: Pixels,
     pub(crate) width: Pixels,
     pub(crate) text: Option<ShapedLine>,
+    /// An unshaped span of a windowed long line, measured cell by cell.
+    pub(crate) cells: Option<Rc<CellIndex>>,
     /// For an inlay, whose `range` is empty: whether the caret at its offset is drawn
     /// before it rather than after.
     pub(crate) caret_before: bool,
 }
+
 impl InlineFragment {
     fn x_for_index(&self, ix: usize) -> Pixels {
+        if let Some(cells) = &self.cells {
+            // Measured span: relative to the fragment so it joins its neighbours.
+            return self.x + cells.x_for_byte(ix.max(self.range.start))
+                - cells.x_for_byte(self.range.start);
+        }
         self.x
             + self.text.as_ref().map_or(
                 if ix <= self.range.start {
@@ -59,6 +69,72 @@ impl InputLine {
             content: Content::Inline(fragments),
         }
     }
+    /// A long monospace line of which only `shaped` (covering `window`) was
+    /// shaped. The bytes before and after the window keep exact cell geometry from `cells`, so
+    /// carets, selections, and hit testing work anywhere on the line without shaping all of it.
+    pub(crate) fn windowed(cells: Rc<CellIndex>, window: Range<usize>, shaped: ShapedLine) -> Self {
+        let len = cells.text().len();
+        let start_x = cells.x_for_byte(window.start);
+        let mut fragments = Vec::with_capacity(3);
+        if window.start > 0 {
+            fragments.push(InlineFragment {
+                range: 0..window.start,
+                x: px(0.),
+                width: start_x,
+                text: None,
+                cells: Some(cells.clone()),
+                caret_before: false,
+            });
+        }
+        let shaped_width = shaped.width;
+        let end = window.end;
+        fragments.push(InlineFragment {
+            range: window,
+            x: start_x,
+            width: shaped_width,
+            text: Some(shaped),
+            cells: None,
+            caret_before: false,
+        });
+        if end < len {
+            // Anchored on the cell grid (which the shaped window matches for a verified
+            // monospace line), so every unshaped byte keeps its exact column position.
+            let end_x = cells.x_for_byte(end);
+            fragments.push(InlineFragment {
+                range: end..len,
+                x: end_x,
+                width: (cells.width() - end_x).max(px(0.)),
+                text: None,
+                cells: Some(cells.clone()),
+                caret_before: false,
+            });
+        }
+        let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
+        Self {
+            len,
+            text: cells.text().clone(),
+            width,
+            content: Content::Inline(fragments),
+        }
+    }
+
+    /// Whether this row is a windowed long line with unshaped, cell-measured spans.
+    pub(crate) fn is_windowed(&self) -> bool {
+        matches!(&self.content, Content::Inline(fragments) if fragments.iter().any(|f| f.cells.is_some()))
+    }
+
+    /// Byte ranges of this row that are painted with shaped glyphs.
+    pub(crate) fn shaped_ranges(&self) -> Vec<Range<usize>> {
+        match &self.content {
+            Content::Text(_) => vec![0..self.len],
+            Content::Inline(fragments) => fragments
+                .iter()
+                .filter(|f| f.text.is_some())
+                .map(|f| f.range.clone())
+                .collect(),
+        }
+    }
+
     /// A row away from the viewport, keeping its length without being shaped.
     ///
     /// It has no glyphs and no width: it is never painted where it can be seen, and only its
@@ -89,6 +165,14 @@ impl InputLine {
             Content::Text(line) => line.closest_index_for_x(x),
             Content::Inline(fragments) => {
                 for f in fragments {
+                    if let Some(cells) = &f.cells
+                        && x <= f.x + f.width
+                    {
+                        let local = x - f.x + cells.x_for_byte(f.range.start);
+                        return cells
+                            .closest_byte_for_x(local)
+                            .clamp(f.range.start, f.range.end);
+                    }
                     if x <= f.x + f.width {
                         // A click on an inlay lands on its offset.
                         return f.text.as_ref().filter(|_| !f.range.is_empty()).map_or(
