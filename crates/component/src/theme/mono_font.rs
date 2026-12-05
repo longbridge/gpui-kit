@@ -156,20 +156,54 @@ mod tests {
         });
     }
 
-    /// Against the platform's real text system (borrowed without opening a
-    /// window, as the wrap-width tests do): the platform's monospace
-    /// default is installed, and a family that cannot exist falls back like
-    /// the missing family does.
-    #[cfg(target_os = "macos")]
+    /// Against the platform's real text system: every family the probes ask
+    /// about answers by resolution exactly what enumerating the machine's
+    /// fonts answered — the equivalence the probes were changed on — and a
+    /// family that cannot exist falls back like the missing family does.
+    ///
+    /// The real system is borrowed without opening a window, as the
+    /// wrap-width and shaping tests borrow theirs. Linux and Windows expose
+    /// it through `current_platform` (Windows needs `false`; its headless
+    /// platform carries no-op fonts), while macOS platform creation requires
+    /// the main thread — the constraint `shaping_test_context` in gpui-base
+    /// documents — so there the text system is constructed directly, the
+    /// same `AppleTextSystem` `MacPlatform::new` builds.
+    ///
+    /// Not compiled under `gpui-fast`: component aliases only `gpui` to the
+    /// fast engine there, whose `TestAppContext` takes the fast platform's
+    /// text system and the pre platform's is another trait. The probe logic
+    /// under test is engine-independent; the stub test above covers that
+    /// build.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        not(feature = "gpui-fast")
+    ))]
     #[test]
     fn real_families_answer_through_their_resolutions() {
-        let cx = TestAppContext::build_with_text_system(
-            gpui::TestDispatcher::new(0),
-            None,
-            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
-        );
+        #[cfg(target_os = "macos")]
+        let text_system = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+        #[cfg(not(target_os = "macos"))]
+        let text_system = {
+            #[cfg(target_os = "windows")]
+            let headless = false;
+            #[cfg(not(target_os = "windows"))]
+            let headless = true;
+            gpui_platform::current_platform(headless).text_system()
+        };
+        let cx =
+            TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text_system);
         cx.update(|cx| {
-            assert!(family_is_installed(cx, "Menlo"));
+            let enumerated = cx.text_system().all_font_names();
+            let default = default_mono_font_family();
+            for candidate in
+                std::iter::once(default.as_ref()).chain(MONO_FONT_ALTERNATES.iter().copied())
+            {
+                assert_eq!(
+                    family_is_installed(cx, candidate),
+                    enumerated.iter().any(|name| name.as_str() == candidate),
+                    "{candidate:?} must answer by resolution as it did by enumeration"
+                );
+            }
             assert!(!family_is_installed(cx, MISSING_FONT_FAMILY));
             assert!(!family_is_installed(cx, "not-a-real-family"));
         });

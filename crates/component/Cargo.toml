@@ -273,11 +273,22 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui-fast = { workspace = true, features = ["test-support"] }
 indoc = "2"
 
-# The theme font-probe tests borrow the platform's real text system.
-# runtime_shaders keeps the crate's build script from needing a full Xcode
-# toolchain (the workspace's gpui_platform enables it everywhere else).
+# The theme font-probe tests borrow the platform's real text system. macOS
+# constructs AppleTextSystem directly, because creating the Mac platform
+# requires the main thread (gpui-base's text_wrapper documents the
+# constraint); runtime_shaders keeps that crate's build script from needing a
+# full Xcode toolchain (the workspace's gpui_platform enables it everywhere
+# else). The other desktops borrow theirs through the platform selector, as
+# the wrap-width and shaping tests in gpui-base do.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dev-dependencies]
+# x11 keeps the Linux platform crate in the configuration gpui-kit itself
+# builds (its default features add x11 to the workspace's wayland): the jobs
+# that compile this dev-dependency without gpui-base's own would otherwise
+# build a wayland-only platform no CI job has built before.
+gpui_platform = { workspace = true, features = ["x11"] }
 
 [lints]
 workspace = true
