@@ -23,7 +23,9 @@ description: 支持尾部跟随、未读定位和稳定 prepend 的虚拟消息�
 ```rust
 use std::time::Duration;
 
-use gpui_kit::{div, IntoElement as _, ParentElement as _, StyleRefinement, Styled as _};
+use gpui_kit::{
+    div, IntoElement as _, ListAlignment, ParentElement as _, StyleRefinement, Styled as _,
+};
 use gpui_kit::component::{
     ActiveTheme as _,
     button::ButtonVariants as _,
@@ -205,6 +207,18 @@ scroller.update(cx, |state, cx| {
 
 如果期间在 `saved.item_ix` 之前增删了 row，先按增删数量调整 index。
 
+## 短会话的位置
+
+会话内容比 viewport 短时，默认从顶部开始。消息类应用若希望它贴在底部、靠近输入框，可在创建状态时设置列表的对齐方式：
+
+```rust
+let scroller = cx.new(|cx| {
+    MessageScrollerState::new(messages.len(), cx).with_alignment(ListAlignment::Bottom)
+});
+```
+
+内容比 viewport 长时，两种对齐方式的滚动和尾部跟随行为相同。底部对齐的列表显示末尾时不保留顶部 row，因此此时 `logical_scroll_top()` 返回 `item_count()`，而 `scroll_to_offset(...)` 会拒绝这个位置：在末尾保存的位置会让读者留在末尾，也就是 `reset(...)` 放置的位置。离开末尾后，它会重新返回顶部的 row。
+
 ## 跳到最新按钮
 
 默认会在用户离开尾部时显示内置按钮。可以本地化标签、关闭按钮或自定义样式：
@@ -303,6 +317,7 @@ GPUI 版本保留必要的滚动行为，省略 React primitive 中重复的 Pro
 | 方法 | 说明 |
 | --- | --- |
 | `new(item_count, cx)` | 创建指定 row 数量并启用尾部跟随的 Entity 状态。 |
+| `with_alignment(alignment)` | 设置比 viewport 短的会话所在位置；默认 `ListAlignment::Top`。 |
 | `item_count()` | 返回当前虚拟 row 数量。 |
 | `is_scrolled_up()` | 判断是否离开尾部且当前不在末尾。 |
 | `is_following_tail()` | 判断是否会继续跟随新增内容。 |

@@ -1,7 +1,7 @@
 use crate::root::WindowState;
 use crate::{
     Placement,
-    dialog::{AlertDialog, Dialog},
+    dialog::{AlertDialog, Dialog, DialogId},
     input::AnyInputState,
     notification::Notification,
     sheet::Sheet,
@@ -72,7 +72,7 @@ pub trait WindowExt: Sized {
     ///     dialog.title("Import").child(Input::new(&input))
     /// });
     /// ```
-    fn open_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static;
 
@@ -98,7 +98,7 @@ pub trait WindowExt: Sized {
     ///         .show_cancel(true)
     /// });
     /// ```
-    fn open_alert_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_alert_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static;
 
@@ -110,6 +110,11 @@ pub trait WindowExt: Sized {
 
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
+
+    /// Closes the Dialog `id` returned by [`WindowExt::open_dialog`], even when other
+    /// dialogs are open above it. Focus stays where it is unless that dialog is the top one.
+    /// Does nothing when it is already closed.
+    fn close_dialog_by_id(&mut self, id: DialogId, cx: &mut App);
 
     /// Closes all active Dialogs.
     fn close_all_dialogs(&mut self, cx: &mut App);
@@ -173,17 +178,17 @@ impl WindowExt for Window {
     }
 
     #[inline]
-    fn open_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     {
         WindowState::update(self, cx, move |root, window, cx| {
-            root.open_dialog(build, window, cx);
+            root.open_dialog(build, window, cx)
         })
     }
 
     #[inline]
-    fn open_alert_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_alert_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
     {
@@ -204,6 +209,13 @@ impl WindowExt for Window {
     fn close_dialog(&mut self, cx: &mut App) {
         WindowState::update(self, cx, |root, window, cx| {
             root.close_dialog(window, cx);
+        })
+    }
+
+    #[inline]
+    fn close_dialog_by_id(&mut self, id: DialogId, cx: &mut App) {
+        WindowState::update(self, cx, |root, window, cx| {
+            root.close_dialog_by_id(id, window, cx);
         })
     }
 

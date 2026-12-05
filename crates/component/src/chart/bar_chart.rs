@@ -561,8 +561,9 @@ where
             BarAlignment::Left => (band_gap, value_dim - value_end_gap),
             BarAlignment::Right => (value_dim - band_gap, value_end_gap),
         };
+        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
         let scale = ScaleLinear::new(
-            self.data.iter().map(|v| value_fn(v)).chain(Some(V::zero())),
+            [V::from_str_radix(&lo.to_string(), 10).ok()?, V::from_str_radix(&hi.to_string(), 10).ok()?],
             [baseline, far],
         );
         Some((scale, baseline, far))
@@ -663,17 +664,22 @@ where
         self.band_count.unwrap_or(0).max(self.data.len())
     }
 
+    /// The data plus zero, widened outward to round tick steps (d3 `nice`).
+    fn nice_value_extent(&self, value_fn: &dyn Fn(&T) -> V) -> (f32, f32) {
+        let (lo, hi) = self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
+            let f = value_fn(v).to_f32().unwrap_or(0.);
+            (lo.min(f), hi.max(f))
+        });
+        nice_extent(lo, hi, self.value_tick_count)
+    }
+
     /// The value-axis tick label text, from the domain maximum at the far end
     /// down to the minimum at the baseline, matching the value scale.
     fn value_tick_labels(&self) -> Vec<SharedString> {
         let Some(value_fn) = self.value.as_ref() else {
             return vec![];
         };
-        // The data plus zero, as `value_scale` spans.
-        let (lo, hi) = self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
-            let f = value_fn(v).to_f32().unwrap_or(0.);
-            (lo.min(f), hi.max(f))
-        });
+        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
         let steps = (self.value_tick_count - 1) as f32;
         (0..self.value_tick_count)
             .map(|i| {
@@ -1321,8 +1327,40 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Widen `lo..hi` outward so `count` evenly spaced ticks land on 1, 2, 2.5 or 5
+/// times a power of ten.
+fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
+    let steps = count.saturating_sub(1).max(1) as f32;
+    let span = hi - lo;
+    if !(span.is_finite() && span > 0.) {
+        return (lo, hi);
+    }
+    let raw = span / steps;
+    let pow = 10f32.powf(raw.log10().floor());
+    for m in [1., 2., 2.5, 5., 10.] {
+        let step = m * pow;
+        let (nlo, nhi) = ((lo / step).floor() * step, (hi / step).ceil() * step);
+        if (nhi - nlo) / step <= steps + 1e-3 {
+            // Keep the tick count: grow the side away from zero if a step is spare.
+            let spare = steps - ((nhi - nlo) / step).round();
+            return if nlo < 0. && nhi <= 0. { (nlo - spare * step, nhi) } else { (nlo, nhi + spare * step) };
+        }
+    }
+    (lo, hi)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nice_extent_rounds_the_axis() {
+        use super::nice_extent;
+        assert_eq!(nice_extent(0., 9834., 3), (0., 10000.));
+        assert_eq!(nice_extent(0., 9834., 5), (0., 10000.));
+        assert_eq!(nice_extent(0., 87., 5), (0., 100.));
+        let (lo, hi) = nice_extent(-30., 87., 5);
+        assert!(lo <= -30. && hi >= 87., "{lo} {hi}");
+    }
+
     use super::*;
 
     #[test]

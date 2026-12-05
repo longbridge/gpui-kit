@@ -1602,10 +1602,22 @@ impl PopupMenu {
                             h_flex()
                                 .flex_row_dir(cx)
                                 .flex_1()
+                                .min_w(px(0.))
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .child(label.clone())
+                                .when(cfg!(test), |this| {
+                                    this.debug_selector(|| "submenu-label".into())
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(label.clone()),
+                                )
                                 .child(
                                     Icon::new(if LayoutDirection::global(cx).is_rtl() {
                                         IconName::ChevronLeft
@@ -1613,6 +1625,7 @@ impl PopupMenu {
                                         IconName::ChevronRight
                                     })
                                     .xsmall()
+                                    .flex_shrink_0()
                                     .text_color(cx.theme().muted_foreground),
                                 ),
                         ),
@@ -1992,5 +2005,48 @@ mod tests {
                 menu.bounds.size.height
             );
         });
+    }
+
+    #[gpui::test]
+    fn long_submenu_labels_stay_within_max_width(cx: &mut gpui::TestAppContext) {
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                menu.max_w(px(160.)).submenu(
+                    "Left: a-repository-name@e6b8a2bdbded8e6fe9b76f8273dd77d278c679df",
+                    window,
+                    cx,
+                    |menu, _, _| menu.item(PopupMenuItem::new("Copy Path")),
+                )
+            });
+            MenuHost { menu }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        let menu_bounds = menu.read_with(cx, |menu, _| menu.bounds);
+        let label = cx.debug_bounds("submenu-label").unwrap();
+        assert!(
+            label.right() <= menu_bounds.right(),
+            "submenu label {:?} must end inside the menu {:?}, leaving room for the arrow",
+            label,
+            menu_bounds
+        );
+        // One single-line item (~26px) plus padding/border.
+        assert!(
+            menu_bounds.size.height < px(48.),
+            "a long submenu label should truncate to a single line instead of wrapping (height: {:?})",
+            menu_bounds.size.height
+        );
     }
 }

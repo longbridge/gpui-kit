@@ -270,6 +270,7 @@ Diff::new(&self.diff)
 - `split_ratio` 设置 Split 模式中原始列所占的宽度比例（默认 0.5，限制在 0.1–0.9），
   例如由应用提供的可拖动分隔线控制。未启用自动换行时，每一列保持该比例并裁剪过长的行，
   两列的代码一起横向滚动，行号保持不动。
+- `horizontal_scrollbar_mode` 设置横向滚动条何时显示（例如 `ScrollbarMode::Always`）；未设置时跟随主题。
 
 组件根据每个文件的路径识别语法语言；`DiffFile::with_language` 可以用 `rust` 等高亮语言名覆盖识别结果。
 启用相应的 Cargo grammar feature，例如 `tree-sitter-rust`；`tree-sitter-languages`

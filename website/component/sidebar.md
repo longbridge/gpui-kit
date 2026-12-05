@@ -112,6 +112,12 @@ Each `SidebarMenu` with enabled items has one Tab stop for its rows. Use Up and 
 
 Right opens a submenu or moves to its first enabled child. Left closes an open submenu or moves to the parent. The horizontal keys reverse in a right-to-left layout. Tab and Shift+Tab continue through the window's focus order.
 
+A menu remembers the focused item by its position. When items can be inserted or reordered, give each item a stable `id`, so the focus and an open submenu stay on the item:
+
+```rust
+SidebarMenuItem::new(account.name.clone()).id(account.id)
+```
+
 ### Multiple Groups
 
 ```rust

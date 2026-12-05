@@ -114,7 +114,8 @@ impl SpeechRecognizer for PlatformRecognizer {
         // A list beside the topic favors its phrases during dictation.
         if !self.expected_phrases.is_empty() {
             let phrases = IIterable::<HSTRING>::from(self.expected_phrases.clone());
-            let phrases = SpeechRecognitionListConstraint::Create(&phrases).map_err(speech_error)?;
+            let phrases =
+                SpeechRecognitionListConstraint::Create(&phrases).map_err(speech_error)?;
             constraints.Append(&phrases).map_err(speech_error)?;
         }
 

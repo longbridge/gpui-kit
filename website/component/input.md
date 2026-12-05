@@ -547,6 +547,28 @@ it does not also open the reference. Apply `token.is_disabled()` to every child
 action, including accessibility actions, and `token.is_readonly()` to actions
 that change the content.
 
+### Render a token outside an input
+
+An editor that draws its own document, such as one built on `editor_host`, can
+show the same token with `InputToken::label`. It is as tall as a line of the
+surrounding text. `selected` and `disabled` set its state, and `Styled` methods
+such as `h` and `max_w` change its size:
+
+```rust
+use gpui_kit::component::{IconName, Selectable as _, input::InputToken};
+
+InputToken::label("gpui-kit")
+    .icon(IconName::File)
+    .selected(is_selected)
+```
+
+The token only draws. Wrap it in your own element for focus, a tooltip, opening
+the reference and its accessible name, as `Input` does for its tokens. When
+rendering multiple tokens outside an input, give each occurrence a wrapper with
+a unique ID to scope its retained state. A wrapper that sets its own line
+height, such as a `Button`, changes the token's height too. Pass your editor's
+line height to `h` in that case.
+
 ### Save, restore and submit
 
 Use `content()` to keep the text and references together when saving a draft:

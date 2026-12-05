@@ -10,6 +10,7 @@ mod completions;
 mod definitions;
 mod document_colors;
 mod hover;
+mod inlay_hints;
 mod overlay;
 mod semantic_tokens;
 
@@ -18,6 +19,7 @@ pub use completions::*;
 pub use definitions::*;
 pub use document_colors::*;
 pub use hover::*;
+pub use inlay_hints::*;
 pub use overlay::*;
 pub use semantic_tokens::*;
 
@@ -36,6 +38,7 @@ pub type ShowDocumentHandler =
 /// LSP ServerCapabilities
 ///
 /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#serverCapabilities
+#[non_exhaustive]
 pub struct Lsp {
     /// The completion provider.
     pub completion_provider: Option<Rc<dyn CompletionProvider>>,
@@ -49,6 +52,8 @@ pub struct Lsp {
     pub document_color_provider: Option<Rc<dyn DocumentColorProvider>>,
     /// The range semantic tokens provider.
     pub semantic_tokens_provider: Option<Rc<dyn DocumentRangeSemanticTokensProvider>>,
+    /// The inlay hint provider.
+    pub inlay_hint_provider: Option<Rc<dyn InlayHintProvider>>,
     /// Optional host hook to show documents for Go to Definition locations,
     /// following the `window/showDocument` request (see [`ShowDocumentHandler`]).
     ///
@@ -69,12 +74,14 @@ pub struct Lsp {
     /// names. Color is resolved from the name at paint time so theme switches
     /// take effect without a refetch.
     pub(crate) semantic_tokens: Vec<(lsp_types::Range, SharedString)>,
+    pub(crate) inlay_hints: InlayHints,
     pub(crate) _hover_task: Task<Result<()>>,
     /// The request made by `ShowHover`, cancelled with the popover.
     pub(crate) _show_hover_task: Task<Result<()>>,
     pub(crate) _definition_task: Task<Result<()>>,
     pub(crate) _document_color_task: Task<()>,
     pub(crate) _semantic_tokens_task: Task<()>,
+    pub(crate) _inlay_hint_task: Task<()>,
 }
 
 impl Default for Lsp {
@@ -88,14 +95,17 @@ impl Default for Lsp {
             completion_menu: CompletionMenuOptions::default(),
             completion_highlighter: Rc::new(highlight_prefix),
             semantic_tokens_provider: None,
+            inlay_hint_provider: None,
             show_document: None,
             document_colors: vec![],
             semantic_tokens: vec![],
+            inlay_hints: InlayHints::default(),
             _hover_task: Task::ready(Ok(())),
             _show_hover_task: Task::ready(Ok(())),
             _definition_task: Task::ready(Ok(())),
             _document_color_task: Task::ready(()),
             _semantic_tokens_task: Task::ready(()),
+            _inlay_hint_task: Task::ready(()),
         }
     }
 }
@@ -128,17 +138,20 @@ impl Lsp {
     ) {
         self.update_document_colors(text, window, cx);
         self.update_semantic_tokens(text, window, cx);
+        self.update_inlay_hints(text, window, cx);
     }
 
     /// Reset all LSP states.
     pub(crate) fn reset(&mut self) {
         self.document_colors.clear();
         self.semantic_tokens.clear();
+        self.inlay_hints.clear();
         self._hover_task = Task::ready(Ok(()));
         self._show_hover_task = Task::ready(Ok(()));
         self._definition_task = Task::ready(Ok(()));
         self._document_color_task = Task::ready(());
         self._semantic_tokens_task = Task::ready(());
+        self._inlay_hint_task = Task::ready(());
     }
 }
 

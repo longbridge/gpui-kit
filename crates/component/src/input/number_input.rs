@@ -310,14 +310,24 @@ mod tests {
             some("2.25")
         );
 
-        // Step from empty value always steps into the range
+        // Incrementing an empty value steps into the range
         assert_eq!(
             step_value("", StepAction::Increment, 1., Some(10.), None),
             some("10")
         );
+        // With a `min`, an empty or intermediate value has nothing to
+        // decrement, so it stays as it is instead of being filled in
         assert_eq!(
             step_value("", StepAction::Decrement, 1., Some(10.), None),
-            some("10")
+            None
+        );
+        assert_eq!(
+            step_value("", StepAction::Decrement, 1., Some(-10.), None),
+            None
+        );
+        assert_eq!(
+            step_value("-", StepAction::Decrement, 1., Some(0.), None),
+            None
         );
         // Clamp to min/max
         assert_eq!(
@@ -515,6 +525,69 @@ mod interaction_tests {
         );
         assert!(disabled(&mut cx, "decrement"));
         assert!(!disabled(&mut cx, "increment"));
+    }
+
+    /// With a `min`, an empty value has nothing to decrement: the decrement
+    /// button is disabled and neither it nor the down arrow fills in a value.
+    /// Incrementing still starts the value, and without a `min` an empty value
+    /// steps down as before.
+    #[gpui::test]
+    fn empty_value_with_min_cannot_be_decremented(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Modifiers, MouseButton};
+
+        fn disabled(cx: &mut VisualTestContext, id: &'static str) -> bool {
+            button(cx, id).unwrap().disabled() == Some(true)
+        }
+        fn click(cx: &mut VisualTestContext, id: &'static str) {
+            let center = button(cx, id).unwrap().bounds().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        fn value(cx: &mut VisualTestContext, state: &Entity<InputState>) -> String {
+            state.read_with(cx, |state, _| state.value().to_string())
+        }
+
+        cx.update(crate::init);
+        let (probe, mut cx) = cx.add_window_view(|window, cx| Probe {
+            state: cx.new(|cx| InputState::new(window, cx).min(0.)),
+            show_stepper: true,
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+        draw(&mut cx);
+
+        assert!(disabled(&mut cx, "decrement"));
+        assert!(!disabled(&mut cx, "increment"));
+        click(&mut cx, "decrement");
+        assert_eq!(value(&mut cx, &state), "");
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.simulate_keystrokes("down");
+        draw(&mut cx);
+        assert_eq!(value(&mut cx, &state), "");
+
+        click(&mut cx, "increment");
+        assert_eq!(value(&mut cx, &state), "1");
+        assert!(!disabled(&mut cx, "decrement"));
+
+        // Clearing the value disables the decrement button again.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value("", window, cx));
+        });
+        draw(&mut cx);
+        assert!(disabled(&mut cx, "decrement"));
+
+        // Without a `min`, an empty value steps down as before.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_min(None, window, cx));
+        });
+        draw(&mut cx);
+        assert!(!disabled(&mut cx, "decrement"));
+        click(&mut cx, "decrement");
+        assert_eq!(value(&mut cx, &state), "-1");
     }
 
     /// The frame does not track the editor's focus handle (#3873: two painted
