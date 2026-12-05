@@ -190,6 +190,9 @@ struct InlineFlowTypography {
     text_style: TextStyle,
     rem_size: Pixels,
     line_height: Pixels,
+    /// Line heights and glyph metrics snap to device pixels, so a layout made
+    /// at another scale factor (the window moved to another display) is stale.
+    scale_factor: f32,
 }
 
 #[derive(Default)]
@@ -410,6 +413,7 @@ impl Element for InlineFlow {
             text_style: window.text_style(),
             rem_size: window.rem_size(),
             line_height: window.line_height(),
+            scale_factor: window.scale_factor(),
         };
         let image_sizes = measure_items
             .iter()

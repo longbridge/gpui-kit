@@ -418,7 +418,7 @@ pub(super) struct Inline {
     link_tooltip: bool,
     /// What this frame's layout was shaped with, to hand the shaped text to
     /// the next frame (see [`RetainedLayout`]).
-    retained_key: Option<(Vec<TextRun>, TextStyle)>,
+    retained_key: Option<(Vec<TextRun>, TextStyle, f32)>,
     /// The shaped text is in the table, not in `styled_text`, until paint
     /// takes it back.
     handed_over: bool,
@@ -480,7 +480,27 @@ struct RetainedLayout {
     text: SharedString,
     runs: Vec<TextRun>,
     text_style: TextStyle,
+    /// Line heights snap to device pixels, so text shaped at another scale
+    /// factor (the window moved to another display) is not reused.
+    scale_factor: f32,
 }
+
+/// Whether `Inline` hands its shaped text to the next frame at all.
+///
+/// Zed's GPUI (`gpui-pre`) carries a text element's measurement to the next
+/// frame by itself: a layout node measured from the same text, runs and style
+/// takes over the lines its previous frame's element measured, and Taffy keeps
+/// the node's cached sizes. That hand-over keeps the previous frame's
+/// `TextLayout` in the node, so a `StyledText` handed over by `Inline` as well
+/// is shared with it. Laid out in another node — `uniform_list` lays its first
+/// item out a second time to measure it — the other node's measurement (or a
+/// sizing probe's) is written into that shared layout, and the node that
+/// paints takes it over with sizes Taffy no longer measures again: the text
+/// is painted wrapped for another width (#4368). GPUI Fast carries a
+/// measurement over only to a node keyed by the element tree, never to one
+/// laid out during prepaint, where `uniform_list` lays out the items it
+/// paints; it still relies on this hand-over across frames.
+const HAND_OVER_SHAPED_TEXT: bool = cfg!(feature = "gpui-fast");
 
 thread_local! {
     static RETAINED_LAYOUTS: RefCell<HashMap<usize, RetainedLayout>> = RefCell::new(HashMap::new());
@@ -758,10 +778,14 @@ impl Inline {
     /// table holds one layout per state, and an element must never be left
     /// to paint without its shaped text.
     fn retain_styled_text(&mut self, cx: &App) {
-        if self.handed_over || self.retained_key.is_none() || has_retained_layout(&self.state) {
+        if !HAND_OVER_SHAPED_TEXT
+            || self.handed_over
+            || self.retained_key.is_none()
+            || has_retained_layout(&self.state)
+        {
             return;
         }
-        let Some((runs, text_style)) = self.retained_key.take() else {
+        let Some((runs, text_style, scale_factor)) = self.retained_key.take() else {
             return;
         };
         retain_layout(
@@ -772,6 +796,7 @@ impl Inline {
                 text: self.text.clone(),
                 runs,
                 text_style,
+                scale_factor,
             },
             cx.try_global::<RetainedLayoutCleanup>()
                 .map(|cleanup| &cleanup.sender),
@@ -789,7 +814,7 @@ impl Inline {
             return false;
         };
         self.styled_text = retained.styled_text;
-        self.retained_key = Some((retained.runs, retained.text_style));
+        self.retained_key = Some((retained.runs, retained.text_style, retained.scale_factor));
         self.handed_over = false;
         true
     }
@@ -1248,17 +1273,28 @@ impl Element for Inline {
             None => text_runs(self.text.len(), &text_style, &self.highlights),
         };
 
+        if !HAND_OVER_SHAPED_TEXT {
+            self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
+            let (layout_id, _) =
+                self.styled_text
+                    .request_layout(global_element_id, inspector_id, window, cx);
+            return (layout_id, ());
+        }
         // Reuse the previous frame's shaped text when it was shaped from the
-        // same text, runs and style; `StyledText` consumes its runs on every
-        // layout, so they are handed over again either way.
+        // same text, runs, style and scale factor; `StyledText` consumes its
+        // runs on every layout, so they are handed over again either way.
+        let scale_factor = window.scale_factor();
         let retained = take_retained_layout(&self.state).filter(|retained| {
-            retained.text == self.text && retained.runs == runs && retained.text_style == text_style
+            retained.text == self.text
+                && retained.runs == runs
+                && retained.text_style == text_style
+                && retained.scale_factor == scale_factor
         });
         self.styled_text = match retained {
             Some(retained) => retained.styled_text.with_runs(runs.clone()),
             None => StyledText::new(self.text.clone()).with_runs(runs.clone()),
         };
-        self.retained_key = Some((runs, text_style));
+        self.retained_key = Some((runs, text_style, scale_factor));
         let (layout_id, _) =
             self.styled_text
                 .request_layout(global_element_id, inspector_id, window, cx);
@@ -1327,6 +1363,8 @@ impl Element for Inline {
             return;
         }
         let text_layout = self.styled_text.layout().clone();
+        #[cfg(test)]
+        uniform_list_tests::record_paint(&self.text, bounds, &text_layout);
         if !self.range_backgrounds.is_empty() {
             self.paint_range_highlights(&text_layout, window);
         }
@@ -3122,6 +3160,12 @@ mod retained_layout_tests {
     use super::RETAINED_LAYOUTS;
     use crate::text::{TextView, TextViewState};
 
+    /// `n` when `Inline` hands its shaped text over to the next frame, none
+    /// when the engine carries measurements over itself.
+    fn handed(n: usize) -> usize {
+        if super::HAND_OVER_SHAPED_TEXT { n } else { 0 }
+    }
+
     /// The same document shown twice in one window, as a preview beside the
     /// text: both `Inline`s share every `InlineState`.
     struct Twice {
@@ -3159,7 +3203,7 @@ mod retained_layout_tests {
         }
 
         let retained = RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len());
-        assert_eq!(retained, 2, "one layout per paragraph state");
+        assert_eq!(retained, handed(2), "one layout per paragraph state");
     }
 
     fn hand_over(
@@ -3175,6 +3219,7 @@ mod retained_layout_tests {
                 text: text.into(),
                 runs: Vec::new(),
                 text_style: gpui::TextStyle::default(),
+                scale_factor: 1.,
             },
             cleanup,
         );
@@ -3302,9 +3347,10 @@ mod retained_layout_tests {
                     .count(),
             )
         });
-        assert_eq!(retained, 3, "one layout per fragment");
+        assert_eq!(retained, handed(3), "one layout per fragment");
         assert_eq!(
-            alive, 3,
+            alive,
+            handed(3),
             "every retained layout belongs to a live fragment state"
         );
     }
@@ -3338,7 +3384,7 @@ mod retained_layout_tests {
                 .filter(|retained| retained.state.strong_count() > 0)
                 .count()
         });
-        assert_eq!(alive, 3, "one live layout per remaining fragment");
+        assert_eq!(alive, handed(3), "one live layout per remaining fragment");
     }
 
     /// A text view that is dropped (a closed document, a list row that is
@@ -3379,13 +3425,13 @@ mod retained_layout_tests {
             })
         };
         let mut frames = 0;
-        while frames < 3 && count() != (1, 1) {
+        while frames < 3 && count() != (handed(1), handed(1)) {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             frames += 1;
         }
         assert_eq!(
             count(),
-            (1, 1),
+            (handed(1), handed(1)),
             "within {frames} frames only the new document's paragraph is left"
         );
     }
@@ -3416,7 +3462,10 @@ mod retained_layout_tests {
         for _ in 0..2 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
-        assert_eq!(RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len()), 40);
+        assert_eq!(
+            RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len()),
+            handed(40)
+        );
 
         view.update(cx, |view, cx| {
             view.state = None;
@@ -3480,5 +3529,128 @@ mod link_hover_tests {
         assert!(!Inline::set_hovered_link(&state, hovered));
         assert!(Inline::set_hovered_link(&state, None));
         assert!(!Inline::set_hovered_link(&state, None));
+    }
+}
+
+#[cfg(test)]
+mod uniform_list_tests {
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, Window, div, prelude::FluentBuilder as _, px, relative,
+        uniform_list,
+    };
+
+    use crate::text::{TextView, TextViewState};
+    use crate::{h_flex, v_flex};
+
+    struct Rows {
+        date: Entity<TextViewState>,
+        notes: Entity<TextViewState>,
+        in_list: bool,
+        width: Pixels,
+    }
+
+    fn row(date: &Entity<TextViewState>, notes: &Entity<TextViewState>) -> gpui::AnyElement {
+        // The shape of a horizontal `DescriptionList` with 3 columns.
+        let item = |span: f32, value: &Entity<TextViewState>| {
+            div().flex_1().flex_basis(relative(span / 3.)).child(
+                h_flex()
+                    .child(div().w(px(80.)).flex_shrink_0().child("Label"))
+                    .child(div().flex_1().child(TextView::new(value))),
+            )
+        };
+        v_flex()
+            .size_full()
+            .child(h_flex().child(item(1., date)).child(item(2., notes)))
+            .into_any_element()
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (date, notes) = (self.date.clone(), self.notes.clone());
+            div().w(self.width).h(px(200.)).map(|this| {
+                if self.in_list {
+                    this.child(
+                        uniform_list("list", 1, move |range, _, _| {
+                            range.map(|_| row(&date, &notes)).collect::<Vec<_>>()
+                        })
+                        .h(px(110.)),
+                    )
+                } else {
+                    this.child(div().h(px(110.)).child(row(&date, &notes)))
+                }
+            })
+        }
+    }
+
+    thread_local! {
+        /// Lines painted this frame that were wrapped for another width than
+        /// the bounds they were painted in, or wrap although they fit them.
+        static EARLY_WRAPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn record_paint(
+        text: &gpui::SharedString,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &gpui::TextLayout,
+    ) {
+        if !RECORDING.get() {
+            return;
+        }
+        PAINTED.set(PAINTED.get() + 1);
+        for line in layout.line_layouts() {
+            let early_wrap = !line.wrap_boundaries.is_empty()
+                && line.unwrapped_layout.width <= bounds.size.width;
+            let other_width = line
+                .wrap_width
+                .is_some_and(|width| (width - bounds.size.width).abs() > gpui::px(1.));
+            if early_wrap || other_width {
+                EARLY_WRAPS.with_borrow_mut(|wraps| {
+                    wraps.push(format!(
+                        "{text:?} in {:?} wrapped at {:?}",
+                        bounds.size.width, line.wrap_width
+                    ))
+                });
+            }
+        }
+    }
+
+    fn check(in_list: bool, cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, cx| Rows {
+            date: cx.new(|cx| TextViewState::markdown("12/04/2026", cx)),
+            notes: cx.new(|cx| TextViewState::markdown("Hello World", cx)),
+            in_list,
+            width: px(640.),
+        });
+        cx.run_until_parked();
+        RECORDING.set(true);
+
+        for width in [640., 640., 640., 800., 800., 520., 640.] {
+            view.update(cx, |view, cx| {
+                view.width = px(width);
+                cx.notify();
+            });
+            EARLY_WRAPS.with_borrow_mut(Vec::clear);
+            PAINTED.set(0);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(PAINTED.get() >= 2, "width {width}: both values paint");
+            let wraps = EARLY_WRAPS.take();
+            assert!(wraps.is_empty(), "width {width}: {wraps:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_text_view_in_a_div_wraps_at_its_own_width(cx: &mut TestAppContext) {
+        check(false, cx);
+    }
+
+    /// `uniform_list` lays its first item out a second time to measure it.
+    /// That pass must not leave its lines for the item that paints.
+    #[gpui::test]
+    fn a_text_view_in_a_uniform_list_wraps_at_its_own_width(cx: &mut TestAppContext) {
+        check(true, cx);
     }
 }
