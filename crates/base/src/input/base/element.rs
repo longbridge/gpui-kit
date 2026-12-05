@@ -1227,7 +1227,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .read(cx)
                         .takes_scroll(event.delta.pixel_delta(window.line_height()))
                 {
-                    crate::scroll_bounce::claim_scroll(hitbox, cx);
+                    crate::scroll_bounce::claim_scroll(hitbox, None, cx);
                 }
             }
         });

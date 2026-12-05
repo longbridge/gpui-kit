@@ -498,7 +498,7 @@ mod tests {
         /// first frame is highlighted and shows no flash of plain text.
         #[gpui::test]
         fn a_file_within_the_first_parse_budget_parses_in_the_first_frame(cx: &mut TestAppContext) {
-            let (editor, mut cx) = editor(cx, functions(1100));
+            let (editor, cx) = editor(cx, functions(1100));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let folds = cx.update(|_, cx| editor.read(cx).fold_candidates().to_vec());
             assert!(
@@ -514,7 +514,7 @@ mod tests {
         /// land and the test fails.
         #[gpui::test]
         fn a_first_background_parse_does_not_wait_for_the_edit_debounce(cx: &mut TestAppContext) {
-            let (editor, mut cx) = editor(cx, functions(6300));
+            let (editor, cx) = editor(cx, functions(6300));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.cx.run_until_parked();
 
