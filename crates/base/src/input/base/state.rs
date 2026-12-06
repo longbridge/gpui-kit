@@ -172,11 +172,15 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-h", Backspace, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-k", DeleteToEndOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-delete", DeleteToEndOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -218,7 +222,11 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-b", MoveLeft, Some(CONTEXT)),
         KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-f", MoveRight, Some(CONTEXT)),
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
         KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
@@ -11754,6 +11762,32 @@ mod tests {
             .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 3));
         cx.simulate_keystrokes("x");
         assert_cursors(&mut cx, &view.input, "ax|b\nax|b\nax|b");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn test_control_editing_keys_dispatch(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "a|bc\nde");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.simulate_keystrokes("ctrl-f");
+        assert_cursors(&mut cx, &view.input, "ab|c\nde");
+        cx.simulate_keystrokes("ctrl-b");
+        assert_cursors(&mut cx, &view.input, "a|bc\nde");
+        cx.simulate_keystrokes("ctrl-h");
+        assert_cursors(&mut cx, &view.input, "|bc\nde");
+        cx.simulate_keystrokes("ctrl-f ctrl-k");
+        assert_cursors(&mut cx, &view.input, "b|\nde");
+        cx.simulate_keystrokes("ctrl-k");
+        assert_cursors(&mut cx, &view.input, "b|de");
+
+        view.input
+            .update(&mut cx, |state, cx| state.set_selected_range(0..2, cx));
+        cx.simulate_keystrokes("ctrl-k");
+        assert_cursors(&mut cx, &view.input, "|e");
     }
 
     /// `on_mac` where Up and Down go on to the document edges, `elsewhere` where the caret stays put.
