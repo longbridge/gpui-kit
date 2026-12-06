@@ -691,10 +691,10 @@ impl RangeHighlightFrame {
         // Stable, so each leaf keeps the application's order.
         pieces.sort_by_key(|(key, _, _)| *key);
         let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)> = Vec::new();
-        for (key, range, background) in pieces {
+        for (key, range, paint) in pieces {
             match leaves.last_mut() {
-                Some((last, backgrounds)) if *last == key => backgrounds.push((range, background)),
-                _ => leaves.push((key, vec![(range, background)])),
+                Some((last, paints)) if *last == key => paints.push((range, paint)),
+                _ => leaves.push((key, vec![(range, paint)])),
             }
         }
         Ok((!leaves.is_empty()).then_some(Self { leaves }))
@@ -889,16 +889,6 @@ impl<'a> LeafRemap<'a> {
 mod tests {
     use std::{ops::Range, sync::Arc};
 
-    #[test]
-    fn range_highlight_builder() {
-        let highlight = RangeHighlight::new(1..3, gpui::white());
-        assert_eq!(highlight.range(), 1..3);
-        assert_eq!(highlight.background(), gpui::white());
-        assert_eq!(highlight.foreground(), None);
-        let highlight = highlight.with_foreground(gpui::red());
-        assert_eq!(highlight.foreground(), Some(gpui::red()));
-    }
-
     use gpui::{EntityId, hsla};
 
     use super::{
@@ -909,6 +899,16 @@ mod tests {
         format,
         node::{BlockNode, CodeBlock, NodeContext, Paragraph},
     };
+
+    #[test]
+    fn range_highlight_builder() {
+        let highlight = RangeHighlight::new(1..3, gpui::white());
+        assert_eq!(highlight.range(), 1..3);
+        assert_eq!(highlight.background(), gpui::white());
+        assert_eq!(highlight.foreground(), None);
+        let highlight = highlight.with_foreground(gpui::red());
+        assert_eq!(highlight.foreground(), Some(gpui::red()));
+    }
 
     fn parse(markdown: &str) -> ParsedDocument {
         format::markdown::parse(markdown, &mut NodeContext::default()).expect("parse Markdown")

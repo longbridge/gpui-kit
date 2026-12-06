@@ -3640,7 +3640,7 @@ fn slice_backgrounds(
     start: usize,
     end: usize,
 ) -> Vec<(Range<usize>, RangePaint)> {
-    slice_ranges(backgrounds, start, end, |range, color| (range, *color))
+    slice_ranges(backgrounds, start, end, |range, paint| (range, *paint))
 }
 
 /// A table column's cell widths for layout, excluding the divider after it.
