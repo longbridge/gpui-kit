@@ -272,11 +272,17 @@ impl TabBar {
             cx.new(|_| TabBarDragPreview { label })
         })
         // Every tab hears every move of an active drag, so only the one
-        // under the pointer records which half the drop lands on.
+        // under the pointer records which half the drop lands on, and only
+        // a change of half redraws the bar.
         .on_drag_move::<TabBarDrag>(move |event, _, cx| {
             if event.bounds.contains(&event.event.position) {
                 let after = Self::drops_after(event.event.position.x, event.bounds, rtl);
-                move_side.update(cx, |side, _| *side = after);
+                move_side.update(cx, |side, cx| {
+                    if *side != after {
+                        *side = after;
+                        cx.notify();
+                    }
+                });
             }
         })
         .drag_over::<TabBarDrag>(move |this, _, _, cx| {
