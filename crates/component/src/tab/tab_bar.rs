@@ -265,6 +265,7 @@ impl TabBar {
         tab: Tab,
     ) -> Tab {
         let move_side = drop_after.clone();
+        let hover_side = drop_after.clone();
 
         tab.on_drag(TabBarDrag { from: ix }, move |_, _, _, cx| {
             let label = label.clone();
@@ -278,7 +279,23 @@ impl TabBar {
                 move_side.update(cx, |side, _| *side = after);
             }
         })
-        .drag_over::<TabBarDrag>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
+        .drag_over::<TabBarDrag>(move |this, _, _, cx| {
+            let after = *hover_side.read(cx);
+            // An insertion line on the resolved edge, as the dock marks its
+            // tab-strip drops (tab_panel.rs:636): the start edge lands on
+            // the target's index, the end edge past it, mirrored in a
+            // right-to-left strip by the logical border helpers.
+            if after {
+                this.rounded_e(px(0.), cx)
+                    .border_e(px(2.), cx)
+                    .border_s(px(0.), cx)
+            } else {
+                this.rounded_s(px(0.), cx)
+                    .border_s(px(2.), cx)
+                    .border_e(px(0.), cx)
+            }
+            .border_color(cx.theme().tokens.drop_target)
+        })
         .on_drop::<TabBarDrag>(move |drag, window, cx| {
             let after = *drop_after.read(cx);
             on_reorder(
