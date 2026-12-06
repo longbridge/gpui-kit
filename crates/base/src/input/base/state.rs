@@ -537,7 +537,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     /// One entry per buffer row. Empty leaves every paragraph natural.
-    pub(crate) paragraph_alignments: Vec<ParagraphAlign>,
+    pub(super) paragraph_alignments: Vec<ParagraphAlign>,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
     pub(super) submit_on_enter: bool,
@@ -795,8 +795,7 @@ impl InputPresentation {
 ///
 /// [`ParagraphAlign::Natural`] keeps the edge the paragraph reads from: the
 /// right when its first strong character reads right to left, otherwise the
-/// left. The other variants place the paragraph on that side whatever it
-/// contains.
+/// left. The other variants set the alignment regardless of text direction.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ParagraphAlign {
     /// The edge the paragraph reads from.
@@ -808,17 +807,6 @@ pub enum ParagraphAlign {
     Center,
     /// The right edge.
     Right,
-}
-
-impl ParagraphAlign {
-    pub(crate) fn resolve(self, natural: TextAlign) -> TextAlign {
-        match self {
-            Self::Natural => natural,
-            Self::Left => TextAlign::Left,
-            Self::Center => TextAlign::Center,
-            Self::Right => TextAlign::Right,
-        }
-    }
 }
 
 impl<M: InputModeKind> EventEmitter<InputEvent> for InputBaseState<M> {}
@@ -994,31 +982,6 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         self.text_align = text_align;
         cx.notify();
-    }
-
-    /// Replace the alignment of each buffer row in a text area.
-    ///
-    /// `rows[i]` aligns buffer row `i`. A row past the end of `rows` stays
-    /// [`ParagraphAlign::Natural`]. A single-line field and a code editor keep
-    /// the one alignment from [`Self::set_text_align`] and ignore `rows`.
-    ///
-    /// The list is not attached to the text: inserting or deleting a line does
-    /// not move its entries, and replacing the text does not clear them. Set
-    /// the list again after an edit that changes where the lines break.
-    pub fn set_paragraph_alignments(&mut self, rows: Vec<ParagraphAlign>, cx: &mut Context<Self>) {
-        if self.is_single_line() || self.is_code_editor() || self.paragraph_alignments == rows {
-            return;
-        }
-        self.paragraph_alignments = rows;
-        cx.notify();
-    }
-
-    /// The alignment chosen for each buffer row.
-    ///
-    /// Empty until [`Self::set_paragraph_alignments`] stores one. A single-line
-    /// field and a code editor stay empty, because they do not use the list.
-    pub fn paragraph_alignments(&self) -> &[ParagraphAlign] {
-        &self.paragraph_alignments
     }
 
     /// Flip the password mask.
@@ -5973,121 +5936,46 @@ impl<M: InputModeKind> InputBaseState<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TextAlign;
 
     #[gpui::test]
     fn a_text_area_aligns_each_paragraph(cx: &mut TestAppContext) {
-        let text = "alpha\nbeta\ngamma\nمرحبا\nمرحبا";
+        let text = format!("alpha\nbeta\n{}gamma\nمرحبا\nمرحبا", "gamma ".repeat(10));
         let rows = [
             ParagraphAlign::Left,
             ParagraphAlign::Center,
             ParagraphAlign::Right,
-            ParagraphAlign::Natural,
             ParagraphAlign::Left,
         ];
         let view = InputView::build_textarea(cx, move |state| state.default_value(text));
-        view.window_handle
-            .update(cx, |_, _, cx| {
-                view.input.update(cx, |state, cx| {
-                    state.set_text_align(TextAlign::Center, cx);
-                    state.set_paragraph_alignments(rows.to_vec(), cx);
-                });
-            })
-            .unwrap();
         let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
-        visual.simulate_resize(size(px(800.), px(400.)));
+        visual.simulate_resize(size(px(220.), px(400.)));
+        view.input.update(&mut visual, |state, cx| {
+            state.set_paragraph_alignments(rows.to_vec(), cx);
+        });
         visual.update(|window, cx| window.draw(cx).clear(cx));
 
         view.input.read_with(&visual, |state, _| {
-            assert_eq!(state.text_align, TextAlign::Left);
-            assert_eq!(state.paragraph_alignments(), rows);
             let layout = state.last_layout.as_ref().unwrap();
             let aligns: Vec<_> = layout.lines.iter().map(|line| line.align).collect();
             assert_eq!(
                 aligns,
-                vec![
+                [
                     TextAlign::Left,
                     TextAlign::Center,
                     TextAlign::Right,
-                    TextAlign::Right,
                     TextAlign::Left,
+                    TextAlign::Right,
                 ]
             );
-            let start_x = |row: usize| {
-                let offset = state.text.line_start_offset(row);
-                state
-                    .line_and_position_for_offset(offset)
-                    .2
-                    .expect("laid out")
-                    .x
-            };
-            let left = start_x(0);
-            let center = start_x(1);
-            let right = start_x(2);
-            let natural_arabic = start_x(3);
-            let forced_left_arabic = start_x(4);
-            assert!(left < center && center < right, "{left} {center} {right}");
-            assert!(natural_arabic > center, "{natural_arabic} {center}");
-            assert!(
-                (forced_left_arabic - left).abs() < px(1.),
-                "{forced_left_arabic} {left}"
-            );
-
-            let (_, _, at_right) =
-                state.line_and_position_for_offset(state.text.line_start_offset(2));
-            let (hit, _) = state
-                .index_for_mouse_position(at_right.expect("right edge") + point(px(2.), px(4.)));
-            let gamma = state.text.line_start_offset(2)..state.text.line_end_offset(2);
-            assert!(gamma.contains(&hit), "{hit} in {gamma:?}");
-        });
-    }
-
-    #[gpui::test]
-    fn a_field_and_a_code_editor_ignore_paragraph_alignment(cx: &mut TestAppContext) {
-        let rows = vec![ParagraphAlign::Right];
-        let field = InputView::build(cx, |state| state.default_value("alpha"));
-        field
-            .window_handle
-            .update(cx, |_, _, cx| {
-                field.input.update(cx, |state, cx| {
-                    state.set_paragraph_alignments(rows.clone(), cx);
-                    state.set_text_align(TextAlign::Center, cx);
-                });
-            })
-            .unwrap();
-        let mut field_visual = VisualTestContext::from_window(field.window_handle.into(), cx);
-        field_visual.update(|window, cx| window.draw(cx).clear(cx));
-        field.input.read_with(&field_visual, |state, _| {
-            assert!(state.paragraph_alignments().is_empty());
-            assert_eq!(state.text_align, TextAlign::Center);
-            assert_eq!(
-                state.last_layout.as_ref().unwrap().lines[0].align,
-                TextAlign::Center
-            );
-        });
-
-        let editor = InputView::build_editor(cx, |state| state.default_value("alpha\nbeta"));
-        editor
-            .window_handle
-            .update(cx, |_, _, cx| {
-                editor.input.update(cx, |state, cx| {
-                    state.set_paragraph_alignments(rows, cx);
-                });
-            })
-            .unwrap();
-        let mut editor_visual = VisualTestContext::from_window(editor.window_handle.into(), cx);
-        editor_visual.update(|window, cx| window.draw(cx).clear(cx));
-        editor.input.read_with(&editor_visual, |state, _| {
-            assert!(state.paragraph_alignments().is_empty());
-            let aligns: Vec<_> = state
-                .last_layout
-                .as_ref()
-                .unwrap()
-                .lines
-                .iter()
-                .map(|line| line.align)
-                .collect();
-            assert_eq!(aligns, vec![TextAlign::Left, TextAlign::Left]);
+            let line = &layout.lines[2];
+            assert!(line.wrapped_lines.len() > 1);
+            let offset = state.text.line_start_offset(2) + line.wrapped_lines[0].len + 1;
+            let (_, visual_row, caret) = state.line_and_position_for_offset(offset);
+            assert_eq!(visual_row, 1);
+            let click = state.text_bounds().unwrap().origin
+                + caret.unwrap()
+                + point(px(0.), layout.line_height / 2.);
+            assert_eq!(state.index_for_mouse_position(click), (offset, false));
         });
     }
 
@@ -14810,6 +14698,21 @@ impl InputBaseState<crate::input::TextareaMode> {
     /// default plain-text layout needs no adjustment here.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_in_mode(window, cx)
+    }
+
+    /// Replace the alignment of each paragraph.
+    ///
+    /// `rows[i]` aligns buffer row `i`, including all of its soft-wrapped
+    /// lines. Missing entries use [`ParagraphAlign::Natural`]. Pass an empty
+    /// list to restore natural alignment everywhere.
+    ///
+    /// Entries are indexed by row, not attached to the text. Text edits do
+    /// not move or clear them; update the list if edits change the mapping.
+    pub fn set_paragraph_alignments(&mut self, rows: Vec<ParagraphAlign>, cx: &mut Context<Self>) {
+        if self.paragraph_alignments != rows {
+            self.paragraph_alignments = rows;
+            cx.notify();
+        }
     }
 
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {

@@ -30,7 +30,8 @@ use crate::{
 };
 
 use super::{
-    GutterColumn, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
+    GutterColumn, InputBaseState, ParagraphAlign, PrepaintCaretGeometry, RangeDecorationStyle,
+    TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
@@ -4184,21 +4185,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             whitespace_indicators,
             window,
         );
-        // A text area starts each paragraph at the edge it reads from, unless
-        // that row was placed. A field and a code editor keep one alignment
-        // for the whole.
+        // A field and a code editor keep one alignment for the whole input.
+        // A text area can override the natural alignment of each paragraph.
         for (ix, line) in lines.iter_mut().enumerate() {
             if state.is_single_line() || state.is_code_editor() {
                 line.align = state.text_align;
                 continue;
             }
-            let natural = line.start_align();
-            line.align = last_layout
+            let alignment = last_layout
                 .visible_buffer_lines
                 .get(ix)
                 .and_then(|row| state.paragraph_alignments.get(*row).copied())
-                .unwrap_or_default()
-                .resolve(natural);
+                .unwrap_or_default();
+            line.align = match alignment {
+                ParagraphAlign::Natural => line.start_align(),
+                ParagraphAlign::Left => TextAlign::Left,
+                ParagraphAlign::Center => TextAlign::Center,
+                ParagraphAlign::Right => TextAlign::Right,
+            };
         }
 
         let mut longest_line_width = wrap_width.unwrap_or(px(0.));
