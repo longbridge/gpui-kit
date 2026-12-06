@@ -1,8 +1,13 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::{
-    ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt, checkbox::checkbox_check_icon,
-    h_flex, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip, v_flex,
+    ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt,
+    checkbox::{checkbox_check_icon, unchecked_border_color},
+    h_flex,
+    styled::is_focus_visible,
+    text::Text,
+    tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, ThemeStyled as _};
 use gpui::{
@@ -193,7 +198,10 @@ impl RenderOnce for Radio {
         let (border_color, bg) = if checked {
             (cx.theme().primary, cx.theme().primary)
         } else {
-            (cx.theme().input, cx.theme().input.opacity(0.5))
+            (
+                unchecked_border_color(cx.theme()),
+                cx.theme().input.opacity(0.5),
+            )
         };
         let (border_color, bg) = if disabled {
             (border_color.opacity(0.5), bg.opacity(0.5))
