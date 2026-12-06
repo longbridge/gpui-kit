@@ -9414,6 +9414,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_dragging_after_triple_click_keeps_the_clicked_line(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("aaa\nbbb\nccc", window, cx);
+                state.select_line(5, window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+
+                // Dragging up reaches the line above and still covers the clicked line.
+                state.select_to(0, cx);
+                assert_eq!(state.selected_range(), 0..7);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_ctrl_delete_stops_at_whitespace(cx: &mut TestAppContext) {
         let input_view = InputView::build_textarea(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
