@@ -179,6 +179,7 @@ impl Eq for RenderedText {}
 pub struct RangeHighlight {
     range: Range<usize>,
     background: Hsla,
+    foreground: Option<Hsla>,
 }
 
 impl RangeHighlight {
@@ -187,7 +188,22 @@ impl RangeHighlight {
         Self {
             range,
             background: background.into(),
+            foreground: None,
         }
+    }
+
+    /// Also draw the text of the range in `color`, for a background the
+    /// text's own colour doesn't read on (a find bar's current match drawn
+    /// inverted, say). The text is laid out again in the new colour; its
+    /// width doesn't change. Where text colours overlap, the later one wins.
+    pub fn with_foreground(mut self, color: impl Into<Hsla>) -> Self {
+        self.foreground = Some(color.into());
+        self
+    }
+
+    /// The colour the range's text is drawn in, if the highlight sets one.
+    pub fn foreground(&self) -> Option<Hsla> {
+        self.foreground
     }
 
     pub fn range(&self) -> Range<usize> {
@@ -630,7 +646,25 @@ fn paragraph_source_end(paragraph: &Paragraph) -> Option<usize> {
 pub(crate) struct RangeHighlightFrame {
     /// Sorted by key. A leaf's backgrounds keep the order the application
     /// gave them in, so a later one paints over an earlier one.
-    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)>,
+    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)>,
+}
+
+/// What a range highlight paints over a range of a leaf: its background, and
+/// its text colour if it sets one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RangePaint {
+    pub(crate) background: Hsla,
+    pub(crate) foreground: Option<Hsla>,
+}
+
+impl RangePaint {
+    /// Just a background, as an editor host's decorations are.
+    pub(crate) fn background(background: Hsla) -> Self {
+        Self {
+            background,
+            foreground: None,
+        }
+    }
 }
 
 impl RangeHighlightFrame {
@@ -645,16 +679,18 @@ impl RangeHighlightFrame {
                 .index()
                 .resolve(&highlight.range)
                 .ok_or(RangeHighlightError::InvalidRange(ix))?;
-            pieces.extend(
-                leaf_ranges
-                    .into_iter()
-                    .map(|(key, range)| (key, range, highlight.background)),
-            );
+            pieces.extend(leaf_ranges.into_iter().map(|(key, range)| {
+                let paint = RangePaint {
+                    background: highlight.background,
+                    foreground: highlight.foreground,
+                };
+                (key, range, paint)
+            }));
         }
 
         // Stable, so each leaf keeps the application's order.
         pieces.sort_by_key(|(key, _, _)| *key);
-        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)> = Vec::new();
+        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)> = Vec::new();
         for (key, range, background) in pieces {
             match leaves.last_mut() {
                 Some((last, backgrounds)) if *last == key => backgrounds.push((range, background)),
@@ -664,8 +700,8 @@ impl RangeHighlightFrame {
         Ok((!leaves.is_empty()).then_some(Self { leaves }))
     }
 
-    /// The backgrounds of leaf `key`, in its rendered byte space.
-    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, Hsla)] {
+    /// The backgrounds (and text colours) of leaf `key`, in its rendered byte space.
+    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, RangePaint)] {
         self.leaves
             .binary_search_by_key(&key, |(leaf, _)| *leaf)
             .map_or(&[], |ix| self.leaves[ix].1.as_slice())
@@ -853,9 +889,21 @@ impl<'a> LeafRemap<'a> {
 mod tests {
     use std::{ops::Range, sync::Arc};
 
+    #[test]
+    fn range_highlight_builder() {
+        let highlight = RangeHighlight::new(1..3, gpui::white());
+        assert_eq!(highlight.range(), 1..3);
+        assert_eq!(highlight.background(), gpui::white());
+        assert_eq!(highlight.foreground(), None);
+        let highlight = highlight.with_foreground(gpui::red());
+        assert_eq!(highlight.foreground(), Some(gpui::red()));
+    }
+
     use gpui::{EntityId, hsla};
 
-    use super::{LeafRemap, RangeHighlight, RangeHighlightFrame, RenderedText, TextLeafKey};
+    use super::{
+        LeafRemap, RangeHighlight, RangeHighlightFrame, RangePaint, RenderedText, TextLeafKey,
+    };
     use crate::text::{
         document::ParsedDocument,
         format,
@@ -932,7 +980,12 @@ mod tests {
                 leaves: remap
                     .old_leaves
                     .iter()
-                    .map(|(key, _)| (*key, vec![(0..1, hsla(0.15, 1., 0.5, 0.4))]))
+                    .map(|(key, _)| {
+                        (
+                            *key,
+                            vec![(0..1, RangePaint::background(hsla(0.15, 1., 0.5, 0.4)))],
+                        )
+                    })
                     .collect(),
             };
             assert_eq!(frame.leaves.len(), (rows + 1) * columns);
@@ -941,7 +994,7 @@ mod tests {
             for column in 0..columns {
                 assert_eq!(
                     kept.backgrounds(TextLeafKey::table_cell(0, column)),
-                    &[(0..1, hsla(0.15, 1., 0.5, 0.4))],
+                    &[(0..1, RangePaint::background(hsla(0.15, 1., 0.5, 0.4)))],
                 );
             }
         }
