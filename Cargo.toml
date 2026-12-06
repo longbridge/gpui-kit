@@ -78,9 +78,9 @@ gpui_web = { package = "gpui-pre-web", version = "=0.3.15", default-features = f
 # repository's crates are `gpui`, `gpui_platform` and `gpui_web`, published as
 # `gpui-fast`, `gpui-fast-platform` and `gpui-fast-web`. Restore the crates.io
 # requirements and the profile overrides.
-gpui-fast = { package = "gpui", git = "https://github.com/longbridge/gpui-fast", rev = "cd42dec734c04931750be291ec1d93b9c51b7aec", features = ["windows-manifest-provided-by-host"] }
-gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/longbridge/gpui-fast", rev = "cd42dec734c04931750be291ec1d93b9c51b7aec", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui-fast-web = { package = "gpui_web", git = "https://github.com/longbridge/gpui-fast", rev = "cd42dec734c04931750be291ec1d93b9c51b7aec", default-features = false }
+gpui-fast = { package = "gpui", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", features = ["windows-manifest-provided-by-host"] }
+gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui-fast-web = { package = "gpui_web", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", default-features = false }
 gpui_macros = { package = "gpui-pre-macros", version = "=0.3.15" }
 reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
 sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.15" }
