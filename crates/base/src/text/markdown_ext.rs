@@ -32,6 +32,9 @@ pub type MarkdownBlockParserFn =
 pub type MarkdownBlockRenderFn =
     dyn Fn(&MarkdownNode, &mut Window, &mut App) -> AnyElement + Send + Sync;
 
+/// Decides at render time whether a custom block keeps the gap below it.
+type MarkdownBlockGapBelowFn = dyn Fn(&MarkdownNode) -> bool + Send + Sync;
+
 /// Builds the container of a [block surface](MarkdownExtensions::block_surface).
 pub type BlockSurfaceRenderFn = dyn Fn(&mut Window, &mut App) -> Div + Send + Sync;
 
@@ -51,6 +54,15 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
     /// Plugins are inline by default. Block plugins should return `true`.
     fn is_block(&self) -> bool {
         false
+    }
+
+    /// Whether to leave the paragraph gap below this block node.
+    ///
+    /// This is consulted only for block plugins. Return `false` to render the
+    /// block flush with the following block, including when it draws nothing.
+    /// The default preserves the gap for existing plugins.
+    fn gap_below(&self, _node: &MarkdownNode) -> bool {
+        true
     }
 
     /// Stable name for nodes produced by this plugin.
@@ -252,6 +264,7 @@ pub struct MarkdownExtensions {
     disable_raw_html: bool,
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
+    block_gap_below: HashMap<SharedString, Arc<MarkdownBlockGapBelowFn>>,
     inline_parsers: Vec<Arc<MarkdownInlineParserFn>>,
     inline_renderers: HashMap<SharedString, Arc<MarkdownInlineRenderFn>>,
     block_surfaces: HashMap<SharedString, Arc<BlockSurfaceRenderFn>>,
@@ -389,13 +402,17 @@ impl MarkdownExtensions {
         let plugin = Arc::new(plugin);
         let name = SharedString::from(plugin.name().to_string());
         let parser = plugin.clone();
-        let renderer = plugin;
+        let renderer = plugin.clone();
+        let gap_below = plugin;
 
         if parser.is_block() {
             let mut extensions = self.block_parser(move |node, cx| parser.parse(node, cx));
-            extensions.push_block_renderer(name, move |node, window, cx| {
+            extensions.push_block_renderer(name.clone(), move |node, window, cx| {
                 renderer.render(node, window, cx).into_any_element()
             });
+            extensions
+                .block_gap_below
+                .insert(name, Arc::new(move |node| gap_below.gap_below(node)));
             extensions
         } else {
             let mut extensions = self;
@@ -462,8 +479,10 @@ impl MarkdownExtensions {
         F: Fn(&MarkdownNode, &mut Window, &mut App) -> E + Send + Sync + 'static,
         E: IntoElement,
     {
+        let name = name.into();
+        self.block_gap_below.remove(&name);
         self.block_renderers.insert(
-            name.into(),
+            name,
             Arc::new(move |node, window, cx| renderer(node, window, cx).into_any_element()),
         );
         self.bump_revision();
@@ -551,6 +570,12 @@ impl MarkdownExtensions {
         self.inline_renderers
             .get(node.name())
             .and_then(|render| render(node, context, window, cx))
+    }
+
+    pub(crate) fn block_gap_below(&self, node: &MarkdownNode) -> bool {
+        self.block_gap_below
+            .get(node.name())
+            .is_none_or(|gap_below| gap_below(node))
     }
 
     pub(crate) fn render_block(

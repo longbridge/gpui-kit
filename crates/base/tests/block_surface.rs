@@ -14,8 +14,8 @@ use gpui::{prelude::*, *};
 use gpui_base::{
     TextSelection, TextSelectionLayer,
     text::{
-        MarkdownExtensions, MarkdownNode, RangeHighlight, SelectionFormat, TextView, TextViewState,
-        markdown_ast::Node,
+        MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+        SelectionFormat, TextView, TextViewState, markdown_ast::Node,
     },
 };
 use std::ops::Range;
@@ -543,6 +543,91 @@ fn a_reveal_shows_a_custom_block_inside_a_surface_and_settles(cx: &mut TestAppCo
         assert!(shown, "{card:?} in {viewport:?}");
         drop(doc);
     }
+}
+
+fn empty_block(node: &Node) -> Option<MarkdownNode> {
+    let Node::Html(html) = node else {
+        return None;
+    };
+    (html.value.as_str() == "<Empty />").then(|| MarkdownNode::new("empty", ()))
+}
+
+struct DefaultGapPlugin;
+
+impl MarkdownPlugin for DefaultGapPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "empty"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        empty_block(node)
+    }
+
+    fn render(&self, _: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+    }
+}
+
+struct GaplessPlugin;
+
+impl MarkdownPlugin for GaplessPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "empty"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        empty_block(node)
+    }
+
+    fn render(&self, _: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+    }
+
+    fn gap_below(&self, _: &MarkdownNode) -> bool {
+        false
+    }
+}
+
+#[gpui::test]
+fn a_custom_block_can_omit_the_gap_below_it(cx: &mut TestAppContext) {
+    let source = "before
+
+<Empty />
+
+after";
+    let mut default_doc = open(
+        source,
+        tall(true, SelectionFormat::Plain),
+        MarkdownExtensions::default().plugin(DefaultGapPlugin),
+        cx,
+    );
+    let before_height = default_doc.row_height(0);
+    let default_after = default_doc.marked("after")[0].top();
+    let default_gap = default_doc.row_height(1);
+    assert_eq!(default_gap, px(12.), "existing plugins keep their gap");
+    drop(default_doc);
+
+    let mut doc = open(
+        source,
+        tall(true, SelectionFormat::Plain),
+        MarkdownExtensions::default().plugin(GaplessPlugin),
+        cx,
+    );
+    assert_eq!(
+        doc.row_height(0),
+        before_height,
+        "the preceding paragraph keeps its own gap"
+    );
+    assert_eq!(doc.row_height(1), px(0.));
+    assert_eq!(doc.marked("after")[0].top(), default_after - default_gap);
 }
 
 // Height.
