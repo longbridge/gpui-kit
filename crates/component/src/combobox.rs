@@ -12,6 +12,7 @@ use rust_i18n::t;
 pub use crate::select::Caret;
 
 use crate::ThemeStyled as _;
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
     StyleSized, StyledExt, h_flex,
@@ -739,7 +740,8 @@ where
                             dismiss_handler,
                             cx,
                         ))
-                        .with_priority(gpui_base::POPUP_PRIORITY),
+                        .with_priority(gpui_base::POPUP_PRIORITY)
+                        .extend_beyond_window(),
                     )
                 }),
         )
@@ -1094,6 +1096,7 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
         menu_side,
         id,
         bounds,
+        list.read(cx).items_height(),
         v_flex()
             .occlude()
             .map(|this| match menu_width {
@@ -1107,7 +1110,7 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
                         this.search_placeholder(placeholder)
                     })
                     .with_size(size)
-                    .max_h(menu_max_h)
+                    .max_h(menu_side.items_max_h(menu_max_h))
                     .hold_items_height(menu_side.is_above())
                     .paddings(Edges::all(DROPDOWN_LIST_PADDING)),
             )
@@ -1189,6 +1192,74 @@ mod tests {
                 .disabled(false)
                 .appearance(true);
         });
+    }
+
+    /// Like Select's, a list that fits on neither side of the combobox is
+    /// shortened to the room on the side with more of it, beside the field.
+    #[gpui::test]
+    fn a_list_without_room_on_either_side_is_shortened_beside_the_field(cx: &mut TestAppContext) {
+        use gpui::{
+            IntoElement, ParentElement as _, Render, Styled as _, Window, WindowBounds,
+            WindowOptions, div,
+        };
+
+        struct Page {
+            state: Entity<ComboboxState<SearchableVec<&'static str>>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .pt(px(130.))
+                    .w(px(240.))
+                    .child(Combobox::new(&self.state))
+            }
+        }
+
+        cx.update(crate::init);
+        let mut combobox = None;
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(600.), px(300.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        let items = (0..40)
+                            .map(|ix| &*Box::leak(format!("Item {ix}").into_boxed_str()))
+                            .collect::<Vec<_>>();
+                        let state = cx.new(|cx| {
+                            ComboboxState::new(SearchableVec::new(items), vec![], window, cx)
+                                .searchable(true)
+                        });
+                        combobox = Some(state.clone());
+                        cx.new(|_| Page { state })
+                    },
+                )
+            })
+            .unwrap();
+        let state = combobox.unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let (field, placed) = state.read_with(cx, |state, _| {
+            (state.state.bounds, state.state.menu_side.placed())
+        });
+        let placed = placed.expect("the list is shown");
+        assert!(
+            placed.top() >= field.bottom() + px(5.),
+            "below {field:?}: {placed:?}"
+        );
+        assert!(placed.bottom() <= px(300. - 8. + 1.), "{placed:?}");
     }
 
     #[gpui::test]
