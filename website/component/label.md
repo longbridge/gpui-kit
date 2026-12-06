@@ -21,6 +21,14 @@ use gpui_kit::component::label::{Label, HighlightsMatch};
 Label::new("This is a label")
 ```
 
+### Selectable Text
+
+Use `.selectable(true)` to let a label participate in the window's text selection, including a single drag across the label and a selectable `TextView`. Labels are not selectable by default. Masked and empty labels never participate.
+
+```rust
+Label::new("Section title").selectable(true)
+```
+
 ### Label with Secondary Text
 
 ```rust
@@ -146,6 +154,7 @@ Labels inside parents that have their own ids, such as the rows of a `List`, are
 | `id(id)`            | Set the element id, for labels built in a loop                |
 | `secondary(text)`   | Add secondary text (usually for optional/required indicators) |
 | `masked(bool)`      | Show/hide text with bullet characters                         |
+| `selectable(bool)`  | Join the window's text selection when unmasked and nonempty   |
 | `highlights(match)` | Highlight matching text                                       |
 
 ### HighlightsMatch
