@@ -13,6 +13,12 @@ use gpui::{
 use gpui_base::{CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring};
 
 /// A Checkbox element.
+///
+/// [`Styled`] methods, including `.bg(...)`, style the outer row containing the
+/// indicator and label. The indicator uses the theme's `input_background` when
+/// unchecked and `primary` when checked or indeterminate. For custom indicator
+/// colors, compose [`gpui_base::Checkbox`] and [`gpui_base::CheckboxIndicator`]
+/// directly.
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
