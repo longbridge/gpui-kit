@@ -1642,6 +1642,9 @@ impl PopupMenu {
                 .when(selected, |this| {
                     this.child({
                         let (anchor, left) = self.submenu_anchor;
+                        // Its side is picked by its width, so it shows from the
+                        // frame after it was first measured.
+                        let measured = menu.read(cx).bounds.size.width > Pixels::ZERO;
                         let is_bottom_pos =
                             matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight);
                         deferred(
@@ -1652,6 +1655,7 @@ impl PopupMenu {
                                         .id("submenu")
                                         .test_support()
                                         .occlude()
+                                        .when(!measured, |this| this.opacity(0.))
                                         .when(is_bottom_pos, |this| this.bottom_0())
                                         .when(!is_bottom_pos, |this| this.top_neg_1())
                                         .left(left)
@@ -1805,18 +1809,17 @@ impl Render for PopupMenu {
             // scrollable content there and, with the container's padding added
             // on top, leave a menu that fits scrollable by that padding.
             .on_prepaint(move |bounds, window, cx| {
-                view.update(cx, |menu, cx| {
+                view.update(cx, |menu, _| {
                     let width_changed = menu.bounds.size.width != bounds.size.width;
                     menu.bounds = bounds;
                     menu.beyond_window_area = beyond_window_area(window);
-                    if width_changed {
-                        if let Some(parent) = menu
-                            .parent_menu
-                            .as_ref()
-                            .and_then(|parent| parent.upgrade())
-                        {
-                            parent.update(cx, |_, cx| cx.notify());
-                        }
+                    // The parent picks this menu's side by its width. A
+                    // notify while drawing asks for no frame, so it is sent
+                    // with the next one, or the side waits for other input.
+                    if width_changed && let Some(parent) = menu.parent_menu.clone() {
+                        window.on_next_frame(move |_, cx| {
+                            _ = parent.update(cx, |_, cx| cx.notify());
+                        });
                     }
                 });
             })
@@ -2016,6 +2019,104 @@ mod tests {
                 menu.bounds.size.height
             );
         });
+    }
+
+    /// A submenu opened by a single hover, with no other input to redraw
+    /// the window, opens on the right when there is room for it there but
+    /// not for its parent's width, which stands in for it until it is drawn.
+    /// The room ends 160px right of the parent: past the window with GPUI
+    /// Fast, at the window's edge on the default backend.
+    #[gpui::test]
+    fn a_submenu_opens_on_the_side_with_room_for_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{WindowBounds, WindowOptions, point, size};
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+            shown: bool,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().when(self.shown, |this| {
+                    this.child(
+                        deferred(
+                            anchored()
+                                .position(point(px(150.), px(20.)))
+                                .child(self.menu.clone()),
+                        )
+                        .extend_beyond_window(),
+                    )
+                })
+            }
+        }
+
+        let window_width = if cfg!(feature = "gpui-fast") {
+            400.
+        } else {
+            540.
+        };
+        cx.update(crate::init);
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Point::default(),
+                            size(px(window_width), px(300.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                            menu.min_w(px(230.))
+                                .item(PopupMenuItem::new("About"))
+                                .submenu("Settings", window, cx, |menu, _, _| {
+                                    menu.item(PopupMenuItem::new("Info"))
+                                })
+                        });
+                        cx.new(|_| MenuHost { menu, shown: false })
+                    },
+                )
+            })
+            .unwrap();
+        let menu = window.read_with(cx, |host, _| host.menu.clone()).unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        #[cfg(feature = "gpui-fast")]
+        cx.update(|window, _| {
+            window.simulate_popup_room(Some(Bounds::new(
+                point(px(-500.), px(-500.)),
+                size(px(1040.), px(1300.)),
+            )))
+        });
+        window
+            .update(cx, |host, _, cx| {
+                host.shown = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Hover "Settings". Tests draw a window when it is dirty; deliver the
+        // next frames as the platform would, and draw nothing else.
+        menu.update(cx, |menu, cx| {
+            menu.selected_index = Some(1);
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let parent = menu.read_with(cx, |menu, _| menu.bounds);
+        let submenu = menu
+            .read_with(cx, |menu, _| menu.active_submenu())
+            .expect("the submenu is open")
+            .read_with(cx, |menu, _| menu.bounds);
+        assert_eq!(parent.right(), px(380.));
+        assert!(submenu.size.width < px(160.), "{submenu:?}");
+        assert!(
+            submenu.left() >= parent.right() - px(8.),
+            "{parent:?} {submenu:?}"
+        );
     }
 
     #[gpui::test]
