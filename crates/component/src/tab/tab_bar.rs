@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, App, Background, Bounds, ClickEvent, Context, Edges, ElementId, Entity,
-    EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
+    ElementId, Entity, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -65,6 +65,7 @@ pub struct TabBar {
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     context_menu: Option<Rc<TabContextMenu>>,
+    on_reorder: Option<Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>>,
 }
 
 impl TabBar {
@@ -87,6 +88,7 @@ impl TabBar {
             context_menu: None,
             menu: false,
             max_width: None,
+            on_reorder: None,
         }
     }
 
@@ -210,6 +212,105 @@ impl TabBar {
     {
         self.context_menu = Some(Rc::new(f));
         self
+    }
+
+    /// Let the user rearrange the tabs by dragging one onto another, the way
+    /// browser tabs reorder. The callback's presence turns reordering on, the
+    /// way SwiftUI's `.onMove` gates list moves; there is no separate flag.
+    /// The bar itself stays stateless: on the drop it calls back with the
+    /// dragged tab's index and the index that tab should occupy once the move
+    /// has removed it from its old position, and the caller applies the
+    /// order. The drop lands on the side of the target the pointer is on, so
+    /// dragging onto the last tab's far half reaches the end of the bar.
+    /// Disabled tabs never start a drag. The drag ghost and the drop-side
+    /// insertion line come with the callback and cannot be turned off
+    /// separately.
+    pub fn on_reorder<F>(mut self, on_reorder: F) -> Self
+    where
+        F: Fn(usize, usize, &mut Window, &mut App) + 'static,
+    {
+        self.on_reorder = Some(Rc::new(on_reorder));
+        self
+    }
+
+    /// Where a drop on target `ix` should place a tab coming from `from`:
+    /// the index the moved tab occupies once the move removes it. `after`
+    /// picks the side of the target the pointer is on: `false` lands on its
+    /// index, `true` lands past it, which keeps the end of the bar reachable.
+    fn reorder_to(from: usize, ix: usize, after: bool) -> usize {
+        let target = ix + usize::from(after);
+        if target > from { target - 1 } else { target }
+    }
+
+    /// Whether a drop at `x` lands past the target: the half of the target's
+    /// bounds the pointer is on, mirrored in a right-to-left strip where the
+    /// left half is the past side.
+    fn drops_after(x: Pixels, bounds: Bounds<Pixels>, rtl: bool) -> bool {
+        (x - bounds.center().x > px(0.)) != rtl
+    }
+
+    /// Attach the drag listeners that reorder a bar tab to the tab itself:
+    /// the base tab stops a left-button press from reaching a parent element
+    /// (tabs.rs:196), so listeners on a wrapping element would never see the
+    /// press that starts the drag. The drag carries its tab's index, and a
+    /// drop on the tab at `ix` reports
+    /// `(dragged, reorder_to(dragged, ix, after))` to [`Self::on_reorder`],
+    /// where `after` is the side of the tab the pointer dropped on.
+    fn attach_drag_reorder(
+        on_reorder: Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>,
+        drop_after: Entity<bool>,
+        rtl: bool,
+        ix: usize,
+        label: Option<SharedString>,
+        tab: Tab,
+    ) -> Tab {
+        let move_side = drop_after.clone();
+        let hover_side = drop_after.clone();
+
+        tab.on_drag(TabBarDrag { from: ix }, move |_, _, _, cx| {
+            let label = label.clone();
+            cx.new(|_| TabBarDragPreview { label })
+        })
+        // Every tab hears every move of an active drag, so only the one
+        // under the pointer records which half the drop lands on, and only
+        // a change of half redraws the bar.
+        .on_drag_move::<TabBarDrag>(move |event, _, cx| {
+            if event.bounds.contains(&event.event.position) {
+                let after = Self::drops_after(event.event.position.x, event.bounds, rtl);
+                move_side.update(cx, |side, cx| {
+                    if *side != after {
+                        *side = after;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .drag_over::<TabBarDrag>(move |this, _, _, cx| {
+            let after = *hover_side.read(cx);
+            // An insertion line on the resolved edge, as the dock marks its
+            // tab-strip drops (tab_panel.rs:636): the start edge lands on
+            // the target's index, the end edge past it, mirrored in a
+            // right-to-left strip by the logical border helpers.
+            if after {
+                this.rounded_e(px(0.), cx)
+                    .border_e(px(2.), cx)
+                    .border_s(px(0.), cx)
+            } else {
+                this.rounded_s(px(0.), cx)
+                    .border_s(px(2.), cx)
+                    .border_e(px(0.), cx)
+            }
+            .border_color(cx.theme().tokens.drop_target)
+        })
+        .on_drop::<TabBarDrag>(move |drag, window, cx| {
+            let after = *drop_after.read(cx);
+            on_reorder(
+                drag.from,
+                Self::reorder_to(drag.from, ix, after),
+                window,
+                cx,
+            );
+        })
     }
 
     /// Render the sliding indicator element for animated tab switching.
@@ -526,14 +627,16 @@ impl RenderOnce for TabBar {
         });
         let hovered_ix = hovered_tab.as_ref().and_then(|state| *state.read(cx));
         let has_shape = |ix| selected_index == Some(ix) || hovered_ix == Some(ix);
+        // Which half of the drop target the pointer is on: updated by each
+        // move of a tab drag, read back on the drop.
+        let drop_after = self
+            .on_reorder
+            .is_some()
+            .then(|| window.use_keyed_state(format!("{}-drop-after", self.id), cx, |_, _| false));
 
         for (ix, child) in self.children.into_iter().enumerate() {
-            item_metas.push((
-                child.label.clone(),
-                child.icon.clone(),
-                child.disabled,
-                None,
-            ));
+            let meta_label = child.label.clone();
+            item_metas.push((meta_label.clone(), child.icon.clone(), child.disabled, None));
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
@@ -592,14 +695,35 @@ impl RenderOnce for TabBar {
                 push_end && bounds_rc.is_none() && hovered_tab.is_none(),
                 |this| this.ml_auto(),
             );
+            // Drag reorder rides on the tab itself: the base tab stops a
+            // left-button press from reaching a parent element, so a
+            // wrapping element would never see the press that starts the
+            // drag. Disabled tabs never start a drag or act as a drop
+            // target; a release over one is ignored.
+            let tab = if let Some((on_reorder, drop_after)) = self
+                .on_reorder
+                .as_ref()
+                .zip(drop_after.as_ref())
+                .filter(|_| !disabled)
+            {
+                Self::attach_drag_reorder(
+                    on_reorder.clone(),
+                    drop_after.clone(),
+                    rtl,
+                    ix,
+                    meta_label,
+                    tab,
+                )
+            } else {
+                tab
+            };
             let tab = match self.context_menu.clone() {
                 Some(build) => tab
                     .context_menu(move |menu, window, cx| build(ix, menu, window, cx))
                     .into_any_element(),
                 None => tab.into_any_element(),
             };
-
-            rendered_tabs.push(if let Some(ref rc) = bounds_rc {
+            let rendered = if let Some(ref rc) = bounds_rc {
                 let rc = rc.clone();
                 let selected = selected_index == Some(ix);
                 // `tabs-inner` is tracked by `ScrollHandle`, which indexes its
@@ -672,7 +796,8 @@ impl RenderOnce for TabBar {
                     .into_any_element()
             } else {
                 tab
-            });
+            };
+            rendered_tabs.push(rendered);
         }
         // `ScrollHandle` indexes the strip's children in layout order, which
         // `TabReveal::item` maps back to tab indices.
@@ -805,6 +930,44 @@ impl RenderOnce for TabBar {
 }
 
 type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The drag payload for reordering bar tabs. Only its `from` index travels,
+/// because the bar is stateless: the drop target resolves the destination
+/// against the caller's list through [`TabBar::on_reorder`].
+struct TabBarDrag {
+    from: usize,
+}
+
+/// The ghost that follows the cursor while a bar tab is dragged. It is part
+/// of [`TabBar::on_reorder`] — it has no flag of its own, and its look
+/// follows the dock's drag preview (tab_panel.rs:65-87).
+struct TabBarDragPreview {
+    label: Option<SharedString>,
+}
+
+impl Render for TabBarDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .cursor_grab()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .w(px(96.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().tokens.tab_active)
+            .text_color(cx.theme().tab_foreground)
+            .opacity(0.75)
+            .child(match self.label.clone() {
+                Some(label) => div().min_w_0().truncate().child(label).into_any_element(),
+                None => div().into_any_element(),
+            })
+    }
+}
 
 /// Scrolls a clicked tab into view, the way an `NSScrollView` reveals a
 /// clicked row, and leaves part of the tab beyond it showing so the strip
@@ -2310,5 +2473,141 @@ mod tests {
         cx.simulate_click(item, Default::default());
         cx.run_until_parked();
         assert_eq!(*closed.borrow(), [1]);
+    }
+
+    /// The builder reads back, and the drop index resolution places the
+    /// moved tab by the half of the target the pointer dropped on: before
+    /// lands on the target's index, after lands past it, which keeps the end
+    /// of the bar reachable.
+    #[test]
+    fn on_reorder_defaults_and_drop_index() {
+        let plain = TabBar::new("t");
+        assert!(plain.on_reorder.is_none());
+
+        let bar = TabBar::new("t").on_reorder(|_, _, _, _| {});
+        assert!(bar.on_reorder.is_some());
+
+        // `to` counts after the move removes the tab from `from`.
+        assert_eq!(TabBar::reorder_to(0, 2, false), 1);
+        assert_eq!(TabBar::reorder_to(2, 0, false), 0);
+        assert_eq!(TabBar::reorder_to(1, 2, false), 1);
+        assert_eq!(TabBar::reorder_to(2, 1, false), 1);
+        // Dropping past the target lands one slot later, so the last
+        // position of the bar is reachable.
+        assert_eq!(TabBar::reorder_to(0, 2, true), 2);
+        assert_eq!(TabBar::reorder_to(1, 0, true), 1);
+        assert_eq!(TabBar::reorder_to(3, 0, true), 1);
+        assert_eq!(TabBar::reorder_to(1, 2, true), 2);
+        // Dropping on a tab itself never moves it.
+        assert_eq!(TabBar::reorder_to(1, 1, false), 1);
+        assert_eq!(TabBar::reorder_to(1, 1, true), 1);
+        assert_eq!(TabBar::reorder_to(3, 3, false), 3);
+        assert_eq!(TabBar::reorder_to(3, 3, true), 3);
+        assert_eq!(TabBar::reorder_to(0, 0, false), 0);
+    }
+
+    /// The drop side follows the pointer's half of the target, mirrored in a
+    /// right-to-left strip where the left half is the past side.
+    #[test]
+    fn drop_side_resolves_before_or_after_the_target() {
+        let bounds = Bounds {
+            origin: point(px(100.), px(0.)),
+            size: gpui::Size::new(px(60.), px(32.)),
+        };
+        let left = px(110.);
+        let right = px(150.);
+        let middle = px(130.);
+
+        assert!(!TabBar::drops_after(left, bounds, false));
+        assert!(TabBar::drops_after(right, bounds, false));
+        // The exact middle counts as the left half: before here, and
+        // mirrored into the after side in a right-to-left strip.
+        assert!(!TabBar::drops_after(middle, bounds, false));
+
+        assert!(TabBar::drops_after(left, bounds, true));
+        assert!(!TabBar::drops_after(right, bounds, true));
+        assert!(TabBar::drops_after(middle, bounds, true));
+    }
+
+    struct DragHarness {
+        calls: Rc<RefCell<Vec<(usize, usize)>>>,
+    }
+
+    impl Render for DragHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.calls.clone();
+            TabBar::new("drag-tabs")
+                .w(px(360.))
+                .on_reorder(move |from, to, _, _| calls.borrow_mut().push((from, to)))
+                .children(["First", "Second", "Third"].map(|label| {
+                    Tab::new()
+                        .debug_selector(move || format!("{label}-tab"))
+                        .label(label)
+                }))
+        }
+    }
+
+    fn drag_harness(
+        cx: &mut TestAppContext,
+    ) -> (&mut gpui::VisualTestContext, Rc<RefCell<Vec<(usize, usize)>>>) {
+        cx.update(crate::theme::init);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let calls = calls.clone();
+            move |_, _| DragHarness { calls }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, calls)
+    }
+
+    fn drag_the_first_tab_to(
+        cx: &mut gpui::VisualTestContext,
+        from: gpui::Point<Pixels>,
+        at: gpui::Point<Pixels>,
+    ) {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(from.x + px(10.), from.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A drop resolves the half of the target the pointer let go on, and a
+    /// move repeated over the same spot never flips the resolved side: the
+    /// two drops below bracket the target's center from both halves, the
+    /// second revisiting one exact position.
+    #[gpui::test]
+    fn a_drop_lands_on_the_half_the_pointer_released_over(cx: &mut TestAppContext) {
+        let (cx, calls) = drag_harness(cx);
+        let first = cx.debug_bounds("First-tab").unwrap().center();
+        let third = cx.debug_bounds("Third-tab").unwrap();
+        let before_half = point(third.center().x - px(10.), third.center().y);
+        let after_half = point(third.center().x + px(10.), third.center().y);
+
+        drag_the_first_tab_to(cx, first, after_half);
+        drag_the_first_tab_to(cx, first, before_half);
+
+        assert_eq!(*calls.borrow(), [(0, 2), (0, 1)]);
+    }
+
+    /// A right-to-left strip mirrors the halves: the target's right edge is
+    /// the before side, its left edge the past side.
+    #[gpui::test]
+    fn an_rtl_bar_mirrors_the_drop_halves(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (cx, calls) = drag_harness(cx);
+        let first = cx.debug_bounds("First-tab").unwrap().center();
+        let third = cx.debug_bounds("Third-tab").unwrap();
+        let before_half = point(third.center().x + px(10.), third.center().y);
+        let after_half = point(third.center().x - px(10.), third.center().y);
+
+        drag_the_first_tab_to(cx, first, before_half);
+        drag_the_first_tab_to(cx, first, after_half);
+
+        assert_eq!(*calls.borrow(), [(0, 1), (0, 2)]);
     }
 }
