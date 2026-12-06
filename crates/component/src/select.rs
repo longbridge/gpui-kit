@@ -655,6 +655,7 @@ where
                             &menu_side,
                             ("select-popup", cx.entity_id()),
                             bounds,
+                            self.state.list.read(cx).items_height(),
                             v_flex()
                                 .occlude()
                                 .map(|this| match self.state.menu_width {
@@ -671,7 +672,7 @@ where
                                             },
                                         )
                                         .with_size(self.state.size)
-                                        .max_h(self.state.menu_max_h)
+                                        .max_h(menu_side.items_max_h(self.state.menu_max_h))
                                         .hold_items_height(menu_side.is_above())
                                         .when_some(self.state.scroll_bounce, |list, on| {
                                             list.scroll_bounce(on)
@@ -943,7 +944,7 @@ mod tests {
 
     struct MenuSideProbe {
         state: gpui::Entity<SelectState<SearchableVec<String>>>,
-        at_bottom: bool,
+        top: gpui::Pixels,
     }
 
     impl gpui::Render for MenuSideProbe {
@@ -952,10 +953,10 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
+            use gpui::{ParentElement as _, Styled as _};
 
             gpui::div()
-                .when(self.at_bottom, |this| this.pt(gpui::px(1000.)))
+                .pt(self.top)
                 .child(Select::new(&self.state).w(gpui::px(200.)))
         }
     }
@@ -971,7 +972,7 @@ mod tests {
                         SelectState::new(SearchableVec::new(items), None, window, cx)
                             .searchable(true)
                     }),
-                    at_bottom,
+                    top: gpui::px(if at_bottom { 1000. } else { 0. }),
                 }
             });
             let state = view.read_with(cx, |view, _| view.state.clone());
@@ -991,6 +992,78 @@ mod tests {
                 "closing forgets the side",
             );
         }
+    }
+
+    /// A list that fits on neither side of its trigger is shortened to the
+    /// room on the side with more of it, and stays there instead of being
+    /// pushed over the trigger: the window's with the default backend, the
+    /// room beyond it with GPUI Fast (a 500px tall screen with the window
+    /// 100px down it).
+    #[gpui::test]
+    fn a_list_without_room_on_either_side_is_shortened_beside_its_trigger(cx: &mut TestAppContext) {
+        use gpui::{Bounds, WindowBounds, WindowOptions, point, px, size};
+
+        cx.update(crate::init);
+        let mut select = None;
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(600.), px(300.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        let items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+                        let state = cx.new(|cx| {
+                            SelectState::new(SearchableVec::new(items), None, window, cx)
+                                .searchable(true)
+                        });
+                        select = Some(state.clone());
+                        cx.new(|_| MenuSideProbe {
+                            state,
+                            top: px(130.),
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let state = select.unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let bottom_limit = if cfg!(feature = "gpui-fast") {
+            #[cfg(feature = "gpui-fast")]
+            cx.update(|window, _| {
+                window.simulate_popup_room(Some(Bounds::new(
+                    point(px(-200.), px(-100.)),
+                    size(px(1200.), px(500.)),
+                )))
+            });
+            px(400. - 8.)
+        } else {
+            px(300. - 8.)
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let (trigger, placed) = state.read_with(cx, |state, _| {
+            (state.state.bounds, state.state.menu_side.placed())
+        });
+        let placed = placed.expect("the list is shown");
+        assert!(
+            placed.top() >= trigger.bottom() + px(5.),
+            "below {trigger:?}: {placed:?}"
+        );
+        assert!(placed.bottom() <= bottom_limit + px(1.), "{placed:?}");
+        assert!(
+            placed.bottom() >= bottom_limit - px(1.),
+            "it takes the room: {placed:?}"
+        );
     }
 
     #[gpui::test]
