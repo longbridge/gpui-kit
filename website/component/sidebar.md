@@ -197,6 +197,17 @@ SidebarMenuItem::new("Settings")
     .suffix(IconName::ChevronRight)
 ```
 
+### Avatars and Other Prefixes
+
+Use `prefix` to put an element at the start of an item, before its icon, such as a person's avatar. It stays while the sidebar is collapsed, with the label as its tooltip; an item with both a prefix and an icon then shows the prefix alone.
+
+```rust
+use gpui_kit::component::avatar::Avatar;
+
+SidebarMenuItem::new("Jason Lee")
+    .prefix(|_, _| Avatar::new().name("Jason Lee").xsmall())
+```
+
 ### Right-Side Placement
 
 ```rust
