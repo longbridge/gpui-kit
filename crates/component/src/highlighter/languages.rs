@@ -517,7 +517,12 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
-            Self::Swift => (tree_sitter_swift::LANGUAGE, "", "", ""),
+            Self::Swift => (
+                tree_sitter_swift::LANGUAGE,
+                tree_sitter_swift::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-scala")]
             Self::Scala => (
                 tree_sitter_scala::LANGUAGE,
@@ -533,11 +538,21 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
-            Self::CSharp => (tree_sitter_c_sharp::LANGUAGE, "", "", ""),
+            Self::CSharp => (
+                tree_sitter_c_sharp::LANGUAGE,
+                tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-graphql")]
             Self::GraphQL => (tree_sitter_graphql::LANGUAGE, "", "", ""),
             #[cfg(feature = "tree-sitter-proto")]
-            Self::Proto => (tree_sitter_proto::LANGUAGE, "", "", ""),
+            Self::Proto => (
+                tree_sitter_proto::LANGUAGE,
+                include_str!("languages/proto/highlights.scm"),
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-make")]
             Self::Make => (
                 tree_sitter_make::LANGUAGE,
@@ -546,7 +561,12 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
-            Self::CMake => (tree_sitter_cmake::LANGUAGE, "", "", ""),
+            Self::CMake => (
+                tree_sitter_cmake::LANGUAGE,
+                tree_sitter_cmake::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-typescript")]
             Self::TypeScript => (
                 tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -706,6 +726,35 @@ mod tests {
             highlights.ends_with(cpp_query),
             "the C++-specific query is appended after the C one"
         );
+    }
+
+    /// Swift, C#, Protocol Buffers and CMake used to be registered with
+    /// empty highlights, so their files parsed but were never coloured.
+    #[test]
+    fn test_highlights_compile_for_grammars_that_had_none() {
+        let languages = [
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
+            Language::Swift,
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
+            Language::CSharp,
+            #[cfg(feature = "tree-sitter-proto")]
+            Language::Proto,
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
+            Language::CMake,
+        ];
+        for language in languages {
+            let config = language.config();
+            let grammar = config.language.expect("a grammar");
+            let query =
+                tree_sitter::Query::new(&grammar, &config.highlights).unwrap_or_else(|err| {
+                    panic!("{} highlights don't compile: {err}", language.name())
+                });
+            assert!(
+                query.pattern_count() > 0,
+                "{} has no highlights",
+                language.name()
+            );
+        }
     }
 
     #[test]
