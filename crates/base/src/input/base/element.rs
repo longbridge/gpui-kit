@@ -4184,15 +4184,21 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             whitespace_indicators,
             window,
         );
-        // A text area starts each paragraph at the edge it reads from, the way
-        // a native text view's natural alignment does; a field and a code
-        // editor keep one alignment for the whole.
-        for line in &mut lines {
-            line.align = if state.is_single_line() || state.is_code_editor() {
-                state.text_align
-            } else {
-                line.start_align()
-            };
+        // A text area starts each paragraph at the edge it reads from, unless
+        // that row was placed. A field and a code editor keep one alignment
+        // for the whole.
+        for (ix, line) in lines.iter_mut().enumerate() {
+            if state.is_single_line() || state.is_code_editor() {
+                line.align = state.text_align;
+                continue;
+            }
+            let natural = line.start_align();
+            line.align = last_layout
+                .visible_buffer_lines
+                .get(ix)
+                .and_then(|row| state.paragraph_alignments.get(*row).copied())
+                .unwrap_or_default()
+                .resolve(natural);
         }
 
         let mut longest_line_width = wrap_width.unwrap_or(px(0.));
