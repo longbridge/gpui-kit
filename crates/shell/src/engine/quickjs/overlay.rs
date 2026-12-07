@@ -767,7 +767,7 @@ mod tests {
     /// every window the command opened they threw "needs a ShellRoot".
     #[cfg(feature = "components")]
     #[gpui::test]
-    fn overlays_reach_the_root_inside_the_catalog_window(cx: &mut TestAppContext) {
+    async fn overlays_reach_the_root_inside_the_catalog_window(cx: &mut TestAppContext) {
         cx.update(crate::components::init);
         let runtime = cx.update(ShellRuntime::new).expect("runtime");
         std::mem::forget(runtime.clone());
@@ -784,13 +784,18 @@ mod tests {
                     show: false,
                     ..Default::default()
                 };
-                open(cx, options, &mut |window, cx| {
-                    let content = cx.new(|_| Empty).into();
-                    let root = cx.new(|cx| ShellRoot::new(content, window, cx));
-                    *sink.borrow_mut() = Some(root.clone());
-                    root.into()
-                })
+                open(
+                    cx,
+                    options,
+                    Box::new(move |window, cx| {
+                        let content = cx.new(|_| Empty).into();
+                        let root = cx.new(|cx| ShellRoot::new(content, window, cx));
+                        *sink.borrow_mut() = Some(root.clone());
+                        root.into()
+                    }),
+                )
             })
+            .await
             .expect("window");
         let root: Entity<ShellRoot> = built.borrow_mut().take().expect("root");
         let cx = &mut VisualTestContext::from_window(handle, cx);

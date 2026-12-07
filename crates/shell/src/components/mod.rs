@@ -77,18 +77,20 @@ pub fn new_isolated_runtime() -> gpui_shell::anyhow::Result<std::rc::Rc<gpui_she
 fn open_window_with_root(
     cx: &mut gpui_shell::gpui::App,
     options: gpui_shell::gpui::WindowOptions,
-    build: &mut dyn FnMut(
-        &mut gpui_shell::gpui::Window,
-        &mut gpui_shell::gpui::App,
-    ) -> gpui_shell::gpui::AnyView,
-) -> gpui_shell::anyhow::Result<gpui_shell::gpui::AnyWindowHandle> {
+    build: Box<
+        dyn FnOnce(
+            &mut gpui_shell::gpui::Window,
+            &mut gpui_shell::gpui::App,
+        ) -> gpui_shell::gpui::AnyView,
+    >,
+) -> gpui_shell::gpui::Task<gpui_shell::anyhow::Result<gpui_shell::gpui::AnyWindowHandle>> {
     use gpui_shell::gpui::AppContext as _;
 
-    let handle = cx.open_window(with_title_bar(options), |window, cx| {
+    let opening = cx.open_window(with_title_bar(options), move |window, cx| {
         let inner = build(window, cx);
         cx.new(|cx| gpui_component::Root::new(inner, window, cx))
-    })?;
-    Ok(handle.into())
+    });
+    cx.spawn(async move |_| Ok(opening.await?.into()))
 }
 
 /// Hands the window chrome to `gpui_component::TitleBar`.
@@ -133,7 +135,7 @@ mod tests {
     /// The other catalog tests build their own `Root`, which is why none
     /// of them noticed.
     #[gpui::test]
-    fn the_catalog_opens_a_window_its_overlays_can_find(cx: &mut gpui::TestAppContext) {
+    async fn the_catalog_opens_a_window_its_overlays_can_find(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
 
         let components = super::components().unwrap();
@@ -148,8 +150,13 @@ mod tests {
                     show: false,
                     ..Default::default()
                 };
-                open(cx, options, &mut |_window, cx| cx.new(|_| Blank).into())
+                open(
+                    cx,
+                    options,
+                    Box::new(|_window, cx| cx.new(|_| Blank).into()),
+                )
             })
+            .await
             .expect("the catalog must open a window");
 
         let found = handle
@@ -172,7 +179,7 @@ mod tests {
     /// `debug_assertions`, so `debug_bounds` is always `None` under `--release`.
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn a_dialog_opened_through_the_catalog_window_is_drawn(cx: &mut gpui::TestAppContext) {
+    async fn a_dialog_opened_through_the_catalog_window_is_drawn(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         use gpui_component::WindowExt as _;
 
@@ -186,8 +193,13 @@ mod tests {
                     show: false,
                     ..Default::default()
                 };
-                open(cx, options, &mut |_window, cx| cx.new(|_| Blank).into())
+                open(
+                    cx,
+                    options,
+                    Box::new(|_window, cx| cx.new(|_| Blank).into()),
+                )
             })
+            .await
             .unwrap();
 
         handle

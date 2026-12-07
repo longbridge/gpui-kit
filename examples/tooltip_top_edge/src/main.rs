@@ -47,6 +47,6 @@ fn main() {
         gpui_kit::open_window(window_options, cx, |_, cx| {
             cx.new(|_| TooltipTopEdgeExample)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

@@ -155,7 +155,7 @@ pub fn run(
                 }
             })
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     };
 

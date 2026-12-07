@@ -1220,12 +1220,12 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
+            cx.open_window(Default::default(), move |window, cx| {
                 let view = cx.new(|_| ManagedTrigger);
                 cx.new(|cx| crate::Root::new(view, window, cx))
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         _ = tooltip_painted(cx);
 

@@ -741,7 +741,7 @@ pub fn run(app: Application, component: impl Into<String>) {
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| BaseShowcase::new(component, window, cx))
         })
-        .expect("failed to open gpui-base example window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
@@ -762,7 +762,7 @@ pub fn run_embedded(app: Application, component: impl Into<String>) -> gpui::App
         cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(|cx| BaseShowcase::new(component, window, cx))
         })
-        .expect("failed to open gpui-base example window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     })
 }

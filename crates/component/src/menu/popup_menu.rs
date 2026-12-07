@@ -2051,17 +2051,18 @@ mod tests {
             room_right
         };
         cx.update(crate::init);
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            Point::default(),
-                            size(px(window_width), px(300.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Point::default(),
+                        size(px(window_width), px(300.)),
+                    ))),
+                    ..Default::default()
+                },
+                {
+                    let window_width = window_width.clone();
+                    move |window, cx| {
                         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
                             menu.min_w(px(230.))
                                 .item(PopupMenuItem::new("About"))
@@ -2070,10 +2071,11 @@ mod tests {
                                 })
                         });
                         cx.new(|_| MenuHost { menu, shown: false })
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.executor().block_test(window).unwrap();
         let menu = window.read_with(cx, |host, _| host.menu.clone()).unwrap();
         let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
         #[cfg(feature = "gpui-fast")]

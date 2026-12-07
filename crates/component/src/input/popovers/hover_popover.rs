@@ -354,27 +354,31 @@ mod tests {
     /// first word.
     fn hover(cx: &mut TestAppContext, height: f32) -> (Entity<EditorState>, VisualTestContext) {
         cx.update(crate::init);
-        let mut editor = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Default::default(),
-                            size: size(px(600.), px(height)),
-                        })),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(600.), px(height)),
+                    })),
+                    ..Default::default()
+                },
+                {
+                    let editor_slot = editor_slot.clone();
+                    let height = height.clone();
+                    move |window, cx| {
                         let state =
                             cx.new(|cx| EditorState::new(window, cx).default_value("value"));
-                        editor = Some(state.clone());
+                        *editor_slot.borrow_mut() = Some(state.clone());
                         let probe = cx.new(|_| Probe { state });
                         cx.new(|cx| crate::Root::new(probe, window, cx))
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx, &state);

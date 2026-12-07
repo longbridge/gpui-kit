@@ -492,16 +492,20 @@ mod tests {
     fn pressing_a_step_button_never_takes_focus_off_the_editor(cx: &mut TestAppContext) {
         cx.update(crate::init);
 
-        let mut created: Option<Entity<InputState>> = None;
+        let created_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.set_global(Theme::default());
-                let state = cx.new(|cx| InputState::new(window, cx).step(1.));
-                created = Some(state.clone());
-                cx.new(|_| StepperHarness { state })
+            cx.open_window(Default::default(), {
+                let created_slot = created_slot.clone();
+                move |window, cx| {
+                    cx.set_global(Theme::default());
+                    let state = cx.new(|cx| InputState::new(window, cx).step(1.));
+                    *created_slot.borrow_mut() = Some(state.clone());
+                    cx.new(|_| StepperHarness { state })
+                }
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
+        let created = created_slot.take();
         let state = created.unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
 

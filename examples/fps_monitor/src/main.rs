@@ -420,6 +420,6 @@ fn main() {
             window.set_window_title("FPS Monitor");
             cx.new(|cx| Example::new(window, cx))
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }

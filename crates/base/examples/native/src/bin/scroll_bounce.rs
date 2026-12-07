@@ -165,7 +165,7 @@ fn main() {
                 })
             },
         )
-        .expect("open scroll bounce example");
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

@@ -56,6 +56,6 @@ fn main() {
                     )),
                 })
             })
-            .expect("open link preview example");
+            .detach_and_log_err(cx);
         });
 }

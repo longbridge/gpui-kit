@@ -773,29 +773,32 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut editor = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Default::default(),
-                            size: size(px(800.), px(480.)),
-                        })),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(800.), px(480.)),
+                    })),
+                    ..Default::default()
+                },
+                {
+                    let editor_slot = editor_slot.clone();
+                    move |window, cx| {
                         let state = cx.new(|cx| {
                             crate::input::EditorState::new(window, cx)
                                 .default_value("{\"host\": \"a.test\"}")
                         });
-                        editor = Some(state.clone());
+                        *editor_slot.borrow_mut() = Some(state.clone());
                         let probe = cx.new(|_| SearchProbe { state });
                         cx.new(|cx| crate::Root::new(probe, window, cx))
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
 
@@ -863,18 +866,21 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut editor = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let editor_slot = editor_slot.clone();
+                move |window, cx| {
                     let state =
                         cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true));
-                    editor = Some(state.clone());
+                    *editor_slot.borrow_mut() = Some(state.clone());
                     let probe = cx.new(|_| EditorProbe(state));
                     cx.new(|cx| crate::Root::new(probe, window, cx))
-                })
+                }
             })
-            .unwrap();
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         // Searches "foo" with the panel in `replace_mode`, or closed, and

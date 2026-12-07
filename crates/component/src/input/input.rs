@@ -1226,17 +1226,21 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut editor = None;
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let state =
-                    cx.new(|cx| crate::input::EditorState::new(window, cx).language(language));
-                editor = Some(state.clone());
-                let probe = cx.new(|_| Probe { editor: state });
-                cx.new(|cx| crate::Root::new(probe, window, cx))
+            cx.open_window(Default::default(), {
+                let editor_slot = editor_slot.clone();
+                move |window, cx| {
+                    let state =
+                        cx.new(|cx| crate::input::EditorState::new(window, cx).language(language));
+                    *editor_slot.borrow_mut() = Some(state.clone());
+                    let probe = cx.new(|_| Probe { editor: state });
+                    cx.new(|cx| crate::Root::new(probe, window, cx))
+                }
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -1563,35 +1567,47 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut input = None;
-        let mut textarea = None;
-        let mut editor = None;
-        let mut other_focus = None;
-        let mut otp = None;
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let input_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let other_focus_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let otp_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let textarea_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let state = cx.new(|cx| InputState::new(window, cx));
-                let textarea_state = cx.new(|cx| crate::input::TextareaState::new(window, cx));
-                let editor_state =
-                    cx.new(|cx| crate::input::EditorState::new(window, cx).language("rust"));
-                let otp_state = cx.new(|cx| gpui_base::OtpState::new(6, window, cx));
-                input = Some(state.clone());
-                textarea = Some(textarea_state.clone());
-                editor = Some(editor_state.clone());
-                otp = Some(otp_state.clone());
-                let other = cx.focus_handle();
-                other_focus = Some(other.clone());
-                let probe = cx.new(|_| Probe {
-                    input: state,
-                    textarea: textarea_state,
-                    editor: editor_state,
-                    otp: otp_state,
-                    other,
-                });
-                cx.new(|cx| Root::new(probe, window, cx))
+            cx.open_window(Default::default(), {
+                let editor_slot = editor_slot.clone();
+                let input_slot = input_slot.clone();
+                let other_focus_slot = other_focus_slot.clone();
+                let otp_slot = otp_slot.clone();
+                let textarea_slot = textarea_slot.clone();
+                move |window, cx| {
+                    let state = cx.new(|cx| InputState::new(window, cx));
+                    let textarea_state = cx.new(|cx| crate::input::TextareaState::new(window, cx));
+                    let editor_state =
+                        cx.new(|cx| crate::input::EditorState::new(window, cx).language("rust"));
+                    let otp_state = cx.new(|cx| gpui_base::OtpState::new(6, window, cx));
+                    *input_slot.borrow_mut() = Some(state.clone());
+                    *textarea_slot.borrow_mut() = Some(textarea_state.clone());
+                    *editor_slot.borrow_mut() = Some(editor_state.clone());
+                    *otp_slot.borrow_mut() = Some(otp_state.clone());
+                    let other = cx.focus_handle();
+                    *other_focus_slot.borrow_mut() = Some(other.clone());
+                    let probe = cx.new(|_| Probe {
+                        input: state,
+                        textarea: textarea_state,
+                        editor: editor_state,
+                        otp: otp_state,
+                        other,
+                    });
+                    cx.new(|cx| Root::new(probe, window, cx))
+                }
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
+        let input = input_slot.take();
+        let other_focus = other_focus_slot.take();
+        let otp = otp_slot.take();
+        let textarea = textarea_slot.take();
         let input = input.unwrap();
         let textarea = textarea.unwrap();
         let editor = editor.unwrap();
@@ -1647,25 +1663,33 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut input = None;
-        let mut other_focus = None;
-        let mut probe_entity = None;
+        let input_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let other_focus_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let probe_entity_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let state = cx.new(|cx| InputState::new(window, cx));
-                input = Some(state.clone());
-                let other = cx.focus_handle();
-                other_focus = Some(other.clone());
-                let probe = cx.new(|_| Probe {
-                    input: state,
-                    show_input: true,
-                    other,
-                });
-                probe_entity = Some(probe.clone());
-                cx.new(|cx| Root::new(probe, window, cx))
+            cx.open_window(Default::default(), {
+                let input_slot = input_slot.clone();
+                let other_focus_slot = other_focus_slot.clone();
+                let probe_entity_slot = probe_entity_slot.clone();
+                move |window, cx| {
+                    let state = cx.new(|cx| InputState::new(window, cx));
+                    *input_slot.borrow_mut() = Some(state.clone());
+                    let other = cx.focus_handle();
+                    *other_focus_slot.borrow_mut() = Some(other.clone());
+                    let probe = cx.new(|_| Probe {
+                        input: state,
+                        show_input: true,
+                        other,
+                    });
+                    *probe_entity_slot.borrow_mut() = Some(probe.clone());
+                    cx.new(|cx| Root::new(probe, window, cx))
+                }
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
+        let input = input_slot.take();
+        let other_focus = other_focus_slot.take();
+        let probe_entity = probe_entity_slot.take();
         let input: AnyInputState = input.unwrap().into();
         let other_focus = other_focus.unwrap();
         let probe = probe_entity.unwrap();

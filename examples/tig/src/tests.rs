@@ -18,19 +18,23 @@ fn details(path: &str, content: &str) -> CommitDetails {
 }
 
 #[gpui_kit::test]
-fn commit_navigation_discards_old_results_and_preserves_keyboard_focus(cx: &mut TestAppContext) {
+async fn commit_navigation_discards_old_results_and_preserves_keyboard_focus(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     cx.update(super::init);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
-                view.seed_history(cx);
-                view
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
+                    view.seed_history(cx);
+                    view
+                })
             })
         })
-        .unwrap()
-    });
+        .await
+        .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("down", cx);
@@ -130,7 +134,7 @@ impl Tig {
 }
 
 #[gpui_kit::test]
-fn long_commit_message_scrolls_and_resets_when_the_commit_changes(cx: &mut TestAppContext) {
+async fn long_commit_message_scrolls_and_resets_when_the_commit_changes(cx: &mut TestAppContext) {
     use gpui_kit::component::{
         Theme,
         diff::{DiffLineRange, DiffSide},
@@ -142,32 +146,36 @@ fn long_commit_message_scrolls_and_resets_when_the_commit_changes(cx: &mut TestA
 
     cx.update(gpui_kit::init);
     cx.update(super::init);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(px(1200.), px(800.)),
-                ))),
-                ..WindowOptions::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
-                    view.seed_history(cx);
-                    view.message = (0..60)
-                        .map(|ix| {
-                            format!("Paragraph {ix}: explain this change and its validation.\n\n")
-                        })
-                        .collect::<String>()
-                        .into();
-                    view
-                })
-            },
-        )
-        .unwrap()
-    });
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1200.), px(800.)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
+                        view.seed_history(cx);
+                        view.message = (0..60)
+                            .map(|ix| {
+                                format!(
+                                    "Paragraph {ix}: explain this change and its validation.\n\n"
+                                )
+                            })
+                            .collect::<String>()
+                            .into();
+                        view
+                    })
+                },
+            )
+        })
+        .await
+        .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("commit-message-toggle", cx);
@@ -207,19 +215,21 @@ fn long_commit_message_scrolls_and_resets_when_the_commit_changes(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn startup_file_is_selected_once_and_missing_paths_report_an_error(cx: &mut TestAppContext) {
+async fn startup_file_is_selected_once_and_missing_paths_report_an_error(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
-                view._history_task = Task::ready(());
-                view.loading_history = false;
-                view.with_initial_file(Some("other.txt".into()), Some(1))
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Tig::new(Repository::new(PathBuf::from(".")), window, cx);
+                    view._history_task = Task::ready(());
+                    view.loading_history = false;
+                    view.with_initial_file(Some("other.txt".into()), Some(1))
+                })
             })
         })
-        .unwrap()
-    });
+        .await
+        .unwrap();
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |view, cx| {
             let mut commit = details("new.txt", "new");

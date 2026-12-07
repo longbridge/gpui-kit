@@ -1217,18 +1217,19 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut combobox = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(0.), px(0.)),
-                            size(px(600.), px(300.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let combobox_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(600.), px(300.)),
+                    ))),
+                    ..Default::default()
+                },
+                {
+                    let combobox_slot = combobox_slot.clone();
+                    move |window, cx| {
                         let items = (0..40)
                             .map(|ix| &*Box::leak(format!("Item {ix}").into_boxed_str()))
                             .collect::<Vec<_>>();
@@ -1236,12 +1237,14 @@ mod tests {
                             ComboboxState::new(SearchableVec::new(items), vec![], window, cx)
                                 .searchable(true)
                         });
-                        combobox = Some(state.clone());
+                        *combobox_slot.borrow_mut() = Some(state.clone());
                         cx.new(|_| Page { state })
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let combobox = combobox_slot.take();
         let state = combobox.unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));

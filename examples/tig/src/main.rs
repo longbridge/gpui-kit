@@ -98,7 +98,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Tig::new(repository, window, cx).with_initial_file(file, line))
             })
-            .expect("Failed to open Git history window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

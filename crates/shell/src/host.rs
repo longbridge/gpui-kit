@@ -847,58 +847,73 @@ fn run(
             // this point only wants a `&mut Window`, so the handle is untyped
             // either way.
             let options = window_options(&root, brand, window_size, identity, packaged, cx);
-            let window = match window_opener {
-                Some(open) => {
-                    let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
-                    open(cx, options, &mut build).expect("failed to open window")
-                }
-                None => AnyWindowHandle::from(
-                    cx.open_window(options, build)
-                        .expect("failed to open window"),
+            let opening = match window_opener {
+                Some(open) => open(
+                    cx,
+                    options,
+                    Box::new(move |window: &mut Window, cx: &mut App| build(window, cx).into()),
                 ),
+                None => {
+                    let opening = cx.open_window(options, build);
+                    cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
+                }
             };
 
-            // Launched from a terminal, a GPUI process opens its window behind
-            // whatever was in front — the terminal itself — and an application
-            // that does not come forward looks like one that has not started.
-            // This command *is* the application, so it brings itself forward
-            // the way a double-clicked application would.
-            //
-            // Deferred to the next turn of the loop: asked for while the
-            // application is still finishing its launch, the request is dropped.
-            //
-            // A spawned task rather than `cx.defer`: a deferred effect runs at
-            // the end of whatever update flushes next, and on Wayland that can
-            // be a platform callback. The desktop portal's button-layout and
-            // appearance events call into the window while GPUI still holds the
-            // Wayland client state borrowed, so activating from inside one
-            // panics on that borrow, and the window dropped while unwinding
-            // panics again and aborts. Whether the portal answers before the
-            // first flush is a race, which is why only some launches crashed.
-            // A task is polled from the executor's own event source, outside
-            // every platform callback.
+            // Windows open on a later turn of the loop; everything below needs
+            // the open window, so it waits for it.
             cx.spawn(async move |cx| {
+                let window = match opening.await {
+                    Ok(window) => window,
+                    Err(error) => {
+                        eprintln!("failed to open window: {error:#}");
+                        std::process::exit(1);
+                    }
+                };
                 cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                    // Launched from a terminal, a GPUI process opens its window behind
+                    // whatever was in front — the terminal itself — and an application
+                    // that does not come forward looks like one that has not started.
+                    // This command *is* the application, so it brings itself forward
+                    // the way a double-clicked application would.
+                    //
+                    // Deferred to the next turn of the loop: asked for while the
+                    // application is still finishing its launch, the request is dropped.
+                    //
+                    // A spawned task rather than `cx.defer`: a deferred effect runs at
+                    // the end of whatever update flushes next, and on Wayland that can
+                    // be a platform callback. The desktop portal's button-layout and
+                    // appearance events call into the window while GPUI still holds the
+                    // Wayland client state borrowed, so activating from inside one
+                    // panics on that borrow, and the window dropped while unwinding
+                    // panics again and aborts. Whether the portal answers before the
+                    // first flush is a race, which is why only some launches crashed.
+                    // A task is polled from the executor's own event source, outside
+                    // every platform callback.
+                    cx.spawn(async move |cx| {
+                        cx.update(|cx| {
+                            cx.activate(true);
+                            let _ = window.update(cx, |_, window, _| window.activate_window());
+                        });
+                    })
+                    .detach();
+
+                    let loaded = built.borrow_mut().take().ok_or(());
+
+                    if arguments.is_watching() {
+                        match loaded {
+                            Ok(root) => watch_sources(runtime, root, window, cx),
+                            // A failed first load never produced a mounted application.
+                            // Saying so is better than a `--watch` that looks armed and
+                            // never fires.
+                            Err(()) => eprintln!(
+                                "--watch is inactive: the application did not load, so there is \
+                        no view to reload into. Fix the declared entry and start gpui-shell again."
+                            ),
+                        }
+                    }
                 });
             })
             .detach();
-
-            let loaded = built.borrow_mut().take().ok_or(());
-
-            if arguments.is_watching() {
-                match loaded {
-                    Ok(root) => watch_sources(runtime, root, window, cx),
-                    // A failed first load never produced a mounted application.
-                    // Saying so is better than a `--watch` that looks armed and
-                    // never fires.
-                    Err(()) => eprintln!(
-                        "--watch is inactive: the application did not load, so there is \
-                        no view to reload into. Fix the declared entry and start gpui-shell again."
-                    ),
-                }
-            }
         });
 }
 
@@ -956,27 +971,35 @@ fn check(
             // facilities are installed when native materializers use them.
             let build = |_: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty);
             let options = hidden_window_options(cx);
-            let opened = match window_opener {
-                Some(open) => {
-                    let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
-                    open(cx, options, &mut build)
+            let opening = match window_opener {
+                Some(open) => open(
+                    cx,
+                    options,
+                    Box::new(move |window: &mut Window, cx: &mut App| build(window, cx).into()),
+                ),
+                None => {
+                    let opening = cx.open_window(options, build);
+                    cx.spawn(async move |_| opening.await.map(AnyWindowHandle::from))
                 }
-                None => cx.open_window(options, build).map(Into::into),
             };
 
-            let result = opened.and_then(|window| {
-                window.update(cx, |_, window, cx| runtime.check(&root, window, cx))?
-            });
-            match result {
-                Ok(spec) => outcome.succeed(spec, arguments.print_spec),
-                Err(error) => outcome.fail(format!("{error:#}")),
-            }
+            cx.spawn(async move |cx| {
+                let opened = opening.await;
+                let result = opened.and_then(|window| {
+                    window.update(cx, |_, window, cx| runtime.check(&root, window, cx))?
+                });
+                match result {
+                    Ok(spec) => outcome.succeed(spec, arguments.print_spec),
+                    Err(error) => outcome.fail(format!("{error:#}")),
+                }
 
-            // Reporting and exiting happen here rather than after `run` returns:
-            // an application loop that has opened a window does not unwind just
-            // because nothing is shown, and a check that never terminates is worse
-            // than one that reports nothing.
-            outcome.exit(&directory);
+                // Reporting and exiting happen here rather than after `run` returns:
+                // an application loop that has opened a window does not unwind just
+                // because nothing is shown, and a check that never terminates is worse
+                // than one that reports nothing.
+                outcome.exit(&directory);
+            })
+            .detach();
         });
 
     unreachable!("the check exits from inside the application loop")
