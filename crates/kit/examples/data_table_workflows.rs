@@ -557,7 +557,7 @@ fn main() {
                 cx,
                 |window, cx| cx.new(|cx| OrderTable::new(window, cx)),
             )
-            .expect("Failed to open the order table");
+            .detach_and_log_err(cx);
         });
 }
 

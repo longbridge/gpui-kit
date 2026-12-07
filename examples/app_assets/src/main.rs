@@ -51,6 +51,6 @@ fn main() {
         gpui_kit::init(cx);
 
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Example))
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
     });
 }

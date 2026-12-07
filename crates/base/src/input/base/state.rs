@@ -7230,21 +7230,24 @@ mod tests {
             make: impl FnOnce(&mut Window, &mut Context<InputBaseState<M>>) -> InputBaseState<M>
             + 'static,
         ) -> Self {
-            let mut input: Option<Entity<InputBaseState<M>>> = None;
-
+            let input_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
             let window = cx.update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    // Set up the theme first
-                    cx.set_global(Theme::default());
-                    // Initialize input keybindings
-                    super::super::init(cx);
+                cx.open_window(Default::default(), {
+                    let input_slot = input_slot.clone();
+                    move |window, cx| {
+                        // Set up the theme first
+                        cx.set_global(Theme::default());
+                        // Initialize input keybindings
+                        super::super::init(cx);
 
-                    input = Some(cx.new(|cx| make(window, cx)));
+                        *input_slot.borrow_mut() = Some(cx.new(|cx| make(window, cx)));
 
-                    cx.new(|_| TestRoot(input.clone().unwrap()))
+                        cx.new(|_| TestRoot(input_slot.borrow().clone().unwrap()))
+                    }
                 })
-                .unwrap()
             });
+            let window = cx.executor().block_test(window).unwrap();
+            let input = input_slot.take();
 
             Self {
                 input: input.unwrap(),
@@ -8508,21 +8511,27 @@ mod tests {
         searchable: bool,
     ) -> (Entity<InputBaseState<EditorMode>>, Rc<Cell<usize>>) {
         let search_requests = Rc::new(Cell::new(0));
-        let mut editor = None;
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.set_global(Theme::default());
-                super::super::init(cx);
-                let state =
-                    cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(searchable));
-                editor = Some(state.clone());
-                cx.new(|_| SearchHost {
-                    editor: state,
-                    search_requests: search_requests.clone(),
-                })
+            cx.open_window(Default::default(), {
+                let editor_slot = editor_slot.clone();
+                let search_requests = search_requests.clone();
+                move |window, cx| {
+                    cx.set_global(Theme::default());
+                    super::super::init(cx);
+                    let state = cx.new(|cx| {
+                        crate::input::EditorState::new(window, cx).searchable(searchable)
+                    });
+                    *editor_slot.borrow_mut() = Some(state.clone());
+                    cx.new(|_| SearchHost {
+                        editor: state,
+                        search_requests: search_requests.clone(),
+                    })
+                }
             })
-            .unwrap()
         });
+        let window = cx.executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let editor = editor.unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| {

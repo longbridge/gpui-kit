@@ -153,11 +153,12 @@ pub fn create_new_window_with_size<F, E>(
             ..TitleBar::window_options()
         };
 
+        let root_title = title.clone();
         let (window, _) = cx
             .update(|cx| {
-                gpui_kit::open_window(options, cx, |window, cx| {
+                gpui_kit::open_window(options, cx, move |window, cx| {
                     let view = crate_view_fn(window, cx);
-                    let story_root = cx.new(|cx| StoryRoot::new(title.clone(), view, window, cx));
+                    let story_root = cx.new(|cx| StoryRoot::new(root_title, view, window, cx));
 
                     // Set focus to the StoryRoot to enable it's actions.
                     let focus_handle = story_root.focus_handle(cx);
@@ -170,6 +171,7 @@ pub fn create_new_window_with_size<F, E>(
                     story_root
                 })
             })
+            .await
             .expect("failed to open window");
 
         window.update(cx, |_, window, _| {

@@ -27,21 +27,24 @@ impl Render for Chat {
 
 ## 打开并持有窗口
 
-打开窗口前调用 `gpui_kit::init(cx)`。`gpui_kit::open_window` 创建 GPUI 窗口，并在 builder 返回的 View 外包一层 Base `Root`。它同时返回 window handle 和应用内容 Entity，供应用持有其需要的部分：
+打开窗口前调用 `gpui_kit::init(cx)`。`gpui_kit::open_window` 创建 GPUI 窗口，并在 builder 返回的 View 外包一层 Base `Root`。窗口异步打开：它返回一个 Task，完成后同时得到 window handle 和应用内容 Entity，供应用持有其需要的部分。Task 在完成前被丢弃会取消这次打开。
 
 ```rust
 use gpui_kit::*;
 
 application().run(|cx| {
     init(cx);
-    let (window_handle, workspace) = open_window(
+    let opening = open_window(
         WindowOptions::default(),
         cx,
         |window, cx| cx.new(|cx| Workspace::new(window, cx)),
-    )
-    .expect("open workspace window");
-
-    // Keep these handles in the application owner for later use.
+    );
+    cx.spawn(async move |_| {
+        let (window_handle, workspace) = opening.await?;
+        // Keep these handles in the application owner for later use.
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
 });
 ```
 
@@ -115,7 +118,7 @@ fn main() {
             window.set_window_title("First title");
             cx.new(|_| WindowPractice { renamed: false })
         })
-        .expect("open practice window");
+        .detach_and_log_err(cx);
     });
 }
 ```

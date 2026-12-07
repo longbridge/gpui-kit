@@ -14,6 +14,7 @@ Base 负责内容与浮层承载、键盘焦点遍历和文本选择复制。显
 
 <!-- recipe:bootstrap:start -->
 ```rust
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div,
@@ -29,7 +30,7 @@ pub fn run() {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| BootstrapView)
             })
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
         });
 }
 
@@ -47,12 +48,13 @@ impl Render for BootstrapView {
 以提供对话框、侧边面板、通知、焦点遍历和文本选择等窗口级能力。客户端窗口边框由窗口的
 decorations 模式决定；server decorations 和 layer-shell 窗口不需要配置 Root。
 
-`open_window` 同时返回窗口和视图，所以必须在窗口内构造的视图（比如它持有 `InputState`）也能留住句柄：
+`open_window` 返回一个 Task，完成后同时得到窗口和视图，所以必须在窗口内构造的视图（比如它持有 `InputState`）也能留住句柄：
 
 ```rust
 let (window, editor) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
     cx.new(|cx| Editor::new(window, cx))
-})?;
+})
+.await?;
 ```
 
 ## 关闭窗口与退出应用

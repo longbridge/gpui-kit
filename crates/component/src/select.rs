@@ -1004,32 +1004,35 @@ mod tests {
         use gpui::{Bounds, WindowBounds, WindowOptions, point, px, size};
 
         cx.update(crate::init);
-        let mut select = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(0.), px(0.)),
-                            size(px(600.), px(300.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let select_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(600.), px(300.)),
+                    ))),
+                    ..Default::default()
+                },
+                {
+                    let select_slot = select_slot.clone();
+                    move |window, cx| {
                         let items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
                         let state = cx.new(|cx| {
                             SelectState::new(SearchableVec::new(items), None, window, cx)
                                 .searchable(true)
                         });
-                        select = Some(state.clone());
+                        *select_slot.borrow_mut() = Some(state.clone());
                         cx.new(|_| MenuSideProbe {
                             state,
                             top: px(130.),
                         })
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let select = select_slot.take();
         let state = select.unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         let bottom_limit = if cfg!(feature = "gpui-fast") {

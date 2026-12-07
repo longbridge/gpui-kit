@@ -28,7 +28,7 @@ Replace `src/main.rs` with the complete example below. If you already have a sin
 
 ## Open two windows over one model
 
-Call `gpui_kit::init` once before either window. Each call to `gpui_kit::open_window` creates a window and wraps the returned view in its own Base `Root`. The function returns `(AnyWindowHandle, Entity<V>)`, where `V` is the application view passed to the builder. Return the content Entity from the builder; do not wrap it in another `Root`. The `Root` supplies window-level overlays, menus, notifications, and focus coordination.
+Call `gpui_kit::init` once before either window. Each call to `gpui_kit::open_window` creates a window and wraps the returned view in its own Base `Root`. The function returns a task that resolves to `(AnyWindowHandle, Entity<V>)`, where `V` is the application view passed to the builder. Return the content Entity from the builder; do not wrap it in another `Root`. The `Root` supplies window-level overlays, menus, notifications, and focus coordination.
 
 This example shares one counter Entity but creates a separate `Workspace` Entity for each window. The observer makes changes to the shared Entity visible in both windows; `local_clicks` remains independent.
 
@@ -99,7 +99,7 @@ fn main() {
             open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|cx| Workspace::new(shared, name, cx))
             })
-            .expect("open workspace window");
+            .detach_and_log_err(cx);
         }
     });
 }
@@ -166,7 +166,8 @@ let options = WindowOptions {
     window_bounds: Some(saved_bounds),
     ..Default::default()
 };
-open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(shared, "Restored", cx)))?;
+open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(shared, "Restored", cx)))
+    .detach_and_log_err(cx);
 ```
 
 Here `saved_bounds` is a `WindowBounds` captured from a prior window; saving and loading it is application code. Check restored placement against currently attached displays before using it, because display topology and scale may have changed. See [Window geometry](./window#geometry-and-scale) for the difference between global bounds and window-local viewport size.

@@ -47,7 +47,7 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| LinkTooltipExample {
                     show_preview,
                     text: cx.new(|cx| TextViewState::markdown(
@@ -56,6 +56,6 @@ fn main() {
                     )),
                 })
             })
-            .expect("open link preview example");
+            .detach_and_log_err(cx);
         });
 }

@@ -294,22 +294,26 @@ mod tests {
     };
 
     #[gpui_kit::test]
-    fn changing_diff_layout_preserves_sources_and_synchronized_scroll(cx: &mut TestAppContext) {
+    async fn changing_diff_layout_preserves_sources_and_synchronized_scroll(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(gpui_kit::init);
-        let (window, story) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(900.), px(300.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| EditorDiffStory::new(window, cx)),
-            )
-            .unwrap()
-        });
+        let (window, story) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(900.), px(300.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| EditorDiffStory::new(window, cx)),
+                )
+            })
+            .await
+            .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let (original, modified) = story.read_with(&cx, |story, _| {

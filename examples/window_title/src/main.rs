@@ -51,6 +51,6 @@ fn main() {
         let window_options = TitleBar::window_options();
 
         gpui_kit::open_window(window_options, cx, |_, cx| cx.new(|_| Example))
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
     });
 }
