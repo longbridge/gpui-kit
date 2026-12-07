@@ -3,7 +3,8 @@ name: "Release GPUI"
 # See script/bump-gpui.ts for the publishing and validation pipeline.
 on:
   schedule:
-    - cron: "0 0 * * 1"
+    # Mondays 10:00 Asia/Singapore (02:00 UTC), when the weekly release starts.
+    - cron: "0 2 * * 1"
   workflow_dispatch:
     inputs:
       rev:
