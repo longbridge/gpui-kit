@@ -1799,6 +1799,58 @@ mod tests {
     /// types to capture. The C++-specific rules keep winning where the
     /// two queries overlap: a template function's name stays a function,
     /// not the variable the C query's identifier rule would make it.
+    /// Swift, C#, Protocol Buffers and CMake were registered with empty
+    /// highlights, so their comments and strings stayed plain.
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_shipped_queries_highlight_swift_csharp_proto_and_cmake() {
+        let samples = [
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "swift",
+                "// a comment\nlet s = \"hi\"\n",
+                "// a comment",
+                "hi",
+            ),
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "csharp",
+                "// a comment\nvar s = \"hi\";\n",
+                "// a comment",
+                "hi",
+            ),
+            (
+                "proto",
+                "// a comment\nimport \"other.proto\";\n",
+                "// a comment",
+                "other.proto",
+            ),
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "cmake",
+                // Not on the first line: the grammar's shebang rule there depends on a
+                // Neovim-only predicate.
+                "set(NAME \"hi\")\n# a comment\n",
+                "# a comment",
+                "hi",
+            ),
+        ];
+        for (language, code, comment, string) in samples {
+            let rope = Rope::from_str(code);
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &rope, None);
+            let highlights = highlighter.match_styles(0..code.len());
+            assert!(
+                has_highlight_covering(&highlights, code, comment, "comment"),
+                "{language}: the comment should be highlighted"
+            );
+            assert!(
+                has_highlight_covering(&highlights, code, string, "string"),
+                "{language}: the string's text should be highlighted"
+            );
+        }
+    }
+
     #[test]
     #[cfg(feature = "tree-sitter-languages")]
     fn test_cpp_highlights_c_shaped_constructs() {

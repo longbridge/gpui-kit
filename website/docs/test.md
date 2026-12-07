@@ -119,6 +119,16 @@ with:
 cargo test -p gpui-kit --features test-support --test ui --locked
 ```
 
+For a test project that sets `default-features = false` and leaves `component`
+disabled, `test-support` can still add `gpui-component` and its dependencies to
+`Cargo.lock`. This is a Cargo limitation with weak optional-dependency features
+([rust-lang/cargo#10801](https://github.com/rust-lang/cargo/issues/10801)), not
+an extra build or link dependency. Run `cargo tree -i gpui-component`; Cargo
+reports `nothing to print` when `gpui-component` is absent from the build graph.
+Lockfile-based tools such as `cargo vendor`, `cargo audit` and `cargo deny`
+still see the unused entries. `cargo audit` and `cargo deny` may therefore need an
+ignore or skip rule for packages that are not built.
+
 ## Choose stable test targets
 
 With `test-support` enabled, these controls register their existing native element;

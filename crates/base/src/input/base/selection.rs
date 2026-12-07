@@ -50,7 +50,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(range.start, range.end);
-        self.selected_word_range = None;
+        // Keep the line sticky so dragging up still covers it, like a word.
+        self.selected_word_range = Some(*self.active_selection());
         cx.notify()
     }
 }

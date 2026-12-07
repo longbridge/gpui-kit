@@ -1,18 +1,24 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::{
-    ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, icon::IconNamed,
-    styled::is_focus_visible, text::Text, tooltip::ComponentTooltip, v_flex,
+    ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, Theme,
+    icon::IconNamed, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip, v_flex,
 };
 use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative, rems, svg,
 };
 use gpui_base::{CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring};
 
 /// A Checkbox element.
+///
+/// [`Styled`] methods, including `.bg(...)`, style the outer row containing the
+/// indicator and label. The indicator uses the theme's `input_background` when
+/// unchecked and `primary` when checked or indeterminate. For custom indicator
+/// colors, compose [`gpui_base::Checkbox`] and [`gpui_base::CheckboxIndicator`]
+/// directly.
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
@@ -251,6 +257,10 @@ pub(crate) fn checkbox_check_icon(
         })
 }
 
+pub(crate) fn unchecked_border_color(theme: &Theme) -> Hsla {
+    theme.muted_foreground
+}
+
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = if self.indeterminate {
@@ -281,7 +291,7 @@ impl RenderOnce for Checkbox {
             .clone();
         let focus_visible = is_focus_visible(&focus_handle, window);
 
-        let unchecked_border = cx.theme().input;
+        let unchecked_border = unchecked_border_color(cx.theme());
         let checked_color = cx.theme().primary;
         let disabled_indicator_color = if filled {
             checked_color.opacity(0.5)
@@ -419,6 +429,15 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn unchecked_control_border_uses_muted_foreground() {
+        let mut theme = crate::Theme::default();
+        theme.input = gpui::red();
+        theme.muted_foreground = gpui::blue();
+
+        assert_eq!(unchecked_border_color(&theme), gpui::blue());
+    }
 
     #[test]
     fn an_explicit_accessibility_label_replaces_the_visible_one() {
