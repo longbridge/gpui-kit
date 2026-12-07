@@ -1,48 +1,22 @@
-name: "Release Crate"
+name: GPUI Kit crates
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GPUI Kit release tag to publish
+        required: true
+        type: string
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
-# Runners: publishing must not wait behind the organization's queue for
-# GitHub's runners, so it runs on the organization's self-hosted Linux runner
-# (`public` + `Linux` + `X64`, the one longbridge/nsh releases on). When that
-# fails, `publish_crate_github` runs again on GitHub's runner and
-# script/publish-crates skips the crates already on crates.io. Set the
-# repository variable `RELEASE_RUNNERS=github` to use GitHub's runner only
-# (the way to release while the self-hosted runners are down).
-#
-# The self-hosted runners are shared machines that keep their state between
-# jobs: the toolchain is installed without becoming the machine's default.
+permissions: {}
+
 jobs:
-  publish_crate:
-    name: Publish Crate
-    runs-on: ${{ vars.RELEASE_RUNNERS != 'github' && fromJSON('["public", "Linux", "X64"]') || 'ubuntu-latest' }}
-    steps: &publish
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        if: runner.environment == 'github-hosted'
-      - name: Setup Rust (self-hosted)
-        if: runner.environment == 'self-hosted'
-        run: |
-          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          export PATH="$bin:$PATH"
-          command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
-          rustup toolchain install stable --profile minimal
-          echo "$bin" >> "$GITHUB_PATH"
-          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
-      - name: Install system dependencies
-        run: script/bootstrap
-      - name: Release Crate
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: script/publish-crates
-
-  # Published again from GitHub's runner when the self-hosted one failed:
-  # script/publish-crates skips the crates already on crates.io.
-  publish_crate_github:
-    name: Publish Crate (GitHub)
-    needs: publish_crate
-    if: ${{ !cancelled() && needs.publish_crate.result == 'failure' && vars.RELEASE_RUNNERS != 'github' }}
+  dispatch:
     runs-on: ubuntu-latest
-    steps: *publish
+    steps:
+      - name: Start GPUI Kit crates in publisher
+        env:
+          GH_TOKEN: ${{ secrets.NATIVE_SHELL_DISPATCH_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh workflow run gpui-kit.yml -R native-shell/publisher --ref main -f tag="$TAG"
