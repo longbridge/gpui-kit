@@ -49,14 +49,14 @@ publish = false
 edition = "2024"
 
 [workspace.dependencies]
-gpui-kit = { path = "crates/kit", version = "0.12.0" }
-gpui-component = { path = "crates/component", version = "0.12.0", default-features = false }
-gpui-base = { path = "crates/base", version = "0.12.0", default-features = false }
-gpui-component-macros = { path = "crates/component-macros", version = "0.12.0" }
-gpui-kit-assets = { path = "crates/assets", version = "0.12.0", default-features = false }
-gpui-fps = { path = "crates/fps", version = "0.12.0", default-features = false }
-gpui-shell = { path = "crates/shell", version = "0.12.0", default-features = false }
-gpui-webview = { path = "crates/webview", version = "0.12.0", default-features = false }
+gpui-kit = { path = "crates/kit", version = "0.13.0" }
+gpui-component = { path = "crates/component", version = "0.13.0", default-features = false }
+gpui-base = { path = "crates/base", version = "0.13.0", default-features = false }
+gpui-component-macros = { path = "crates/component-macros", version = "0.13.0" }
+gpui-kit-assets = { path = "crates/assets", version = "0.13.0", default-features = false }
+gpui-fps = { path = "crates/fps", version = "0.13.0", default-features = false }
+gpui-shell = { path = "crates/shell", version = "0.13.0", default-features = false }
+gpui-webview = { path = "crates/webview", version = "0.13.0", default-features = false }
 story = { path = "crates/story" }
 
 # GPUI comes from the `gpui-pre-*` snapshots of Zed's crates, and any snapshot
@@ -66,24 +66,19 @@ story = { path = "crates/story" }
 # onto a newer snapshot that gpui-component did not compile with (#3156). Bump
 # every snapshot crate together with its Cargo.lock entry; `script/check-gpui-pin.ts`
 # fails CI when a pin is not exact.
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.15" }
-gpui_web = { package = "gpui-pre-web", version = "=0.3.15", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.16" }
+gpui_web = { package = "gpui-pre-web", version = "=0.3.16", default-features = false }
 # Fast is optional; existing crates select it through their gpui-fast feature.
 # Explicit package fields make Cargo use these dependency keys as Rust crate names;
 # the packages declare the same library names as the pre backend.
-#
-# Draft only: GPUI Fast from longbridge/gpui-fast#225 until it is released. The
-# repository's crates are `gpui`, `gpui_platform` and `gpui_web`, published as
-# `gpui-fast`, `gpui-fast-platform` and `gpui-fast-web`. Restore the crates.io
-# requirements and the profile overrides.
-gpui-fast = { package = "gpui", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", features = ["windows-manifest-provided-by-host"] }
-gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui-fast-web = { package = "gpui_web", git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", default-features = false }
-gpui_macros = { package = "gpui-pre-macros", version = "=0.3.15" }
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
-sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.15" }
+gpui-fast = { package = "gpui-fast", version = "0.1.21", features = ["windows-manifest-provided-by-host"] }
+gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.21", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui-fast-web = { package = "gpui-fast-web", version = "0.1.21", default-features = false }
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
+reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.16" }
+sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.16" }
 reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = [
     "charset",
     "http2",
@@ -167,9 +162,8 @@ taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 smol = { opt-level = 3 }
 gpui-pre = { opt-level = 3 }
-# Draft only: the GPUI Fast packages' names in its repository.
-gpui = { opt-level = 3 }
-gpui_platform = { opt-level = 3 }
+gpui-fast = { opt-level = 3 }
+gpui-fast-platform = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
 tree-sitter = { opt-level = 3 }
 gpui-pre-sum-tree = { opt-level = 3 }
