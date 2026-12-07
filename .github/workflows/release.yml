@@ -11,6 +11,6 @@ jobs:
     steps:
       - name: Start GPUI Kit crates in publisher
         env:
-          GH_TOKEN: ${{ secrets.PUBLISHER_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.NATIVE_SHELL_DISPATCH_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: gh workflow run gpui-kit.yml -R native-shell/publisher --ref main -f tag="$TAG"
