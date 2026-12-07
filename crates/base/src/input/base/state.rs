@@ -7246,7 +7246,7 @@ mod tests {
                     }
                 })
             });
-            let window = cx.executor().block_test(window).unwrap();
+            let window = cx.foreground_executor().block_test(window).unwrap();
             let input = input_slot.take();
 
             Self {
@@ -8530,7 +8530,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let editor = editor_slot.take();
         let editor = editor.unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);

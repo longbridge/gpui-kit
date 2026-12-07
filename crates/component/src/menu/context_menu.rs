@@ -1225,7 +1225,7 @@ mod tests {
                 cx.new(|cx| crate::Root::new(view, window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         _ = tooltip_painted(cx);
 

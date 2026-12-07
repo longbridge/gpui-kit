@@ -676,7 +676,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         (cx, clicks)
@@ -757,7 +757,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx

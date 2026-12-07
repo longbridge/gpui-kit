@@ -1031,7 +1031,7 @@ mod tests {
                 },
             )
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let select = select_slot.take();
         let state = select.unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);

@@ -1862,7 +1862,7 @@ impl gpui_kit::PlatformTextSystem for WideStyles {
             }
             shaped.push(gpui_kit::ShapedRun {
                 font_id: run.font_id,
-                glyphs,
+                glyphs: glyphs.into_iter().collect(),
             });
             start = end;
         }
