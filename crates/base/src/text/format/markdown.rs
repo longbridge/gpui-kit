@@ -1,10 +1,14 @@
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 use gpui::{SharedString, TextAlign};
 use markdown::{
     ParseOptions,
     mdast::{self, Node},
-    unist::Point,
+    unist::{Point, Position},
 };
 
 use crate::text::{
@@ -1176,15 +1180,43 @@ fn parse_paragraph(
                 text.push_str(&val.value);
             }
         },
-        Node::FootnoteReference(foot) => {
-            let prefix = format!("[{}]", foot.identifier);
-            paragraph.push(mapped_inline(source, prefix.clone(), node, cx).marks(vec![(
-                0..prefix.len(),
-                TextMark {
-                    italic: true,
-                    ..Default::default()
-                },
-            )]));
+        Node::FootnoteReference(reference) => {
+            match cx.footnotes.reference(&reference.identifier, span) {
+                // Its number, raised and linked to the footnote, standing for
+                // the whole `[^label]` it was written as.
+                Some((number, _)) => {
+                    text = number.to_string();
+                    let link = LinkMark {
+                        url: format!("#{}", footnote_fragment(number)).into(),
+                        ..Default::default()
+                    };
+                    let segments = span
+                        .map(|span| SourceSegment {
+                            rendered: 0..text.len(),
+                            source: span.start..span.end,
+                            linear: false,
+                        })
+                        .into_iter()
+                        .collect();
+                    paragraph.push(
+                        InlineNode::new(text.clone())
+                            .source_segments(segments)
+                            .marks(vec![(
+                                0..text.len(),
+                                TextMark::default().link(link).superscript(),
+                            )]),
+                    );
+                }
+                // The parser only makes a reference of `[^label]` when a
+                // footnote is defined as `label`, so this keeps what was
+                // written should that ever not hold.
+                None => {
+                    text = parse_cx
+                        .node_source(node)
+                        .map_or_else(|| format!("[^{}]", reference.identifier), str::to_string);
+                    paragraph.push(mapped_inline(source, text.clone(), node, cx));
+                }
+            }
         }
         Node::LinkReference(link) => {
             let link_mark = LinkMark {
@@ -1212,6 +1244,231 @@ fn parse_paragraph(
     }
 
     text
+}
+
+/// The footnotes of a Markdown document while it is converted: the
+/// definitions taken out of the tree, numbered in the order they are first
+/// referenced, as GFM numbers them.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Footnotes {
+    /// Each footnote by its normalized identifier. The first definition of an
+    /// identifier wins, as with link definitions.
+    footnotes: HashMap<String, Footnote>,
+    /// The identifiers of the referenced footnotes, the footnote numbered `n`
+    /// at `n - 1`.
+    numbered: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Footnote {
+    definition: mdast::FootnoteDefinition,
+    /// Its number, once it is referenced.
+    number: Option<usize>,
+    /// Where each reference to it was written, in the order they were met.
+    references: Vec<Option<Span>>,
+}
+
+impl Footnotes {
+    fn new(definitions: Vec<mdast::FootnoteDefinition>) -> Self {
+        let mut footnotes = HashMap::with_capacity(definitions.len());
+        for definition in definitions {
+            footnotes
+                .entry(definition.identifier.clone())
+                .or_insert_with(|| Footnote {
+                    definition,
+                    number: None,
+                    references: Vec::new(),
+                });
+        }
+        Self {
+            footnotes,
+            numbered: Vec::new(),
+        }
+    }
+
+    /// Records a reference to the footnote `identifier`, written at `span`.
+    /// Returns the footnote's number and which reference to it this is, both
+    /// counting from 1, or `None` when no footnote is defined as
+    /// `identifier`.
+    fn reference(&mut self, identifier: &str, span: Option<Span>) -> Option<(usize, usize)> {
+        let footnote = self.footnotes.get_mut(identifier)?;
+        let number = *footnote.number.get_or_insert_with(|| {
+            self.numbered.push(identifier.to_string());
+            self.numbered.len()
+        });
+        footnote.references.push(span);
+        Some((number, footnote.references.len()))
+    }
+
+    /// Takes out the content of the footnote numbered `number`, with where its
+    /// definition was written, or `None` when no footnote has that number.
+    fn take_numbered(&mut self, number: usize) -> Option<(Vec<Node>, Option<Position>)> {
+        let identifier = self.numbered.get(number.checked_sub(1)?)?;
+        let definition = &mut self.footnotes.get_mut(identifier)?.definition;
+        Some((
+            std::mem::take(&mut definition.children),
+            definition.position.clone(),
+        ))
+    }
+
+    /// How many references there are to the footnote numbered `number`.
+    fn reference_count(&self, number: usize) -> usize {
+        number
+            .checked_sub(1)
+            .and_then(|ix| self.footnotes.get(self.numbered.get(ix)?))
+            .map_or(0, |footnote| footnote.references.len())
+    }
+
+    /// Where each footnote link's target was written, by the fragment the
+    /// link names: each referenced footnote, and each reference to one.
+    /// `offset` is where the parsed text starts in the document.
+    fn targets(self, offset: usize) -> HashMap<SharedString, Span> {
+        let mut targets = HashMap::new();
+        for (ix, identifier) in self.numbered.iter().enumerate() {
+            let number = ix + 1;
+            let Some(footnote) = self.footnotes.get(identifier) else {
+                continue;
+            };
+            if let Some(position) = &footnote.definition.position {
+                targets.insert(
+                    footnote_fragment(number).into(),
+                    Span {
+                        start: offset + position.start.offset,
+                        end: offset + position.end.offset,
+                    },
+                );
+            }
+            for (nth, span) in footnote.references.iter().enumerate() {
+                if let Some(span) = span {
+                    targets.insert(footnote_reference_fragment(number, nth + 1).into(), *span);
+                }
+            }
+        }
+        targets
+    }
+}
+
+/// The fragment a footnote reference links to, the footnote numbered
+/// `number`.
+fn footnote_fragment(number: usize) -> String {
+    format!("fn-{number}")
+}
+
+/// The fragment the back link to a reference links to: the `nth` reference to
+/// the footnote numbered `number`, counting from 1. The first goes without its
+/// count, as in GFM.
+fn footnote_reference_fragment(number: usize, nth: usize) -> String {
+    match nth {
+        1 => format!("fnref-{number}"),
+        _ => format!("fnref-{number}-{nth}"),
+    }
+}
+
+/// Takes every footnote definition out of `node`, in document order, wherever
+/// it is written: GFM draws them at the end, and only those referenced.
+fn take_footnote_definitions(node: &mut Node, definitions: &mut Vec<mdast::FootnoteDefinition>) {
+    let Some(children) = node.children_mut() else {
+        return;
+    };
+    let mut ix = 0;
+    while ix < children.len() {
+        if matches!(children[ix], Node::FootnoteDefinition(_)) {
+            let Node::FootnoteDefinition(mut definition) = children.remove(ix) else {
+                unreachable!();
+            };
+            // A definition nested in another one is still its own footnote.
+            let mut nested = Vec::new();
+            for child in &mut definition.children {
+                take_footnote_definitions(child, &mut nested);
+            }
+            definitions.push(definition);
+            definitions.append(&mut nested);
+            continue;
+        }
+        take_footnote_definitions(&mut children[ix], definitions);
+        ix += 1;
+    }
+}
+
+/// The referenced footnotes as the numbered list GFM ends a document with,
+/// each followed by a `↩` link back to each of its references (`↩²` for the
+/// second one), or `None` when none is referenced.
+fn footnote_list(source: &str, cx: &mut NodeContext) -> Option<BlockNode> {
+    // Converting a footnote may reference one not numbered yet, which is
+    // numbered after the others and converted in its turn.
+    let mut items = Vec::new();
+    while let Some((children, position)) = cx.footnotes.take_numbered(items.len() + 1) {
+        let span = new_span(position, cx);
+        let children: Vec<BlockNode> = children
+            .into_iter()
+            .map(|child| ast_to_node(source, child, cx))
+            .collect();
+        items.push((children, span));
+    }
+    if items.is_empty() {
+        return None;
+    }
+
+    // Only now is every reference known: a later footnote can refer back to
+    // an earlier one.
+    let children = items
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (mut children, span))| {
+            let number = ix + 1;
+            let references = cx.footnotes.reference_count(number);
+            match children.last_mut() {
+                Some(BlockNode::Paragraph(paragraph)) => {
+                    paragraph.push(back_links(number, references, true));
+                }
+                _ => {
+                    let mut paragraph = Paragraph::default();
+                    paragraph.push(back_links(number, references, false));
+                    children.push(BlockNode::Paragraph(paragraph));
+                }
+            }
+            BlockNode::ListItem {
+                spread: children.len() > 1,
+                children,
+                checked: None,
+                task_marker: None,
+                span,
+            }
+        })
+        .collect();
+    Some(BlockNode::List {
+        children,
+        ordered: true,
+        start: Some(1),
+        span: None,
+    })
+}
+
+/// The `↩` links back to each of the `references` to the footnote numbered
+/// `number`, the second and later ones with their count raised, as in GFM.
+/// `leading_space` puts a space before the first link too, to follow the text
+/// of the footnote.
+fn back_links(number: usize, references: usize, leading_space: bool) -> InlineNode {
+    let mut text = String::new();
+    let mut marks = Vec::with_capacity(references * 2);
+    for nth in 1..=references {
+        if leading_space || nth > 1 {
+            text.push(' ');
+        }
+        let link = TextMark::default().link(LinkMark {
+            url: format!("#{}", footnote_reference_fragment(number, nth)).into(),
+            ..Default::default()
+        });
+        let start = text.len();
+        text.push('↩');
+        marks.push((start..text.len(), link.clone()));
+        if nth > 1 {
+            let start = text.len();
+            text.push_str(&nth.to_string());
+            marks.push((start..text.len(), link.superscript()));
+        }
+    }
+    InlineNode::new(text).marks(marks)
 }
 
 /// Definitions may follow their references or live inside a container. The
@@ -1269,12 +1526,16 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
     Some(HtmlBlockDiv::Open(align))
 }
 
-fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
+fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
     collect_definitions(&root, &mut definitions);
     for (identifier, definition) in definitions {
         cx.add_ref(identifier.into(), definition);
     }
+    let mut footnote_definitions = Vec::new();
+    take_footnote_definitions(&mut root, &mut footnote_definitions);
+    let defines_footnotes = !footnote_definitions.is_empty();
+    cx.footnotes = Footnotes::new(footnote_definitions);
 
     let root = match root {
         Node::Root(r) => r,
@@ -1286,7 +1547,7 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
     // closes, as in a README's `<div align="center">`, a blank line, Markdown,
     // then `</div>`. The Markdown between them is aligned as in a browser.
     let mut open_divs: Vec<Option<TextAlign>> = vec![];
-    let blocks = root
+    let mut blocks = root
         .children
         .into_iter()
         .map(|node| {
@@ -1319,10 +1580,15 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
                 },
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let footnotes = defines_footnotes.then(|| {
+        blocks.extend(footnote_list(source, cx));
+        Arc::new(std::mem::take(&mut cx.footnotes).targets(cx.offset))
+    });
     ParsedDocument {
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
+        footnotes,
     }
 }
 
@@ -1608,21 +1874,6 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             table.span = new_span(val.position, cx);
 
             BlockNode::Table(table)
-        }
-        Node::FootnoteDefinition(def) => {
-            let mut paragraph = Paragraph::default();
-            let prefix = format!("[{}]: ", def.identifier);
-            paragraph.push(InlineNode::new(&prefix).marks(vec![(
-                0..prefix.len(),
-                TextMark {
-                    italic: true,
-                    ..Default::default()
-                },
-            )]));
-
-            parse_inline_children(source, &mut paragraph, &def.children, cx);
-            paragraph.span = new_span(def.position, cx);
-            BlockNode::Paragraph(paragraph)
         }
         Node::Definition(def) => BlockNode::Definition {
             identifier: def.identifier.clone().into(),
@@ -2152,11 +2403,12 @@ mod tests {
 
     #[test]
     fn selected_source_range_maps_footnote_reference_syntax() {
+        // Renders as `before1 after`: the number stands for all of `[^note]`.
         let source = "before[^note] after\n\n[^note]: body";
         assert_eq!(selected_rendered_range(source, 0..6), Some(0..6));
-        assert_eq!(selected_rendered_range(source, 6..12), Some(6..13));
-        assert_eq!(selected_rendered_range(source, 13..18), Some(14..19));
-        assert_eq!(selected_rendered_range(source, 4..15), Some(4..16));
+        assert_eq!(selected_rendered_range(source, 6..7), Some(6..13));
+        assert_eq!(selected_rendered_range(source, 7..13), Some(13..19));
+        assert_eq!(selected_rendered_range(source, 4..9), Some(4..15));
     }
 
     #[test]
@@ -3383,6 +3635,154 @@ mod tests {
         };
         assert!(bold_at("x") && bold_at("2"), "superscript digit stays bold");
         assert_eq!(script_runs(paragraph, TextScript::Super), ["2"]);
+    }
+
+    /// Each linked run of `paragraph` and the URL it links to.
+    fn links(paragraph: &Paragraph) -> Vec<(String, String)> {
+        paragraph
+            .children
+            .iter()
+            .flat_map(|node| {
+                node.marks
+                    .iter()
+                    .filter_map(|(range, mark)| {
+                        let link = mark.link.as_ref()?;
+                        Some((node.text[range.clone()].to_string(), link.url.to_string()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The blocks of each footnote, when `block` is the footnote list.
+    fn footnote_items(block: &BlockNode) -> Vec<&[BlockNode]> {
+        let BlockNode::List {
+            children,
+            ordered: true,
+            start: Some(1),
+            span: None,
+        } = block
+        else {
+            panic!("expected the footnote list, got {block:#?}");
+        };
+        children
+            .iter()
+            .map(|item| match item {
+                BlockNode::ListItem { children, .. } => children.as_slice(),
+                _ => panic!("expected a list item, got {item:#?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn footnotes_are_numbered_by_first_reference_and_listed_at_the_end() {
+        let source = "A sentence with a footnote[^note], another one[^2], and the first again[^note].\n\n\
+                      [^note]: The first footnote.\n\
+                      [^2]: The second footnote.\n\n\
+                      The text goes on after the definitions.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(
+            document.text(),
+            "A sentence with a footnote1, another one2, and the first again1.\n\
+             The text goes on after the definitions.\n\
+             The first footnote. ↩ ↩2\n\
+             The second footnote. ↩\n"
+        );
+        let [BlockNode::Paragraph(body), BlockNode::Paragraph(_), list] =
+            document.blocks.as_slice()
+        else {
+            panic!("expected two paragraphs and the footnotes");
+        };
+        assert_eq!(
+            links(body),
+            [("1", "#fn-1"), ("2", "#fn-2"), ("1", "#fn-1")].map(|(a, b)| (a.into(), b.into()))
+        );
+        assert_eq!(script_runs(body, TextScript::Super), ["1", "2", "1"]);
+
+        let [
+            [BlockNode::Paragraph(first)],
+            [BlockNode::Paragraph(second)],
+        ] = footnote_items(list).as_slice()
+        else {
+            panic!("expected two footnotes of a paragraph each");
+        };
+        assert_eq!(
+            links(first),
+            [("↩", "#fnref-1"), ("↩", "#fnref-1-2"), ("2", "#fnref-1-2")]
+                .map(|(a, b)| (a.into(), b.into()))
+        );
+        assert_eq!(script_runs(first, TextScript::Super), ["2"]);
+        assert_eq!(links(second), [("↩".into(), "#fnref-2".into())]);
+    }
+
+    #[test]
+    fn footnotes_never_referenced_are_left_out_and_undefined_references_kept() {
+        let source = "Defined[^a] and undefined[^x].\n\n[^a]: Used.\n\n[^b]: Never referenced.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.text(), "Defined1 and undefined[^x].\nUsed. ↩\n");
+        assert_eq!(footnote_items(&document.blocks[1]).len(), 1);
+    }
+
+    #[test]
+    fn a_footnote_referenced_only_from_another_is_numbered_after_it() {
+        let source = "First[^a], then[^b].\n\n[^b]: B cites[^c].\n\n[^a]: A.\n\n[^c]: C.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.text(), "First1, then2.\nA. ↩\nB cites3. ↩\nC. ↩\n");
+    }
+
+    #[test]
+    fn a_later_footnote_referring_back_adds_a_back_link_to_an_earlier_one() {
+        let source = "Text[^a] and[^b].\n\n[^a]: A.\n\n[^b]: B, see[^a].";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.text(), "Text1 and2.\nA. ↩ ↩2\nB, see1. ↩\n");
+    }
+
+    #[test]
+    fn footnotes_defined_inside_a_container_are_gathered_too() {
+        let source =
+            "Quoted[^q] and listed[^l].\n\n> [^q]: In a quote.\n\n- item\n\n  [^l]: In a list.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let items = footnote_items(document.blocks.last().unwrap());
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            document.text(),
+            "Quoted1 and listed2.\nitem\nIn a quote. ↩\nIn a list. ↩\n"
+        );
+    }
+
+    #[test]
+    fn back_links_of_a_footnote_ending_in_a_code_block_take_a_paragraph_of_their_own() {
+        let source = "Run it[^run].\n\n[^run]: Like this:\n\n    ```\n    cargo run\n    ```";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let [
+            [
+                BlockNode::Paragraph(_),
+                BlockNode::CodeBlock(_),
+                BlockNode::Paragraph(back),
+            ],
+        ] = footnote_items(&document.blocks[1]).as_slice()
+        else {
+            panic!("expected the text, the code and the back link");
+        };
+        assert_eq!(back.text(), "↩");
+        assert_eq!(links(back), [("↩".into(), "#fnref-1".into())]);
+    }
+
+    #[test]
+    fn footnote_links_name_where_their_targets_were_written() {
+        let source = "One[^n] two[^n].\n\n[^n]: Note.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let target = |url| document.footnote_target(url);
+        assert_eq!(target("#fn-1"), Some(18..29));
+        assert_eq!(&source[18..29], "[^n]: Note.");
+        assert_eq!(target("#fnref-1"), Some(3..7));
+        assert_eq!(target("#fnref-1-2"), Some(11..15));
+        assert_eq!(target("#fn-2"), None);
+        assert_eq!(target("fn-1"), None);
+        assert!(document.parses_whole());
+
+        let plain = parse("No footnotes[^here].", &mut NodeContext::default()).unwrap();
+        assert!(!plain.parses_whole());
     }
 
     #[test]
