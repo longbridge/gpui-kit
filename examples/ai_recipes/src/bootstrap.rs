@@ -1,3 +1,4 @@
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div,

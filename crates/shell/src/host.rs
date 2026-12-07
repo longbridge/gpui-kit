@@ -851,7 +851,9 @@ fn run(
                 Some(open) => open(
                     cx,
                     options,
-                    Box::new(move |window: &mut Window, cx: &mut App| build(window, cx).into()),
+                    Box::new(move |window: &mut Window, cx: &mut App| -> gpui::AnyView {
+                        build(window, cx).into()
+                    }),
                 ),
                 None => {
                     let opening = cx.open_window(options, build);
@@ -975,7 +977,9 @@ fn check(
                 Some(open) => open(
                     cx,
                     options,
-                    Box::new(move |window: &mut Window, cx: &mut App| build(window, cx).into()),
+                    Box::new(move |window: &mut Window, cx: &mut App| -> gpui::AnyView {
+                        build(window, cx).into()
+                    }),
                 ),
                 None => {
                     let opening = cx.open_window(options, build);

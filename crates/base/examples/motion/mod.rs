@@ -8,6 +8,7 @@ mod palette;
 
 #[cfg(target_family = "wasm")]
 use gpui::ApplicationHandle;
+use gpui::TaskExt as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui::WindowBounds;
 use gpui::{

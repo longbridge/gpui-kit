@@ -6,6 +6,7 @@ mod components;
 mod palette;
 mod syntect_highlighter;
 
+use gpui::TaskExt as _;
 use gpui::{
     AnyElement, App, AppContext as _, Application, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,

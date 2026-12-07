@@ -2061,7 +2061,6 @@ mod tests {
                     ..Default::default()
                 },
                 {
-                    let window_width = window_width.clone();
                     move |window, cx| {
                         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
                             menu.min_w(px(230.))

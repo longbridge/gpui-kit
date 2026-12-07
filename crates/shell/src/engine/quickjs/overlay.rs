@@ -787,12 +787,14 @@ mod tests {
                 open(
                     cx,
                     options,
-                    Box::new(move |window, cx| {
-                        let content = cx.new(|_| Empty).into();
-                        let root = cx.new(|cx| ShellRoot::new(content, window, cx));
-                        *sink.borrow_mut() = Some(root.clone());
-                        root.into()
-                    }),
+                    Box::new(
+                        move |window: &mut gpui::Window, cx: &mut gpui::App| -> gpui::AnyView {
+                            let content = cx.new(|_| Empty).into();
+                            let root = cx.new(|cx| ShellRoot::new(content, window, cx));
+                            *sink.borrow_mut() = Some(root.clone());
+                            root.into()
+                        },
+                    ),
                 )
             })
             .await

@@ -1226,6 +1226,7 @@ mod tests {
         }
 
         cx.update(crate::init);
+        let language = gpui::SharedString::from(language.to_owned());
         let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), {

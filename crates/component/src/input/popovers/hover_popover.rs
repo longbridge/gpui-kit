@@ -366,7 +366,6 @@ mod tests {
                 },
                 {
                     let editor_slot = editor_slot.clone();
-                    let height = height.clone();
                     move |window, cx| {
                         let state =
                             cx.new(|cx| EditorState::new(window, cx).default_value("value"));

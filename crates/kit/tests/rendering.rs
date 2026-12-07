@@ -614,7 +614,7 @@ mod rendering {
                     ..Default::default()
                 },
                 cx,
-                |_, cx| cx.new(|_| Wrapped { width }),
+                move |_, cx| cx.new(|_| Wrapped { width }),
             )
         });
         cx.run_until_parked();

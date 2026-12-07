@@ -153,7 +153,11 @@ mod tests {
                 open(
                     cx,
                     options,
-                    Box::new(|_window, cx| cx.new(|_| Blank).into()),
+                    Box::new(
+                        |_window: &mut gpui::Window, cx: &mut gpui::App| -> gpui::AnyView {
+                            cx.new(|_| Blank).into()
+                        },
+                    ),
                 )
             })
             .await
@@ -196,7 +200,11 @@ mod tests {
                 open(
                     cx,
                     options,
-                    Box::new(|_window, cx| cx.new(|_| Blank).into()),
+                    Box::new(
+                        |_window: &mut gpui::Window, cx: &mut gpui::App| -> gpui::AnyView {
+                            cx.new(|_| Blank).into()
+                        },
+                    ),
                 )
             })
             .await
