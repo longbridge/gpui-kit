@@ -24,6 +24,31 @@ use crate::{
 /// Build one with [`SettingItem::new`] or [`SettingItem::render`]; the
 /// variants cannot be constructed outside this crate, so that a field can be
 /// added to them.
+///
+/// ```
+/// # mod gpui_kit { pub extern crate gpui_component as component; }
+/// use gpui_kit::component::setting::{SettingField, SettingItem};
+///
+/// let item = SettingItem::new("Auto save", SettingField::switch(|_| true, |_, _| {}))
+///     .id("auto-save");
+/// match &item {
+///     SettingItem::Item { title, .. } => assert_eq!(title.as_ref(), "Auto save"),
+///     SettingItem::Element { .. } => unreachable!(),
+/// }
+/// ```
+///
+/// ```compile_fail,E0639
+/// # mod gpui_kit { pub extern crate gpui_component as component; }
+/// use gpui_kit::component::setting::SettingItem;
+///
+/// let item = SettingItem::Element {
+///     id: None,
+///     disabled: false,
+///     keywords: Vec::new(),
+///     reset_handler: None,
+///     render: todo!(),
+/// };
+/// ```
 #[derive(Clone)]
 pub enum SettingItem {
     /// A normal setting item with a title, description, and field.
@@ -119,10 +144,10 @@ impl SettingItem {
     /// [`SettingsState::reveal_item`](crate::setting::SettingsState::reveal_item).
     ///
     /// Give the item an id that is unique among all the items of the
-    /// [`Settings`](crate::setting::Settings). The id also keys the item's
-    /// element, so its hover and focus state stay with it when an item before
-    /// it is added or removed. Without one, the item is keyed by its position
-    /// in its group.
+    /// [`Settings`](crate::setting::Settings); debug builds assert this when
+    /// the id is revealed. The id also keys the item's element, so its hover
+    /// and focus state stay with it when an item before it is added or
+    /// removed. Without one, the item is keyed by its position in its group.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         let id = Some(id.into());
         match &mut self {

@@ -818,6 +818,18 @@ fn revealing_an_unknown_id_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(next_frame(cx), 0);
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+#[should_panic(expected = "more than one setting item has the id")]
+fn a_duplicate_id_is_caught_in_debug_builds(cx: &mut TestAppContext) {
+    let mut pages = reveal_pages();
+    pages.push(
+        SettingPage::new("Advanced").group(SettingGroup::new().item(item("dup").id("language"))),
+    );
+    let (_, state, cx) = open_state_host(pages, None, cx);
+    reveal(&state, "language", cx);
+}
+
 /// Records the identity of the keyed state an item's element holds.
 #[derive(IntoElement)]
 struct IdentityProbe {

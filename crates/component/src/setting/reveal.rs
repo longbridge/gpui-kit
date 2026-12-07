@@ -26,24 +26,32 @@ pub(super) struct ItemLocation {
 }
 
 impl ItemLocation {
-    /// The first item with the given id.
+    /// The item with the given id. Debug builds check that no other item has
+    /// it; release builds stop at the first.
     pub(super) fn find(pages: &[SettingPage], id: &ElementId) -> Option<Self> {
-        pages.iter().enumerate().find_map(|(page_ix, page)| {
+        let mut locations = pages.iter().enumerate().flat_map(|(page_ix, page)| {
             page.groups
                 .iter()
                 .enumerate()
-                .find_map(|(group_ix, group)| {
-                    let item_ix = group
+                .flat_map(move |(group_ix, group)| {
+                    group
                         .items
                         .iter()
-                        .position(|item| item.item_id() == Some(id))?;
-                    Some(Self {
-                        page_ix,
-                        group_ix,
-                        item_ix,
-                    })
+                        .enumerate()
+                        .filter(move |(_, item)| item.item_id() == Some(id))
+                        .map(move |(item_ix, _)| Self {
+                            page_ix,
+                            group_ix,
+                            item_ix,
+                        })
                 })
-        })
+        });
+        let location = locations.next();
+        debug_assert!(
+            location.is_none() || locations.next().is_none(),
+            "more than one setting item has the id {id:?}"
+        );
+        location
     }
 }
 
