@@ -2882,6 +2882,8 @@ pub(crate) struct NodeContext {
     /// Used for incremental updates.
     pub(crate) offset: usize,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    /// The footnotes of the Markdown document being parsed; empty otherwise.
+    pub(crate) footnotes: super::format::markdown::Footnotes,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
@@ -5222,6 +5224,7 @@ mod tests {
         };
         let document = crate::text::document::ParsedDocument {
             source: source.into(),
+            footnotes: None,
             blocks: Arc::new(vec![block.clone()]),
         };
         assert!(!block.has_selection());
@@ -7295,6 +7298,7 @@ mod tests {
 
         let document = ParsedDocument {
             source: source.into(),
+            footnotes: None,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("start")),
                 BlockNode::List {
@@ -7341,6 +7345,7 @@ mod tests {
 
         let document = ParsedDocument {
             source: source.into(),
+            footnotes: None,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image),
@@ -7362,6 +7367,7 @@ mod tests {
         // it, is not enclosed and is dropped.
         let document = ParsedDocument {
             source: String::new().into(),
+            footnotes: None,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image_paragraph("alt", "u")),
@@ -7432,6 +7438,7 @@ mod tests {
         // copied Markdown re-renders with the same structure.
         let document = ParsedDocument {
             source: String::new().into(),
+            footnotes: None,
             blocks: vec![
                 BlockNode::Heading {
                     level: 1,

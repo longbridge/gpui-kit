@@ -1661,6 +1661,13 @@ impl Element for Inline {
                     {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();
+                        // A footnote link goes to its target in the view.
+                        if event.button == MouseButton::Left
+                            && let Some(state) = &text_view_state
+                            && state.update(cx, |state, cx| state.reveal_link_target(&link.url, cx))
+                        {
+                            return;
+                        }
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {
                                 button: event.button,

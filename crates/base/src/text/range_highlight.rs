@@ -1595,13 +1595,30 @@ impl PendingReveal {
     }
 
     /// The index of the top-level block of `document` the reveal starts in.
+    ///
+    /// Blocks with a span follow the source, so a line is in the last of them
+    /// that starts before it. A block without one can hold text written
+    /// anywhere, as the footnotes gathered at the end of a Markdown document
+    /// do, so it is looked into instead.
     pub(super) fn block_ix(&self, document: &ParsedDocument) -> Option<usize> {
         match self.target {
-            RevealTarget::Line { key, .. } => document.blocks.iter().rposition(|block| {
-                block
-                    .span()
-                    .is_some_and(|span| span.start <= key.block_start())
-            }),
+            RevealTarget::Line { key, .. } => document
+                .blocks
+                .iter()
+                .position(|block| {
+                    block.span().is_none() && {
+                        let mut leaves = Vec::new();
+                        text_leaves(block, &mut leaves);
+                        leaves.iter().any(|(leaf, _)| *leaf == key)
+                    }
+                })
+                .or_else(|| {
+                    document.blocks.iter().rposition(|block| {
+                        block
+                            .span()
+                            .is_some_and(|span| span.start <= key.block_start())
+                    })
+                }),
             RevealTarget::Block { ix } => (ix < document.blocks.len()).then_some(ix),
         }
     }
