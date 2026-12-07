@@ -108,7 +108,7 @@ serde_json.workspace = true
 
 [[example]]
 name = "data_table_workflows"
-required-features = ["component", "assets"]
+required-features = ["test-support", "component", "assets"]
 
 [[test]]
 name = "ui"
@@ -127,3 +127,17 @@ name = "native_shutdown"
 # Run explicitly with `cargo test -p gpui-kit --test native_shutdown`.
 test = false
 harness = false
+
+[[test]]
+name = "issue_4357"
+test = false
+harness = false
+required-features = ["test-support", "component", "assets"]
+
+[[test]]
+name = "issue_4353"
+required-features = ["test-support", "component"]
+
+[[example]]
+name = "issue_4353_window"
+required-features = ["component", "assets"]
