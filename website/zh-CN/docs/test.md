@@ -92,6 +92,13 @@ cargo test --test ui --locked
 cargo test -p gpui-kit --features test-support --test ui --locked
 ```
 
+对于设置 `default-features = false` 且未启用 `component` 的测试项目，`test-support`
+仍可能把 `gpui-component` 及其依赖写入 `Cargo.lock`。这是 Cargo 处理弱可选依赖 feature 时的限制
+（[rust-lang/cargo#10801](https://github.com/rust-lang/cargo/issues/10801)），并不意味着会额外编译或链接它。运行
+`cargo tree -i gpui-component`；如果 `gpui-component` 不在构建依赖图中，Cargo 会报告
+`nothing to print`。`cargo vendor`、`cargo audit` 和 `cargo deny` 等基于锁文件的工具仍会看到这些未使用的条目，
+因此 `cargo audit` 和 `cargo deny` 可能需要为未构建的包配置忽略或跳过规则。
+
 ## 选择稳定的测试目标
 
 启用 `test-support` 后，以下控件在已有原生元素上注册，不增加布局容器：
