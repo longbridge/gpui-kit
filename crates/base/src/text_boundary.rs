@@ -31,6 +31,8 @@ pub(crate) fn is_word_character(character: char) -> bool {
         || character.is_ascii_alphanumeric()
         || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
         || is_hebrew_or_arabic_word_character(character)
+        // Hangul jamo, compatibility jamo and syllables. Korean separates words with spaces.
+        || matches!(character, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}')
 }
 
 /// Letters, digits and combining marks (niqqud, harakat) of the Hebrew and Arabic
@@ -149,6 +151,19 @@ pub(crate) mod tests {
             let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
             let actual = word_range_at(text, offset).map(|range| &text[range]);
             assert_eq!(actual, expected, "{text:?} at {offset}");
+        }
+    }
+
+    #[test]
+    fn test_word_range_at_hangul() {
+        // Syllables, compatibility jamo, and conjoining jamo as in NFD text.
+        let nfd = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}";
+        let text = format!("GPUI 안녕하세요, ㅋㅋㅋ {nfd}");
+        for (clicked, expected) in [("녕하", "안녕하세요"), ("ㅋ", "ㅋㅋㅋ"), ("\u{1161}", nfd)]
+        {
+            let offset = text.find(clicked).unwrap();
+            let actual = word_range_at(&text, offset).map(|range| &text[range]);
+            assert_eq!(actual, Some(expected), "offset {offset}");
         }
     }
 }
