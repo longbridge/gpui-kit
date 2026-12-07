@@ -14,8 +14,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
     percentage, prelude::FluentBuilder,
 };
-use gpui_base::LogicalStyledExt as _;
-use gpui_base::TestSupportExt as _;
+use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -720,7 +719,7 @@ impl PreparedItem {
                             })
                             .into_any_element()
                         } else {
-                            this.into_any_element()
+                            this.a11y_disabled(is_disabled).into_any_element()
                         }
                     }),
             )
@@ -832,6 +831,41 @@ mod tests {
         cx.update(crate::init);
         let (_, cx) = cx.add_window_view(|_, _| MenuHarness);
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_disabled_item_marks_its_tree_item_node_disabled(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        use gpui_base::test_support::find_all;
+
+        struct MenuHarness;
+
+        impl Render for MenuHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                SidebarMenu::new()
+                    .child(SidebarMenuItem::new("Inbox"))
+                    .child(SidebarMenuItem::new("Archive").disable(true))
+                    .render("menu", window, cx)
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MenuHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let items = find_all(window, &[], &"sidebar-item".into());
+            let disabled = |label: &str| {
+                items
+                    .iter()
+                    .find(|item| item.label() == Some(label))
+                    .unwrap_or_else(|| panic!("missing item {label}"))
+                    .disabled()
+            };
+            assert_eq!(disabled("Inbox"), None);
+            assert_eq!(disabled("Archive"), Some(true));
+        });
     }
 
     #[cfg(feature = "test-support")]
