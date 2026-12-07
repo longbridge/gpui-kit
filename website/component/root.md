@@ -14,6 +14,7 @@ This complete **Tested consumer recipe** is compiled from the isolated `gpui-kit
 
 <!-- recipe:bootstrap:start -->
 ```rust
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div,

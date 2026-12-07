@@ -14,6 +14,7 @@ Base 负责内容与浮层承载、键盘焦点遍历和文本选择复制。显
 
 <!-- recipe:bootstrap:start -->
 ```rust
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div,
