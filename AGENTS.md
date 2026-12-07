@@ -51,8 +51,8 @@ This is a Rust workspace project with the following main crates:
 cargo run
 
 # Run individual examples
-cargo run --example hello_world
-cargo run --example table
+cargo run -p hello_world
+cargo run -p table_in_scrollable
 
 # Build the project
 cargo build
