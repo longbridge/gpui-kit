@@ -98,6 +98,19 @@ fn main() {
 
 `with_assets` 为整个应用安装一个资源源。`gpui_kit::init(cx)` 在创建窗口前初始化组件层。`IconName::Inbox` 对应 `icons/inbox.svg`，GPUI 将这个精确路径交给资源源。仅添加 crate 依赖不会注册资源源。完整应用初始化流程见[快速开始](./getting-started.md)。
 
+## 禁用默认图标资源包
+
+总入口 crate 可以在使用样式组件时不启用 `assets` feature：
+
+```toml
+[dependencies]
+gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["gpui-pre", "component"] }
+```
+
+请注册应用自己的 `AssetSource` 来提供图标；未注册资源源时，图标会显示为空白。Component 的 `IconName` 和 `IconNamed` 类型仍然可用，但 `gpui_kit::assets` 模块仅在启用 `assets` 时导出。
+
+直接依赖 `gpui-component` 目前仍会无条件依赖 `gpui-kit-assets`。上述 feature 配置只适用于总入口 `gpui-kit` 依赖。
+
 ## 用 `icon_assets!` 选择更多目录图标
 
 应用已经依赖 `gpui-kit` 时，直接使用 `gpui_kit::assets::icon_assets!`；默认启用的 `assets` feature 已经提供宏和共享目录。**只为使用该宏，无须再添加一项 `gpui-kit-assets` 依赖。** 如果某个 crate 有意独立使用资产层，而不依赖门面 crate，可以直接依赖 `gpui-kit-assets`，调用 `gpui_kit_assets::icon_assets!`。

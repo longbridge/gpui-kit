@@ -102,6 +102,19 @@ fn main() {
 
 `with_assets` installs one application-wide source. `gpui_kit::init(cx)` initializes the component layer before the window is constructed. `IconName::Inbox` resolves to `icons/inbox.svg`; GPUI passes that exact path to the source. Merely adding the crate dependency does not register a source. See [Getting Started](./getting-started.md) for the full application setup.
 
+## Disable the default icon bundle
+
+The umbrella crate can use styled components without enabling its `assets` feature:
+
+```toml
+[dependencies]
+gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["gpui-pre", "component"] }
+```
+
+Register an application `AssetSource` to supply icons yourself. Without a source, icons render blank. The Component `IconName` and `IconNamed` types remain available, but `gpui_kit::assets` is exported only when `assets` is enabled.
+
+A direct `gpui-component` dependency currently depends on `gpui-kit-assets` unconditionally. The feature opt-out above belongs to the umbrella `gpui-kit` dependency.
+
 ## Pick additional catalog icons with `icon_assets!`
 
 If an app already depends on `gpui-kit`, use `gpui_kit::assets::icon_assets!`; its default `assets` feature exposes the macro and the shared catalog. **Do not add a second `gpui-kit-assets` dependency just to use it.** A crate that intentionally uses the asset layer without the umbrella can depend on `gpui-kit-assets` directly and call `gpui_kit_assets::icon_assets!` instead.
