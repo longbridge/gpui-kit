@@ -31,6 +31,8 @@ use crate::{
     async_util::Sender,
     input::Selection,
     text::TextViewMultiClickKind,
+    text::caret,
+    text::editor_host::{Caret, CaretAffinity},
     text::node::LinkMark,
     text::range_highlight::RevealAt,
     text::selection::word_range_at,
@@ -559,7 +561,7 @@ pub(super) fn init(cx: &mut App) {
     });
 }
 
-fn state_key(state: &Arc<Mutex<InlineState>>) -> usize {
+pub(super) fn state_key(state: &Arc<Mutex<InlineState>>) -> usize {
     Arc::as_ptr(state) as usize
 }
 
@@ -699,6 +701,21 @@ impl PaintedSelectionLayout {
     }
 }
 
+impl caret::PaintedLines for PaintedSelectionLayout {
+    fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+    fn line_height(&self) -> Pixels {
+        self.line_height
+    }
+    fn text_len(&self) -> usize {
+        self.len
+    }
+    fn lines(&self) -> &[Arc<gpui::WrappedLineLayout>] {
+        &self.lines
+    }
+}
+
 /// Targets the document-owned source state, never an ephemeral flow fragment.
 pub(super) struct InlineSelectionProjection {
     source: Weak<Mutex<InlineState>>,
@@ -709,6 +726,67 @@ pub(super) struct InlineSelectionProjection {
 }
 
 impl InlineSelectionProjection {
+    /// The address of the document state this text was painted from, while
+    /// that state lives.
+    pub(super) fn source_key(&self) -> Option<usize> {
+        self.source.upgrade().map(|source| state_key(&source))
+    }
+
+    /// Whether this painted the text at `offset` of its source state's text,
+    /// counting the end of the text painted for an upstream caret and its
+    /// start for a downstream one.
+    pub(super) fn paints_caret(&self, offset: usize, affinity: CaretAffinity) -> bool {
+        match affinity {
+            CaretAffinity::Downstream => self.range.contains(&offset),
+            CaretAffinity::Upstream => self.range.start < offset && offset <= self.range.end,
+        }
+    }
+
+    /// The box a point's distance to this text is measured to: across the
+    /// text, over the rows it painted, or the whole row of an inline flow.
+    pub(super) fn hit_bounds(&self) -> Bounds<Pixels> {
+        let (top, bottom) = match self.selection_bounds {
+            Some(row) => (row.top(), row.bottom()),
+            None => self.layout.rows_extent(),
+        };
+        let bounds = self.layout.bounds;
+        Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom))
+    }
+
+    /// The caret nearest `position`, as an offset of the source state's text,
+    /// and the side of a soft wrap it is on. A caret at the end of the text
+    /// stays on the row that was hit, before the next fragment of a flow.
+    pub(super) fn caret_at(&self, position: Point<Pixels>) -> (usize, CaretAffinity) {
+        let caret = caret::whole_caret_at(&self.layout, position);
+        let index = caret.index.min(self.text.len());
+        let affinity = if index == self.text.len() && index > 0 {
+            CaretAffinity::Upstream
+        } else {
+            caret.affinity
+        };
+        (self.range.start + index, affinity)
+    }
+
+    /// The caret at `offset` of the source state's text, on the row
+    /// `affinity` names: a zero-width box as tall as the row.
+    pub(super) fn caret_bounds(
+        &self,
+        offset: usize,
+        affinity: CaretAffinity,
+    ) -> Option<Bounds<Pixels>> {
+        let index = offset
+            .checked_sub(self.range.start)
+            .filter(|index| *index <= self.text.len())?;
+        let position = caret::whole_position_for_caret(&self.layout, Caret { index, affinity })?;
+        Some(match self.selection_bounds {
+            Some(row) => crate::touch_selection::caret_line_box(
+                point(position.x, row.top()),
+                row.size.height,
+            ),
+            None => crate::touch_selection::caret_line_box(position, self.layout.line_height),
+        })
+    }
+
     pub(super) fn reset(&self) {
         if let Some(source) = self.source.upgrade()
             && let Ok(mut source) = source.lock()
@@ -1485,15 +1563,23 @@ impl Element for Inline {
 
         _ = text_layout.paint_foreground(window, cx);
 
-        if is_selectable {
-            if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
-                let copy_layout = PaintedSelectionLayout::new(&text_layout);
+        // A view that is not selectable records its text only for hit
+        // testing, and none of the selection geometry around it.
+        if let Some(text_view_state) = GlobalState::global(cx).text_view_state()
+            && (is_selectable
+                || text_view_state
+                    .read(cx)
+                    .selection_adapter
+                    .records_hit_test())
+        {
+            let copy_layout = PaintedSelectionLayout::new(&text_layout);
+            let adapter = &text_view_state.read(cx).selection_adapter;
+            if is_selectable {
                 let text_bounds = Self::text_line_bounds(
                     &copy_layout,
                     text_layout.line_height(),
                     window.content_mask().bounds,
                 );
-                let adapter = &text_view_state.read(cx).selection_adapter;
                 adapter.register_inline(text_bounds);
                 adapter.register_text_run(
                     crate::TextSelectionRun::new(
@@ -1503,23 +1589,25 @@ impl Element for Inline {
                     )
                     .with_paragraph(self.selection_bounds),
                 );
-                let (source, range) = self
-                    .selection_source
-                    .as_ref()
-                    .map(|(source, range)| (source, range.clone()))
-                    .unwrap_or((&self.state, 0..self.text.len()));
-                adapter.register_copy_projection(
-                    super::selection_adapter::CopyProjection::Text(InlineSelectionProjection {
-                        source: Arc::downgrade(source),
-                        range,
-                        text: self.text.clone(),
-                        layout: copy_layout,
-                        selection_bounds: self.selection_bounds,
-                    }),
-                    cx,
-                );
             }
+            let (source, range) = self
+                .selection_source
+                .as_ref()
+                .map(|(source, range)| (source, range.clone()))
+                .unwrap_or((&self.state, 0..self.text.len()));
+            adapter.register_copy_projection(
+                super::selection_adapter::CopyProjection::Text(InlineSelectionProjection {
+                    source: Arc::downgrade(source),
+                    range,
+                    text: self.text.clone(),
+                    layout: copy_layout,
+                    selection_bounds: self.selection_bounds,
+                }),
+                cx,
+            );
+        }
 
+        if is_selectable {
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();

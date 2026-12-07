@@ -329,6 +329,10 @@ returns, convert to it with `rendered_text().range_for_source(range)`.
 view's own list, an enclosing `gpui::list`, or `TextView::on_reveal` for any
 other container; see [Highlight ranges](../component/text-view.md#highlight-ranges)
 and [Scroll to a range](../component/text-view.md#scroll-to-a-range).
+A `hit_testable` view keeps where it painted its text, so
+`source_offset_for_point` maps a window point to a source offset and
+`bounds_for_source_offset` maps a source offset back to the caret that showed;
+see [Points and source positions](../component/text-view.md#points-and-source-positions).
 
 Selection can copy rendered text or Markdown source through `SelectionFormat`; `SelectionFormat::SourceAcrossStyles` copies the source only when the selection takes in more than one style, such as text on both sides of a `**bold**` boundary or two blocks. Link routing, code-block actions, table actions, images, and custom Markdown plugins use the same builders as the compatibility API documented on the [gpui-component TextView page](../component/text-view.md).
 

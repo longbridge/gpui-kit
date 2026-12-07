@@ -32,6 +32,7 @@ use gpui::{Bounds, EntityId, Hsla, Pixels, SharedString};
 
 use super::{
     document::ParsedDocument,
+    inline::state_key,
     node::{BlockNode, Paragraph, SourceSegment},
     stream_fade::{TextLeaf, TextLeafKey, text_leaves},
 };
@@ -239,6 +240,31 @@ pub(super) struct RenderedIndex {
     /// offsets of `text`, in the order of `text`. Text the parser recorded no
     /// source position for is in none.
     source_map: Vec<SourceSegment>,
+    /// The text each inline state holds, which is what an `Inline` paints, in
+    /// the order of `text`. Hit testing reads painted text by its state.
+    runs: Vec<RunSpan>,
+    /// The objects drawn whole that the parser recorded a source for, in the
+    /// order of `text`.
+    atoms: Vec<AtomSpan>,
+}
+
+/// Where the text one inline state holds sits in the rendered text: a whole
+/// leaf, or the part of a paragraph before an inline object or an image, or
+/// after the last of them.
+#[derive(Debug)]
+pub(super) struct RunSpan {
+    /// The address of the state, as [`state_key`] gives it.
+    pub(super) state: usize,
+    pub(super) rendered: Range<usize>,
+}
+
+/// An object drawn whole, an inline object or a custom block, known by the
+/// address of the state its selection is kept in.
+#[derive(Debug)]
+pub(super) struct AtomSpan {
+    pub(super) state: usize,
+    pub(super) rendered: Range<usize>,
+    pub(super) source: Range<usize>,
 }
 
 #[derive(Debug)]
@@ -287,9 +313,23 @@ impl RenderedIndex {
             blocks,
             surface_customs: builder.surface_customs,
             source_map: builder.source_map,
+            runs: builder.runs,
+            atoms: builder.atoms,
         };
         debug_assert_eq!(index.text.as_ref(), document.text());
         index
+    }
+
+    pub(super) fn source_map(&self) -> &[SourceSegment] {
+        &self.source_map
+    }
+
+    pub(super) fn runs(&self) -> &[RunSpan] {
+        &self.runs
+    }
+
+    pub(super) fn atoms(&self) -> &[AtomSpan] {
+        &self.atoms
     }
 
     /// The leaf ranges `range` paints over, which are none when it covers no
@@ -419,6 +459,8 @@ struct IndexBuilder {
     source_map: Vec<SourceSegment>,
     in_surface: bool,
     surface_customs: Vec<(Range<usize>, TextLeafKey)>,
+    runs: Vec<RunSpan>,
+    atoms: Vec<AtomSpan>,
 }
 
 impl IndexBuilder {
@@ -473,15 +515,17 @@ impl IndexBuilder {
             }
             BlockNode::CodeBlock(code_block) => {
                 let code = code_block.code();
+                let key = code_block.span.map(|span| TextLeafKey::block(span.start));
                 self.push_source_segments(self.text.len(), &code, &code_block.source_segments);
-                self.push_leaf(
-                    &code,
-                    code_block.span.map(|span| TextLeafKey::block(span.start)),
-                    Vec::new(),
-                );
+                if key.is_some() {
+                    let start = self.text.len();
+                    self.push_run(code_block.state_key(), start..start + code.len());
+                }
+                self.push_leaf(&code, key, Vec::new());
             }
-            BlockNode::Custom { node, .. } => {
+            BlockNode::Custom { node, state } => {
                 self.push_object_source(self.text.len(), node.as_text(), node.source_range());
+                self.push_atom(state.key(), node.as_text(), node.source_range());
                 if self.in_surface
                     && let Some(source) = node.source_range()
                 {
@@ -506,17 +550,52 @@ impl IndexBuilder {
         let start = self.text.len();
         let mut text = String::new();
         let mut objects = Vec::new();
+        // Where the text the next state holds starts: an inline object or an
+        // image holds the text before it, and the paragraph the rest.
+        let mut run_start = start;
         for child in &paragraph.children {
             let offset = start + text.len();
+            if key.is_some() && (child.custom.is_some() || child.image.is_some()) {
+                self.push_run(state_key(&child.state), run_start..offset);
+                run_start = offset + child.text.len();
+            }
             if let Some(custom) = &child.custom {
                 objects.push(text.len()..text.len() + child.text.len());
                 self.push_object_source(offset, &child.text, custom.source_range());
+                self.atoms
+                    .extend(custom.source_range().map(|source| AtomSpan {
+                        state: child.custom_selection_key(),
+                        rendered: offset..offset + child.text.len(),
+                        source,
+                    }));
             } else {
                 self.push_source_segments(offset, &child.text, &child.source_segments);
             }
             text.push_str(&child.text);
         }
+        if key.is_some() {
+            self.push_run(state_key(&paragraph.state), run_start..start + text.len());
+        }
         self.push_leaf(&text, key, objects);
+    }
+
+    /// Records the text the state at `state` holds, unless it holds none,
+    /// which is not painted.
+    fn push_run(&mut self, state: usize, rendered: Range<usize>) {
+        if !rendered.is_empty() {
+            self.runs.push(RunSpan { state, rendered });
+        }
+    }
+
+    /// Records the custom block whose selection state is at `state`, and
+    /// whose `text` is about to be pushed.
+    fn push_atom(&mut self, state: usize, text: &str, source: Option<Range<usize>>) {
+        let start = self.text.len();
+        self.atoms.extend(source.map(|source| AtomSpan {
+            state,
+            rendered: start..start + text.len(),
+            source,
+        }));
     }
 
     /// Records `segments` of `text`, which is about to be pushed at `offset`.

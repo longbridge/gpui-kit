@@ -24,10 +24,11 @@ use crate::{
     input::{self, SelectAll, a11y_text::A11yTextRuns},
     text::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, LinkFn, MarkdownExtensions,
-        RangeHighlight, RangeHighlightError, RenderedText, TableActionsFn, TaskToggleHandlerFn,
-        TextViewStyle,
+        RangeHighlight, RangeHighlightError, RenderedText, SourceHit, TableActionsFn,
+        TaskToggleHandlerFn, TextViewStyle,
         document::ParsedDocument,
-        format,
+        editor_host::CaretAffinity,
+        format, hit_test,
         node::{self, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
@@ -119,6 +120,8 @@ pub struct TextViewState {
     bounds: Bounds<Pixels>,
 
     pub(super) selectable: bool,
+    /// Whether each paint records what hit testing reads.
+    pub(super) hit_testable: bool,
     /// The cursor set on the [`super::TextView`] itself; when set, it replaces
     /// the I-beam over selectable text except mid-drag.
     pub(super) hover_cursor: Option<CursorStyle>,
@@ -238,6 +241,7 @@ impl TextViewState {
             select_all: false,
             a11y_text_runs: None,
             selectable: false,
+            hit_testable: false,
             hover_cursor: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
@@ -304,6 +308,28 @@ impl TextViewState {
     pub fn set_selectable(&mut self, selectable: bool, cx: &mut Context<Self>) {
         self.selectable = selectable;
         cx.notify();
+    }
+
+    /// Set whether the view keeps where it painted its text, which
+    /// [`Self::source_offset_for_point`] and [`Self::bounds_for_source_offset`]
+    /// read, default false.
+    ///
+    /// It keeps the text a selection is drawn over, so it is kept even when
+    /// the view is not [selectable](super::TextView::selectable), for an
+    /// application that draws a selection of its own. A view that is not
+    /// hit-testable keeps nothing for it.
+    pub fn hit_testable(mut self, hit_testable: bool) -> Self {
+        self.hit_testable = hit_testable;
+        self
+    }
+
+    /// Set whether the view keeps where it painted its text; see
+    /// [`Self::hit_testable`]. Takes effect from the next paint.
+    pub fn set_hit_testable(&mut self, hit_testable: bool, cx: &mut Context<Self>) {
+        if self.hit_testable != hit_testable {
+            self.hit_testable = hit_testable;
+            cx.notify();
+        }
     }
 
     /// Set the [`SelectionFormat`], default is [`SelectionFormat::Plain`].
@@ -793,6 +819,70 @@ impl TextViewState {
         self.reveal_range(range.start..range.start, cx).is_ok()
     }
 
+    /// The position in the Markdown source under `point`, a point in window
+    /// coordinates, as the view last painted.
+    ///
+    /// The hit is the caret position nearest the point, with the side of it
+    /// the point is on: past the end of a line it is the end of that line,
+    /// and between blocks it is in the nearest one. Over an object drawn
+    /// whole (an image, a custom inline node such as math, or a custom block
+    /// such as a diagram), it also gives the object's source, which a
+    /// selection takes as one unit. The offset indexes the source of
+    /// [`Self::rendered_text`].
+    ///
+    /// It reads where the last paint put the text and lays out nothing, so it
+    /// is `None` until the view has painted as [`Self::hit_testable`], after
+    /// the view leaves the window or was not painted, as a row of a
+    /// virtualized list that scrolled away, and until new content is painted.
+    /// It is also `None` for a point outside the part of the view that
+    /// showed, and for an HTML view, which records no source positions.
+    pub fn source_offset_for_point(&self, point: Point<Pixels>) -> Option<SourceHit> {
+        if !self.hit_testable || self.format != TextViewFormat::Markdown {
+            return None;
+        }
+        let text = self.rendered_text();
+        self.selection_adapter
+            .with_hit_test_frame(self.committed_revision, |frame, hit_test| {
+                hit_test::source_hit(frame, hit_test, text.index(), point)
+            })
+    }
+
+    /// Where a caret at `offset` of the Markdown source showed in the last
+    /// paint, in window coordinates: a zero-width box as tall as its row, or
+    /// as the object it is at the edge of.
+    ///
+    /// `affinity` chooses between the two places one offset can name: at a
+    /// soft wrap, the end of the upper row ([`CaretAffinity::Upstream`]) or
+    /// the start of the lower one ([`CaretAffinity::Downstream`]); in source
+    /// that renders nothing, such as emphasis delimiters, a link destination
+    /// or the blank line between blocks, after the text rendered before it
+    /// or before the text rendered after it. A [`SourceHit`]'s offset and
+    /// affinity place the caret where it was hit.
+    ///
+    /// `None` when `offset` is past the end of the source of
+    /// [`Self::rendered_text`] or not on a character boundary, when the text
+    /// at it was not painted, and in the cases
+    /// [`Self::source_offset_for_point`] lists.
+    pub fn bounds_for_source_offset(
+        &self,
+        offset: usize,
+        affinity: CaretAffinity,
+    ) -> Option<Bounds<Pixels>> {
+        if !self.hit_testable || self.format != TextViewFormat::Markdown {
+            return None;
+        }
+        let text = self.rendered_text();
+        self.selection_adapter
+            .with_hit_test_frame(self.committed_revision, |frame, hit_test| {
+                hit_test::caret_bounds(frame, hit_test, &text, offset, affinity)
+            })
+    }
+
+    /// The revision of the document the view shows.
+    pub(super) fn committed_revision(&self) -> usize {
+        self.committed_revision
+    }
+
     /// Remove all range highlights.
     pub fn clear_range_highlights(&mut self, cx: &mut Context<Self>) {
         if self.range_highlights.take().is_some() {
@@ -1247,6 +1337,7 @@ impl Render for TextViewState {
             foregrounds: Default::default(),
             reveal,
             body_font_size,
+            hit_testable: self.hit_testable,
         };
 
         let content = v_flex()

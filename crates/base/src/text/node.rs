@@ -23,6 +23,7 @@ use crate::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
         MarkdownExtensions, MarkdownNode, TableActionsFn, TaskToggleEvent, TaskToggleHandlerFn,
         document::{NodeRenderOptions, PrevBlock, flow_position},
+        hit_test::PaintedImage,
         inline::{
             Inline, InlineHighlight, InlineState, code_insets, combine_highlights, fade_highlights,
             foreground_highlights, point_in_text_selection, text_runs, text_size_ranges,
@@ -164,6 +165,12 @@ impl BlockState {
     fn clear_selection(&self) {
         self.set_selection(None);
     }
+
+    /// The address of the selection this state shares with its clones, which
+    /// tells the block that painted a projection.
+    pub(super) fn key(&self) -> usize {
+        Arc::as_ptr(&self.selection) as *const () as usize
+    }
 }
 
 impl PartialEq for BlockState {
@@ -179,6 +186,15 @@ pub(super) struct CustomBlockSelectionProjection {
 }
 
 impl CustomBlockSelectionProjection {
+    /// The block's [`BlockState::key`].
+    pub(super) fn key(&self) -> usize {
+        self.state.key()
+    }
+
+    pub(super) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     pub(super) fn project(&self, start: Point<Pixels>, end: Point<Pixels>) {
         self.state
             .set_selection(custom_block_selection(self.bounds, start, end));
@@ -358,7 +374,9 @@ impl Element for CustomBlockElement {
         });
         self.state.set_selection(selection);
         if let Some(view) = &view {
-            if view.read(cx).is_selectable() {
+            // A view that is not selectable records its blocks only for hit
+            // testing.
+            if view.read(cx).is_selectable() || view.read(cx).selection_adapter.records_hit_test() {
                 view.read(cx).selection_adapter.register_copy_projection(
                     super::selection_adapter::CopyProjection::CustomBlock(
                         CustomBlockSelectionProjection {
@@ -1636,6 +1654,12 @@ impl InlineNode {
     fn selected_source_range(&self, selection: Range<usize>) -> Option<Range<usize>> {
         source_range_for_segments(&self.source_segments, selection)
     }
+
+    /// The address of the selection a custom inline node's object shares
+    /// with this node, which tells the node that painted a projection.
+    pub(super) fn custom_selection_key(&self) -> usize {
+        Arc::as_ptr(&self.custom_selection) as *const () as usize
+    }
 }
 
 /// The paragraph element, contains multiple text nodes.
@@ -2649,6 +2673,11 @@ impl CodeBlock {
         self
     }
 
+    /// The address of the state the code's text is painted from.
+    pub(super) fn state_key(&self) -> usize {
+        super::inline::state_key(&self.state)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_selection(&self, selection: Range<usize>) {
         if let Ok(mut state) = self.state.lock() {
@@ -2906,6 +2935,9 @@ pub(crate) struct NodeContext {
     /// The font size the text view inherits this frame, or zero when not
     /// resolved; read it through `body_font_size`.
     pub(crate) body_font_size: Pixels,
+    /// Whether the view records what it paints for hit testing, which an
+    /// image outside an inline flow needs an element of its own for.
+    pub(crate) hit_testable: bool,
 }
 
 impl NodeContext {
@@ -3214,18 +3246,22 @@ impl Paragraph {
                 let link_click_handler = node_cx.link_click_handler.clone();
                 let image_link = image.link.as_ref().and_then(|link| node_cx.link(link, cx));
                 let alt = image.alt.clone().unwrap_or_default();
-                child_nodes.push(
-                    img(node_cx.image_source(image))
-                        .id(ix)
-                        .object_fit(ObjectFit::Contain)
-                        .max_w(relative(1.))
-                        .when_some(image.width, |this, width| this.w(width))
-                        .with_fallback(move || BrokenImage::new(alt.clone()).into_any_element())
-                        .when_some(image_link, |this, link| {
-                            linked_image(this, link.url, link_click_handler.clone())
-                        })
-                        .into_any_element(),
-                );
+                let element = img(node_cx.image_source(image))
+                    .id(ix)
+                    .object_fit(ObjectFit::Contain)
+                    .max_w(relative(1.))
+                    .when_some(image.width, |this, width| this.w(width))
+                    .with_fallback(move || BrokenImage::new(alt.clone()).into_any_element())
+                    .when_some(image_link, |this, link| {
+                        linked_image(this, link.url, link_click_handler.clone())
+                    })
+                    .into_any_element();
+                child_nodes.push(match image.span {
+                    Some(span) if node_cx.hit_testable => {
+                        PaintedImage::new(element, span.start..span.end).into_any_element()
+                    }
+                    _ => element,
+                });
 
                 consumed += text.len();
                 text.clear();
@@ -3419,6 +3455,7 @@ impl Paragraph {
                     alt: image.alt.clone().unwrap_or_default(),
                     width: image.width,
                     height: image.height,
+                    span: image.span.map(|span| span.start..span.end),
                 });
             }
         }
