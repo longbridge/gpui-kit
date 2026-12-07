@@ -46,7 +46,7 @@ fn main() {
 
         // Open windows (wraps the view in a `Root`)
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| MyView))
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
     });
 }
 ```

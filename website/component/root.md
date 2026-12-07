@@ -29,7 +29,7 @@ pub fn run() {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| BootstrapView)
             })
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
         });
 }
 
@@ -49,12 +49,13 @@ notifications, focus traversal, and text selection remain available. Client-side
 window borders are selected from the window's decoration mode; server-decorated
 and layer-shell windows do not require Root configuration.
 
-`open_window` returns the window and the view, so a view that must be built inside the window (it owns an `InputState`, say) can still be kept:
+`open_window` returns a task that resolves to the window and the view, so a view that must be built inside the window (it owns an `InputState`, say) can still be kept:
 
 ```rust
 let (window, editor) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
     cx.new(|cx| Editor::new(window, cx))
-})?;
+})
+.await?;
 ```
 
 ## Closing windows and quitting
