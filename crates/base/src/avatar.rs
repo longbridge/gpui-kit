@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Div, ImageSource, InteractiveElement, Interactivity, IntoElement,
-    ParentElement, RenderOnce, StyleRefinement, Styled, Window, div, img,
+    AnyElement, App, Div, ImageSource, ImageStyle, InteractiveElement, Interactivity, IntoElement,
+    ParentElement, RenderOnce, StyleRefinement, Styled, StyledImage, Window, div, img,
 };
 use smallvec::SmallVec;
 
@@ -83,6 +83,14 @@ impl AvatarImage {
 impl Styled for AvatarImage {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
+    }
+}
+
+/// The picture's own style, such as its fit, which GPUI's `Contain` is
+/// unless set.
+impl StyledImage for AvatarImage {
+    fn image_style(&mut self) -> &mut ImageStyle {
+        self.image.image_style()
     }
 }
 
