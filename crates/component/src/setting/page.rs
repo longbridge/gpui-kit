@@ -14,7 +14,11 @@ use crate::{
     h_flex,
     label::Label,
     scroll::ScrollableElement,
-    setting::{RenderOptions, SettingGroup, settings::SettingsState},
+    setting::{
+        RenderOptions, SettingGroup,
+        reveal::{ItemMark, RevealProbe},
+        settings::SettingsState,
+    },
     v_flex,
 };
 
@@ -154,6 +158,63 @@ impl SettingPage {
             .find(|&ix| self.groups[ix].title.is_some())
     }
 
+    /// Scroll to an item [`SettingsState::reveal_item`] put on this page, and
+    /// return whether the page scrolled. The first frame scrolls to the item's
+    /// group, which often shows the item with its group's title, and measures
+    /// it; when it does not show, the next frame brings it to the top.
+    fn scroll_to_revealed_item(
+        &self,
+        ix: usize,
+        group_indices: &[usize],
+        state: &Entity<SettingsState>,
+        page_state: &Entity<PageState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let list_state = page_state.read(cx).list.clone();
+        let location = state
+            .read(cx)
+            .revealed
+            .as_ref()
+            .and_then(|revealed| revealed.scroll_to)
+            .filter(|location| location.page_ix == ix);
+        let Some(location) = location else {
+            if page_state.read(cx).reveal_probe.is_none() {
+                return false;
+            }
+            let Some(probe) = page_state.update(cx, |state, _| state.reveal_probe.take()) else {
+                return false;
+            };
+            // As far from the top as the page pads its groups.
+            let Some(scroll_top) = probe.scroll_top(&list_state, window.rem_size()) else {
+                return false;
+            };
+            list_state.scroll_to(scroll_top);
+            return true;
+        };
+
+        state.update(cx, |state, _| {
+            if let Some(revealed) = &mut state.revealed {
+                revealed.scroll_to = None;
+            }
+        });
+        let Some(visible_ix) = group_indices
+            .iter()
+            .position(|&group_ix| group_ix == location.group_ix)
+        else {
+            return false;
+        };
+        list_state.scroll_to(ListOffset {
+            item_ix: visible_ix,
+            offset_in_item: px(0.),
+        });
+        page_state.update(cx, |state, _| {
+            state.reveal_probe = Some(RevealProbe::new(visible_ix));
+        });
+        window.request_animation_frame();
+        true
+    }
+
     pub(super) fn render(
         &self,
         ix: usize,
@@ -180,6 +241,7 @@ impl SettingPage {
                 groups: group_indices.to_vec(),
                 scroll_top: ListOffset::default(),
                 scrolled_programmatically: false,
+                reveal_probe: None,
             },
         );
         let changed =
@@ -213,9 +275,12 @@ impl SettingPage {
             });
         }
 
+        let revealed_scroll =
+            self.scroll_to_revealed_item(ix, group_indices, state, &page_state, window, cx);
+
         // Follow the scroll position in the sidebar, like a table of contents.
         let scroll_top = list_state.logical_scroll_top();
-        let programmatic = changed || scroll_group_ix.is_some();
+        let programmatic = changed || scroll_group_ix.is_some() || revealed_scroll;
         let scrolled = !programmatic
             && !page_state.read(cx).scrolled_programmatically
             && page_state.read(cx).scroll_top != scroll_top;
@@ -297,6 +362,9 @@ impl SettingPage {
                         list(list_state.clone(), {
                             let query = query.clone();
                             let options = *options;
+                            let mark = state.read(cx).revealed.as_ref().map(|revealed| {
+                                ItemMark::new(revealed, page_state.read(cx).reveal_probe.as_ref())
+                            });
                             move |visible_ix, window, cx| {
                                 let (group_ix, group) = groups[visible_ix].clone();
                                 // Keep horizontal padding inside the list's clip bounds
@@ -307,6 +375,7 @@ impl SettingPage {
                                     .child(group.py_4().render(
                                         &query,
                                         &options.with_page_ix(ix).with_group_ix(group_ix),
+                                        mark.as_ref(),
                                         window,
                                         cx,
                                     ))
@@ -329,4 +398,6 @@ struct PageState {
     /// Set when the page scrolls itself, so the clamping applied by the next
     /// layout is not mistaken for the user moving through the page.
     scrolled_programmatically: bool,
+    /// Set for the frame after one that scrolled to a revealed item's group.
+    reveal_probe: Option<RevealProbe>,
 }

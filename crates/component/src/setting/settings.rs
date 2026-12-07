@@ -1,19 +1,22 @@
 use std::ops::Range;
 
 use crate::{
-    Collapsible, Icon, IconName, Sizable, Size, StyledExt,
+    ActiveTheme as _, Collapsible, Icon, IconName, Sizable, Size, StyledExt,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     group_box::GroupBoxVariant,
     h_resizable,
     input::{Escape, Input, InputEvent, InputState},
     resizable_panel,
-    setting::SettingPage,
+    setting::{
+        SettingPage,
+        reveal::{HIGHLIGHT_HOLD, ItemLocation, RevealedItem},
+    },
     sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem},
 };
 use gpui::{
     App, AppContext as _, Axis, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StyleRefinement, Styled, Subscription, Window, container_query, div,
+    StyleRefinement, Styled, Subscription, Task, Window, container_query, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
@@ -130,8 +133,9 @@ impl Settings {
         self
     }
 
-    /// Use a [`SettingsState`] owned by the application, to select a page or
-    /// search from outside the settings and to read the page on display.
+    /// Use a [`SettingsState`] owned by the application, to select a page,
+    /// reveal an item or search from outside the settings, and to read the
+    /// page on display.
     ///
     /// Without it, the settings keep their own state.
     pub fn state(mut self, state: &Entity<SettingsState>) -> Self {
@@ -165,6 +169,39 @@ impl Settings {
         }
 
         div().into_any_element()
+    }
+
+    /// Carry out a [`SettingsState::reveal_item`] request: show the page
+    /// holding the item, with a search that hides it cleared, and leave the
+    /// scrolling and the tint to the page.
+    fn resolve_reveal(&self, state: &Entity<SettingsState>, window: &mut Window, cx: &mut App) {
+        let Some(id) = state.update(cx, |state, _| state.reveal_request.take()) else {
+            return;
+        };
+        let Some(location) = ItemLocation::find(&self.pages, &id) else {
+            return;
+        };
+
+        let group = &self.pages[location.page_ix].groups[location.group_ix];
+        let search_input = state.read(cx).search_input.clone();
+        let query = search_input.read(cx).value();
+        if !group.items[location.item_ix].is_match(&query, cx) {
+            search_input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let group_ix = group.title.is_some().then_some(location.group_ix);
+        state.update(cx, |state, cx| {
+            state.selected_index = SelectIndex {
+                page_ix: location.page_ix,
+                group_ix,
+            };
+            state.deferred_scroll_group_ix = None;
+            state.highlight(id, location, cx);
+        });
+        // Notifying is ignored while drawing; let observers see the new page.
+        window.defer(cx, {
+            let state = state.clone();
+            move |_, cx| state.update(cx, |_, cx| cx.notify())
+        });
     }
 
     fn render_no_results() -> impl IntoElement {
@@ -439,13 +476,18 @@ impl SettingsFilter {
 /// The state of a [`Settings`]: the page on display and the search.
 ///
 /// Create one to control the settings from outside, such as opening them at
-/// a page from a menu or searching them from a command, and hand it to
-/// [`Settings::state`]. Its focus handle is the search box's.
+/// a page from a menu, at an item from a link, or searching them from a
+/// command, and hand it to [`Settings::state`]. Its focus handle is the
+/// search box's.
 pub struct SettingsState {
     pub(super) selected_index: SelectIndex,
     /// If set, defer scrolling to this group index after rendering.
     pub(super) deferred_scroll_group_ix: Option<usize>,
     pub(super) search_input: Entity<InputState>,
+    /// An item to reveal, looked up by the next render, which has the pages.
+    pub(super) reveal_request: Option<ElementId>,
+    pub(super) revealed: Option<RevealedItem>,
+    _highlight_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -481,6 +523,9 @@ impl SettingsState {
             search_input,
             selected_index,
             deferred_scroll_group_ix: None,
+            reveal_request: None,
+            revealed: None,
+            _highlight_task: None,
             _subscriptions,
         }
     }
@@ -501,6 +546,54 @@ impl SettingsState {
         self.selected_index = index;
         self.deferred_scroll_group_ix = index.group_ix;
         cx.notify();
+    }
+
+    /// Show the item with the given [id](crate::setting::SettingItem::id):
+    /// select its page, scroll the item into view and tint it briefly.
+    ///
+    /// The request is carried out when the settings next render, so it can be
+    /// made as soon as the state is created. A search that hides the item is
+    /// cleared. Keyboard focus stays where it is.
+    ///
+    /// Revealing is best effort: an id that no item has is ignored, and a
+    /// later request replaces one that has not been carried out yet.
+    pub fn reveal_item(&mut self, id: impl Into<ElementId>, cx: &mut Context<Self>) {
+        self.reveal_request = Some(id.into());
+        cx.notify();
+    }
+
+    /// Tint the item at `location`, after its page has scrolled to it: hold
+    /// the tint, fade it out, then forget the item.
+    fn highlight(&mut self, id: ElementId, location: ItemLocation, cx: &mut Context<Self>) {
+        // Revealed again while it fades, the tint turns back from where it is.
+        let highlight = self
+            .revealed
+            .take()
+            .filter(|revealed| revealed.id == id)
+            .map(|revealed| revealed.highlight)
+            .unwrap_or_default();
+        self.revealed = Some(RevealedItem {
+            id,
+            scroll_to: Some(location),
+            fading: false,
+            highlight,
+        });
+
+        let fade = cx.theme().motion.duration_slow;
+        self._highlight_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIGHLIGHT_HOLD).await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(revealed) = &mut this.revealed {
+                    revealed.fading = true;
+                    cx.notify();
+                }
+            });
+            cx.background_executor().timer(fade).await;
+            _ = this.update(cx, |this, cx| {
+                this.revealed = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// The text of the search box: what is typed, or what
@@ -645,6 +738,8 @@ impl RenderOnce for Settings {
                 SettingsState::with_selected_index(self.default_selected_index, window, cx)
             }),
         };
+
+        self.resolve_reveal(&state, window, cx);
 
         // The placeholder is localized when the state is created, and rebuilding
         // the state would lose the selected page, so follow a runtime locale

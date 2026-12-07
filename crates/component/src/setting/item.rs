@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Axis, Div, InteractiveElement as _, IntoElement, ParentElement, SharedString,
-    Stateful, Styled, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, Axis, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::LogicalStyledExt as _;
 use std::{any::TypeId, ops::Deref, rc::Rc};
@@ -13,16 +13,23 @@ use crate::{
         fields::{
             BoolField, DropdownField, NumberField, ResetHandler, SettingFieldRender, StringField,
         },
+        reveal::ItemMark,
     },
     text::Text,
     v_flex,
 };
 
 /// Setting item.
+///
+/// Build one with [`SettingItem::new`] or [`SettingItem::render`]; the
+/// variants cannot be constructed outside this crate, so that a field can be
+/// added to them.
 #[derive(Clone)]
 pub enum SettingItem {
     /// A normal setting item with a title, description, and field.
+    #[non_exhaustive]
     Item {
+        id: Option<ElementId>,
         title: SharedString,
         description: Option<Text>,
         keywords: Vec<SharedString>,
@@ -31,7 +38,9 @@ pub enum SettingItem {
         field: Rc<dyn AnySettingField>,
     },
     /// A full custom element to render.
+    #[non_exhaustive]
     Element {
+        id: Option<ElementId>,
         disabled: bool,
         keywords: Vec<SharedString>,
         /// Optional custom reset behavior. The first closure reports whether
@@ -49,6 +58,7 @@ impl SettingItem {
         F: AnySettingField + 'static,
     {
         SettingItem::Item {
+            id: None,
             title: title.into(),
             description: None,
             layout: Axis::Horizontal,
@@ -65,6 +75,7 @@ impl SettingItem {
         R: Fn(&RenderOptions, &mut Window, &mut App) -> E + 'static,
     {
         SettingItem::Element {
+            id: None,
             disabled: false,
             keywords: Vec::new(),
             reset_handler: None,
@@ -102,6 +113,29 @@ impl SettingItem {
             }
         }
         self
+    }
+
+    /// Set a stable id for the item, to reveal it with
+    /// [`SettingsState::reveal_item`](crate::setting::SettingsState::reveal_item).
+    ///
+    /// Give the item an id that is unique among all the items of the
+    /// [`Settings`](crate::setting::Settings). The id also keys the item's
+    /// element, so its hover and focus state stay with it when an item before
+    /// it is added or removed. Without one, the item is keyed by its position
+    /// in its group.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        let id = Some(id.into());
+        match &mut self {
+            SettingItem::Item { id: i, .. } => *i = id,
+            SettingItem::Element { id: i, .. } => *i = id,
+        }
+        self
+    }
+
+    pub(super) fn item_id(&self) -> Option<&ElementId> {
+        match self {
+            SettingItem::Item { id, .. } | SettingItem::Element { id, .. } => id.as_ref(),
+        }
     }
 
     /// Set additional keywords used only for search matching (not rendered).
@@ -253,12 +287,20 @@ impl SettingItem {
     pub(super) fn render_item(
         self,
         options: &RenderOptions,
+        mark: Option<&ItemMark>,
         window: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
+        let id = self
+            .item_id()
+            .cloned()
+            .unwrap_or_else(|| SharedString::from(format!("item-{}", options.item_ix())).into());
         div()
-            .id(SharedString::from(format!("item-{}", options.item_ix())))
+            .id(id)
             .w_full()
+            .when_some(mark, |this, mark| {
+                this.relative().child(mark.render(window, cx))
+            })
             .child(match self {
                 SettingItem::Item {
                     title,

@@ -697,3 +697,236 @@ fn the_state_observer_follows_the_search_box(cx: &mut TestAppContext) {
     assert!(notified.get() > 0);
     assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "theme");
 }
+
+/// Settings sized from their first frame, so a reveal asked for before it
+/// is laid out at the size the test measures.
+fn open_state_host(
+    pages: Vec<SettingPage>,
+    reveal_at_creation: Option<&'static str>,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<StateHost>,
+    Entity<SettingsState>,
+    &'static mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        crate::init(cx);
+        crate::Theme::global_mut(cx).font_size = px(16.);
+    });
+    let mut host = None;
+    let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+        let state = cx.new(|cx| SettingsState::new(window, cx));
+        if let Some(id) = reveal_at_creation {
+            state.update(cx, |state, cx| state.reveal_item(id, cx));
+        }
+        let view = cx.new(|_| StateHost { pages, state });
+        host = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let host = host.unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let state = cx.update(|_, cx| host.read(cx).state.clone());
+    draw(cx);
+    (host, state, cx)
+}
+
+/// Delivers the frame the window asked for, if any, and returns how many
+/// requests it carried.
+fn next_frame(cx: &mut VisualTestContext) -> usize {
+    let requests = cx.update(|window, cx| window.simulate_next_frame(cx));
+    draw(cx);
+    requests
+}
+
+fn reveal(state: &Entity<SettingsState>, id: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| state.update(cx, |state, cx| state.reveal_item(id, cx)));
+    draw(cx);
+    next_frame(cx);
+}
+
+fn is_in_view(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector)
+        .is_some_and(|bounds| bounds.top() >= px(0.) && bounds.bottom() <= px(700.))
+}
+
+fn reveal_pages() -> Vec<SettingPage> {
+    vec![
+        SettingPage::new("General")
+            .group(SettingGroup::new().item(item("language").id("language"))),
+        SettingPage::new("Appearance").groups([
+            SettingGroup::new().item(item("intro")),
+            // Scrolling to the group leaves the font size below the fold.
+            SettingGroup::new().title("Fonts").items([
+                item_with_height("font family", 900.).id("font-family"),
+                item("font size").id("font-size"),
+            ]),
+        ]),
+        SettingPage::new("Editor")
+            .group(SettingGroup::new().item(item("theme editor").id("editor-theme"))),
+    ]
+}
+
+#[gpui::test]
+fn revealing_an_item_shows_its_page_and_scrolls_it_into_view(cx: &mut TestAppContext) {
+    // Asked for before the settings were ever drawn.
+    let (_, state, cx) = open_state_host(reveal_pages(), Some("font-size"), cx);
+    next_frame(cx);
+    let selected = |cx: &mut VisualTestContext| {
+        let selected = cx.update(|_, cx| state.read(cx).selected_index());
+        (selected.page_ix, selected.group_ix)
+    };
+    assert_eq!(selected(cx), (1, Some(1)));
+    assert!(is_in_view("setting-1-1-1", cx));
+
+    // An item in an untitled group marks its page.
+    reveal(&state, "language", cx);
+    assert_eq!(selected(cx), (0, None));
+    assert!(is_in_view("setting-0-0-0", cx));
+
+    // A search that hides the item is cleared.
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("editor", window, cx)));
+    draw(cx);
+    assert_eq!(selected(cx), (2, None));
+    reveal(&state, "font-size", cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "");
+    assert_eq!(selected(cx), (1, Some(1)));
+    assert!(is_in_view("setting-1-1-1", cx));
+
+    // One it leaves shown is kept.
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("editor", window, cx)));
+    draw(cx);
+    reveal(&state, "editor-theme", cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "editor");
+    assert_eq!(selected(cx), (2, None));
+}
+
+#[gpui::test]
+fn revealing_an_unknown_id_changes_nothing(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("font", window, cx)));
+    draw(cx);
+    let before = cx.update(|_, cx| state.read(cx).selected_index());
+
+    cx.update(|_, cx| state.update(cx, |state, cx| state.reveal_item("missing", cx)));
+    draw(cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).selected_index()), before);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "font");
+    assert!(cx.update(|_, cx| state.read(cx).revealed.is_none()));
+    assert_eq!(next_frame(cx), 0);
+}
+
+/// Records the identity of the keyed state an item's element holds.
+#[derive(IntoElement)]
+struct IdentityProbe {
+    name: &'static str,
+    seen: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui::EntityId)>>>,
+}
+
+impl RenderOnce for IdentityProbe {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("identity", cx, |_, _| ());
+        self.seen.borrow_mut().push((self.name, state.entity_id()));
+        div()
+            .h(px(80.))
+            .child(self.name)
+            .debug_selector(move || self.name.into())
+    }
+}
+
+#[gpui::test]
+fn an_id_follows_its_item_when_a_sibling_is_added_before_it(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let probe = |name: &'static str| {
+        let seen = seen.clone();
+        SettingItem::render(move |_, _, _| IdentityProbe {
+            name,
+            seen: seen.clone(),
+        })
+    };
+    let pages = |extra: bool| {
+        let items = extra
+            .then(|| probe("added").keywords(["added"]))
+            .into_iter()
+            .chain([
+                probe("plain"),
+                probe("keyed").id("keyed"),
+                // Long enough to push a later item below the fold.
+                item_with_height("tall", 900.),
+                probe("target").id("target"),
+            ]);
+        vec![SettingPage::new("General").group(SettingGroup::new().items(items))]
+    };
+    let identity = |name: &str| {
+        seen.borrow()
+            .iter()
+            .rev()
+            .find(|(seen, _)| *seen == name)
+            .map(|(_, id)| *id)
+            .unwrap()
+    };
+
+    let (host, state, cx) = open_state_host(pages(false), None, cx);
+    let (plain, keyed) = (identity("plain"), identity("keyed"));
+
+    cx.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.pages = pages(true);
+            cx.notify();
+        })
+    });
+    draw(cx);
+    // Without an id, an item is still keyed by its position: the added item
+    // takes the state the first item had.
+    assert_eq!(identity("added"), plain);
+    assert_ne!(identity("plain"), plain);
+    assert_eq!(identity("keyed"), keyed);
+
+    reveal(&state, "target", cx);
+    assert!(is_in_view("target", cx));
+}
+
+/// The tints painted at full strength. A rounded quad is painted in pieces
+/// that share its bounds, so count the bounds.
+fn painted_tints(cx: &mut VisualTestContext) -> usize {
+    cx.update(|window, cx| {
+        let tint: gpui::Background = cx.theme().selection.into();
+        let mut bounds = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == tint)
+            .map(|quad| quad.bounds)
+            .collect::<Vec<_>>();
+        bounds.dedup();
+        bounds.len()
+    })
+}
+
+#[gpui::test]
+fn the_tint_fades_and_the_window_then_stops_requesting_frames(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    // Settles the scrollbar the reveal shows. The fade moves nothing, so it
+    // still plays.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(painted_tints(cx), 0);
+
+    reveal(&state, "font-size", cx);
+    assert_eq!(painted_tints(cx), 1);
+    // The tint holds without animating.
+    assert_eq!(next_frame(cx), 0);
+
+    cx.executor()
+        .advance_clock(crate::setting::reveal::HIGHLIGHT_HOLD);
+    draw(cx);
+    let fade = cx.update(|_, cx| cx.theme().motion.duration_slow);
+    cx.executor().advance_clock(fade / 2);
+    assert!(next_frame(cx) > 0, "the tint fades");
+    assert_eq!(painted_tints(cx), 0);
+
+    cx.executor().advance_clock(fade / 2);
+    draw(cx);
+    next_frame(cx);
+    assert!(cx.update(|_, cx| state.read(cx).revealed.is_none()));
+    assert_eq!(next_frame(cx), 0);
+}

@@ -141,6 +141,23 @@ window.focus(&settings.focus_handle(cx), cx);
 索引按页面和分组的添加顺序计算，与搜索结果无关。
 使用 state 时不会使用 `default_selected_index`，请改为在 state 上选择页面。
 
+### 定位到设置项
+
+若要从链接、命令或通知打开设置并定位到某个设置项，可以给该设置项一个 id，再通过 state 定位：
+
+```rust
+SettingItem::new("Font Size", SettingField::number_input(...))
+    .id("font-size")
+
+settings.update(cx, |state, cx| state.reveal_item("font-size", cx));
+```
+
+设置界面会选中该设置项所在的页面，把它滚动到可见位置，并短暂地加上底色。若当前搜索隐藏了它，搜索会被清空；键盘焦点保持不变。
+请求在下一次渲染时执行，因此创建 state 后即可调用。没有设置项使用的 id 会被忽略。
+
+id 不依赖设置项的位置，因此只在某个平台或某个功能开关下加入的设置项，不会改变一个 id 定位到的设置项。
+请在整个设置界面内保持 id 唯一。id 也是设置项元素的标识，前面的设置项增删时，它的悬停和焦点状态会随之保留。
+
 ### 分组样式
 
 ```rust
