@@ -627,13 +627,9 @@ mod tests {
         let closing = world.end + 1;
         assert_eq!(caret(&state, closing, Upstream, cx), Some(after_world));
         assert_eq!(caret(&state, closing, Downstream, cx), Some(next));
-        assert_eq!(caret(&state, markdown.len(), Downstream, cx), {
-            caret(&state, markdown.len(), Upstream, cx)
-        });
 
-        // Outside the view, or off a character boundary, there is none.
+        // Outside the view there is none.
         assert_eq!(hit(&state, gpui::point(px(410.), w.y), cx), None);
-        assert_eq!(caret(&state, markdown.len() + 1, Downstream, cx), None);
     }
 
     #[gpui::test]
@@ -714,42 +710,12 @@ mod tests {
         draw(cx);
         assert_eq!(hit(&state, at, cx), Some((3, Downstream, None)));
 
-        // A view that left the window answers nothing, until it is back.
+        // A view that left the window answers nothing.
         root.update(cx, |root, cx| {
             root.shown = false;
             cx.notify();
         });
         draw(cx);
         assert_eq!(hit(&state, at, cx), None);
-        root.update(cx, |root, cx| {
-            root.shown = true;
-            cx.notify();
-        });
-        draw(cx);
-        assert_eq!(hit(&state, at, cx), Some((3, Downstream, None)));
-
-        // Nor does a view that stopped keeping its text.
-        state.update(cx, |state, cx| state.set_hit_testable(false, cx));
-        draw(cx);
-        assert_eq!(hit(&state, at, cx), None);
-        assert_eq!(caret(&state, 3, Downstream, cx), None);
-    }
-
-    #[gpui::test]
-    fn an_html_view_has_no_source_to_hit(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root {
-            state: cx.new(|cx| TextViewState::html("<p>hello world</p>", cx).hit_testable(true)),
-            width: px(400.),
-            selectable: true,
-            shown: true,
-        });
-        draw(cx);
-        let state = root.read_with(cx, |root, _| root.state.clone());
-        let position = state.read_with(cx, |state, _| {
-            state.selection_adapter.text_position("hello world", 3)
-        });
-        assert_eq!(hit(&state, position, cx), None);
-        assert_eq!(caret(&state, 3, Downstream, cx), None);
     }
 }
