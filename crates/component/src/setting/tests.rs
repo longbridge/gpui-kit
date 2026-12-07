@@ -2,12 +2,13 @@ use super::*;
 use crate::{
     Root,
     group_box::GroupBoxVariant,
-    setting::{SettingGroup, SettingItem, SettingSection},
+    setting::{SettingField, SettingGroup, SettingItem, SettingSection},
 };
 use gpui::{
-    Context, KeyBinding, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    actions, point, size,
+    Context, KeyBinding, Modifiers, MouseButton, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, actions, point, size,
 };
+use std::time::Duration;
 
 actions!(settings_test, [Dismiss]);
 
@@ -726,6 +727,8 @@ fn open_state_host(
     let host = host.unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     let state = cx.update(|_, cx| host.read(cx).state.clone());
+    // The hold of a revealed item's tint counts only while it is active.
+    cx.update(|window, _| window.activate_window());
     draw(cx);
     (host, state, cx)
 }
@@ -903,8 +906,20 @@ fn painted_tints(cx: &mut VisualTestContext) -> usize {
     })
 }
 
+fn reveal_state(state: &Entity<SettingsState>, cx: &mut VisualTestContext) -> Option<bool> {
+    cx.update(|_, cx| state.read(cx).revealed.as_ref().map(|item| item.fading))
+}
+
+/// Plays the tint's fade-in to its end.
+fn fade_in(cx: &mut VisualTestContext) {
+    let duration = cx.update(|_, cx| cx.theme().motion.duration_normal);
+    cx.executor().advance_clock(duration);
+    draw(cx);
+    next_frame(cx);
+}
+
 #[gpui::test]
-fn the_tint_fades_and_the_window_then_stops_requesting_frames(cx: &mut TestAppContext) {
+fn the_tint_fades_in_holds_without_frames_and_fades_out(cx: &mut TestAppContext) {
     let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
     // Settles the scrollbar the reveal shows. The fade moves nothing, so it
     // still plays.
@@ -912,21 +927,136 @@ fn the_tint_fades_and_the_window_then_stops_requesting_frames(cx: &mut TestAppCo
     assert_eq!(painted_tints(cx), 0);
 
     reveal(&state, "font-size", cx);
+    assert_eq!(painted_tints(cx), 0, "the tint fades in");
+    fade_in(cx);
     assert_eq!(painted_tints(cx), 1);
-    // The tint holds without animating.
+    // The tint holds without drawing.
     assert_eq!(next_frame(cx), 0);
 
-    cx.executor()
-        .advance_clock(crate::setting::reveal::HIGHLIGHT_HOLD);
+    // Counted from the reveal, which the fade-in follows.
+    let hold = crate::setting::reveal::HIGHLIGHT_MAX_HOLD
+        - cx.update(|_, cx| cx.theme().motion.duration_normal);
+    cx.executor().advance_clock(hold - Duration::from_millis(1));
     draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    assert_eq!(next_frame(cx), 0);
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(true));
     let fade = cx.update(|_, cx| cx.theme().motion.duration_slow);
     cx.executor().advance_clock(fade / 2);
     assert!(next_frame(cx) > 0, "the tint fades");
     assert_eq!(painted_tints(cx), 0);
 
-    cx.executor().advance_clock(fade / 2);
+    // Revealed again while it fades, the tint turns back.
+    reveal(&state, "font-size", cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    fade_in(cx);
+    assert_eq!(painted_tints(cx), 1);
+
+    cx.update(|_, cx| state.update(cx, |state, cx| state.fade_highlight(cx)));
+    cx.executor().advance_clock(fade);
     draw(cx);
     next_frame(cx);
-    assert!(cx.update(|_, cx| state.read(cx).revealed.is_none()));
+    assert_eq!(reveal_state(&state, cx), None);
     assert_eq!(next_frame(cx), 0);
+}
+
+#[gpui::test]
+fn the_hold_starts_when_the_window_is_active(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert!(cx.update(|window, _| window.is_window_active()));
+    cx.deactivate_window();
+    assert!(!cx.update(|window, _| window.is_window_active()));
+
+    reveal(&state, "font-size", cx);
+    fade_in(cx);
+    cx.executor()
+        .advance_clock(crate::setting::reveal::HIGHLIGHT_MAX_HOLD * 3);
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    assert_eq!(painted_tints(cx), 1);
+    assert_eq!(next_frame(cx), 0);
+
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    cx.executor()
+        .advance_clock(crate::setting::reveal::HIGHLIGHT_MAX_HOLD - Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(true));
+}
+
+#[gpui::test]
+fn working_in_the_settings_ends_the_hold(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    let at = point(px(600.), px(300.));
+    let interactions: [Box<dyn Fn(&mut VisualTestContext)>; 3] = [
+        Box::new(move |cx| cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none())),
+        Box::new(move |cx| {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                ..Default::default()
+            })
+        }),
+        Box::new({
+            let state = state.clone();
+            move |cx| {
+                cx.update(|window, cx| window.focus(&state.focus_handle(cx), cx));
+                cx.simulate_keystrokes("a");
+            }
+        }),
+    ];
+    for interact in interactions {
+        reveal(&state, "font-size", cx);
+        fade_in(cx);
+        assert_eq!(reveal_state(&state, cx), Some(false));
+        interact(cx);
+        draw(cx);
+        assert_eq!(reveal_state(&state, cx), Some(true));
+        let fade = cx.update(|_, cx| cx.theme().motion.duration_slow);
+        cx.executor().advance_clock(fade);
+        draw(cx);
+        assert_eq!(reveal_state(&state, cx), None);
+    }
+}
+
+#[gpui::test]
+fn a_reveal_is_announced(cx: &mut TestAppContext) {
+    let titled = |title: &'static str, id: &'static str| {
+        SettingItem::new(title, SettingField::switch(|_| false, |_, _| {})).id(id)
+    };
+    let pages = vec![
+        SettingPage::new("General").group(SettingGroup::new().item(titled("Language", "language"))),
+        SettingPage::new("Appearance").group(SettingGroup::new().title("Fonts").items([
+            titled("Line Height", "line-height"),
+            item("custom").id("custom"),
+        ])),
+    ];
+    let (_, state, cx) = open_state_host(pages, None, cx);
+    let announcement = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("settings-reveal-announcement").map(|_| {
+            cx.update(|_, cx| {
+                state
+                    .read(cx)
+                    .revealed
+                    .as_ref()
+                    .unwrap()
+                    .announcement
+                    .clone()
+            })
+        })
+    };
+    assert_eq!(announcement(cx), None);
+
+    reveal(&state, "line-height", cx);
+    assert_eq!(announcement(cx).as_deref(), Some("Line Height"));
+    // A custom item has no title of its own.
+    reveal(&state, "custom", cx);
+    assert_eq!(announcement(cx).as_deref(), Some("Fonts"));
 }

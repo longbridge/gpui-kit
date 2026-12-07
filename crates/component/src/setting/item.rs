@@ -138,6 +138,13 @@ impl SettingItem {
         }
     }
 
+    pub(super) fn title(&self) -> Option<SharedString> {
+        match self {
+            SettingItem::Item { title, .. } => Some(title.clone()),
+            SettingItem::Element { .. } => None,
+        }
+    }
+
     /// Set additional keywords used only for search matching (not rendered).
     ///
     /// For example, an item titled "Enable Two-factor auth" can be made

@@ -163,9 +163,16 @@ settings.update(cx, |state, cx| state.reveal_item("font-size", cx));
 ```
 
 The settings select the page holding the item, scroll the item into view, and
-tint it briefly. A search that hides the item is cleared, and keyboard focus
-stays where it is. The request is carried out on the next render, so it can be
-made as soon as the state is created. An id that no item has is ignored.
+tint it. The tint stays until the user clicks, scrolls, or presses a key in the
+settings, or for at most 10 seconds, then fades. Those 10 seconds start only
+once the window is active, so settings opened behind another window keep the
+tint until the user comes to them.
+
+A search that hides the item is cleared. Keyboard focus stays where it is, so a
+reveal does not take typing away from another control; assistive technology
+announces the item's title instead. The request is carried out after the next
+render, so it can be made as soon as the state is created. An id that no item
+has is ignored.
 
 An id finds its item wherever it is, so items added for one platform or behind
 a feature flag do not change which item an id reveals. Keep ids unique across

@@ -16,7 +16,7 @@ use crate::{
     scroll::ScrollableElement,
     setting::{
         RenderOptions, SettingGroup,
-        reveal::{ItemMark, RevealProbe},
+        reveal::{ItemMark, ItemReveal, RevealProbe},
         settings::SettingsState,
     },
     v_flex,
@@ -159,24 +159,22 @@ impl SettingPage {
     }
 
     /// Scroll to an item [`SettingsState::reveal_item`] put on this page, and
-    /// return whether the page scrolled. The first frame scrolls to the item's
-    /// group, which often shows the item with its group's title, and measures
-    /// it; when it does not show, the next frame brings it to the top.
+    /// return whether the page scrolled. The frame that finds the item
+    /// scrolls to its group, which often shows the item with its group's
+    /// title, and measures it; when it does not show, the next frame brings
+    /// it to the top.
     fn scroll_to_revealed_item(
         &self,
         ix: usize,
         group_indices: &[usize],
-        state: &Entity<SettingsState>,
+        reveal: Option<&ItemReveal>,
         page_state: &Entity<PageState>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         let list_state = page_state.read(cx).list.clone();
-        let location = state
-            .read(cx)
-            .revealed
-            .as_ref()
-            .and_then(|revealed| revealed.scroll_to)
+        let location = reveal
+            .and_then(|reveal| reveal.scroll_to)
             .filter(|location| location.page_ix == ix);
         let Some(location) = location else {
             if page_state.read(cx).reveal_probe.is_none() {
@@ -193,11 +191,6 @@ impl SettingPage {
             return true;
         };
 
-        state.update(cx, |state, _| {
-            if let Some(revealed) = &mut state.revealed {
-                revealed.scroll_to = None;
-            }
-        });
         let Some(visible_ix) = group_indices
             .iter()
             .position(|&group_ix| group_ix == location.group_ix)
@@ -215,17 +208,21 @@ impl SettingPage {
         true
     }
 
+    /// Draw the page, filtered by `query`: the search box's text, or what a
+    /// reveal is about to leave in it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &self,
         ix: usize,
         group_indices: &[usize],
         state: &Entity<SettingsState>,
+        query: &SharedString,
+        reveal: Option<&ItemReveal>,
         options: &RenderOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let search_input = state.read(cx).search_input.clone();
-        let query = search_input.read(cx).value();
+        let query = query.clone();
         let groups = group_indices
             .iter()
             .map(|&ix| (ix, self.groups[ix].clone()))
@@ -276,7 +273,7 @@ impl SettingPage {
         }
 
         let revealed_scroll =
-            self.scroll_to_revealed_item(ix, group_indices, state, &page_state, window, cx);
+            self.scroll_to_revealed_item(ix, group_indices, reveal, &page_state, window, cx);
 
         // Follow the scroll position in the sidebar, like a table of contents.
         let scroll_top = list_state.logical_scroll_top();
@@ -362,8 +359,8 @@ impl SettingPage {
                         list(list_state.clone(), {
                             let query = query.clone();
                             let options = *options;
-                            let mark = state.read(cx).revealed.as_ref().map(|revealed| {
-                                ItemMark::new(revealed, page_state.read(cx).reveal_probe.as_ref())
+                            let mark = reveal.map(|reveal| {
+                                ItemMark::new(reveal, page_state.read(cx).reveal_probe.as_ref())
                             });
                             move |visible_ix, window, cx| {
                                 let (group_ix, group) = groups[visible_ix].clone();
