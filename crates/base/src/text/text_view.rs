@@ -11,9 +11,11 @@ use gpui::{
 use crate::StyledExt;
 use crate::input::a11y_text::A11yTextRuns;
 use crate::text::TextViewFormat;
+use crate::text::hit_test::PaintedMarker;
 use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
 use crate::text::node::{CodeBlock, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
+use crate::text::selection_adapter::PaintedHitTest;
 use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
 use crate::text::stream_fade::TextViewMotion;
 use crate::{GlobalState, TextSelection, text::TextViewStyle};
@@ -1125,8 +1127,28 @@ impl Element for TextView {
         cx: &mut App,
     ) {
         let state = &request_layout.state;
-        if self.selectable {
-            state.read(cx).selection_adapter.begin_frame();
+        let hit_test = state.read(cx).hit_testable.then(|| {
+            let painted = window
+                .use_keyed_state(
+                    ElementId::NamedInteger(
+                        "text-view-hit-test".into(),
+                        state.entity_id().as_u64(),
+                    ),
+                    cx,
+                    |_, _| PaintedMarker,
+                )
+                .downgrade();
+            let mut shown = bounds.intersect(&window.content_mask().bounds);
+            if let Some(clip_bottom) = prepaint.clip_bottom {
+                shown.size.height = shown
+                    .size
+                    .height
+                    .min((clip_bottom - shown.top()).max(Pixels::ZERO));
+            }
+            PaintedHitTest::new(painted, shown, state.read(cx).committed_revision())
+        });
+        if self.selectable || hit_test.is_some() {
+            state.read(cx).selection_adapter.begin_frame(hit_test);
         }
 
         GlobalState::global(cx).push_text_view_state(state.clone());
