@@ -1,5 +1,11 @@
 name: GPUI Kit crates
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GPUI Kit release tag to publish
+        required: true
+        type: string
   push:
     tags: ["v*"]
 
@@ -12,5 +18,5 @@ jobs:
       - name: Start GPUI Kit crates in publisher
         env:
           GH_TOKEN: ${{ secrets.NATIVE_SHELL_DISPATCH_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: gh workflow run gpui-kit.yml -R native-shell/publisher --ref main -f tag="$TAG"
