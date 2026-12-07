@@ -309,7 +309,7 @@ impl Render for AppMenu {
                                     .child(self.build_popup_menu(window, cx)),
                             ),
                     )
-                    .extend_beyond_window(),
+                    .extend_beyond_window(cx),
                 )
             })
     }

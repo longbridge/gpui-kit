@@ -741,7 +741,7 @@ where
                             cx,
                         ))
                         .with_priority(gpui_base::POPUP_PRIORITY)
-                        .extend_beyond_window(),
+                        .extend_beyond_window(cx),
                     )
                 }),
         )

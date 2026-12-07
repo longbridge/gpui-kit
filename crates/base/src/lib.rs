@@ -126,6 +126,7 @@ pub use element_ext::ElementExt;
 // public API.
 #[doc(hidden)]
 pub use a11y_disabled::A11yDisabledExt;
+pub use beyond_window::{popups_beyond_window, set_popups_beyond_window};
 pub use event::{InteractiveElementExt, OngoingScrollExt};
 pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
