@@ -131,6 +131,7 @@ pub struct InputBase {
     children: Vec<AnyElement>,
     focused: bool,
     disabled: bool,
+    has_semantic_owner: bool,
     role: crate::RoleOverride,
 }
 
@@ -143,6 +144,7 @@ impl InputBase {
             children: Vec::new(),
             focused: false,
             disabled: false,
+            has_semantic_owner: false,
             role: crate::RoleOverride::Implicit,
         }
     }
@@ -161,20 +163,29 @@ impl InputBase {
         self
     }
 
-    /// Exposes an editor's native semantics through this frame's component ID.
+    /// Delegates input accessibility semantics to an inner editor and exposes
+    /// those semantics through this frame's component ID.
+    ///
+    /// Because the inner editor already owns the native text accessibility
+    /// node, setting a semantic owner downgrades an implicit role on this frame
+    /// to presentational (no native accessibility node) so assistive technology
+    /// does not see a duplicate outer `Role::TextInput`. An explicit
+    /// [`Self::role`] override still takes precedence regardless of call order.
     ///
     /// `editor` must identify the input, textarea or editor state rendered below
     /// this frame, without intervening element IDs. Anonymous layout wrappers
-    /// are allowed. ID queries retain the frame's path, bounds and visibility.
-    /// Role, label, value, checked/indeterminate, selected, expanded, disabled
-    /// and focus facts come from the editor's existing native node and observed
-    /// focus scope, not independently focusable addon controls. Native snapshot
-    /// enumeration is unchanged, so role/label queries do not duplicate editors.
+    /// are allowed. With `test-support`, ID queries retain the frame's path,
+    /// bounds and visibility, while role, label, value, checked/indeterminate,
+    /// selected, expanded, disabled and focus facts come from the editor's
+    /// existing native node and observed focus scope, not independently
+    /// focusable addon controls. Native snapshot enumeration is unchanged, so
+    /// role/label queries do not duplicate editors.
     ///
-    /// This only declares an observation relationship with `test-support`; it
-    /// never adds a native accessibility node or registers a focus handle. The
-    /// relationship follows the frame's GPUI element-state lifetime.
-    pub fn semantic_owner(self, editor: gpui::EntityId) -> Self {
+    /// Calling this method never adds a native accessibility node or registers
+    /// a focus handle. The `test-support` observation relationship follows the
+    /// frame's GPUI element-state lifetime.
+    pub fn semantic_owner(mut self, editor: gpui::EntityId) -> Self {
+        self.has_semantic_owner = true;
         #[cfg(feature = "test-support")]
         {
             Self {
@@ -200,6 +211,13 @@ impl InputBase {
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.base = self.base.aria_label(label.into());
         self
+    }
+
+    fn resolved_role(&self) -> Option<Role> {
+        match self.role {
+            crate::RoleOverride::Implicit if self.has_semantic_owner => None,
+            role => role.resolve(|| Role::TextInput),
+        }
     }
 
     fn resolved_style(&self) -> StyleRefinement {
@@ -263,10 +281,9 @@ impl StatefulInteractiveElement for InputBase {}
 impl RenderOnce for InputBase {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let style = self.resolved_style();
+        let role = self.resolved_role();
         self.base
-            .when_some(self.role.resolve(|| Role::TextInput), |this, role| {
-                this.role(role)
-            })
+            .when_some(role, |this, role| this.role(role))
             .children(self.children)
             .refine_style(&style)
             .a11y_disabled(self.disabled)
@@ -309,5 +326,51 @@ mod tests {
                     .disabled(|style| style.opacity(0.5))
             });
         assert_eq!(disabled.resolved_style().opacity, Some(0.5));
+    }
+
+    #[gpui::test]
+    fn semantic_owner_downgrades_implicit_role_to_presentational(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Element as _, Render};
+
+        struct Empty;
+        impl Render for Empty {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let owner = cx.update(|cx| cx.new(|_| ()).entity_id());
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        cx.update(|window, cx| {
+            let default_frame = InputBase::new("default").render(window, cx).into_element();
+            assert_eq!(default_frame.a11y_role(), Some(Role::TextInput));
+
+            let delegated = InputBase::new("delegated")
+                .semantic_owner(owner)
+                .render(window, cx)
+                .into_element();
+            assert_eq!(delegated.a11y_role(), None);
+
+            let explicit_after = InputBase::new("explicit-after")
+                .semantic_owner(owner)
+                .role(Role::Group)
+                .render(window, cx)
+                .into_element();
+            assert_eq!(explicit_after.a11y_role(), Some(Role::Group));
+
+            let explicit_before = InputBase::new("explicit-before")
+                .role(Role::Group)
+                .semantic_owner(owner)
+                .render(window, cx)
+                .into_element();
+            assert_eq!(explicit_before.a11y_role(), Some(Role::Group));
+
+            let explicit_presentational = InputBase::new("explicit-presentational")
+                .semantic_owner(owner)
+                .role(crate::RoleOverride::Presentational)
+                .render(window, cx)
+                .into_element();
+            assert_eq!(explicit_presentational.a11y_role(), None);
+        });
     }
 }
