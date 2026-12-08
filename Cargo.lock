@@ -4415,6 +4415,7 @@ dependencies = [
 name = "gpui-kit"
 version = "0.13.0"
 dependencies = [
+ "anyhow",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
@@ -4425,9 +4426,13 @@ dependencies = [
  "gpui-pre-macros",
  "gpui-pre-platform",
  "gpui-pre-web",
+ "image",
  "jiff 1.0.0",
  "lsp-types 0.97.0",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "serde_json",
+ "smol",
 ]
 
 [[package]]

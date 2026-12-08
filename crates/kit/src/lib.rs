@@ -130,6 +130,9 @@ pub const GPUI_FAST: bool = cfg!(feature = "gpui-fast");
 #[cfg(feature = "test-support")]
 pub mod test;
 
+#[cfg(all(feature = "driver", not(target_family = "wasm")))]
+pub mod driver;
+
 pub use ::gpui_base as base;
 #[cfg(all(
     not(any(target_os = "ios", target_os = "android")),
@@ -192,10 +195,14 @@ pub fn open_window<V: Render>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<Result<(AnyWindowHandle, Entity<V>)>> {
+    #[cfg(all(feature = "driver", not(target_family = "wasm")))]
+    let options = driver::prepare_window(options, cx);
     let built = std::rc::Rc::new(std::cell::RefCell::new(None));
     let window = cx.open_window(options, {
         let built = built.clone();
         move |window, cx| {
+            #[cfg(all(feature = "driver", not(target_family = "wasm")))]
+            driver::window_opened(window);
             let view = build(window, cx);
             *built.borrow_mut() = Some(view.clone());
             cx.new(|cx| base::Root::new(view, window, cx))
