@@ -9207,11 +9207,17 @@ export default class Surface extends View {
     );
 }
 
-/// `on_size_change` reports the border box once after the first layout, stays
-/// quiet on a repaint at the same size, and reports again when the size
-/// changes — with no pointer involved.
+/// A drag that leaves its element keeps hearing the pointer through
+/// `on_window_mouse_move` and still ends on `on_window_mouse_up`, even when the
+/// release lands on another element that handles it and stops propagation.
+///
+/// The blocker's own handler runs too, even though the window-wide handler
+/// calls `stop_propagation()`, which is what proves the window-wide listeners
+/// only observe: the element under the pointer still gets its event.
+/// The move after the release reports no held button, which is how a drag that
+/// was released where no event reached the window is cancelled.
 #[gpui::test]
-fn an_element_reports_its_size_when_it_changes(cx: &mut TestAppContext) {
+fn a_drag_hears_the_release_after_leaving_its_element(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -9220,29 +9226,43 @@ fn an_element_reports_its_size_when_it_changes(cx: &mut TestAppContext) {
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 
-export default class Sized extends View {
+export default class Surface extends View {
   init(_props, _cx) {
-    this.wide = false;
     this.log = [];
   }
 
   render(_cx) {
     return v_flex()
-      .w(400)
-      .h(300)
+      .w(300)
+      .h(200)
       .child(
         div()
-          .id("box")
-          .w(this.wide ? 200 : 100)
+          .id("handle")
+          .w(100)
           .h(50)
-          .border_4()
-          .p(6)
-          .on_size_change((size, cx) => {
-            this.log.push(`${size.width}x${size.height}`);
+          .on_mouse_down("left", (_event, cx) => {
+            this.log.push("down");
             cx.notify();
           })
-          .on_click((_event, cx) => {
-            this.wide = true;
+          .on_window_mouse_move((event, cx) => {
+            this.log.push(`move:${event.pressed_button ?? "none"}:${event.local_position.y}`);
+            cx.notify();
+          })
+          .on_window_mouse_up("left", (event, cx) => {
+            this.log.push(`up:${event.button}:${event.local_position.y}`);
+            // Ignored: an observer cannot take the release from the blocker.
+            cx.stop_propagation();
+            cx.notify();
+          }),
+      )
+      .child(
+        div()
+          .id("blocker")
+          .w(100)
+          .h(50)
+          .on_mouse_up("left", (_event, cx) => {
+            this.log.push("blocker");
+            cx.stop_propagation();
             cx.notify();
           }),
       )
@@ -9250,7 +9270,7 @@ export default class Sized extends View {
   }
 }
 "#;
-    let view_type = runtime.load_source("size", source).expect("load");
+    let view_type = runtime.load_source("window_mouse", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
         let view = runtime_for_view
@@ -9259,37 +9279,35 @@ export default class Sized extends View {
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
     let view = window
         .root(&mut context)
         .expect("root view")
         .read_with(&context, |root, _| root.0.clone());
-    let tree = |context: &mut VisualTestContext| {
-        for _ in 0..3 {
-            context.update(|window, cx| window.draw(cx).clear(cx));
-            context.run_until_parked();
-        }
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
 
-    let first = tree(&mut context);
-    assert!(
-        first.contains("log=100x50"),
-        "one report of the border box after the first layout, none for the repaints that followed: {first}"
-    );
-    assert!(!first.contains("100x50 100x50"), "{first}");
+    // Press on the handle, drag down onto the blocker and let go there.
+    let start = point(px(20.), px(20.));
+    let over_blocker = point(px(20.), px(80.));
+    let after = point(px(30.), px(90.));
+    context.simulate_mouse_move(start, None, Modifiers::default());
+    context.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(over_blocker, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(over_blocker, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(after, None, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
 
-    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
-    let second = tree(&mut context);
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
     assert!(
-        second.contains("log=100x50 200x50"),
-        "a second report once the width changed: {second}"
+        tree.contains("log=move:none:20 down move:left:80 up:left:80 blocker move:none:90"),
+        "moves and the release outside the handle reach it, before and without \
+         taking the release from the blocker under the pointer: {tree}"
     );
-    assert!(!second.contains("200x50 200x50"), "{second}");
 }
 
 /// A pinch reaches the element under it with GPUI's zoom delta and phase, so a
@@ -12450,4 +12468,89 @@ export default class Busy extends View {
     });
     assert!(tree.contains(":frames(80ms, a|b)"), "{tree}");
     assert!(tree.contains(":spin(900ms)"), "{tree}");
+}
+
+/// `on_size_change` reports the border box once after the first layout, stays
+/// quiet on a repaint at the same size, and reports again when the size
+/// changes — with no pointer involved.
+#[gpui::test]
+fn an_element_reports_its_size_when_it_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Sized extends View {
+  init(_props, _cx) {
+    this.wide = false;
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(400)
+      .h(300)
+      .child(
+        div()
+          .id("box")
+          .w(this.wide ? 200 : 100)
+          .h(50)
+          .border_4()
+          .p(6)
+          .on_size_change((size, cx) => {
+            this.log.push(`${size.width}x${size.height}`);
+            cx.notify();
+          })
+          .on_click((_event, cx) => {
+            this.wide = true;
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("size", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.run_until_parked();
+        }
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+
+    let first = tree(&mut context);
+    assert!(
+        first.contains("log=100x50"),
+        "one report of the border box after the first layout, none for the repaints that followed: {first}"
+    );
+    assert!(!first.contains("100x50 100x50"), "{first}");
+
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    let second = tree(&mut context);
+    assert!(
+        second.contains("log=100x50 200x50"),
+        "a second report once the width changed: {second}"
+    );
+    assert!(!second.contains("200x50 200x50"), "{second}");
 }

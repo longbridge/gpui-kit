@@ -177,6 +177,8 @@ when(...) must return the element
 | `.on_mouse_down(button, handler)` | [可接输入的元素](#哪些元素接了输入) | 按下 `"left"`、`"right"`、`"middle"`、`"back"` 或 `"forward"` |
 | `.on_mouse_up(button, handler)`   | [可接输入的元素](#哪些元素接了输入) | 松开                                               |
 | `.on_mouse_down_out(handler)`     | [可接输入的元素](#哪些元素接了输入) | 在该元素**之外**任意位置按下                       |
+| `.on_window_mouse_move(handler)`  | [可接输入的元素](#哪些元素接了输入) | 窗口内任意位置的指针移动，用于拖出元素的拖动       |
+| `.on_window_mouse_up(button, handler)` | [可接输入的元素](#哪些元素接了输入) | 窗口内任意位置松开；指针下的元素照常收到       |
 | `.on_scroll_wheel(handler)`       | [可接输入的元素](#哪些元素接了输入) | 滚轮与触控板滚动                                   |
 | `.on_pinch(handler)`              | [可接输入的元素](#哪些元素接了输入) | 触控板或触摸屏上的双指缩放                         |
 | `.on_action(action, handler)`     | [可接输入的元素](#哪些元素接了输入) | 命名 action 被派发到它或它内部                     |
