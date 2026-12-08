@@ -43,9 +43,11 @@ use crate::{
 const CONTEXT: &'static str = "TextView";
 // Keep coalescing bounded so sustained streams still render intermediate updates.
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
-// Preserve exact first-layout height for small documents while bounding the
-// amount of source parsed synchronously on the UI thread.
-const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+/// The largest text a full replacement parses synchronously, so its first
+/// layout has the exact height. Larger text is parsed on the background
+/// executor and lays out the previous document until that parse lands
+/// ([`TextViewState::is_parsing`]).
+pub const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
@@ -890,6 +892,15 @@ impl TextViewState {
     /// The revision of the document the view shows.
     pub(super) fn committed_revision(&self) -> usize {
         self.committed_revision
+    }
+
+    /// Whether the text was replaced and the background parse of the new text
+    /// has not landed yet: the view still lays out the previous document (an
+    /// empty one for a new state), so its height is not final. Only full
+    /// replacements over [`MAX_SYNC_FULL_REPLACE_BYTES`] wait; appends and a
+    /// failed parse do not count.
+    pub fn is_parsing(&self) -> bool {
+        self.committed_revision < self.full_update_revision && self.parsed_error.is_none()
     }
 
     /// Remove all range highlights.
@@ -2134,6 +2145,7 @@ mod tests {
         });
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(state.is_parsing());
             assert_eq!(state.text.as_str(), markdown.as_str());
             assert!(state.source().as_str().is_empty());
             assert!(state.parsed_content.document.blocks.is_empty());
@@ -2147,6 +2159,7 @@ mod tests {
         cx.run_until_parked();
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(!state.is_parsing());
             assert_eq!(state.source().as_str(), markdown.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
@@ -2154,6 +2167,22 @@ mod tests {
             assert_eq!(state.source().as_str(), html.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
+    }
+
+    /// `is_parsing` is set only while a large replacement's background parse
+    /// is pending.
+    #[gpui::test]
+    fn is_parsing_covers_only_pending_large_replacements(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("# small", cx)));
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
+        state.update(cx, |state, cx| state.push_str("\n\nmore", cx));
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
+        let large = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
+        state.update(cx, |state, cx| state.set_text(&large, cx));
+        state.read_with(cx, |state, _| assert!(state.is_parsing()));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
     }
 
     #[gpui::test]
