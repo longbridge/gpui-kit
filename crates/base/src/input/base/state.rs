@@ -12133,7 +12133,10 @@ mod tests {
     #[gpui::test]
     fn long_monospace_lines_shape_only_their_visible_window(cx: &mut TestAppContext) {
         let view = InputView::build_editor(cx, |state| {
-            state.long_lines.borrow_mut().forced_advance = Some(px(8.));
+            let mut long_lines = state.long_lines.borrow_mut();
+            long_lines.forced_advance = Some(px(8.));
+            long_lines.trust_shaped_windows = true;
+            drop(long_lines);
             state.soft_wrap(false)
         });
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -12191,6 +12194,43 @@ mod tests {
                 "the window follows the caret to the line end: {shaped:?}"
             );
         });
+    }
+
+    /// A shaped window whose glyphs leave the cell grid (here: the test text system's zero-wide
+    /// glyphs, standing in for a bold or italic face with a different advance) is not joined to
+    /// the cell-measured rest of the line: the line falls back to full shaping.
+    #[gpui::test]
+    fn long_lines_whose_window_leaves_the_cell_grid_are_shaped_in_full(cx: &mut TestAppContext) {
+        let view = InputView::build_editor(cx, |state| {
+            state.long_lines.borrow_mut().forced_advance = Some(px(8.));
+            state.soft_wrap(false)
+        });
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let ascii = "abcdefghij".repeat(1000);
+        let text = format!("short\n{ascii}\n");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text.as_str(), window, cx));
+        });
+        cx.run_until_parked();
+
+        for _ in 0..2 {
+            input.read_with(&cx, |state, _| {
+                let layout = state.last_layout.as_ref().unwrap();
+                let row_line = &layout.line(1).unwrap().wrapped_lines[0];
+                assert!(
+                    !row_line.is_windowed(),
+                    "the off-grid window must not be used"
+                );
+                assert_eq!(row_line.shaped_ranges(), vec![0..ascii.len()]);
+            });
+            // The next frame keeps the full-shaping path for the rejected line.
+            cx.update(|window, cx| {
+                input.update(cx, |_, cx| cx.notify());
+                window.refresh();
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

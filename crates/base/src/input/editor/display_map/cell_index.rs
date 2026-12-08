@@ -109,6 +109,40 @@ fn starts_are_cells(starts: &[Pixels], count: usize, advance: Pixels) -> bool {
         })
 }
 
+/// Whether shaped glyphs of `text` sit exactly on the cell grid of `advance`.
+///
+/// `glyphs` yields each glyph's byte index into `text` and its x, in paint order, and `width` is
+/// the shaped width. A line is indexed with the regular editor face, but its window is shaped
+/// with the highlighted runs, whose bold, italic, or fallback faces may advance differently.
+/// Such a window does not line up with the cell-measured rest of the line, so it must not be
+/// used. Glyphs out of byte order or not on a character boundary also fail the check.
+pub(crate) fn glyphs_on_grid(
+    text: &str,
+    advance: Pixels,
+    glyphs: impl IntoIterator<Item = (usize, Pixels)>,
+    width: Pixels,
+) -> bool {
+    let on_cell = |x: Pixels, column: usize| {
+        (f32::from(x) - f32::from(advance) * column as f32).abs() <= CELL_EPSILON
+    };
+    let mut chars = text.char_indices().enumerate().peekable();
+    for (index, x) in glyphs {
+        let column = loop {
+            match chars.peek() {
+                Some(&(_, (byte, _))) if byte < index => {
+                    chars.next();
+                }
+                Some(&(column, (byte, _))) if byte == index => break column,
+                _ => return false,
+            }
+        };
+        if !on_cell(x, column) {
+            return false;
+        }
+    }
+    on_cell(width, text.chars().count())
+}
+
 /// Scripts that monospace programming fonts commonly draw one cell wide.
 fn is_cell_candidate(c: char) -> bool {
     matches!(c,
@@ -282,6 +316,44 @@ mod tests {
             (0..=count).map(|ix| px(12. * ix as f32)).collect()
         };
         assert!(!cells.is_cell('Ω', &mut fallback));
+    }
+
+    #[test]
+    fn shaped_windows_must_sit_on_the_cell_grid() {
+        let on_grid = |text: &str| {
+            text.char_indices()
+                .enumerate()
+                .map(|(column, (byte, _))| (byte, px(8. * column as f32)))
+                .collect::<Vec<_>>()
+        };
+        let text = "SELECT čaj FROM t";
+        let columns = text.chars().count() as f32;
+        assert!(glyphs_on_grid(
+            text,
+            px(8.),
+            on_grid(text),
+            px(8. * columns)
+        ));
+
+        // A bold face one tenth of a pixel wider drifts off the grid.
+        let wider: Vec<_> = text
+            .char_indices()
+            .enumerate()
+            .map(|(column, (byte, _))| (byte, px(8.1 * column as f32)))
+            .collect();
+        assert!(!glyphs_on_grid(text, px(8.), wider, px(8.1 * columns)));
+        // Right glyph positions but a different total width.
+        assert!(!glyphs_on_grid(
+            text,
+            px(8.),
+            on_grid(text),
+            px(8. * columns + 2.)
+        ));
+        // Glyphs out of byte order, or inside a multi-byte character.
+        let mut reversed = on_grid(text);
+        reversed.swap(0, 1);
+        assert!(!glyphs_on_grid(text, px(8.), reversed, px(8. * columns)));
+        assert!(!glyphs_on_grid("č", px(8.), [(1, px(0.))], px(8.)));
     }
 
     #[test]

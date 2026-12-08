@@ -6,13 +6,17 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
-use gpui::{Font, Pixels, SharedString, TextRun, Window, px};
+use gpui::{Font, Pixels, ShapedLine, SharedString, TextRun, Window, px};
 use ropey::RopeSlice;
 
-use crate::input::display_map::{CellIndex, CellWidths};
+use crate::input::display_map::{CellIndex, CellWidths, glyphs_on_grid};
 
 /// Cached line text above this many bytes is trimmed to the lines used in the latest frame.
-const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
+///
+/// Each cached line keeps a copy of its text (plus one `usize` per 64 columns for non-ASCII
+/// lines), so this bounds the cache to a few MB per editor beyond the lines on screen. A
+/// viewport of 60 rows of 69 KB each is ~4 MB, which always fits.
+const MAX_CACHED_BYTES: usize = 8 * 1024 * 1024;
 
 /// Columns shaped on either side of the viewport, so short scrolls stay within the window.
 const WINDOW_MARGIN_COLUMNS: usize = 128;
@@ -40,6 +44,10 @@ pub(crate) struct LongLineCache {
     /// Test-only: a fixed cell advance used instead of detecting the font.
     #[cfg(test)]
     pub(crate) forced_advance: Option<Pixels>,
+    /// Test-only: accept shaped windows without checking their glyphs against the cell grid
+    /// (the GPUI test text system measures every glyph as zero wide).
+    #[cfg(test)]
+    pub(crate) trust_shaped_windows: bool,
 }
 
 impl LongLineCache {
@@ -51,6 +59,8 @@ impl LongLineCache {
                 font: Some(key),
                 #[cfg(test)]
                 forced_advance: self.forced_advance,
+                #[cfg(test)]
+                trust_shaped_windows: self.trust_shaped_windows,
                 ..Self::default()
             };
         }
@@ -108,6 +118,35 @@ impl LongLineCache {
             self.cached_bytes = self.cached_bytes.saturating_sub(old.text.len());
         }
         index
+    }
+
+    /// Whether the shaped window `range` of an indexed line lines up with its cell grid.
+    ///
+    /// When it does not (a styled run drawn in a bold, italic, or fallback face that advances
+    /// differently), the line is shaped in full from now on, until its text changes or the
+    /// editor font does.
+    pub(crate) fn check_window(
+        &mut self,
+        buffer_line: usize,
+        cells: &CellIndex,
+        range: Range<usize>,
+        shaped: &ShapedLine,
+    ) -> bool {
+        #[cfg(test)]
+        if self.trust_shaped_windows {
+            return true;
+        }
+        let glyphs = shaped
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| (glyph.index, glyph.position.x));
+        let text = cells.text().get(range).unwrap_or_default();
+        let on_grid = glyphs_on_grid(text, cells.x_for_column(1), glyphs, shaped.width);
+        if !on_grid && let Some(entry) = self.lines.get_mut(&buffer_line) {
+            entry.index = None;
+        }
+        on_grid
     }
 
     fn cell_widths(&mut self, window: &Window) -> Option<&mut CellWidths> {
