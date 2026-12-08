@@ -606,7 +606,7 @@ impl RenderOnce for Tooltip {
                             }
                         })
                 }))
-                .extend_beyond_window(),
+                .extend_beyond_window(cx),
             )
     }
 }
