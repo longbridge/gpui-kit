@@ -1879,8 +1879,8 @@ const ELEMENT_METHODS: &str = r#"    /**
     /** Scrolls vertically and paints a base-layer scrollbar. */
     overflow_y_scrollbar<Self extends Element>(this: Self): Self;
     /**
-     * A `Scrollbar`'s visibility policy. Omitted, it follows the theme, which
-     * is what every bar painted by `overflow_*_scrollbar` does.
+     * The visibility policy of a `Scrollbar`, or of the bar an
+     * `overflow_*_scrollbar` element paints. Omitted, it follows the theme.
      */
     mode<Self extends Element>(this: Self, value: import("gpui-base").ScrollbarMode): Self;
     /**
