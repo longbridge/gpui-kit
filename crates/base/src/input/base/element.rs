@@ -1221,7 +1221,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let state = self.state.clone();
             let hitbox = hitbox.id;
             move |event: &gpui::ScrollEvent, phase, window, cx| {
-                if !phase.capture() || !hitbox.should_handle_scroll(window) {
+                crate::scroll_bounce::observe_scroll(event, phase, window, cx);
+                if phase.bubble() {
+                    // All surrounding capture consumers have now checked
+                    // the claim. Finish it before a token or fold child can
+                    // stop bubble ahead of the input's normal scroll handler.
+                    if let Some(start) = crate::scroll_bounce::take_scroll(hitbox, event, cx) {
+                        state.update(cx, |state, _| state.wheel_start = start);
+                    }
+                    return;
+                }
+                let start = crate::scroll_bounce::scroll_start_pending(event, window, cx);
+                state.update(cx, |state, cx| {
+                    state.begin_scroll(event, cx);
+                    state.wheel_taken = None;
+                    state.wheel_start = start;
+                });
+                if !hitbox.should_handle_scroll(window) {
                     return;
                 }
                 let line_height = state
@@ -1232,15 +1248,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let delta = event.delta.pixel_delta(line_height);
                 let now = cx.background_executor().now();
                 let claimed_around = crate::scroll_bounce::claimed_around(hitbox, window, cx);
-                let takes = state.update(cx, |state, cx| {
-                    state.begin_scroll(event);
-                    let takes = state.takes_scroll(event, delta, claimed_around, now, cx);
-                    state.wheel_taken = Some(takes);
-                    takes
+                let (takes, held) = state.update(cx, |state, cx| {
+                    (
+                        state.takes_scroll(event, delta, claimed_around, now, cx),
+                        state.holds_scroll(event, now),
+                    )
                 });
-                if takes {
-                    crate::scroll_bounce::claim_scroll(hitbox, None, cx);
-                }
+                let takes = takes
+                    && crate::scroll_bounce::claim_scroll(hitbox, None, held, event, window, cx);
+                state.update(cx, |state, _| {
+                    state.wheel_taken = Some(takes);
+                    state.wheel_start = false;
+                });
             }
         });
 
@@ -3923,6 +3942,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.sync_font_spans(cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
+            state.release_interrupted_scroll();
             if cx.reduce_motion() {
                 state.overscroll.reset();
             } else if state.overscroll.step(cx.background_executor().now()) {
@@ -10679,5 +10699,633 @@ mod tests {
         assert!(offset >= 8, "{hit:?}");
         assert_eq!(selected, offset..offset);
         cx.update(|_, cx| assert_eq!(editor.read(cx).context_menu_offset(), Some(offset)));
+    }
+
+    mod wheel_input_boundaries {
+        use crate::{
+            ScrollBounce,
+            input::{InlineToken, InlineTokenPresentation, TextareaState},
+        };
+        use gpui::{
+            AppContext as _, Bounds, Context, Edges, Entity, InteractiveElement as _, IntoElement,
+            ParentElement as _, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent,
+            ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, TouchPhase,
+            VisualTestContext, Window, div, point, px, size,
+        };
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        struct PaddedInput(Entity<TextareaState>, Option<ScrollHandle>);
+
+        impl Render for PaddedInput {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                if let Some(outer) = &self.1 {
+                    ScrollBounce::new(
+                        "input-page-bounce",
+                        outer,
+                        div()
+                            .id("input-page-viewport")
+                            .w(px(240.))
+                            .h(px(300.))
+                            .overflow_y_scroll()
+                            .track_scroll(outer)
+                            .child(div().h(px(100.)))
+                            .child(div().h(px(160.)).child(self.0.clone()))
+                            .child(div().h(px(600.))),
+                    )
+                    .enabled(true)
+                    .into_any_element()
+                } else {
+                    div().size_full().child(self.0.clone()).into_any_element()
+                }
+            }
+        }
+
+        fn paint(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn settle(cx: &mut VisualTestContext) {
+            for _ in 0..120 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                paint(cx);
+            }
+        }
+
+        fn fixture(
+            cx: &mut TestAppContext,
+            bounce: bool,
+            stopped: Option<Rc<Cell<usize>>>,
+        ) -> (Entity<TextareaState>, VisualTestContext) {
+            fixture_in_page(cx, bounce, stopped, None)
+        }
+
+        fn fixture_in_page(
+            cx: &mut TestAppContext,
+            bounce: bool,
+            stopped: Option<Rc<Cell<usize>>>,
+            outer: Option<ScrollHandle>,
+        ) -> (Entity<TextareaState>, VisualTestContext) {
+            cx.update(crate::init);
+            let wide = "a long unwrapped row ".repeat(32);
+            let text = format!("@a {wide}\n{}", format!("{wide}\n").repeat(39));
+            let mut input = None;
+            let height = if outer.is_some() { 400. } else { 160. };
+            let window = cx.open_window(size(px(240.), px(height)), |window, cx| {
+                let state = cx.new(|cx| {
+                    let mut state = TextareaState::new(window, cx)
+                        .soft_wrap(false)
+                        .scroll_bounce(bounce)
+                        .default_value(text);
+                    state.set_editor_paddings(Edges {
+                        top: px(16.),
+                        right: px(16.),
+                        bottom: px(16.),
+                        left: px(16.),
+                    });
+                    state
+                });
+                if let Some(stopped) = stopped {
+                    state.update(cx, |state, cx| {
+                        state
+                            .replace_range_with_token(
+                                0..2,
+                                InlineToken::new("wheel-blocker", "@a"),
+                                window,
+                                cx,
+                            )
+                            .unwrap();
+                        state.set_token_presentation(InlineTokenPresentation::default().token(
+                            move |_, _, _| {
+                                let stopped = stopped.clone();
+                                div().id("wheel-blocker").w(px(60.)).h(px(16.)).on_scroll(
+                                    move |_, _, cx| {
+                                        stopped.set(stopped.get() + 1);
+                                        cx.stop_propagation();
+                                    },
+                                )
+                            },
+                        ));
+                    });
+                }
+                input = Some(state.clone());
+                PaddedInput(state, outer)
+            });
+            let input = input.unwrap();
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            paint(&mut cx);
+            input.read_with(&cx, |state, _| {
+                assert!(
+                    state.content_height_f64()
+                        > f64::from(state.input_bounds().size.height.as_f32()) + 100.,
+                    "the fixture must have vertical room"
+                );
+                assert_eq!(state.scroll_offset(), Point::default());
+                assert_eq!(
+                    state.text_bounds().unwrap().origin.y - state.input_bounds().origin.y,
+                    px(0.)
+                );
+            });
+            (input, cx)
+        }
+
+        fn positions(
+            input: &Entity<TextareaState>,
+            cx: &VisualTestContext,
+        ) -> (Point<Pixels>, Point<Pixels>) {
+            input.read_with(cx, |state, _| {
+                let viewport = state.input_bounds();
+                let text = viewport.center();
+                let padding = point(px(8.), text.y);
+                let frame = Bounds::new(Point::default(), size(px(240.), px(160.)));
+                assert!(viewport.contains(&text));
+                assert!(frame.contains(&padding));
+                assert!(
+                    !viewport.contains(&padding),
+                    "the fallback probe must miss TextElement's hitbox"
+                );
+                (text, padding)
+            })
+        }
+
+        fn packets(
+            cx: &mut VisualTestContext,
+            packets: &[(Point<Pixels>, Point<Pixels>, TouchPhase)],
+        ) {
+            cx.update(|window, cx| {
+                for &(position, delta, touch_phase) in packets {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(delta),
+                            touch_phase,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }
+
+        fn offset(input: &Entity<TextareaState>, cx: &VisualTestContext) -> Point<Pixels> {
+            input.read_with(cx, |state, _| state.scroll_offset())
+        }
+
+        fn stretch(input: &Entity<TextareaState>, cx: &VisualTestContext) -> Pixels {
+            input.read_with(cx, |state, _| {
+                state.text_bounds().unwrap().origin.y - state.input_bounds().origin.y
+            })
+        }
+
+        #[gpui::test]
+        fn a_horizontal_delta_moves_text_once_during_an_acquired_vertical_gesture(
+            cx: &mut TestAppContext,
+        ) {
+            for (name, phase, dy, on_padding) in [
+                ("ended on text", TouchPhase::Ended, 0., false),
+                ("ended on padding", TouchPhase::Ended, 0., true),
+                ("cancelled on text", TouchPhase::Cancelled, 0., false),
+                ("cancelled on padding", TouchPhase::Cancelled, 0., true),
+                (
+                    "vertical edge absorbs a diagonal move",
+                    TouchPhase::Moved,
+                    -40.,
+                    false,
+                ),
+            ] {
+                eprintln!("case: {name}");
+                let mut app = cx.new_app();
+                let (input, mut cx) = fixture(&mut app, true, None);
+                let bottom = input.read_with(&cx, |state, _| {
+                    -(state.content_height_f64()
+                        - f64::from(state.input_bounds().size.height.as_f32()))
+                });
+                input.update(&mut cx, |state, cx| {
+                    state.set_scroll_offset(point(px(-100.), px(bottom as f32)), cx);
+                });
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx).x, px(-100.), "horizontal room exists");
+                input.update(&mut cx, |state, cx| {
+                    state.set_scroll_offset(point(px(0.), px(bottom as f32)), cx);
+                });
+                paint(&mut cx);
+                let at_end = offset(&input, &cx);
+                assert_eq!(at_end, point(px(0.), px(bottom as f32)));
+                let (text, padding) = positions(&input, &cx);
+                packets(
+                    &mut cx,
+                    &[(text, point(px(0.), px(-30.)), TouchPhase::Started)],
+                );
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx), at_end);
+                assert!(stretch(&input, &cx) < px(0.), "vertical drag was acquired");
+                let at = if on_padding { padding } else { text };
+                packets(&mut cx, &[(at, point(px(-30.), px(dy)), phase)]);
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx), point(px(-30.), at_end.y));
+                if phase == TouchPhase::Moved {
+                    // The y-dominant packet was absorbed entirely by the elastic
+                    // edge; its independent x movement still happened once.
+                    assert!(stretch(&input, &cx) < px(0.));
+                    packets(&mut cx, &[(text, Point::default(), TouchPhase::Ended)]);
+                    paint(&mut cx);
+                }
+                settle(&mut cx);
+                assert_eq!(offset(&input, &cx), point(px(-30.), at_end.y));
+                assert_eq!(stretch(&input, &cx), px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn the_input_frame_scrolls_outside_the_text_hitbox(cx: &mut TestAppContext) {
+            let (input, mut cx) = fixture(cx, true, None);
+            let (_, padding) = positions(&input, &cx);
+            packets(
+                &mut cx,
+                &[
+                    (padding, point(px(0.), px(-30.)), TouchPhase::Started),
+                    (padding, Point::default(), TouchPhase::Ended),
+                ],
+            );
+            paint(&mut cx);
+            assert_eq!(offset(&input, &cx), point(px(0.), px(-30.)));
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn an_unmoved_touch_can_end_on_the_input_padding(cx: &mut TestAppContext) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for start_on_padding in [false, true] {
+                    for paint_between in [false, true] {
+                        eprintln!(
+                            "terminal={terminal:?}, start_on_padding={start_on_padding}, paint_between={paint_between}"
+                        );
+                        let mut app = cx.new_app();
+                        let (input, mut cx) = fixture(&mut app, true, None);
+                        let (text, padding) = positions(&input, &cx);
+                        let start = if start_on_padding { padding } else { text };
+                        let first = (start, Point::default(), TouchPhase::Started);
+                        let last = (padding, point(px(0.), px(30.)), terminal);
+                        if paint_between {
+                            packets(&mut cx, &[first]);
+                            paint(&mut cx);
+                            packets(&mut cx, &[last]);
+                        } else {
+                            packets(&mut cx, &[first, last]);
+                        }
+                        paint(&mut cx);
+                        assert_eq!(offset(&input, &cx), Point::default());
+                        assert!(
+                            stretch(&input, &cx) > px(0.),
+                            "the last displacement belongs to the pending touch"
+                        );
+                        settle(&mut cx);
+                        assert_eq!(offset(&input, &cx), Point::default());
+                        assert_eq!(stretch(&input, &cx), px(0.), "the same packet released it");
+                    }
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_token_stopping_bubble_does_not_suppress_the_next_padding_packet(
+            cx: &mut TestAppContext,
+        ) {
+            for paint_between in [false, true] {
+                eprintln!("paint_between={paint_between}");
+                let mut app = cx.new_app();
+                let stopped = Rc::new(Cell::new(0));
+                let (input, mut cx) = fixture(&mut app, false, Some(stopped.clone()));
+                let (_, padding) = positions(&input, &cx);
+                let token = input.read_with(&cx, |state, _| {
+                    let token = state.range_to_bounds(&(0..2)).unwrap().center();
+                    assert!(state.input_bounds().contains(&token));
+                    token
+                });
+                // At the upper edge a non-bouncing input declines this outward
+                // packet in Capture; its token then stops Bubble before the
+                // enclosing Input can consume that dispatch's cached decision.
+                packets(
+                    &mut cx,
+                    &[(token, point(px(0.), px(30.)), TouchPhase::Started)],
+                );
+                assert_eq!(stopped.get(), 1, "the real token child stopped Bubble");
+                assert_eq!(offset(&input, &cx), Point::default());
+                if paint_between {
+                    paint(&mut cx);
+                }
+                // The padding is part of the Input frame but misses TextElement.
+                // Its inward delta must make a fresh decision for this dispatch.
+                packets(
+                    &mut cx,
+                    &[(padding, point(px(0.), px(-30.)), TouchPhase::Moved)],
+                );
+                paint(&mut cx);
+                assert_eq!(stopped.get(), 1, "the padding packet did not hit the token");
+                assert_eq!(offset(&input, &cx), point(px(0.), px(-30.)));
+                assert_eq!(stretch(&input, &cx), px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn a_new_page_gesture_releases_the_previous_input_edge(cx: &mut TestAppContext) {
+            let outer = ScrollHandle::new();
+            let (input, mut cx) = fixture_in_page(cx, true, None, Some(outer.clone()));
+            let bottom = input.read_with(&cx, |state, _| {
+                -(state.content_height_f64() - f64::from(state.input_bounds().size.height.as_f32()))
+            });
+            input.update(&mut cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), px(bottom as f32 + 20.)), cx);
+            });
+            paint(&mut cx);
+            let text = input.read_with(&cx, |state, _| state.input_bounds().center());
+            let page = point(px(120.), px(20.));
+            assert!(!input.read_with(&cx, |state, _| state.input_bounds().contains(&page)));
+            let origin = outer.bounds().origin.y;
+            packets(
+                &mut cx,
+                &[(text, point(px(0.), px(-30.)), TouchPhase::Started)],
+            );
+            paint(&mut cx);
+            assert!(stretch(&input, &cx) < px(0.));
+            packets(
+                &mut cx,
+                &[(page, point(px(0.), px(30.)), TouchPhase::Started)],
+            );
+            paint(&mut cx);
+            assert!(outer.bounds().origin.y > origin);
+            packets(&mut cx, &[(page, Point::default(), TouchPhase::Ended)]);
+            settle(&mut cx);
+            assert_eq!(outer.bounds().origin.y, origin);
+            assert_eq!(outer.offset(), Point::default());
+            assert_eq!(offset(&input, &cx), point(px(0.), px(bottom as f32)));
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn a_token_stopping_bubble_does_not_leave_a_claim_against_its_parent(
+            cx: &mut TestAppContext,
+        ) {
+            let outer = ScrollHandle::new();
+            let stopped = Rc::new(Cell::new(0));
+            let (input, mut cx) =
+                fixture_in_page(cx, true, Some(stopped.clone()), Some(outer.clone()));
+            assert!(outer.max_offset().y > px(0.));
+            let outer_origin = outer.bounds().origin.y;
+            let (token, text, relative_origin) = input.read_with(&cx, |state, _| {
+                let viewport = state.input_bounds();
+                let token = state.range_to_bounds(&(0..2)).unwrap();
+                let text = viewport.center();
+                assert!(viewport.contains(&token.center()));
+                assert!(viewport.contains(&text));
+                assert!(!token.contains(&text), "the new start must miss the token");
+                (token.center(), text, viewport.origin.y - outer_origin)
+            });
+            cx.update(|window, cx| {
+                for (index, (position, dy)) in [(token, -30.), (text, 30.)].into_iter().enumerate()
+                {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                            touch_phase: TouchPhase::Started,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    if index == 0 {
+                        assert_eq!(stopped.get(), 1, "the claimed packet reached the token");
+                        assert_eq!(input.read(cx).scroll_offset(), Point::default());
+                        assert_eq!(outer.offset(), Point::default());
+                    }
+                }
+            });
+            paint(&mut cx);
+            assert_eq!(stopped.get(), 1);
+            assert_eq!(offset(&input, &cx), Point::default());
+            assert_eq!(outer.offset(), Point::default());
+            assert!(
+                outer.bounds().origin.y > outer_origin,
+                "the new outward gesture belongs to the parent"
+            );
+            input.read_with(&cx, |state, _| {
+                assert_eq!(
+                    state.input_bounds().origin.y - outer.bounds().origin.y,
+                    relative_origin,
+                    "the Input follows the parent's stretch"
+                );
+            });
+            assert_eq!(
+                stretch(&input, &cx),
+                px(0.),
+                "the Input did not stretch separately"
+            );
+            packets(&mut cx, &[(text, Point::default(), TouchPhase::Ended)]);
+            settle(&mut cx);
+            assert_eq!(outer.bounds().origin.y, outer_origin);
+            assert_eq!(outer.offset(), Point::default());
+            assert_eq!(offset(&input, &cx), Point::default());
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn a_token_can_stop_a_terminal_delta_without_holding_the_input_drag(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for terminal_dy in [0., 5.] {
+                    eprintln!("terminal={terminal:?}, terminal_dy={terminal_dy}");
+                    let mut app = cx.new_app();
+                    let outer = ScrollHandle::new();
+                    let stopped = Rc::new(Cell::new(0));
+                    let (input, mut cx) =
+                        fixture_in_page(&mut app, true, Some(stopped.clone()), Some(outer.clone()));
+                    assert!(outer.max_offset().y > px(40.));
+                    outer.set_offset(point(px(0.), px(-40.)));
+                    paint(&mut cx);
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let outer_origin = outer.bounds().origin.y;
+                    let pointer = input.read_with(&cx, |state, _| {
+                        let token = state.range_to_bounds(&(0..2)).unwrap();
+                        let pointer = token.center();
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(outer.bounds().contains(&pointer));
+                        pointer
+                    });
+
+                    input.update(&mut cx, |state, cx| {
+                        state.set_scroll_offset(point(px(0.), px(-20.)), cx);
+                    });
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), point(px(0.), px(-20.)));
+                    assert_eq!(stretch(&input, &cx), px(0.));
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            !state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the acquisition packet must miss the scrolled token"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(20.)), TouchPhase::Started)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 0, "ordinary text acquired the movement");
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "the drag reached the exact edge"
+                    );
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let (text, input_origin) = input.read_with(&cx, |state, _| {
+                        let viewport = state.input_bounds();
+                        let token = state.range_to_bounds(&(0..2)).unwrap();
+                        assert!(
+                            token.contains(&pointer),
+                            "the token moved beneath the fixed pointer"
+                        );
+                        assert!(viewport.contains(&pointer));
+                        let text = viewport.center();
+                        assert!(
+                            !token.contains(&text),
+                            "the later wheel must miss the token"
+                        );
+                        (text, viewport.origin.y)
+                    });
+
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(terminal_dy)), terminal)],
+                    );
+                    assert_eq!(stopped.get(), 1, "the token consumed the terminal packet");
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "a child-consumed terminal delta must not also stretch the Input"
+                    );
+                    cx.executor().advance_clock(Duration::from_millis(300));
+                    paint(&mut cx);
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin
+                    );
+
+                    packets(
+                        &mut cx,
+                        &[(text, point(px(0.), px(10.)), TouchPhase::Moved)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 1, "the fresh wheel did not hit the token");
+                    assert_eq!(
+                        outer.offset(),
+                        point(px(0.), px(-30.)),
+                        "the released Input must yield a fresh outward wheel to its parent"
+                    );
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(stretch(&input, &cx), px(0.));
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin + px(10.),
+                        "the Input follows only its parent's logical scrolling"
+                    );
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_token_consuming_a_terminal_releases_the_visible_input_edge_without_more_input(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for terminal_dy in [0., 5.] {
+                    eprintln!("terminal={terminal:?}, terminal_dy={terminal_dy}");
+                    let mut app = cx.new_app();
+                    let outer = ScrollHandle::new();
+                    let stopped = Rc::new(Cell::new(0));
+                    let (input, mut cx) =
+                        fixture_in_page(&mut app, true, Some(stopped.clone()), Some(outer.clone()));
+                    assert!(outer.max_offset().y > px(40.));
+                    outer.set_offset(point(px(0.), px(-40.)));
+                    paint(&mut cx);
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let outer_origin = outer.bounds().origin.y;
+                    let (pointer, input_origin) = input.read_with(&cx, |state, _| {
+                        let pointer = state.range_to_bounds(&(0..2)).unwrap().center();
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(outer.bounds().contains(&pointer));
+                        (pointer, state.input_bounds().origin.y)
+                    });
+                    input.update(&mut cx, |state, cx| {
+                        state.set_scroll_offset(point(px(0.), px(-20.)), cx);
+                    });
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), point(px(0.), px(-20.)));
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            !state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the acquisition packet must miss the scrolled token"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(30.)), TouchPhase::Started)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 0, "ordinary text acquired the movement");
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let held = stretch(&input, &cx);
+                    assert!(
+                        held > px(0.),
+                        "the remaining 10 px visibly stretched the Input"
+                    );
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the token moved beneath the fixed pointer"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(terminal_dy)), terminal)],
+                    );
+                    assert_eq!(stopped.get(), 1, "the token consumed the terminal packet");
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert!(
+                        (stretch(&input, &cx) - held).abs() < px(0.01),
+                        "the child-consumed terminal delta must not also pull the Input edge"
+                    );
+
+                    // No further input events: only the spring's prepaint path can finish.
+                    settle(&mut cx);
+                    assert_eq!(stopped.get(), 1);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin
+                    );
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "the intercepted terminal must release the visible edge without another event"
+                    );
+                }
+            }
+        }
     }
 }
