@@ -59,15 +59,12 @@ jobs:
       # Lints every member and, as a side effect, type-checks the example
       # crates that the `test` job leaves out. The WebView example enables
       # `gpui-kit/gpui-fast`, which feature unification would spread to every
-      # member, so it is linted on its own.
+      # member, so it is linted on its own. `gpui-component-story/driver`
+      # brings `gpui_kit::driver` into the same build.
       - name: Lint
-        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --locked -- --deny warnings
+        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --features gpui-component-story/driver --locked -- --deny warnings
       - name: Lint WebView (GPUI Fast)
         run: cargo clippy -p gpui-webview -p webview --features gpui-kit/gpui-fast,gpui-webview/gpui-fast --locked -- --deny warnings
-      - name: Lint the driver
-        run: |
-          cargo clippy -p gpui-kit --features driver --all-targets --locked -- --deny warnings
-          cargo clippy -p gpui-kit --features gpui-fast,driver --all-targets --locked -- --deny warnings
       # The `driver` feature's dependencies must not reach applications that
       # leave it off.
       - name: Driver adds no dependencies when off
