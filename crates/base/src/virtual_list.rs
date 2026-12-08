@@ -374,7 +374,8 @@ pub struct VirtualListFrameState {
 #[derive(Default, Clone)]
 pub struct ItemSizeLayout {
     items_sizes: Rc<Vec<Size<Pixels>>>,
-    axis_and_gap: Option<(Axis, Pixels)>,
+    /// The axis, gap and scale factor the cached `sizes` and `origins` were built for.
+    geometry_key: Option<(Axis, Pixels, f32)>,
     content_size: Size<Pixels>,
     sizes: Rc<[Pixels]>,
     origins: Rc<[Pixels]>,
@@ -482,7 +483,7 @@ impl Element for VirtualList {
             |style, window, cx| {
                 size_layout = window.with_element_state(
                     global_id.unwrap(),
-                    |state: Option<ItemSizeLayout>, _window| {
+                    |state: Option<ItemSizeLayout>, window| {
                         let mut state = state.unwrap_or(ItemSizeLayout::default());
 
                         // Including the gap between items for calculate the item size
@@ -491,18 +492,22 @@ impl Element for VirtualList {
                             .along(self.axis)
                             .to_pixels(font_size.into(), rem_size);
 
+                        let geometry_key = Some((self.axis, gap, window.scale_factor()));
                         if state.items_sizes != self.item_sizes
-                            || state.axis_and_gap != Some((self.axis, gap))
+                            || state.geometry_key != geometry_key
                         {
                             state.items_sizes = self.item_sizes.clone();
-                            state.axis_and_gap = Some((self.axis, gap));
+                            state.geometry_key = geometry_key;
+                            // Snap to device pixels so fractional sizes do not
+                            // accumulate into misaligned origins and seams.
+                            let gap = window.pixel_snap(gap);
                             // Prepare each item's size by axis
                             state.sizes = self
                                 .item_sizes
                                 .iter()
                                 .enumerate()
                                 .map(|(i, size)| {
-                                    let size = size.along(self.axis);
+                                    let size = window.pixel_snap(size.along(self.axis));
                                     if i + 1 == self.items_count {
                                         size
                                     } else {
@@ -1031,6 +1036,51 @@ mod tests {
         let first = cx.debug_bounds("geometry-item-0").unwrap().origin;
         let second = cx.debug_bounds("geometry-item-1").unwrap().origin;
         second - first
+    }
+
+    /// Three items with fractional heights and gap.
+    struct FractionalHarness;
+
+    impl Render for FractionalHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-geometry",
+                Axis::Vertical,
+                Rc::new(vec![size(px(30.), px(10.3)); 3]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.3))
+                                .debug_selector(move || format!("geometry-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .gap(px(0.4))
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    #[gpui::test]
+    fn fractional_item_sizes_are_snapped_to_device_pixels(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FractionalHarness);
+        for scale_factor in [2., 1.5] {
+            cx.simulate_scale_factor_change(scale_factor);
+            let expected = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.pixel_snap(px(10.3)) + window.pixel_snap(px(0.4))
+            });
+            let offset = second_item_offset(cx).y;
+            assert_eq!(offset, expected, "at scale factor {scale_factor}");
+            assert_eq!(f32::from(offset * scale_factor).fract(), 0.);
+            let first = cx.debug_bounds("geometry-item-0").unwrap().origin;
+            let third = cx.debug_bounds("geometry-item-2").unwrap().origin;
+            assert_eq!(third.y - first.y, offset * 2., "rows are evenly spaced");
+        }
     }
 
     #[gpui::test]
