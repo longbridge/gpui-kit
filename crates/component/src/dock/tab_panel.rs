@@ -337,7 +337,9 @@ impl TabGroupSkin {
         let toolbar_zoom = control.is_some_and(|control| control.toolbar_visible());
         let menu_zoom = control.is_some_and(|control| control.menu_visible());
         let closable = group.is_closable();
-        let buttons = handle.and_then(|handle| handle.toolbar_buttons(window, cx));
+        let buttons = handle
+            .and_then(|handle| handle.toolbar_buttons(window, cx))
+            .filter(|buttons| !buttons.is_empty());
         let panel = handle.map(|handle| handle.panel());
         // Only a panel's own entries can still fill the menu, and only asking
         // the panel tells; the common configurations never reach the probe.
