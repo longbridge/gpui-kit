@@ -287,6 +287,29 @@ pub(crate) fn focus_style<T: Styled + ParentElement>(
         FocusLine::Inside(color) => (color, gap),
         FocusLine::Outside => (theme.ring, -gap),
     };
+    focus_line(element, color, inset, window)
+}
+
+/// Draw a focus line in `color`, inset from the element's edge by
+/// `FOCUS_LINE_GAP`, whatever the theme and border. For filled elements
+/// where neither a tinted border nor the outside ring stands out against
+/// the fill, so the line has to sit on the fill in a contrasting colour.
+pub(crate) fn focus_line_inside<T: Styled + ParentElement>(
+    element: T,
+    color: Hsla,
+    window: &Window,
+) -> T {
+    let inset = window.rem_size() * FOCUS_LINE_GAP;
+    focus_line(element, color, inset, window)
+}
+
+fn focus_line<T: Styled + ParentElement>(
+    mut element: T,
+    color: Hsla,
+    inset: Pixels,
+    window: &Window,
+) -> T {
+    let rem_size = window.rem_size();
     // Shrinking or growing the box by `inset` keeps the line concentric with
     // the element's own corners.
     let radius =

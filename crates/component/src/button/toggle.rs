@@ -11,7 +11,8 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt,
-    styled::{FocusLine, focus_style, is_focus_visible},
+    button::button::FOCUS_LINE_OPACITY,
+    styled::{FocusLine, focus_line_inside, focus_style, is_focus_visible},
     tooltip::ComponentTooltip,
 };
 
@@ -187,6 +188,13 @@ impl RenderOnce for Toggle {
         let pressed_background = cx.theme().tokens.accent;
         let pressed_foreground = cx.theme().accent_foreground;
         let instance_style = self.style.clone();
+        let caller_fill = (checked && self.style.background.is_some()).then(|| {
+            self.style
+                .text
+                .color
+                .unwrap_or(pressed_foreground)
+                .opacity(FOCUS_LINE_OPACITY)
+        });
         let (border_corners, border_edges) =
             super::logical_corners_edges(self.border_corners, self.border_edges, cx);
 
@@ -251,7 +259,15 @@ impl RenderOnce for Toggle {
             // Keyboard focus must be visible on its own: in a segmented group
             // the focused item is otherwise indistinguishable from the rest.
             .when(focus_visible, |this| {
-                focus_style(this, FocusLine::Edge, window, cx)
+                let this = focus_style(this, FocusLine::Edge, window, cx);
+                // A checked item the caller fills (an accent segment) takes
+                // the `ring` colour, or something close to it, as its fill:
+                // the tinted border or outside band then barely shows. Draw
+                // an inset line in the item's own text colour on the fill.
+                match caller_fill {
+                    Some(color) => focus_line_inside(this, color, window),
+                    None => this,
+                }
             })
             .map(|this| self.tooltip.apply(this))
     }
@@ -850,6 +866,45 @@ mod tests {
         // The ring surrounds the second item only (it may sit just outside it).
         assert!(ring.origin.x > px(50.), "{ring:?}");
         assert!(ring.size.width < px(80.), "{ring:?}");
+    }
+
+    struct FilledFocusHarness;
+
+    impl Render for FilledFocusHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let primary = cx.theme().primary;
+            ToggleGroup::new("filled")
+                .segmented()
+                .single()
+                .outline()
+                .child(
+                    Toggle::new("one")
+                        .label("One")
+                        .w(px(60.))
+                        .checked(true)
+                        .bg(primary)
+                        .border_color(primary),
+                )
+                .child(Toggle::new("two").label("Two").w(px(60.)))
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_on_a_checked_filled_item_draws_an_inset_line(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| FilledFocusHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The tinted border is close to the fill, so the checked item draws a
+        // line on its fill, inside its own bounds.
+        let line = cx
+            .debug_bounds("focus-ring")
+            .expect("a keyboard-focused filled toggle must show focus");
+        assert!(line.origin.x > px(0.), "{line:?}");
+        assert!(line.origin.x + line.size.width < px(60.), "{line:?}");
     }
 
     #[test]

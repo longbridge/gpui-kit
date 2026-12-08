@@ -20,7 +20,7 @@ use gpui::{
 
 /// Ink of the focus line a filled button draws inside its fill: its own
 /// foreground, which the theme already keeps legible against that fill.
-const FOCUS_LINE_OPACITY: f32 = 0.6;
+pub(super) const FOCUS_LINE_OPACITY: f32 = 0.6;
 
 #[derive(Default, Clone, Copy)]
 pub enum ButtonRounded {
