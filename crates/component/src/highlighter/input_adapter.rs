@@ -19,7 +19,7 @@ use tree_sitter::{InputEdit, ParseOptions, Point};
 
 use super::{
     LanguageRegistry, SyntaxHighlighter,
-    highlighter::{INJECTION_PARSE_TIMEOUT, parse_input_bytes},
+    highlighter::{INJECTION_PARSE_TIMEOUT, collect_changed_ranges, parse_input_bytes},
 };
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
@@ -93,13 +93,10 @@ impl TreeSitterInputHighlighter {
         let highlighter = self.inner.clone();
         let parse_task = self.parse_task.clone();
         let parsed = self.parsed.clone();
-        let language = highlighter.borrow().language().clone();
-        let old_tree = highlighter.borrow().tree().cloned();
         // The debounce exists to coalesce edits; a buffer's first parse has
         // nothing to coalesce, and paying it there delays the first colours
         // by the full debounce for no benefit.
         let first_parse = !parsed.get();
-        let injection_data = highlighter.borrow().injection_parse_data();
         let text = text.clone();
         let text_for_apply = text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -115,6 +112,21 @@ impl TreeSitterInputHighlighter {
             if !first_parse {
                 cx.background_executor().timer(PARSE_DEBOUNCE).await;
             }
+
+            // Capture the host tree and injection snapshot only after the
+            // debounce window settles, so rapid keystrokes cancelled before
+            // debounce never clone (or drop on the main thread) all syntax trees.
+            let (language, old_tree, injection_data) = {
+                let inner = highlighter.borrow();
+                if !inner.text().eq(&text) {
+                    return;
+                }
+                (
+                    inner.language().clone(),
+                    inner.tree().cloned(),
+                    inner.injection_parse_data(),
+                )
+            };
 
             let parse_cancel = cancel.clone();
             let result = cx
@@ -139,16 +151,21 @@ impl TreeSitterInputHighlighter {
                     if parse_cancel.load(Ordering::Relaxed) {
                         return None;
                     }
+                    let host_changed_ranges = old_tree
+                        .as_ref()
+                        .map(|old| collect_changed_ranges(old, &tree))
+                        .unwrap_or_default();
                     // `cancel` only reaches the host parse, so each injection layer
                     // keeps its fixed budget here, as before.
                     // The query is unbounded here: off the main thread it runs to
                     // completion.
                     let injections = injection_data
                         .and_then(|data| {
-                            SyntaxHighlighter::compute_injection_layers(
+                            SyntaxHighlighter::compute_injection_layers_with_changed_ranges(
                                 data,
                                 &tree,
                                 &text,
+                                &host_changed_ranges,
                                 Some(INJECTION_PARSE_TIMEOUT),
                                 None,
                             )
@@ -526,5 +543,89 @@ mod tests {
                 "the background parse landed without the debounce"
             );
         }
+    }
+
+    #[cfg(feature = "tree-sitter-rust")]
+    #[gpui::test]
+    fn large_file_rapid_edits_coalesce_and_match_fresh_parse_after_debounce(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, IntoElement, ParentElement, Render, Styled, Window, div};
+        use gpui_base::input::Point as BasePoint;
+
+        use crate::highlighter::HighlightTheme;
+        use crate::input::Editor;
+
+        struct Harness {
+            state: gpui::Entity<EditorState>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(Editor::new(&self.state))
+            }
+        }
+
+        cx.update(crate::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx));
+            Harness { state }
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        // > 256 KB Rust file with 600+ macros so edits go through `edit_tree` +
+        // debounced `finish_update`.
+        let mut source = String::from("fn head() { println!(\"before\"); }\n");
+        for i in 0..5000 {
+            source.push_str(&format!(
+                "fn f_{i}(v: usize) {{ println!(\"item {{}} -> {{}}\", {i}, v + {i}); }}\n"
+            ));
+        }
+        assert!(source.len() > SYNC_PARSE_MAX_BYTES);
+
+        let mut adapter = TreeSitterInputHighlighter::new("rust");
+        let initial_rope = Rope::from_str(&source);
+        cx.update(|window, cx| {
+            state.update(cx, |_, cx| {
+                adapter.update(None, &initial_rope, false, window, cx);
+            });
+        });
+        cx.cx.run_until_parked();
+
+        // Rapid edits inside the first macro before the debounce window fires.
+        for (target, replacement) in [("\"before\"", "\"mid\""), ("\"mid\"", "987654")] {
+            let start = source.find(target).unwrap();
+            let old_end = start + target.len();
+            let new_end = start + replacement.len();
+            source.replace_range(start..old_end, replacement);
+            let edit = BaseInputEdit {
+                start_byte: start,
+                old_end_byte: old_end,
+                new_end_byte: new_end,
+                start_position: BasePoint::new(0, start),
+                old_end_position: BasePoint::new(0, old_end),
+                new_end_position: BasePoint::new(0, new_end),
+            };
+            let rope = Rope::from_str(&source);
+            cx.update(|window, cx| {
+                state.update(cx, |_, cx| {
+                    adapter.update(Some(edit), &rope, false, window, cx);
+                });
+            });
+        }
+
+        // Advance past the debounce timer and let the background parse settle.
+        cx.background_executor.advance_clock(PARSE_DEBOUNCE);
+        cx.cx.run_until_parked();
+
+        let final_rope = Rope::from_str(&source);
+        let mut fresh = SyntaxHighlighter::new("rust");
+        assert!(fresh.update(None, &final_rope, None));
+        let theme = HighlightTheme::default_dark();
+        let head_end = source.find('\n').unwrap() + 1;
+        assert_eq!(
+            adapter.styles(&(0..head_end), theme.as_ref()),
+            fresh.styles(&(0..head_end), theme.as_ref()),
+            "debounced background parse must highlight the edited macro identically to a fresh parse"
+        );
     }
 }
