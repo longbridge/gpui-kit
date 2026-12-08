@@ -3991,6 +3991,7 @@ dependencies = [
 name = "gpui-component-macros"
 version = "0.13.0"
 dependencies = [
+ "gpui-pre",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
