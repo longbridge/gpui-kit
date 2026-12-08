@@ -823,10 +823,13 @@ impl WindowState {
 
     /// Keeps the tooltip of the trigger at `bounds` dismissed until the
     /// pointer moves outside them.
+    ///
+    /// Nothing is drawn from the pressed trigger, so this does not notify:
+    /// a notify would render every view that reads the window state again
+    /// on every press of a button with a tooltip.
     pub(crate) fn press_tooltip_trigger(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        Self::try_update(window, cx, |state, _, cx| {
+        Self::try_update(window, cx, |state, _, _| {
             state.tooltip_pressed_trigger = Some(bounds);
-            cx.notify();
         });
     }
 
@@ -842,25 +845,32 @@ impl WindowState {
     /// Ends the press on the first pointer move outside the trigger. It is
     /// window-level because a removed or moved trigger never reports a
     /// hover-leave.
-    fn tooltip_press_listener(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let bounds = self.tooltip_pressed_trigger?;
+    ///
+    /// The listener is always mounted and reads the pressed trigger on each
+    /// move, so neither a press nor its end has to render the window state
+    /// again to add or remove it.
+    fn tooltip_press_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let state = cx.entity().downgrade();
-        Some(canvas(
+        canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || bounds.contains(&event.position) {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
-                    _ = state.update(cx, |state, cx| {
-                        if state.tooltip_pressed_trigger == Some(bounds) {
-                            state.tooltip_pressed_trigger = None;
-                            cx.notify();
-                        }
-                    });
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let pressed_elsewhere = state
+                        .read(cx)
+                        .tooltip_pressed_trigger
+                        .is_some_and(|bounds| !bounds.contains(&event.position));
+                    if pressed_elsewhere {
+                        state.update(cx, |state, _| state.tooltip_pressed_trigger = None);
+                    }
                 });
             },
-        ))
+        )
     }
 
     /// Get the fallback native-menu overlay entity for this window.
@@ -926,7 +936,7 @@ impl Render for WindowState {
             .child(WindowStateLayers { root: cx.entity() })
             .child(self.touch_selection_overlay.clone())
             .child(self.tooltip_overlay.clone())
-            .children(self.tooltip_press_listener(cx))
+            .child(self.tooltip_press_listener(cx))
             .child(self.native_menu_overlay.clone())
     }
 }
