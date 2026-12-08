@@ -4103,7 +4103,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
 
     let mouse_up_state = state.downgrade();
     window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-        if phase.bubble()
+        // Capture, not bubble: a control under the pointer (a button, a
+        // terminal) may stop the release from propagating, and the selection
+        // must still end.
+        if phase.capture()
             && let Some(state) = mouse_up_state.upgrade()
         {
             state.update(cx, |state, cx| state.end(cx));
@@ -4258,6 +4261,33 @@ mod tests {
                 .size_full()
                 .child(TextSelectionLayer)
                 .child(TextSelectionLayer)
+                .on_prepaint(move |bounds, window, cx| {
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    selection.register(
+                        TextSelectionRegistration::new(hitbox, bounds)
+                            .with_text_bounds(vec![bounds]),
+                        window,
+                        cx,
+                    );
+                })
+        }
+    }
+
+    struct MouseUpConsumingView {
+        selection: TextSelectionHandle,
+    }
+
+    impl Render for MouseUpConsumingView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selection = self.selection.clone();
+            div()
+                .size_full()
+                .child(TextSelectionLayer)
+                .child(
+                    div()
+                        .size_full()
+                        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
                 .on_prepaint(move |bounds, window, cx| {
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                     selection.register(
@@ -6534,6 +6564,37 @@ mod tests {
         });
         // No MouseUp: its delivery was consumed by a compositor resize grab.
         cx.simulate_mouse_move(beyond, None, gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(!snapshot.is_selecting());
+            assert_eq!((snapshot.anchor(), snapshot.cursor()), before);
+        });
+    }
+
+    #[gpui::test]
+    fn selection_layer_ends_when_a_control_consumes_the_release(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
+            .pop()
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| MouseUpConsumingView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        let start = layout.position_for_index(1).unwrap();
+        let selected_to = layout.position_for_index(7).unwrap();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(selected_to, MouseButton::Left, gpui::Modifiers::default());
+        let before = cx.update(|_, cx| {
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(snapshot.is_selecting());
+            (snapshot.anchor(), snapshot.cursor())
+        });
+        // The control under the pointer stops the release from bubbling.
+        cx.simulate_mouse_up(selected_to, MouseButton::Left, gpui::Modifiers::default());
         cx.update(|_, cx| {
             let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
             assert!(!snapshot.is_selecting());
