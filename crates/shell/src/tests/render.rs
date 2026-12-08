@@ -791,7 +791,7 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
     // descriptor declares none of them, and the runtime refuses them for a
     // registered component that does not.
     assert!(declarations.contains(
-        "export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\"> & {"
+        "export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\" | \"frames\" | \"spin\"> & {"
     ));
     assert!(
         declarations
@@ -5979,6 +5979,21 @@ fn motion_rejects_non_finite_or_physically_invalid_policies(cx: &mut TestAppCont
             "loop-zero-duration",
             r#"div().loop("opacity", { from: 0.4, to: 1, duration: 0 })"#,
             "loop duration must be a finite positive number",
+        ),
+        (
+            "frames-empty",
+            r#"div().frames([], 100)"#,
+            "expects a non-empty array of strings",
+        ),
+        (
+            "frames-too-fast",
+            r#"div().frames(["a"], 5)"#,
+            "at least 16 milliseconds",
+        ),
+        (
+            "spin-too-fast",
+            r#"div().spin(50)"#,
+            "at least 100 milliseconds",
         ),
     ] {
         let source = format!(
@@ -12179,4 +12194,37 @@ export default class History extends View {
     scroll_by(&mut context, 100.);
     assert_eq!(reported_visible_range(&mut context, &view), (10, 20, 120));
     assert_eq!(transcript_key_at(&mut context, &view, 5.), "p0-0");
+}
+
+#[gpui::test]
+fn frames_and_spin_survive_the_script_render(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div, svg } from "gpui-kit";
+
+export default class Busy extends View {
+  render() {
+    return div()
+      .child(div().frames(["a", "b"], 80))
+      .child(svg("icons/loader.svg").spin(900));
+  }
+}
+"#;
+    let view_type = runtime.load_source("frames-spin", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("render")
+    });
+    assert!(tree.contains(":frames(80ms, a|b)"), "{tree}");
+    assert!(tree.contains(":spin(900ms)"), "{tree}");
 }
