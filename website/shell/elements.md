@@ -177,6 +177,8 @@ These are not styles; they report state to the base layer, which handles the int
 | `.on_mouse_down(button, handler)` | [input-capable](#where-input-is-installed) | A press of `"left"`, `"right"` or `"middle"`                  |
 | `.on_mouse_up(button, handler)`   | [input-capable](#where-input-is-installed) | Its release                                                   |
 | `.on_mouse_down_out(handler)`     | [input-capable](#where-input-is-installed) | A press anywhere **outside** this element                     |
+| `.on_window_mouse_move(handler)`  | [input-capable](#where-input-is-installed) | Every pointer move in the window, for a drag that leaves it   |
+| `.on_window_mouse_up(button, handler)` | [input-capable](#where-input-is-installed) | A release anywhere in the window; the element under the pointer still gets it |
 | `.on_scroll_wheel(handler)`       | [input-capable](#where-input-is-installed) | Wheel and trackpad scrolling over it                          |
 | `.on_pinch(handler)`              | [input-capable](#where-input-is-installed) | A trackpad or touch pinch over it                             |
 | `.on_action(action, handler)`     | [input-capable](#where-input-is-installed) | A named action dispatched to it or into it                    |

@@ -370,6 +370,8 @@ struct Behavior {
     on_token_click: Option<CallbackId>,
     on_token_hover: Option<CallbackId>,
     on_mouse_move: Option<CallbackId>,
+    /// Observes every pointer move in the window, see [`with_window_mouse`].
+    on_window_mouse_move: Option<CallbackId>,
     on_hover: Option<CallbackId>,
     /// Reports a key press that reached this element.
     ///
@@ -392,6 +394,8 @@ struct Behavior {
     on_mouse_down: SmallVec<[(MouseButton, CallbackId); 1]>,
     /// Releases on this element, listed the same way.
     on_mouse_up: SmallVec<[(MouseButton, CallbackId); 1]>,
+    /// Observes releases anywhere in the window, listed the same way.
+    on_window_mouse_up: SmallVec<[(MouseButton, CallbackId); 1]>,
     /// A press anywhere outside this element, delivered during the capture
     /// phase.
     ///
@@ -634,6 +638,8 @@ impl Behavior {
             || self.on_modifiers_changed.is_some()
             || !self.on_mouse_down.is_empty()
             || !self.on_mouse_up.is_empty()
+            || self.on_window_mouse_move.is_some()
+            || !self.on_window_mouse_up.is_empty()
             || self.on_mouse_down_out.is_some()
             || self.on_scroll_wheel.is_some()
             || self.on_pinch.is_some()
@@ -1927,7 +1933,79 @@ where
             }
         });
     }
-    element
+    with_window_mouse(element, behavior, runtime)
+}
+
+/// `on_window_mouse_move` and `on_window_mouse_up`: pointer moves and releases
+/// anywhere in the window, so a drag keeps following the pointer after it
+/// leaves the element it started on and still ends where it is let go.
+///
+/// Built on GPUI's own window-level listener rather than an element's, which
+/// hears only what lands on its hitbox. `Window::on_mouse_event` has to be
+/// registered while painting, so a canvas child does it with the element's own
+/// box, the same child `on_prepaint` adds. The listener runs in the capture
+/// phase and never stops propagation: in the bubble phase, any element under
+/// the pointer that handles the release (a button, an input, a terminal)
+/// stops it before an outer listener is reached, and the drag would never end.
+/// Capture runs first and to the end unless a capture listener stops it. A
+/// `cx.stop_propagation()` in the script's handler is undone, because from the
+/// capture phase it would take the event from every element in the window.
+fn with_window_mouse<E>(element: E, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> E
+where
+    E: ParentElement,
+{
+    let moves = behavior.on_window_mouse_move;
+    if moves.is_none() && behavior.on_window_mouse_up.is_empty() {
+        return element;
+    }
+    let ups = behavior.on_window_mouse_up.clone();
+    let runtime = Rc::downgrade(runtime);
+    element.child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                if let Some(callback) = moves {
+                    let runtime = runtime.clone();
+                    window.on_mouse_event(
+                        move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            if let Some(runtime) = runtime.upgrade() {
+                                let local = event.position - bounds.origin;
+                                runtime.dispatch_mouse_move(
+                                    callback, event, local, bounds, window, cx,
+                                );
+                            }
+                            // An observer: a `cx.stop_propagation()` in the
+                            // script would cut off every element in the window.
+                            cx.propagate();
+                        },
+                    );
+                }
+                for (button, callback) in ups {
+                    let runtime = runtime.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture && event.button == button {
+                            dispatch_mouse_button(
+                                &runtime,
+                                callback,
+                                event,
+                                Some(bounds),
+                                window,
+                                cx,
+                            );
+                            cx.propagate();
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
 }
 
 /// One dispatch for the three press-and-release builders.
@@ -2018,6 +2096,14 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
         ),
         ("on_mouse_down", !behavior.on_mouse_down.is_empty()),
         ("on_mouse_up", !behavior.on_mouse_up.is_empty()),
+        (
+            "on_window_mouse_move",
+            behavior.on_window_mouse_move.is_some(),
+        ),
+        (
+            "on_window_mouse_up",
+            !behavior.on_window_mouse_up.is_empty(),
+        ),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
         ("on_scroll_wheel", behavior.on_scroll_wheel.is_some()),
         ("on_pinch", behavior.on_pinch.is_some()),
@@ -2665,6 +2751,16 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
+                "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
+                "on_window_mouse_up_left" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Left, *id))
+                }
+                "on_window_mouse_up_right" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Right, *id))
+                }
+                "on_window_mouse_up_middle" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Middle, *id))
+                }
                 "on_hover" => behavior.on_hover = Some(*id),
                 "on_key_down" => behavior.on_key_down = Some(*id),
                 "on_key_up" => behavior.on_key_up = Some(*id),
