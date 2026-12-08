@@ -6295,6 +6295,55 @@ export default class Note extends View {
     draw(&mut context, &view);
 }
 
+/// A script that formats the selection reads it back in UTF-16 offsets, the
+/// same units `set_selected_range` takes, on both single- and multi-line state.
+#[gpui::test]
+fn input_and_textarea_states_read_back_their_selection(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { InputState, TextareaState } from "gpui-base";
+
+const range = (r) => `${r.start}-${r.end}`;
+
+export default class Format extends View {
+  init() {
+    this.title = InputState.new({ value: "😀 bold" });
+    this.body = TextareaState.new({ value: "one\ntwo" });
+    this.caret = range(this.title.selected_range());
+    this.title.set_selected_range({ start: 3, end: 7 });
+    const picked = this.title.selected_range();
+    this.picked = range(picked);
+    this.title.replace(`**${this.title.value().slice(picked.start, picked.end)}**`);
+    this.body.set_selected_range({ start: 4, end: 7 });
+    this.lines = range(this.body.selected_range());
+  }
+  render(cx) {
+    return div().child(
+      `caret ${this.caret} picked ${this.picked} after ${range(this.title.selected_range())} ` +
+        `value ${this.title.value()} lines ${this.lines}`,
+    );
+  }
+}
+"#;
+    let view_type = runtime.load_source("format", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(
+        tree.contains("caret 7-7 picked 3-7 after 11-11 value 😀 **bold** lines 4-7"),
+        "{tree}"
+    );
+}
+
 #[gpui::test]
 fn an_unknown_input_event_names_the_valid_ones(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));

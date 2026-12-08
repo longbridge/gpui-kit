@@ -3228,6 +3228,9 @@ const BASE: &str = r#"  /** A row. */
     replace_with_token(token: InlineToken): void;
     replace_range_with_token(range: InputRange, token: InlineToken): void;
     set_selected_range(range: InputRange): void;
+    /** The active selection in UTF-16 offsets; `start` equals `end` at a plain caret. */
+    selected_range(): InputRange;
+    /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
@@ -3295,6 +3298,9 @@ const BASE: &str = r#"  /** A row. */
     replace_with_token(token: InlineToken): void;
     replace_range_with_token(range: InputRange, token: InlineToken): void;
     set_selected_range(range: InputRange): void;
+    /** The active selection in UTF-16 offsets; `start` equals `end` at a plain caret. */
+    selected_range(): InputRange;
+    /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */

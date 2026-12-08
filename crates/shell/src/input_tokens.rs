@@ -3,8 +3,8 @@ use crate::{ComponentDataValue as Data, StateMethodDescriptor};
 use anyhow::{Result, anyhow, bail};
 use gpui::{App, Entity, Window};
 use gpui_base::input::{
-    InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError,
-    InlineTokenHoverEvent, InputContent, InputState, Rope, RopeExt as _, TextareaState,
+    EditorState, InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError,
+    InlineTokenHoverEvent, InputContent, InputState, Rope, RopeExt as _, TabSize, TextareaState,
 };
 use std::rc::Rc;
 
@@ -231,6 +231,7 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("set_selected_range", "(range: InputRange): void", false),
+    ("selected_range", "(): InputRange", true),
     ("replace", "(text: string): void", false),
 ];
 
@@ -275,6 +276,10 @@ macro_rules! state_binding {
                     entity.update(cx, |state, cx| state.set_selected_range(range, cx));
                     Ok(Data::Null)
                 }
+                ("selected_range", []) => {
+                    let state = entity.read(cx);
+                    Ok(range_data(&state.value(), state.selected_range()))
+                }
                 ("replace", [text]) => {
                     let text = string(text)?;
                     entity.update(cx, |state, cx| state.replace(text, window, cx));
@@ -301,6 +306,92 @@ macro_rules! state_binding {
 }
 state_binding!(InputState, invoke_input, input_token_state_methods);
 state_binding!(TextareaState, invoke_textarea, textarea_token_state_methods);
+
+/// The widest indent an editor accepts, in columns.
+const MAX_TAB_SIZE: f64 = 16.;
+
+fn tab_size(args: &[Data]) -> Result<TabSize> {
+    let (size, hard_tabs) = match args {
+        [Data::Number(size)] => (*size, false),
+        [Data::Number(size), Data::Boolean(hard_tabs)] => (*size, *hard_tabs),
+        [Data::Number(size), Data::Null] => (*size, false),
+        _ => bail!("set_tab_size expects (tab_size: number, hard_tabs?: boolean)"),
+    };
+    if size.fract() != 0. || !(1. ..=MAX_TAB_SIZE).contains(&size) {
+        bail!("set_tab_size tab_size must be a whole number from 1 to {MAX_TAB_SIZE}, got {size}");
+    }
+    Ok(TabSize {
+        tab_size: size as usize,
+        hard_tabs,
+    })
+}
+
+const EDITOR_METHODS: &[(&str, &str, bool)] = &[
+    ("value", "(): string", true),
+    ("selected_range", "(): InputRange", true),
+    ("set_selected_range", "(range: InputRange): void", false),
+    ("replace", "(text: string): void", false),
+    ("set_soft_wrap", "(wrap: boolean): void", false),
+    (
+        "set_tab_size",
+        "(tab_size: number, hard_tabs?: boolean): void",
+        false,
+    ),
+];
+
+fn invoke_editor(
+    entity: &Entity<EditorState>,
+    name: &str,
+    args: &[Data],
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Data> {
+    match (name, args) {
+        ("value", []) => Ok(Data::String(entity.read(cx).value().to_string())),
+        ("selected_range", []) => {
+            let state = entity.read(cx);
+            Ok(range_data(&state.value(), state.selected_range()))
+        }
+        ("set_selected_range", [value]) => {
+            let range = range(&entity.read(cx).value(), value)?;
+            entity.update(cx, |state, cx| state.set_selected_range(range, cx));
+            Ok(Data::Null)
+        }
+        ("replace", [text]) => {
+            let text = string(text)?;
+            entity.update(cx, |state, cx| state.replace(text, window, cx));
+            Ok(Data::Null)
+        }
+        ("set_soft_wrap", [Data::Boolean(wrap)]) => {
+            entity.update(cx, |state, cx| state.set_soft_wrap(*wrap, window, cx));
+            Ok(Data::Null)
+        }
+        ("set_soft_wrap", _) => bail!("set_soft_wrap expects (wrap: boolean)"),
+        ("set_tab_size", args) => {
+            let tab = tab_size(args)?;
+            entity.update(cx, |state, cx| state.set_tab_size(tab, cx));
+            Ok(Data::Null)
+        }
+        _ => bail!("invalid arguments for editor state operation `{name}`"),
+    }
+}
+
+/// Retained source-editor operations: reading the text, reading, setting and
+/// replacing the selection (UTF-16 offsets), and switching soft wrap and indent
+/// in place without losing the text or the selection.
+pub fn editor_state_methods() -> Vec<StateMethodDescriptor> {
+    EDITOR_METHODS
+        .iter()
+        .map(|&(name, signature, readonly)| {
+            StateMethodDescriptor::new::<Entity<EditorState>>(
+                name,
+                signature,
+                move |entity, args, window, cx| invoke_editor(entity, name, args, window, cx),
+            )
+            .with_readonly(readonly)
+        })
+        .collect()
+}
 
 /// Script callbacks for one input's tokens, adapted to the native
 /// `token` / `on_token_click` builders of any Input or Textarea element.

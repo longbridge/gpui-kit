@@ -2025,6 +2025,17 @@ part that belongs in Rust (§3). An editor should be exposed through a narrow
 "here is the text, here is the language, here is the read-only flag" interface
 instead.
 
+The catalog's `EditorState` is that interface. Beyond the text and the
+language it reads the text (`value()`), reads, sets and replaces the selection
+in UTF-16 offsets (`selected_range()`, `set_selected_range(range)`,
+`replace(text)`, the same names `InputState` and `TextareaState` use), and
+switches soft wrap and the indent in place (`set_soft_wrap(wrap)`,
+`set_tab_size(tab_size, hard_tabs?)` with 1 to 16 whole columns), keeping the
+text and the selection. These are the options a script editor needs to follow
+a file's style and to format a selection, the same set Monaco's `tabSize`,
+`insertSpaces`, `wordWrap`, `getSelection`, `setSelection` and `executeEdits`
+cover.
+
 ### 14.3 The binding table, for registered components only
 
 The design called for bindings declared as data and expanded by a macro. For
