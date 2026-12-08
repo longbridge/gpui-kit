@@ -3,17 +3,21 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
     Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
-    InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, Style, Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window,
-    point, px,
+    InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextLayout,
+    TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout, point, px,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
@@ -492,53 +496,587 @@ fn selection_range_for_run(
     selection_start: Point<Pixels>,
     selection_end: Point<Pixels>,
 ) -> Option<Range<usize>> {
-    if run.text.len() != run.layout.len() {
+    if run.text.len() != run.layout.len() || run.text.is_empty() {
         return None;
     }
 
-    if run.text.is_empty() {
+    let lines = run.layout.line_layouts();
+    project_selection_lines(
+        &run.text,
+        SelectionLayout {
+            lines: &lines,
+            len: run.layout.len(),
+            origin: run.layout.bounds().origin,
+            line_height: run.layout.line_height(),
+            selection_bounds: None,
+        },
+        selection_start,
+        selection_end,
+    )
+}
+
+/// Borrowed layout geometry for projecting a drag selection without repeating
+/// per-character `position_for_index` scans.
+pub(crate) struct SelectionLayout<'a> {
+    pub(crate) lines: &'a [Arc<WrappedLineLayout>],
+    pub(crate) len: usize,
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) line_height: Pixels,
+    pub(crate) selection_bounds: Option<Bounds<Pixels>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowSelection {
+    None,
+    All,
+    Range {
+        min_x: Option<Pixels>,
+        max_x: Option<Pixels>,
+    },
+}
+
+fn classify_row(
+    row_y: Pixels,
+    row_height: Pixels,
+    selection_start: Point<Pixels>,
+    selection_end: Point<Pixels>,
+) -> RowSelection {
+    let top = selection_start.y.min(selection_end.y);
+    let bottom = selection_start.y.max(selection_end.y);
+    if row_y + row_height <= top || row_y > bottom {
+        return RowSelection::None;
+    }
+
+    let point_in_line = |point: Point<Pixels>| point.y >= row_y && point.y < row_y + row_height;
+    if point_in_line(selection_start) && point_in_line(selection_end) {
+        return RowSelection::Range {
+            min_x: Some(selection_start.x.min(selection_end.x)),
+            max_x: Some(selection_start.x.max(selection_end.x)),
+        };
+    }
+
+    let (top_point, bottom_point) = if selection_start.y < selection_end.y {
+        (selection_start, selection_end)
+    } else {
+        (selection_end, selection_start)
+    };
+    if point_in_line(top_point) {
+        RowSelection::Range {
+            min_x: Some(top_point.x),
+            max_x: None,
+        }
+    } else if point_in_line(bottom_point) {
+        RowSelection::Range {
+            min_x: None,
+            max_x: Some(bottom_point.x),
+        }
+    } else {
+        RowSelection::All
+    }
+}
+
+fn x_in_row_selection(x: Pixels, min_x: Option<Pixels>, max_x: Option<Pixels>) -> bool {
+    min_x.is_none_or(|min| x >= min) && max_x.is_none_or(|max| x <= max)
+}
+
+fn extend_selection(selection: &mut Option<Range<usize>>, start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+    match selection {
+        Some(range) => {
+            range.start = range.start.min(start);
+            range.end = range.end.max(end);
+        }
+        None => *selection = Some(start..end),
+    }
+}
+
+fn intersecting_row_range(
+    line_origin_y: Pixels,
+    line_height: Pixels,
+    row_count: usize,
+    band_top: Pixels,
+    band_bottom: Pixels,
+) -> (usize, usize) {
+    let mut first = (((band_top - line_origin_y) / line_height).floor() as isize)
+        .clamp(0, row_count as isize) as usize;
+    while first > 0 && line_origin_y + (first - 1) as f32 * line_height + line_height > band_top {
+        first -= 1;
+    }
+    while first < row_count && line_origin_y + first as f32 * line_height + line_height <= band_top
+    {
+        first += 1;
+    }
+
+    let mut last_excl = (((band_bottom - line_origin_y) / line_height).floor() as isize + 1)
+        .clamp(0, row_count as isize) as usize;
+    while last_excl < row_count && line_origin_y + last_excl as f32 * line_height <= band_bottom {
+        last_excl += 1;
+    }
+    while last_excl > first && line_origin_y + (last_excl - 1) as f32 * line_height > band_bottom {
+        last_excl -= 1;
+    }
+
+    (first, last_excl)
+}
+
+fn boundary_glyph(unwrapped: &LineLayout, boundary: WrapBoundary) -> Option<&ShapedGlyph> {
+    unwrapped
+        .runs
+        .get(boundary.run_ix)?
+        .glyphs
+        .get(boundary.glyph_ix)
+}
+
+fn first_glyph_x(unwrapped: &LineLayout) -> Pixels {
+    unwrapped
+        .runs
+        .iter()
+        .find_map(|run| run.glyphs.first())
+        .map_or(unwrapped.width, |glyph| glyph.position.x)
+}
+
+fn last_glyph_in_row(
+    unwrapped: &LineLayout,
+    start: Option<WrapBoundary>,
+    end: Option<WrapBoundary>,
+) -> Option<&ShapedGlyph> {
+    let (start_run_ix, start_glyph_ix) = start.map_or((0, 0), |b| (b.run_ix, b.glyph_ix));
+    let (mut run_ix, glyph_ix) = end.map_or((unwrapped.runs.len(), 0), |b| (b.run_ix, b.glyph_ix));
+
+    if glyph_ix > 0 {
+        let prev_glyph_ix = glyph_ix - 1;
+        if (run_ix, prev_glyph_ix) < (start_run_ix, start_glyph_ix) {
+            return None;
+        }
+        return unwrapped.runs.get(run_ix)?.glyphs.get(prev_glyph_ix);
+    }
+
+    while run_ix > start_run_ix {
+        run_ix -= 1;
+        let run = unwrapped.runs.get(run_ix)?;
+        if let Some(last_glyph_ix) = run.glyphs.len().checked_sub(1) {
+            if (run_ix, last_glyph_ix) < (start_run_ix, start_glyph_ix) {
+                return None;
+            }
+            return run.glyphs.get(last_glyph_ix);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct RowGlyphCursor<'a> {
+    runs: &'a [ShapedRun],
+    run_ix: usize,
+    glyph_ix: usize,
+    end_run_ix: usize,
+    end_glyph_ix: usize,
+    row_end_x: Pixels,
+}
+
+impl<'a> RowGlyphCursor<'a> {
+    fn new(
+        unwrapped: &'a LineLayout,
+        start: Option<WrapBoundary>,
+        end: Option<WrapBoundary>,
+        row_end_x: Pixels,
+    ) -> Self {
+        let (run_ix, glyph_ix) = start.map_or((0, 0), |b| (b.run_ix, b.glyph_ix));
+        let (end_run_ix, end_glyph_ix) =
+            end.map_or((unwrapped.runs.len(), 0), |b| (b.run_ix, b.glyph_ix));
+        let mut cursor = Self {
+            runs: &unwrapped.runs,
+            run_ix,
+            glyph_ix,
+            end_run_ix,
+            end_glyph_ix,
+            row_end_x,
+        };
+        cursor.skip_empty_runs();
+        cursor
+    }
+
+    fn skip_empty_runs(&mut self) {
+        while self.run_ix < self.end_run_ix {
+            let Some(run) = self.runs.get(self.run_ix) else {
+                self.run_ix = self.end_run_ix;
+                self.glyph_ix = self.end_glyph_ix;
+                return;
+            };
+            if self.glyph_ix < run.glyphs.len() {
+                return;
+            }
+            self.run_ix += 1;
+            self.glyph_ix = 0;
+        }
+    }
+
+    fn peek(&self) -> Option<&'a ShapedGlyph> {
+        if self.run_ix > self.end_run_ix
+            || (self.run_ix == self.end_run_ix && self.glyph_ix >= self.end_glyph_ix)
+        {
+            return None;
+        }
+        self.runs.get(self.run_ix)?.glyphs.get(self.glyph_ix)
+    }
+
+    fn bump(&mut self) {
+        self.glyph_ix += 1;
+        if self.run_ix < self.end_run_ix && self.glyph_ix >= self.runs[self.run_ix].glyphs.len() {
+            self.run_ix += 1;
+            self.glyph_ix = 0;
+            self.skip_empty_runs();
+        }
+    }
+
+    fn x_for_index(&mut self, target: usize) -> Pixels {
+        while let Some(glyph) = self.peek() {
+            if glyph.index >= target {
+                return glyph.position.x;
+            }
+            self.bump();
+        }
+        self.row_end_x
+    }
+}
+
+fn cursor_is_monotonic(
+    mut cursor: RowGlyphCursor<'_>,
+    row_start_local: usize,
+    row_end_local: usize,
+) -> bool {
+    let mut prev = row_start_local;
+    while let Some(glyph) = cursor.peek() {
+        if glyph.index < prev || glyph.index > row_end_local {
+            return false;
+        }
+        prev = glyph.index;
+        cursor.bump();
+    }
+    true
+}
+
+struct RowGeometry<'a> {
+    text: &'a str,
+    line_start: usize,
+    line_len: usize,
+    clamped_line_end: usize,
+    unwrapped: &'a LineLayout,
+    start: Option<WrapBoundary>,
+    end: Option<WrapBoundary>,
+    is_last_row: bool,
+    has_newline: bool,
+    origin_x: Pixels,
+    line_height: Pixels,
+}
+
+impl<'a> RowGeometry<'a> {
+    fn start_local(&self) -> usize {
+        self.start
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(0, |g| g.index)
+    }
+
+    fn end_local(&self) -> usize {
+        self.end
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(self.line_len, |g| g.index)
+    }
+
+    fn start_x(&self) -> Pixels {
+        match self.start {
+            Some(b) => boundary_glyph(self.unwrapped, b).map_or(Pixels::ZERO, |g| g.position.x),
+            None => first_glyph_x(self.unwrapped),
+        }
+    }
+
+    fn end_x(&self) -> Pixels {
+        self.end
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(self.unwrapped.width, |g| g.position.x)
+    }
+
+    fn cursor(&self, row_end_x: Pixels) -> RowGlyphCursor<'a> {
+        RowGlyphCursor::new(self.unwrapped, self.start, self.end, row_end_x)
+    }
+
+    fn extend_visual_glyph(&self, glyph: &ShapedGlyph, selection: &mut Option<Range<usize>>) {
+        let byte_start = self.line_start + glyph.index;
+        if byte_start < self.clamped_line_end && self.text.is_char_boundary(byte_start) {
+            let cluster_len = self.text[byte_start..self.clamped_line_end]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len);
+            extend_selection(selection, byte_start, byte_start + cluster_len);
+        }
+    }
+
+    fn project_all(&self, selection: &mut Option<Range<usize>>) {
+        let row_start_local = self.start_local();
+        let row_end_local = self.end_local();
+        let row_end_x = self.end_x();
+        let cursor = self.cursor(row_end_x);
+        let first_glyph = cursor.peek();
+        let last_glyph = last_glyph_in_row(self.unwrapped, self.start, self.end);
+
+        let monotonic_bounds = row_start_local <= row_end_local
+            && first_glyph.is_none_or(|g| g.index >= row_start_local && g.index <= row_end_local)
+            && last_glyph.is_none_or(|g| g.index >= row_start_local && g.index <= row_end_local);
+
+        if monotonic_bounds {
+            let start_byte = (self.line_start + row_start_local).min(self.clamped_line_end);
+            let end_byte = if self.is_last_row && self.has_newline {
+                self.line_start + self.line_len + 1
+            } else {
+                (self.line_start + row_end_local).min(self.clamped_line_end)
+            };
+            extend_selection(selection, start_byte, end_byte);
+        } else {
+            let mut cursor = cursor;
+            while let Some(glyph) = cursor.peek() {
+                cursor.bump();
+                self.extend_visual_glyph(glyph, selection);
+            }
+            if self.is_last_row && self.has_newline {
+                extend_selection(
+                    selection,
+                    self.line_start + self.line_len,
+                    self.line_start + self.line_len + 1,
+                );
+            }
+        }
+    }
+
+    fn project_range(
+        &self,
+        min_x: Option<Pixels>,
+        max_x: Option<Pixels>,
+        selection: &mut Option<Range<usize>>,
+    ) {
+        let row_start_local = self.start_local();
+        let row_end_local = self.end_local();
+        let row_start_x = self.start_x();
+        let row_end_x = self.end_x();
+        let mut cursor = self.cursor(row_end_x);
+
+        let row_start_byte = self.line_start + row_start_local;
+        let row_end_byte = self.line_start + row_end_local;
+        let is_monotonic = row_start_local <= row_end_local
+            && row_end_byte <= self.clamped_line_end
+            && self.text.is_char_boundary(row_start_byte)
+            && self.text.is_char_boundary(row_end_byte)
+            && cursor_is_monotonic(cursor, row_start_local, row_end_local);
+
+        if is_monotonic {
+            let row_text = &self.text[row_start_byte..row_end_byte];
+            let mut cur_x = cursor.x_for_index(row_start_local);
+            for (rel_offset, ch) in row_text.char_indices() {
+                let local_offset = row_start_local + rel_offset;
+                let local_next = local_offset + ch.len_utf8();
+                let x0 = cur_x;
+                let x1 = cursor.x_for_index(local_next);
+                cur_x = x1;
+
+                let pos_x = self.origin_x + (x0 - row_start_x);
+                let next_x = self.origin_x + (x1 - row_start_x);
+                let center_x = pos_x + (next_x - pos_x).half();
+                if x_in_row_selection(center_x, min_x, max_x) {
+                    extend_selection(
+                        selection,
+                        self.line_start + local_offset,
+                        self.line_start + local_next,
+                    );
+                }
+            }
+        } else {
+            while let Some(glyph) = cursor.peek() {
+                cursor.bump();
+                let next_x = cursor.peek().map_or(row_end_x, |next| next.position.x);
+                let pos_x = self.origin_x + (glyph.position.x - row_start_x);
+                let end_x = self.origin_x + (next_x - row_start_x);
+                let center_x = pos_x + (end_x - pos_x).half();
+                if x_in_row_selection(center_x, min_x, max_x) {
+                    self.extend_visual_glyph(glyph, selection);
+                }
+            }
+        }
+
+        if self.is_last_row && self.has_newline {
+            let newline_x = self.origin_x + (row_end_x - row_start_x);
+            let center_x = newline_x + self.line_height.half().half();
+            if x_in_row_selection(center_x, min_x, max_x) {
+                extend_selection(
+                    selection,
+                    self.line_start + self.line_len,
+                    self.line_start + self.line_len + 1,
+                );
+            }
+        }
+    }
+}
+
+/// Project a drag selection onto laid-out wrapped lines.
+///
+/// Walks `WrappedLineLayout` rows instead of calling `position_for_index` for
+/// every character: lines and rows outside the vertical selection band are
+/// skipped, rows strictly inside the band are absorbed in O(1), and only the
+/// one or two rows holding the drag endpoints sweep their own glyphs.
+pub(crate) fn project_selection_lines(
+    text: &str,
+    layout: SelectionLayout<'_>,
+    selection_start: Point<Pixels>,
+    selection_end: Point<Pixels>,
+) -> Option<Range<usize>> {
+    if text.is_empty() || layout.lines.is_empty() {
         return None;
     }
 
-    let line_height = run.layout.line_height();
-    // Each character is tested with its row's top and height, so a run whose
-    // rows all miss the band, or all lie strictly inside it with no endpoint
-    // on any row, has the same answer for every character. Decide those
-    // without the walk below, which scans the layout twice per character.
-    let (rows_top, rows_bottom) = text_rows_extent(&run.layout, line_height);
+    let (rows_top, rows_bottom) = match layout.selection_bounds {
+        Some(bounds) => (bounds.top(), bounds.bottom()),
+        None => rows_extent_for_lines(
+            layout.lines,
+            layout.origin.y,
+            layout.line_height,
+            layout.line_height,
+        ),
+    };
     let band_top = selection_start.y.min(selection_end.y);
     let band_bottom = selection_start.y.max(selection_end.y);
     if rows_bottom <= band_top || rows_top > band_bottom {
         return None;
     }
-    if band_top < rows_top && band_bottom >= rows_bottom {
-        return Some(0..run.text.len());
+    if band_top < rows_top && band_bottom >= rows_bottom && layout.len >= text.len() {
+        return Some(0..text.len());
     }
 
-    let mut range = None;
-    for (offset, character) in run.text.char_indices() {
-        let next_offset = offset + character.len_utf8();
-        let Some(position) = run.layout.position_for_index(offset) else {
-            continue;
-        };
-
-        let char_width = run
-            .layout
-            .position_for_index(next_offset)
-            .filter(|next| next.y == position.y)
-            .map_or_else(|| line_height.half(), |next| next.x - position.x);
-
-        if point_in_selection_band(
-            position,
-            char_width,
+    let fixed_row_selection = layout.selection_bounds.map(|bounds| {
+        classify_row(
+            bounds.top(),
+            bounds.size.height,
             selection_start,
             selection_end,
-            line_height,
-        ) {
-            range.get_or_insert(offset..offset).end = next_offset;
-        }
+        )
+    });
+    if fixed_row_selection == Some(RowSelection::None) {
+        return None;
     }
-    range
+
+    let mut selection: Option<Range<usize>> = None;
+    let mut line_origin_y = layout.origin.y;
+    let mut line_start = 0usize;
+
+    for (line_ix, line) in layout.lines.iter().enumerate() {
+        if line_start >= text.len() {
+            break;
+        }
+        let line_len = line.len();
+        let line_end = line_start + line_len;
+        let clamped_line_end = line_end.min(text.len());
+        let has_newline = line_ix + 1 < layout.lines.len()
+            && line_end < text.len()
+            && text.as_bytes()[line_end] == b'\n';
+        let line_end_with_newline = if has_newline {
+            line_end + 1
+        } else {
+            clamped_line_end
+        };
+        let row_count = line.wrap_boundaries.len() + 1;
+        let line_total_height = line.size(layout.line_height).height;
+        let make_row = |row_ix: usize| RowGeometry {
+            text,
+            line_start,
+            line_len,
+            clamped_line_end,
+            unwrapped: &line.unwrapped_layout,
+            start: row_ix.checked_sub(1).map(|prev| line.wrap_boundaries[prev]),
+            end: line.wrap_boundaries.get(row_ix).copied(),
+            is_last_row: row_ix + 1 == row_count,
+            has_newline,
+            origin_x: layout.origin.x,
+            line_height: layout.line_height,
+        };
+
+        if let Some(fixed) = fixed_row_selection {
+            match fixed {
+                RowSelection::None => break,
+                RowSelection::All => {
+                    extend_selection(&mut selection, line_start, line_end_with_newline);
+                }
+                RowSelection::Range { min_x, max_x } => {
+                    for row_ix in 0..row_count {
+                        make_row(row_ix).project_range(min_x, max_x, &mut selection);
+                    }
+                }
+            }
+            line_origin_y += line_total_height;
+            line_start = line_end + 1;
+            continue;
+        }
+
+        let (first_row, last_row_excl) = if layout.line_height > Pixels::ZERO {
+            let last_row_y = line_origin_y + line.wrap_boundaries.len() as f32 * layout.line_height;
+            let last_row_bottom = last_row_y + layout.line_height;
+            if last_row_bottom <= band_top {
+                line_origin_y += line_total_height;
+                line_start = line_end + 1;
+                continue;
+            }
+            if line_origin_y > band_bottom {
+                break;
+            }
+            if band_top < line_origin_y && band_bottom >= last_row_bottom {
+                extend_selection(&mut selection, line_start, line_end_with_newline);
+                line_origin_y += line_total_height;
+                line_start = line_end + 1;
+                continue;
+            }
+            intersecting_row_range(
+                line_origin_y,
+                layout.line_height,
+                row_count,
+                band_top,
+                band_bottom,
+            )
+        } else {
+            (0, row_count)
+        };
+
+        for row_ix in first_row..last_row_excl {
+            let row_y = line_origin_y + row_ix as f32 * layout.line_height;
+            match classify_row(row_y, layout.line_height, selection_start, selection_end) {
+                RowSelection::None => {}
+                RowSelection::All => make_row(row_ix).project_all(&mut selection),
+                RowSelection::Range { min_x, max_x } => {
+                    make_row(row_ix).project_range(min_x, max_x, &mut selection);
+                }
+            }
+        }
+
+        line_origin_y += line_total_height;
+        line_start = line_end + 1;
+    }
+
+    selection
+}
+
+/// The top of the first laid-out row of `lines` and the bottom of its last one,
+/// each row `row_height` tall while rows advance by `layout_line_height`.
+pub(crate) fn rows_extent_for_lines(
+    lines: &[Arc<WrappedLineLayout>],
+    top: Pixels,
+    layout_line_height: Pixels,
+    row_height: Pixels,
+) -> (Pixels, Pixels) {
+    let mut last_line_top = top;
+    for line in lines.iter().take(lines.len().saturating_sub(1)) {
+        last_line_top += line.size(layout_line_height).height;
+    }
+    let last_row_top = lines.last().map_or(top, |line| {
+        last_line_top + line.wrap_boundaries.len() as f32 * layout_line_height
+    });
+    (top, last_row_top + row_height)
 }
 
 /// The top of the first laid-out row of `text_layout` and the bottom of its
@@ -549,18 +1087,15 @@ fn selection_range_for_run(
 /// bit. The last laid-out row may hold no character such a walk tests (a
 /// trailing empty line, or a row whose only character is placed at the end of
 /// the row before it); callers treat the extent as covering, never as exact.
+#[cfg(test)]
 pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) -> (Pixels, Pixels) {
-    let top = text_layout.bounds().top();
-    let layout_line_height = text_layout.line_height();
     let lines = text_layout.line_layouts();
-    let mut last_line_top = top;
-    for line in lines.iter().take(lines.len().saturating_sub(1)) {
-        last_line_top += line.size(layout_line_height).height;
-    }
-    let last_row_top = lines.last().map_or(top, |line| {
-        last_line_top + line.wrap_boundaries.len() as f32 * layout_line_height
-    });
-    (top, last_row_top + line_height)
+    rows_extent_for_lines(
+        &lines,
+        text_layout.bounds().top(),
+        text_layout.line_height(),
+        line_height,
+    )
 }
 
 /// The carets at the two ends of what `click_count` clicks at `position`
@@ -612,43 +1147,6 @@ fn unit_carets(
         caret_line_box(run.layout.position_for_index(range.start)?, line_height),
         caret_line_box(run.layout.position_for_index(range.end)?, line_height),
     ))
-}
-
-fn point_in_selection_band(
-    position: Point<Pixels>,
-    char_width: Pixels,
-    selection_start: Point<Pixels>,
-    selection_end: Point<Pixels>,
-    line_height: Pixels,
-) -> bool {
-    let point_in_line =
-        |point: Point<Pixels>| point.y >= position.y && point.y < position.y + line_height;
-    let top = selection_start.y.min(selection_end.y);
-    let bottom = selection_start.y.max(selection_end.y);
-    let x = position.x + char_width.half();
-
-    if position.y + line_height <= top || position.y > bottom {
-        return false;
-    }
-
-    if point_in_line(selection_start) && point_in_line(selection_end) {
-        let left = selection_start.x.min(selection_end.x);
-        let right = selection_start.x.max(selection_end.x);
-        return x >= left && x <= right;
-    }
-
-    let (top_point, bottom_point) = if selection_start.y < selection_end.y {
-        (selection_start, selection_end)
-    } else {
-        (selection_end, selection_start)
-    };
-    if point_in_line(top_point) {
-        x >= top_point.x
-    } else if point_in_line(bottom_point) {
-        x <= bottom_point.x
-    } else {
-        true
-    }
 }
 
 type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -4354,6 +4852,154 @@ mod tests {
 
         assert_eq!(states.ranges(), &[None]);
         assert!(states.is_active());
+    }
+
+    #[test]
+    fn project_selection_lines_handles_non_monotonic_rtl_glyphs() {
+        // Visually left-to-right glyphs with descending byte indices, wrapped onto two rows:
+        // "א"(0..2) "ב"(2..4) "ג"(4..6) " "(6..7) "ד"(7..9) "ה"(9..11) "ו"(11..13)
+        // Row 0: 'ו'(11), 'ה'(9), 'ד'(7), ' '(6)
+        // Row 1: 'ג'(4),  'ב'(2), 'א'(0)
+        let text = "אבג דהו";
+        let glyphs: gpui::ShapedGlyphs = [
+            (11usize, 0.0_f32),
+            (9, 8.0),
+            (7, 16.0),
+            (6, 24.0),
+            (4, 32.0),
+            (2, 40.0),
+            (0, 48.0),
+        ]
+        .into_iter()
+        .map(|(index, x)| ShapedGlyph {
+            id: gpui::GlyphId(0),
+            position: point(px(x), px(0.)),
+            index,
+            is_emoji: false,
+        })
+        .collect();
+        let wrapped = Arc::new(WrappedLineLayout {
+            unwrapped_layout: Arc::new(LineLayout {
+                font_size: px(16.),
+                width: px(56.),
+                ascent: px(12.),
+                descent: px(4.),
+                runs: vec![ShapedRun {
+                    font_id: gpui::FontId(0),
+                    glyphs,
+                }],
+                len: text.len(),
+            }),
+            wrap_boundaries: smallvec::smallvec![WrapBoundary {
+                run_ix: 0,
+                glyph_ix: 4,
+            }],
+            wrap_width: Some(px(32.)),
+        });
+        let lines = [wrapped];
+        let layout = SelectionLayout {
+            lines: &lines,
+            len: text.len(),
+            origin: point(px(10.), px(20.)),
+            line_height: px(20.),
+            selection_bounds: None,
+        };
+
+        // Drag across the first two visual glyphs on row 0 ('ו' at 11..13 and 'ה' at 9..11).
+        let row0_partial = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(10.), px(25.)),
+            point(px(26.), px(25.)),
+        );
+        assert_eq!(row0_partial, Some(9..13));
+
+        // Drag across all of row 1 ('ג' 4..6, 'ב' 2..4, 'א' 0..2).
+        let row1_all = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(8.), px(45.)),
+            point(px(50.), px(45.)),
+        );
+        assert_eq!(row1_all, Some(0..6));
+
+        // Row 0 strictly inside band (RowSelection::All) while row 1 stops before all glyphs.
+        let row0_all = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(10.), px(5.)),
+            point(px(8.), px(45.)),
+        );
+        assert_eq!(row0_all, Some(6..13));
+    }
+
+    #[gpui::test]
+    fn plain_projection_selects_wrapped_row_boundaries_accurately(cx: &mut TestAppContext) {
+        struct NarrowWrappedView {
+            text: SharedString,
+            layout: Option<TextLayout>,
+        }
+
+        impl Render for NarrowWrappedView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let styled = StyledText::new(self.text.clone());
+                self.layout = Some(styled.layout().clone());
+                div().w(px(110.)).child(styled)
+            }
+        }
+
+        let text = SharedString::from("Approve the draft first. Sending still requires approval.");
+        let view = cx.add_window({
+            let text = text.clone();
+            move |_, _| NarrowWrappedView { text, layout: None }
+        });
+        cx.update_window(*view, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let layout = cx.update(|cx| view.read(cx).unwrap().layout.clone().unwrap());
+        let lines = layout.line_layouts();
+        assert!(
+            !lines[0].wrap_boundaries.is_empty(),
+            "text must wrap onto multiple visual rows"
+        );
+
+        let run = text_run(0, text, layout.clone());
+        let origin = layout.bounds().origin;
+        let line_height = layout.line_height();
+        let shaped = &lines[0].unwrapped_layout;
+        let mut row_start = 0;
+        let mut row_ranges = Vec::new();
+        for boundary in &lines[0].wrap_boundaries {
+            let row_end = shaped.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            row_ranges.push(row_start..row_end);
+            row_start = row_end;
+        }
+        row_ranges.push(row_start..lines[0].len());
+
+        for (row_ix, expected) in row_ranges.into_iter().enumerate() {
+            let y = origin.y + line_height * (row_ix as f32 + 0.5);
+            let before = point(origin.x - px(4.), y);
+            let after = point(origin.x + px(400.), y);
+            for (start, end) in [(before, after), (after, before)] {
+                let states =
+                    project_ranges(Some(plain_snapshot(start, end)), std::slice::from_ref(&run));
+                assert_eq!(
+                    states.ranges(),
+                    &[Some(expected.clone())],
+                    "row {row_ix} mismatch for {start:?}..{end:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
