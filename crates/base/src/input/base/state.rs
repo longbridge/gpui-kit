@@ -36,6 +36,7 @@ use super::{
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
+    selection::SelectionUnit,
     undo_manager::{EditIntent, UndoManager},
 };
 use crate::ScrollbarPlacement;
@@ -502,8 +503,8 @@ pub struct InputBaseState<M: InputModeKind> {
     ///
     /// Always contains at least one selection where index 0 is the active cursor.
     pub(super) selections: Selections,
-    /// Range for save the selected word, use to keep word range when drag move.
-    pub(super) selected_word_range: Option<CursorSelection>,
+    /// The word or line a double or triple click selected, while a drag from it lasts.
+    pub(super) selected_unit: Option<SelectionUnit>,
     /// The marked range is the temporary insert text on IME typing.
     pub(super) ime_marked_range: Option<CursorSelection>,
     /// Text before an unannounced IME composition, until the next change.
@@ -1080,7 +1081,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             token_layout_cache: None,
             pressed_token: None,
             selections: Selections::default(),
-            selected_word_range: None,
+            selected_unit: None,
             ime_marked_range: None,
             ime_original_text: None,
             input_bounds: Bounds::default(),
@@ -3070,7 +3071,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.active_selection_mut().reversed = false;
         }
         self.selecting = false;
-        self.selected_word_range = None;
+        self.selected_unit = None;
         self.column_select_start = None;
         self.auto_scroll.stop();
     }
@@ -4045,7 +4046,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let (anchor, head) = if reversed { (end, start) } else { (start, end) };
         self.move_to(anchor, None, cx);
         self.active_selection_mut().reversed = false;
-        self.selected_word_range = None;
+        self.selected_unit = None;
         self.select_to(head, cx);
     }
 
@@ -4074,7 +4075,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.undo_manager.break_transaction_coalescing();
-        self.selected_word_range = None;
+        self.selected_unit = None;
         self.pause_blink_cursor(cx);
         M::hide_context_menu(self, cx);
         M::clear_inline_completion(self, cx);
@@ -4300,8 +4301,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
-        let word_range = self.selected_word_range;
-        Self::extend_selection(self.active_selection_mut(), offset, word_range);
+        let offset = self.snap_to_selected_unit(offset);
+        let unit_range = self.selected_unit.map(|selected| selected.range);
+        Self::extend_selection(self.active_selection_mut(), offset, unit_range);
         let range = self.normalize_token_range(self.selected_range());
         self.set_selection(range.start, range.end);
 
@@ -9515,6 +9517,71 @@ mod tests {
                 // Dragging up reaches the line above and still covers the clicked line.
                 state.select_to(0, cx);
                 assert_eq!(state.selected_range(), 0..7);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_dragging_after_double_click_extends_by_words(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("one two three\nfour five", window, cx);
+                state.select_word(5, window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+
+                // Into a word takes all of it.
+                state.select_to(10, cx);
+                assert_eq!(state.selected_range(), 4..13);
+                // At the start of a word, only the space before it.
+                state.select_to(8, cx);
+                assert_eq!(state.selected_range(), 4..8);
+                // Back inside the clicked word, it stays selected.
+                state.select_to(5, cx);
+                assert_eq!(state.selected_range(), 4..7);
+                state.select_to(1, cx);
+                assert_eq!(state.selected_range(), 0..7);
+                state.select_to(16, cx);
+                assert_eq!(state.selected_range(), 4..18);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_dragging_after_triple_click_extends_by_lines(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("aaa\nbbb\nccc", window, cx);
+                state.select_line(5, window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+
+                state.select_to(9, cx);
+                assert_eq!(state.selected_range(), 4..11);
+                state.select_to(1, cx);
+                assert_eq!(state.selected_range(), 0..7);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_dragging_after_a_single_click_extends_by_characters(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("one two three", window, cx);
+                state.set_selected_range(5..5, cx);
+                state.select_to(10, cx);
+                assert_eq!(state.selected_range(), 5..10);
             });
         });
     }

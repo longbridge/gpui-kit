@@ -6079,6 +6079,30 @@ globalThis.__gpui = (() => {
     return this;
   };
 
+  // Steps the element's text through `list`, one string every `interval`
+  // milliseconds, forever (CSS `steps()` with an infinite iteration count): a
+  // text spinner. It runs natively and asks for a redraw only when the next
+  // string is due; the script is never re-entered to advance it.
+  methods.frames = function (list, interval) {
+    if (!Array.isArray(list) || list.length === 0 || !list.every((s) => typeof s === "string")) {
+      throw new TypeError("frames(list, interval) expects a non-empty array of strings");
+    }
+    const step = finitePositive(interval, "frames interval");
+    if (step < 16) throw new RangeError("frames interval must be at least 16 milliseconds");
+    __apply(this.__id, "frames", [step, ...list]);
+    return this;
+  };
+
+  // Turns an svg once every `duration` milliseconds, linearly, forever. In
+  // the view a ShellRoot shows, the turning is painted by the root and never
+  // rebuilds the view; the script is never re-entered either way.
+  methods.spin = function (duration) {
+    const period = finitePositive(duration, "spin duration");
+    if (period < 100) throw new RangeError("spin duration must be at least 100 milliseconds");
+    __apply(this.__id, "spin", [period]);
+    return this;
+  };
+
   methods.spring = function (property, options) {
     property = String(property);
     if (!["opacity", "width", "height", "left", "top"].includes(property)) {
@@ -6170,9 +6194,10 @@ globalThis.__gpui = (() => {
   // an unknown button name is refused rather than falling back to the left one.
   methods.mouse_button = function (value) {
     value = String(value);
-    if (!["left", "right", "middle"].includes(value)) {
+    if (!["left", "right", "middle", "back", "forward"].includes(value)) {
       throw new TypeError(
-        "mouse_button(value) must be left, right or middle; got " + JSON.stringify(value),
+        "mouse_button(value) must be left, right, middle, back or forward; got " +
+          JSON.stringify(value),
       );
     }
     __apply(this.__id, "mouse_button", [value]);
@@ -6712,6 +6737,18 @@ globalThis.__gpui = (() => {
       __virtual_scroll_to_item(handle, index, String(strategy ?? "top"));
     },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
+    offset: () => {
+      const [x, y] = __virtual_scroll_offset(handle);
+      return { x, y };
+    },
+    content_size: () => {
+      const [width, height] = __virtual_scroll_content_size(handle);
+      return { width, height };
+    },
+    viewport_size: () => {
+      const [width, height] = __virtual_scroll_viewport_size(handle);
+      return { width, height };
+    },
     release: () => __virtual_scroll_release(handle),
   });
 
@@ -8283,7 +8320,7 @@ impl ShellRuntime {
                             ctx,
                             &format!(
                                 "{method}(button, handler) expects a button first: \
-                                 \"left\", \"right\" or \"middle\""
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         )
                     })?;
@@ -8303,12 +8340,19 @@ impl ShellRuntime {
                     ("on_window_mouse_up", "left") => "on_window_mouse_up_left",
                     ("on_window_mouse_up", "right") => "on_window_mouse_up_right",
                     ("on_window_mouse_up", "middle") => "on_window_mouse_up_middle",
+                    // The mouse's side buttons.
+                    ("on_mouse_down", "back") => "on_mouse_down_back",
+                    ("on_mouse_down", "forward") => "on_mouse_down_forward",
+                    ("on_mouse_up", "back") => "on_mouse_up_back",
+                    ("on_mouse_up", "forward") => "on_mouse_up_forward",
+                    ("on_window_mouse_up", "back") => "on_window_mouse_up_back",
+                    ("on_window_mouse_up", "forward") => "on_window_mouse_up_forward",
                     (_, other) => {
                         return Err(js_error::type_error(
                             ctx,
                             &format!(
-                                "`{other}` is not a mouse button; \
-                                 expected \"left\", \"right\" or \"middle\""
+                                "`{other}` is not a mouse button; expected \
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         ));
                     }
@@ -8439,6 +8483,8 @@ impl ShellRuntime {
             | "close_delay"
             | "transition"
             | "loop"
+            | "frames"
+            | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
                 let name = match method {
@@ -8495,6 +8541,8 @@ impl ShellRuntime {
                     "close_delay" => "close_delay",
                     "transition" => "transition",
                     "loop" => "loop",
+                    "frames" => "frames",
+                    "spin" => "spin",
                     "spring" => "spring",
                     "href" => "href",
                     _ => "accessibility_label",
@@ -9814,6 +9862,8 @@ fn mouse_button_payload<'js>(
         match button {
             gpui::MouseButton::Right => "right",
             gpui::MouseButton::Middle => "middle",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Back) => "back",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward) => "forward",
             _ => "left",
         },
     )?;

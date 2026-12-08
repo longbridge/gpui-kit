@@ -132,6 +132,10 @@ use gpui::{
     Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
+
+/// The mouse's side buttons, which a script names `back` and `forward`.
+const MOUSE_BACK: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Back);
+const MOUSE_FORWARD: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Forward);
 use gpui_base::{
     Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
     TextViewStyle, Theme,
@@ -146,7 +150,10 @@ use gpui_base::{
 };
 
 mod components;
+mod repeat;
 mod text_view;
+
+pub(crate) use repeat::{build_view, forget_spins, show_spins_of, spin_layer, wake_now};
 
 use crate::{
     capability::is_openable_url,
@@ -337,6 +344,11 @@ impl StateStyles {
 
 #[derive(Default)]
 struct Behavior {
+    /// `frames(list, interval)`: the strings shown as the element's text, one
+    /// after another (see [`repeat`]).
+    frames: Option<(Duration, Vec<SharedString>)>,
+    /// `spin(duration)`: an svg turning once every `duration` (see [`repeat`]).
+    spin: Option<Duration>,
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
@@ -755,7 +767,7 @@ pub(crate) fn try_materialize(
     window: &mut Window,
     cx: &mut App,
 ) -> anyhow::Result<AnyElement> {
-    with_error_frame(|| materialize(runtime, snapshot, window, cx))
+    repeat::checking(|| with_error_frame(|| materialize(runtime, snapshot, window, cx)))
 }
 
 /// Materializes one described subtree from an arena that is not a snapshot's.
@@ -816,6 +828,27 @@ fn materialize_node(
     let (mut refinement, behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    // For a spinner the ShellRoot paints above this view: the opacity it is
+    // drawn with, and whether something here may cover it.
+    let _fade = repeat::Fade::enter(
+        &refinement,
+        [
+            states.hover.as_deref(),
+            states.active.as_deref(),
+            states.focus.as_deref(),
+        ],
+    );
+    if matches!(
+        component,
+        Component::Popover(_)
+            | Component::HoverCard(_)
+            | Component::Popup(_)
+            | Component::Select(_)
+            | Component::Combobox(_)
+            | Component::DatePicker(..)
+    ) {
+        repeat::keep_inline();
+    }
     let inherited = refinement.text.color.unwrap_or(inherited);
 
     // `SmallVec` rather than `Vec`: this runs per node, per frame, and the
@@ -830,7 +863,14 @@ fn materialize_node(
     // Loops rather than iterator adapters: this is the recursion, and in an
     // unoptimized build every adapter between two levels is another frame.
     let mut children = Children::new();
-    if !takes_typed_children(&component) && !matches!(component, Component::Registered(_)) {
+    if let Some((interval, list)) = behavior
+        .frames
+        .as_ref()
+        .filter(|(_, list)| !list.is_empty())
+    {
+        let current = repeat::frame_index(list.len(), *interval, window, cx);
+        children.push(list[current].clone().into_any_element());
+    } else if !takes_typed_children(&component) && !matches!(component, Component::Registered(_)) {
         for child in node.children() {
             children.push(materialize_node(
                 runtime, snapshot, arena, *child, inherited, window, cx,
@@ -1456,9 +1496,26 @@ fn materialize_component(
             // accounts for this node's own `text_color`, so an explicit color
             // still wins and an icon in a dark button comes out light.
             warn_unhonoured_a11y(&behavior, "svg", &[]);
-            let mut image = gpui::svg().path(SharedString::from(path));
+            let path = SharedString::from(path);
+            if let Some(duration) = behavior.spin
+                && repeat::hosted()
+            {
+                return repeat::spin_slot(
+                    window.current_view(),
+                    path,
+                    inherited,
+                    duration,
+                    &refinement,
+                );
+            }
+            let mut image = gpui::svg().path(path);
             image.style().refine(&refinement);
             image.style().text.color = Some(inherited);
+            if let Some(duration) = behavior.spin {
+                image = image.with_transformation(gpui::Transformation::rotate(
+                    repeat::inline_turn(duration, window, cx),
+                ));
+            }
             image.into_any_element()
         }
         Component::Accordion(id) => {
@@ -2336,12 +2393,15 @@ fn flex_element(
         return match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
                 .id(identity)
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal)
                 .id(identity)
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical)
                 .id(identity)
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
@@ -2677,6 +2737,25 @@ pub(in crate::materialize) fn resolve_ops(
                     );
                 }
             }
+            SpecOp::Method("frames", args) => {
+                if let [Bridged::Number(interval), list @ ..] = args.as_slice()
+                    && let Some(interval) = checked_milliseconds(f64::from(*interval))
+                {
+                    let list: Vec<SharedString> = list
+                        .iter()
+                        .filter_map(|value| value.as_str().ok().map(SharedString::from))
+                        .collect();
+                    behavior.frames = (!list.is_empty())
+                        .then(|| (interval.max(repeat::MIN_FRAMES_INTERVAL), list));
+                }
+            }
+            SpecOp::Method("spin", args) => {
+                if let [Bridged::Number(duration)] = args.as_slice()
+                    && let Some(duration) = checked_milliseconds(f64::from(*duration))
+                {
+                    behavior.spin = Some(duration.max(repeat::MIN_SPIN_DURATION));
+                }
+            }
             SpecOp::Method("spring", args) => {
                 if let [
                     Bridged::Str(property),
@@ -2767,14 +2846,22 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_modifiers_changed" => behavior.on_modifiers_changed = Some(*id),
                 // The button is carried in the op name rather than beside it:
                 // `SpecOp::Callback` is a `&'static str` and a handle, and
-                // three fixed names cost nothing next to widening every op to
-                // carry an argument only these four use.
+                // a fixed name per button costs nothing next to widening every
+                // op to carry an argument only these use.
                 "on_mouse_down_left" => behavior.on_mouse_down.push((MouseButton::Left, *id)),
                 "on_mouse_down_right" => behavior.on_mouse_down.push((MouseButton::Right, *id)),
                 "on_mouse_down_middle" => behavior.on_mouse_down.push((MouseButton::Middle, *id)),
                 "on_mouse_up_left" => behavior.on_mouse_up.push((MouseButton::Left, *id)),
                 "on_mouse_up_right" => behavior.on_mouse_up.push((MouseButton::Right, *id)),
                 "on_mouse_up_middle" => behavior.on_mouse_up.push((MouseButton::Middle, *id)),
+                "on_mouse_down_back" => behavior.on_mouse_down.push((MOUSE_BACK, *id)),
+                "on_mouse_down_forward" => behavior.on_mouse_down.push((MOUSE_FORWARD, *id)),
+                "on_mouse_up_back" => behavior.on_mouse_up.push((MOUSE_BACK, *id)),
+                "on_mouse_up_forward" => behavior.on_mouse_up.push((MOUSE_FORWARD, *id)),
+                "on_window_mouse_up_back" => behavior.on_window_mouse_up.push((MOUSE_BACK, *id)),
+                "on_window_mouse_up_forward" => {
+                    behavior.on_window_mouse_up.push((MOUSE_FORWARD, *id))
+                }
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
@@ -3507,6 +3594,8 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                         "left" => Some(MouseButton::Left),
                         "right" => Some(MouseButton::Right),
                         "middle" => Some(MouseButton::Middle),
+                        "back" => Some(MOUSE_BACK),
+                        "forward" => Some(MOUSE_FORWARD),
                         _ => None,
                     });
         }

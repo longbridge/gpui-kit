@@ -1634,6 +1634,21 @@ impl SpecArena {
                         out.push_str(" :loop(?)");
                     }
                 }
+                SpecOp::Method("frames", args) => match args.split_first() {
+                    Some((Bridged::Number(interval), list)) => {
+                        let list = list
+                            .iter()
+                            .map(|value| value.as_str().unwrap_or("?"))
+                            .collect::<Vec<_>>()
+                            .join("|");
+                        out.push_str(&format!(" :frames({interval}ms, {list})"));
+                    }
+                    _ => out.push_str(" :frames(?)"),
+                },
+                SpecOp::Method("spin", args) => match args.as_slice() {
+                    [Bridged::Number(duration)] => out.push_str(&format!(" :spin({duration}ms)")),
+                    _ => out.push_str(" :spin(?)"),
+                },
                 SpecOp::Method("spring", args) => {
                     if let [
                         Bridged::Str(property),

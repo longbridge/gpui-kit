@@ -87,7 +87,7 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `Color`            | 一个 `gpui-base` 的 `ColorToken`，或 `#rgb` / `#rrggbb` / `#rrggbbaa` 字面量                             |
 | `Role`             | 一个无障碍 role，镜像 `gpui_kit::Role` 的 snake_case 拼写                                                |
 | `Anchor`           | 锚定浮层的哪个角固定在它的触发元素上                                                                     |
-| `MouseButton`      | `"left"`、`"right"` 或 `"middle"`                                                                        |
+| `MouseButton`      | `"left"`、`"right"`、`"middle"`，或侧键 `"back"`、`"forward"`                                            |
 | `ClickEvent`       | `click_count`、`modifiers`                                                                               |
 | `MouseMoveEvent`   | `position`、`local_position`、`bounds`、`modifiers`，按住按钮时还有 `pressed_button`                     |
 | `MouseButtonEvent` | `button`、`click_count`、`position`、`modifiers`，以及元素绘制之后才有的局部几何                         |
@@ -747,6 +747,8 @@ dock 的 chrome 画出来的元素*做什么*。缓存的 chrome 描述没有脚
 | `transition(property, policy)` | 完全在原生 GPUI 代码里，对之后的目标变化做动画 |
 | `spring(property, policy?)`    | 改用弹簧                                       |
 | `loop(property, policy)`       | 完全在原生代码里，让属性在两个值之间来回循环   |
+| `frames(list, interval)`      | 在原生代码里，每隔 `interval` 毫秒把元素文字换成 `list` 的下一项 |
+| `spin(duration)`               | 在原生代码里，让 svg 每 `duration` 毫秒转一圈，不重建视图 |
 
 property 取 `"opacity"`、`"width"`、`"height"`、`"left"`、`"top"` 之一，每一帧都不会进入 JavaScript。
 
