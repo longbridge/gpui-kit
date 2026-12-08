@@ -16,7 +16,9 @@ use gpui::{
     PointRefinement, RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled,
     Window, div, prelude::FluentBuilder,
 };
-use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarAxis, StyledExt as _};
+use gpui_base::{
+    InteractiveElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarMode, StyledExt as _,
+};
 
 /// A scrollable element wrapper that renders the original element as the scroll area and overlays scrollbars.
 #[derive(IntoElement)]
@@ -24,6 +26,8 @@ pub(crate) struct Scrollable<E: InteractiveElement + Styled + ParentElement + El
     id: ElementId,
     element: E,
     axis: ScrollbarAxis,
+    /// The bar's visibility policy. `None` follows the theme.
+    mode: Option<ScrollbarMode>,
 }
 
 impl<E> Scrollable<E>
@@ -36,6 +40,7 @@ where
             id: caller_id(),
             element,
             axis: axis.into(),
+            mode: None,
         }
     }
 
@@ -45,6 +50,13 @@ where
     /// otherwise share a single scroll position.
     pub(crate) fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Sets the bar's visibility policy, the same one a `Scrollbar` takes.
+    /// `None` keeps the theme's.
+    pub(crate) fn mode(mut self, mode: Option<ScrollbarMode>) -> Self {
+        self.mode = mode;
         self
     }
 }
@@ -152,6 +164,7 @@ where
                 scrollbar_id,
                 &scroll_handle,
                 self.axis,
+                self.mode,
                 window,
                 cx,
             ))
@@ -208,6 +221,7 @@ fn render_scrollbar(
     id: impl Into<ElementId>,
     scroll_handle: &ScrollHandle,
     axis: ScrollbarAxis,
+    mode: Option<ScrollbarMode>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -226,7 +240,8 @@ fn render_scrollbar(
             Scrollbar::new(scroll_handle)
                 .id(id)
                 .axis(axis)
-                .viewport_from_layout(),
+                .viewport_from_layout()
+                .when_some(mode, |bar, mode| bar.mode(mode)),
         )
 }
 
@@ -328,6 +343,39 @@ mod tests {
                 .bottom(),
             px(80.)
         );
+    }
+
+    #[gpui::test]
+    fn scrollable_carries_the_bar_mode_it_was_given(cx: &mut TestAppContext) {
+        let area = || gpui_base::v_flex().h(px(50.));
+        assert_eq!(
+            Scrollable::new(area(), ScrollbarAxis::Vertical).mode,
+            None,
+            "no mode follows the theme"
+        );
+        let always =
+            Scrollable::new(area(), ScrollbarAxis::Vertical).mode(Some(ScrollbarMode::Always));
+        assert_eq!(always.mode, Some(ScrollbarMode::Always));
+
+        // And an area with one draws.
+        struct AlwaysShown;
+        impl Render for AlwaysShown {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui_base::v_flex().size(px(100.)).child(
+                    Scrollable::new(
+                        gpui_base::v_flex()
+                            .size_full()
+                            .children((0..10).map(|_| div().h(px(50.)).flex_shrink_0())),
+                        ScrollbarAxis::Vertical,
+                    )
+                    .mode(Some(ScrollbarMode::Always)),
+                )
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| AlwaysShown);
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
     }
 
     fn tracked_block(height: Pixels, bounds: &Rc<Cell<Option<Bounds<Pixels>>>>) -> Div {

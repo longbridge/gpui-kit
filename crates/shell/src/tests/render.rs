@@ -11078,6 +11078,59 @@ fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(
     assert_the_visible_window_follows_the_scroll(cx, &virtual_list_source(""));
 }
 
+/// A script reads where a tracked list is: how far it has scrolled, and the
+/// two sizes that tell it whether it is at the end.
+#[gpui::test]
+fn a_virtual_list_scroll_handle_reports_its_position(cx: &mut TestAppContext) {
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_flex, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+
+export default class Rows extends View {
+  init() {
+    this.scroll = VirtualListScrollHandle.new();
+  }
+
+  render(cx) {
+    const offset = this.scroll.offset();
+    const content = this.scroll.content_size();
+    const viewport = this.scroll.viewport_size();
+    return v_flex()
+      .w(300)
+      .h(400)
+      .child(
+        v_flex()
+          .h(200)
+          .child(
+            v_virtual_list("rows", 500, 20, (index) => String(index), (range) => {
+              const items = [];
+              for (let index = range.start; index < range.end; index++) {
+                items.push(div().h(20).child(`row ${index}`));
+              }
+              return items;
+            }).track_scroll(this.scroll),
+          ),
+      )
+      .child(`at ${offset.x},${offset.y} content ${content.width}x${content.height} viewport ${viewport.width}x${viewport.height}`);
+  }
+}
+"#;
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, source);
+
+    let text = redraw_and_read(&mut context, &view);
+    assert!(
+        text.contains("at 0,0 content 300x10000 viewport 300x200"),
+        "an unscrolled list of 500 20px rows in a 200px box: {text}"
+    );
+
+    scroll_by(&mut context, -200.);
+    let text = redraw_and_read(&mut context, &view);
+    assert!(
+        text.contains("at 0,200 content 300x10000 viewport 300x200"),
+        "200px down, read as a positive offset: {text}"
+    );
+}
+
 #[gpui::test]
 fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut TestAppContext) {
     let (runtime, _window, view, mut context) = mount_virtual_list(cx, "");

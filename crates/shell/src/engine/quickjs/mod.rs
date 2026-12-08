@@ -6725,6 +6725,18 @@ globalThis.__gpui = (() => {
       __virtual_scroll_to_item(handle, index, String(strategy ?? "top"));
     },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
+    offset: () => {
+      const [x, y] = __virtual_scroll_offset(handle);
+      return { x, y };
+    },
+    content_size: () => {
+      const [width, height] = __virtual_scroll_content_size(handle);
+      return { width, height };
+    },
+    viewport_size: () => {
+      const [width, height] = __virtual_scroll_viewport_size(handle);
+      return { width, height };
+    },
     release: () => __virtual_scroll_release(handle),
   });
 
