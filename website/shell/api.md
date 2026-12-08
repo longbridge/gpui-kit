@@ -90,7 +90,7 @@ A subclass defines `init?(props, cx)`, which runs once, and `render(cx)`, which 
 | `Anchor`           | Which corner of an anchored surface is pinned to its trigger                                                                       |
 | `MouseButton`      | `"left"`, `"right"`, `"middle"`, or the side buttons `"back"` and `"forward"`                                                      |
 | `ClickEvent`       | `click_count`, `modifiers`                                                                                                         |
-| `MouseMoveEvent`   | `position`, `local_position`, `bounds`, `modifiers`                                                                                |
+| `MouseMoveEvent`   | `position`, `local_position`, `bounds`, `modifiers`, and `pressed_button` while a button is held                                   |
 | `MouseButtonEvent` | `button`, `click_count`, `position`, `modifiers`, and the local geometry once painted                                              |
 | `ScrollWheelEvent` | `delta` in pixels, `delta_lines` when the device reported lines, `touch_phase`                                                     |
 | `KeyEvent`         | `keystroke` (the whole chord; the platform modifier is spelled `cmd` on every platform), `key`, `key_char`, `modifiers`, `is_held` |
@@ -613,6 +613,8 @@ A slot is not a child: the element is consumed by the component and rendered whe
 | `on_mouse_down(button, handler)`   | `(MouseButtonEvent, cx)` on a press of that button                                             |
 | `on_mouse_up(button, handler)`     | `(MouseButtonEvent, cx)` on its release                                                        |
 | `on_mouse_down_out(handler)`       | `(MouseButtonEvent, cx)` on a press anywhere outside this element                              |
+| `on_window_mouse_move(handler)`    | `(MouseMoveEvent, cx)` on every pointer move in the window, for a drag that leaves the element |
+| `on_window_mouse_up(button, handler)` | `(MouseButtonEvent, cx)` on a release of that button anywhere in the window                 |
 | `on_scroll_wheel(handler)`         | `(ScrollWheelEvent, cx)` on wheel or trackpad scrolling                                        |
 | `on_pinch(handler)`                | `(PinchEvent, cx)` on each step of a trackpad or touch pinch                                   |
 | `on_action(action, handler)`       | `(ActionEvent, cx)` when that named action is dispatched to this element or into it            |

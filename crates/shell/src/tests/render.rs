@@ -9207,11 +9207,17 @@ export default class Surface extends View {
     );
 }
 
-/// One `on_drop` hears both shapes a path drag arrives in: files dragged in
-/// from the desktop, and a `drag_paths` row in the same window. A plain click
-/// on the row is still a click.
+/// A drag that leaves its element keeps hearing the pointer through
+/// `on_window_mouse_move` and still ends on `on_window_mouse_up`, even when the
+/// release lands on another element that handles it and stops propagation.
+///
+/// The blocker's own handler runs too, even though the window-wide handler
+/// calls `stop_propagation()`, which is what proves the window-wide listeners
+/// only observe: the element under the pointer still gets its event.
+/// The move after the release reports no held button, which is how a drag that
+/// was released where no event reached the window is cancelled.
 #[gpui::test]
-fn a_drop_zone_receives_desktop_files_and_dragged_path_rows(cx: &mut TestAppContext) {
+fn a_drag_hears_the_release_after_leaving_its_element(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -9220,7 +9226,7 @@ fn a_drop_zone_receives_desktop_files_and_dragged_path_rows(cx: &mut TestAppCont
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 
-export default class Files extends View {
+export default class Surface extends View {
   init(_props, _cx) {
     this.log = [];
   }
@@ -9228,25 +9234,35 @@ export default class Files extends View {
   render(_cx) {
     return v_flex()
       .w(300)
-      .h(300)
+      .h(200)
       .child(
         div()
-          .id("row")
-          .w(300)
+          .id("handle")
+          .w(100)
           .h(50)
-          .drag_paths(["/tmp/a/report.md", "/tmp/b"])
-          .on_click((_event, cx) => {
-            this.log.push("click");
+          .on_mouse_down("left", (_event, cx) => {
+            this.log.push("down");
+            cx.notify();
+          })
+          .on_window_mouse_move((event, cx) => {
+            this.log.push(`move:${event.pressed_button ?? "none"}:${event.local_position.y}`);
+            cx.notify();
+          })
+          .on_window_mouse_up("left", (event, cx) => {
+            this.log.push(`up:${event.button}:${event.local_position.y}`);
+            // Ignored: an observer cannot take the release from the blocker.
+            cx.stop_propagation();
             cx.notify();
           }),
       )
       .child(
         div()
-          .id("zone")
-          .w(300)
-          .h(100)
-          .on_drop((event, cx) => {
-            this.log.push(`drop:${event.paths.join(",")}`);
+          .id("blocker")
+          .w(100)
+          .h(50)
+          .on_mouse_up("left", (_event, cx) => {
+            this.log.push("blocker");
+            cx.stop_propagation();
             cx.notify();
           }),
       )
@@ -9254,7 +9270,7 @@ export default class Files extends View {
   }
 }
 "#;
-    let view_type = runtime.load_source("drop", source).expect("load");
+    let view_type = runtime.load_source("window_mouse", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
         let view = runtime_for_view
@@ -9269,36 +9285,15 @@ export default class Files extends View {
         .expect("root view")
         .read_with(&context, |root, _| root.0.clone());
 
-    let row = point(px(20.), px(20.));
-    let zone = point(px(20.), px(100.));
-
-    // A click without movement stays a click.
-    context.simulate_click(row, Modifiers::default());
-    context.run_until_parked();
-
-    // Files from the desktop.
-    context.simulate_event(gpui::FileDropEvent::Entered {
-        position: zone,
-        paths: gpui::ExternalPaths(
-            [std::path::PathBuf::from("/Users/me/photo.png")]
-                .into_iter()
-                .collect(),
-        ),
-    });
-    context.simulate_event(gpui::FileDropEvent::Submit { position: zone });
-    context.run_until_parked();
-    context.update(|window, cx| window.draw(cx).clear(cx));
-
-    // The row dragged onto the zone.
-    context.simulate_mouse_move(row, None, Modifiers::default());
-    context.simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
-    context.simulate_mouse_move(
-        point(px(40.), px(60.)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    context.simulate_mouse_move(zone, gpui::MouseButton::Left, Modifiers::default());
-    context.simulate_mouse_up(zone, gpui::MouseButton::Left, Modifiers::default());
+    // Press on the handle, drag down onto the blocker and let go there.
+    let start = point(px(20.), px(20.));
+    let over_blocker = point(px(20.), px(80.));
+    let after = point(px(30.), px(90.));
+    context.simulate_mouse_move(start, None, Modifiers::default());
+    context.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(over_blocker, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(over_blocker, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(after, None, Modifiers::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -9309,54 +9304,10 @@ export default class Files extends View {
             .unwrap_or_default()
     });
     assert!(
-        tree.contains("log=click drop:/Users/me/photo.png drop:/tmp/a/report.md,/tmp/b"),
-        "a click, a desktop drop and a dragged row, each heard once: {tree}"
+        tree.contains("log=move:none:20 down move:left:80 up:left:80 blocker move:none:90"),
+        "moves and the release outside the handle reach it, before and without \
+         taking the release from the blocker under the pointer: {tree}"
     );
-}
-
-/// `drag_paths` refuses what no platform could hand over as a path.
-#[gpui::test]
-fn drag_paths_refuses_an_empty_list(cx: &mut TestAppContext) {
-    cx.update(|cx| crate::init(cx));
-
-    let runtime = ShellRuntime::new_isolated().expect("runtime");
-    cx.update(|cx| runtime.set_global(cx));
-    let source = r#"
-import { View, div } from "gpui-kit";
-
-export default class Files extends View {
-  render(_cx) {
-    let message = "none";
-    try {
-      div().id("row").drag_paths([]);
-    } catch (error) {
-      message = `${error.name}`;
-    }
-    return div().child(`error=${message}`);
-  }
-}
-"#;
-    let view_type = runtime.load_source("drop-empty", source).expect("load");
-    let runtime_for_view = Rc::clone(&runtime);
-    let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
-        RootedScriptView(view)
-    });
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(tree.contains("error=TypeError"), "{tree}");
 }
 
 /// A pinch reaches the element under it with GPUI's zoom delta and phase, so a
@@ -12517,4 +12468,156 @@ export default class Busy extends View {
     });
     assert!(tree.contains(":frames(80ms, a|b)"), "{tree}");
     assert!(tree.contains(":spin(900ms)"), "{tree}");
+}
+
+/// One `on_drop` hears both shapes a path drag arrives in: files dragged in
+/// from the desktop, and a `drag_paths` row in the same window. A plain click
+/// on the row is still a click.
+#[gpui::test]
+fn a_drop_zone_receives_desktop_files_and_dragged_path_rows(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Files extends View {
+  init(_props, _cx) {
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(300)
+      .h(300)
+      .child(
+        div()
+          .id("row")
+          .w(300)
+          .h(50)
+          .drag_paths(["/tmp/a/report.md", "/tmp/b"])
+          .on_click((_event, cx) => {
+            this.log.push("click");
+            cx.notify();
+          }),
+      )
+      .child(
+        div()
+          .id("zone")
+          .w(300)
+          .h(100)
+          .on_drop((event, cx) => {
+            this.log.push(`drop:${event.paths.join(",")}`);
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+
+    let row = point(px(20.), px(20.));
+    let zone = point(px(20.), px(100.));
+
+    // A click without movement stays a click.
+    context.simulate_click(row, Modifiers::default());
+    context.run_until_parked();
+
+    // Files from the desktop.
+    context.simulate_event(gpui::FileDropEvent::Entered {
+        position: zone,
+        paths: gpui::ExternalPaths(
+            [std::path::PathBuf::from("/Users/me/photo.png")]
+                .into_iter()
+                .collect(),
+        ),
+    });
+    context.simulate_event(gpui::FileDropEvent::Submit { position: zone });
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    // The row dragged onto the zone.
+    context.simulate_mouse_move(row, None, Modifiers::default());
+    context.simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(
+        point(px(40.), px(60.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_move(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        tree.contains("log=click drop:/Users/me/photo.png drop:/tmp/a/report.md,/tmp/b"),
+        "a click, a desktop drop and a dragged row, each heard once: {tree}"
+    );
+}
+
+/// `drag_paths` refuses what no platform could hand over as a path.
+#[gpui::test]
+fn drag_paths_refuses_an_empty_list(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Files extends View {
+  render(_cx) {
+    let message = "none";
+    try {
+      div().id("row").drag_paths([]);
+    } catch (error) {
+      message = `${error.name}`;
+    }
+    return div().child(`error=${message}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop-empty", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree.contains("error=TypeError"), "{tree}");
 }
