@@ -14,6 +14,8 @@ extend-ignore-re = [
     'pt-BR: "Atual aceita"',
     # Valid Spanish translation of "Conflicts".
     'es: "Conflictos"',
+    # A drag's selection that stops three letters into "gamma".
+    '"gam"',
 ]
 
 [default.extend-words]
