@@ -128,10 +128,14 @@ fn materialize_factory_subtree(
 use smallvec::SmallVec;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, InteractiveElement, IntoElement,
-    Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, DefiniteLength, InteractiveElement,
+    IntoElement, Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
+
+/// The mouse's side buttons, which a script names `back` and `forward`.
+const MOUSE_BACK: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Back);
+const MOUSE_FORWARD: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Forward);
 use gpui_base::{
     Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
     TextViewStyle, Theme,
@@ -146,11 +150,14 @@ use gpui_base::{
 };
 
 mod components;
+mod repeat;
 mod text_view;
+
+pub(crate) use repeat::{build_view, forget_spins, show_spins_of, spin_layer, wake_now};
 
 use crate::{
     capability::is_openable_url,
-    engine::ShellRuntime,
+    engine::{CallbackRegistrant, ShellRuntime},
     scroll::Scrollable,
     snapshot::RenderSnapshot,
     spec::{CallbackId, Component, SpecArena, SpecId, SpecNode, SpecOp},
@@ -337,6 +344,11 @@ impl StateStyles {
 
 #[derive(Default)]
 struct Behavior {
+    /// `frames(list, interval)`: the strings shown as the element's text, one
+    /// after another (see [`repeat`]).
+    frames: Option<(Duration, Vec<SharedString>)>,
+    /// `spin(duration)`: an svg turning once every `duration` (see [`repeat`]).
+    spin: Option<Duration>,
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
@@ -370,6 +382,8 @@ struct Behavior {
     on_token_click: Option<CallbackId>,
     on_token_hover: Option<CallbackId>,
     on_mouse_move: Option<CallbackId>,
+    /// Observes every pointer move in the window, see [`with_window_mouse`].
+    on_window_mouse_move: Option<CallbackId>,
     on_hover: Option<CallbackId>,
     /// Reports a key press that reached this element.
     ///
@@ -392,6 +406,8 @@ struct Behavior {
     on_mouse_down: SmallVec<[(MouseButton, CallbackId); 1]>,
     /// Releases on this element, listed the same way.
     on_mouse_up: SmallVec<[(MouseButton, CallbackId); 1]>,
+    /// Observes releases anywhere in the window, listed the same way.
+    on_window_mouse_up: SmallVec<[(MouseButton, CallbackId); 1]>,
     /// A press anywhere outside this element, delivered during the capture
     /// phase.
     ///
@@ -400,6 +416,11 @@ struct Behavior {
     /// on an outside press through exactly this listener, and until now a
     /// script had no way to.
     on_mouse_down_out: Option<CallbackId>,
+    /// Paths dropped on this element: files dragged in from the desktop, or a
+    /// `drag_paths` source in the same window.
+    on_drop: Option<CallbackId>,
+    /// The paths this element offers when the pointer drags it.
+    drag_paths: Option<crate::DraggedPaths>,
     /// Wheel and trackpad scrolling over this element.
     on_scroll_wheel: Option<CallbackId>,
     /// A pinch-to-zoom gesture over this element.
@@ -468,6 +489,8 @@ struct Behavior {
     visible: Option<bool>,
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
+    /// Reports this element's laid-out size (border box) when it changes.
+    on_size_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// One handler for the whole list rather than one per row, and that is a
@@ -634,7 +657,11 @@ impl Behavior {
             || self.on_modifiers_changed.is_some()
             || !self.on_mouse_down.is_empty()
             || !self.on_mouse_up.is_empty()
+            || self.on_window_mouse_move.is_some()
+            || !self.on_window_mouse_up.is_empty()
             || self.on_mouse_down_out.is_some()
+            || self.on_drop.is_some()
+            || self.drag_paths.is_some()
             || self.on_scroll_wheel.is_some()
             || self.on_pinch.is_some()
             || !self.on_action.is_empty()
@@ -749,7 +776,7 @@ pub(crate) fn try_materialize(
     window: &mut Window,
     cx: &mut App,
 ) -> anyhow::Result<AnyElement> {
-    with_error_frame(|| materialize(runtime, snapshot, window, cx))
+    repeat::checking(|| with_error_frame(|| materialize(runtime, snapshot, window, cx)))
 }
 
 /// Materializes one described subtree from an arena that is not a snapshot's.
@@ -810,6 +837,27 @@ fn materialize_node(
     let (mut refinement, behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    // For a spinner the ShellRoot paints above this view: the opacity it is
+    // drawn with, and whether something here may cover it.
+    let _fade = repeat::Fade::enter(
+        &refinement,
+        [
+            states.hover.as_deref(),
+            states.active.as_deref(),
+            states.focus.as_deref(),
+        ],
+    );
+    if matches!(
+        component,
+        Component::Popover(_)
+            | Component::HoverCard(_)
+            | Component::Popup(_)
+            | Component::Select(_)
+            | Component::Combobox(_)
+            | Component::DatePicker(..)
+    ) {
+        repeat::keep_inline();
+    }
     let inherited = refinement.text.color.unwrap_or(inherited);
 
     // `SmallVec` rather than `Vec`: this runs per node, per frame, and the
@@ -824,7 +872,14 @@ fn materialize_node(
     // Loops rather than iterator adapters: this is the recursion, and in an
     // unoptimized build every adapter between two levels is another frame.
     let mut children = Children::new();
-    if !takes_typed_children(&component) && !matches!(component, Component::Registered(_)) {
+    if let Some((interval, list)) = behavior
+        .frames
+        .as_ref()
+        .filter(|(_, list)| !list.is_empty())
+    {
+        let current = repeat::frame_index(list.len(), *interval, window, cx);
+        children.push(list[current].clone().into_any_element());
+    } else if !takes_typed_children(&component) && !matches!(component, Component::Registered(_)) {
         for child in node.children() {
             children.push(materialize_node(
                 runtime, snapshot, arena, *child, inherited, window, cx,
@@ -1450,9 +1505,26 @@ fn materialize_component(
             // accounts for this node's own `text_color`, so an explicit color
             // still wins and an icon in a dark button comes out light.
             warn_unhonoured_a11y(&behavior, "svg", &[]);
-            let mut image = gpui::svg().path(SharedString::from(path));
+            let path = SharedString::from(path);
+            if let Some(duration) = behavior.spin
+                && repeat::hosted()
+            {
+                return repeat::spin_slot(
+                    window.current_view(),
+                    path,
+                    inherited,
+                    duration,
+                    &refinement,
+                );
+            }
+            let mut image = gpui::svg().path(path);
             image.style().refine(&refinement);
             image.style().text.color = Some(inherited);
+            if let Some(duration) = behavior.spin {
+                image = image.with_transformation(gpui::Transformation::rotate(
+                    repeat::inline_turn(duration, window, cx),
+                ));
+            }
             image.into_any_element()
         }
         Component::Accordion(id) => {
@@ -1927,7 +1999,79 @@ where
             }
         });
     }
-    element
+    with_window_mouse(element, behavior, runtime)
+}
+
+/// `on_window_mouse_move` and `on_window_mouse_up`: pointer moves and releases
+/// anywhere in the window, so a drag keeps following the pointer after it
+/// leaves the element it started on and still ends where it is let go.
+///
+/// Built on GPUI's own window-level listener rather than an element's, which
+/// hears only what lands on its hitbox. `Window::on_mouse_event` has to be
+/// registered while painting, so a canvas child does it with the element's own
+/// box, the same child `on_prepaint` adds. The listener runs in the capture
+/// phase and never stops propagation: in the bubble phase, any element under
+/// the pointer that handles the release (a button, an input, a terminal)
+/// stops it before an outer listener is reached, and the drag would never end.
+/// Capture runs first and to the end unless a capture listener stops it. A
+/// `cx.stop_propagation()` in the script's handler is undone, because from the
+/// capture phase it would take the event from every element in the window.
+fn with_window_mouse<E>(element: E, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> E
+where
+    E: ParentElement,
+{
+    let moves = behavior.on_window_mouse_move;
+    if moves.is_none() && behavior.on_window_mouse_up.is_empty() {
+        return element;
+    }
+    let ups = behavior.on_window_mouse_up.clone();
+    let runtime = Rc::downgrade(runtime);
+    element.child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                if let Some(callback) = moves {
+                    let runtime = runtime.clone();
+                    window.on_mouse_event(
+                        move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            if let Some(runtime) = runtime.upgrade() {
+                                let local = event.position - bounds.origin;
+                                runtime.dispatch_mouse_move(
+                                    callback, event, local, bounds, window, cx,
+                                );
+                            }
+                            // An observer: a `cx.stop_propagation()` in the
+                            // script would cut off every element in the window.
+                            cx.propagate();
+                        },
+                    );
+                }
+                for (button, callback) in ups {
+                    let runtime = runtime.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture && event.button == button {
+                            dispatch_mouse_button(
+                                &runtime,
+                                callback,
+                                event,
+                                Some(bounds),
+                                window,
+                                cx,
+                            );
+                            cx.propagate();
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
 }
 
 /// One dispatch for the three press-and-release builders.
@@ -2018,7 +2162,18 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
         ),
         ("on_mouse_down", !behavior.on_mouse_down.is_empty()),
         ("on_mouse_up", !behavior.on_mouse_up.is_empty()),
+        (
+            "on_window_mouse_move",
+            behavior.on_window_mouse_move.is_some(),
+        ),
+        (
+            "on_window_mouse_up",
+            !behavior.on_window_mouse_up.is_empty(),
+        ),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
+        ("on_size_change", behavior.on_size_change.is_some()),
+        ("on_drop", behavior.on_drop.is_some()),
+        ("drag_paths", behavior.drag_paths.is_some()),
         ("on_scroll_wheel", behavior.on_scroll_wheel.is_some()),
         ("on_pinch", behavior.on_pinch.is_some()),
         ("on_action", !behavior.on_action.is_empty()),
@@ -2183,6 +2338,9 @@ fn flex_element(
         && behavior.on_mouse_down.is_empty()
         && behavior.on_mouse_up.is_empty()
         && behavior.on_mouse_down_out.is_none()
+        && behavior.on_size_change.is_none()
+        && behavior.on_drop.is_none()
+        && behavior.drag_paths.is_none()
         && behavior.on_scroll_wheel.is_none()
         && behavior.on_pinch.is_none()
         && behavior.on_action.is_empty()
@@ -2216,6 +2374,7 @@ fn flex_element(
             dispatch_click(&runtime, callback, event, window, cx);
         });
     }
+    let stateful = with_path_drag_and_drop(stateful, &behavior, runtime);
     let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let bounds_writer = Rc::clone(&bounds);
     let mut stateful = stateful.on_prepaint(move |value, _, _| bounds_writer.set(Some(value)));
@@ -2247,18 +2406,29 @@ fn flex_element(
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
         stateful.extend(children);
-        return match (scroll_x, scroll_y) {
+        let element = match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
-                .id(identity)
+                .id(identity.clone())
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal)
-                .id(identity)
+                .id(identity.clone())
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical)
-                .id(identity)
+                .id(identity.clone())
+                .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
+        return observe_size(
+            element,
+            identity,
+            behavior.on_size_change,
+            runtime,
+            window,
+            cx,
+        );
     }
     // The scroll position lives in window element state under this element's
     // own identity, which is the slot an explicit `Scrollbar` elsewhere in the
@@ -2280,7 +2450,156 @@ fn flex_element(
         }
         (false, false) => stateful,
     };
-    finish(stateful, refinement, children)
+    let size_change = behavior.on_size_change;
+    observe_size(
+        finish(stateful, refinement, children),
+        identity,
+        size_change,
+        runtime,
+        window,
+        cx,
+    )
+}
+
+/// Wraps an element so its laid-out size reaches `on_size_change`.
+///
+/// The wrapper takes the element's own layout node, so the bounds it sees are
+/// the element's border box. (A full-size child, the obvious alternative,
+/// sits inside the border and under-reports by its width.) The last size is
+/// kept in window state under the element's identity, with the application
+/// and view that heard it, so a repaint at the same size says nothing while a
+/// reloaded application, or another view drawing the same id, hears the
+/// current size once.
+fn observe_size(
+    element: AnyElement,
+    identity: gpui::ElementId,
+    callback: Option<CallbackId>,
+    runtime: &Rc<ShellRuntime>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(callback) = callback else {
+        return element;
+    };
+    let last = window
+        .use_keyed_state((identity, "size-change"), cx, |_, _| {
+            Rc::new(Cell::new(None::<(CallbackRegistrant, gpui::Size<Pixels>)>))
+        })
+        .read(cx)
+        .clone();
+    SizeObserver {
+        element,
+        last,
+        callback,
+        owner: runtime.callback_registrant(callback),
+        runtime: Rc::downgrade(runtime),
+    }
+    .into_any_element()
+}
+
+struct SizeObserver {
+    element: AnyElement,
+    last: Rc<Cell<Option<(CallbackRegistrant, gpui::Size<Pixels>)>>>,
+    owner: CallbackRegistrant,
+    callback: CallbackId,
+    runtime: Weak<ShellRuntime>,
+}
+
+impl gpui::Element for SizeObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        let current = (self.owner, bounds.size);
+        if self.last.replace(Some(current)) != Some(current) {
+            // After this frame: the handler may notify, and a notify during
+            // prepaint would be lost to the frame being drawn.
+            let runtime = self.runtime.clone();
+            let callback = self.callback;
+            window.defer(cx, move |window, cx| {
+                if let Some(runtime) = runtime.upgrade() {
+                    runtime.dispatch_size_change(callback, bounds.size, window, cx);
+                }
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
+
+/// `drag_paths` and `on_drop`: paths as a drag value, the way a desktop file
+/// manager hands them over.
+///
+/// A drop listens for both shapes a path drag arrives in — GPUI's
+/// [`gpui::ExternalPaths`] for files from outside the app, and
+/// [`crate::DraggedPaths`] for a script source in this window — so a drop zone
+/// is written once for either. The source half is an ordinary GPUI drag: a
+/// click that does not move still reaches `on_click`.
+fn with_path_drag_and_drop<E>(element: E, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> E
+where
+    E: StatefulInteractiveElement,
+{
+    let mut element = element;
+    if !behavior.disabled
+        && let Some(paths) = &behavior.drag_paths
+    {
+        element = element.on_drag(paths.clone(), |paths, cursor_offset, _, cx| {
+            cx.new(|_| crate::drag_paths::DraggedPathsPreview::new(paths, cursor_offset))
+        });
+    }
+    if let Some(callback) = behavior.on_drop {
+        let external = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+            if let Some(runtime) = external.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+        let internal = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &crate::DraggedPaths, window, cx| {
+            if let Some(runtime) = internal.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+    }
+    element
 }
 
 /// Whether a hover transition from this snapshot still describes the pointer.
@@ -2591,6 +2910,25 @@ pub(in crate::materialize) fn resolve_ops(
                     );
                 }
             }
+            SpecOp::Method("frames", args) => {
+                if let [Bridged::Number(interval), list @ ..] = args.as_slice()
+                    && let Some(interval) = checked_milliseconds(f64::from(*interval))
+                {
+                    let list: Vec<SharedString> = list
+                        .iter()
+                        .filter_map(|value| value.as_str().ok().map(SharedString::from))
+                        .collect();
+                    behavior.frames = (!list.is_empty())
+                        .then(|| (interval.max(repeat::MIN_FRAMES_INTERVAL), list));
+                }
+            }
+            SpecOp::Method("spin", args) => {
+                if let [Bridged::Number(duration)] = args.as_slice()
+                    && let Some(duration) = checked_milliseconds(f64::from(*duration))
+                {
+                    behavior.spin = Some(duration.max(repeat::MIN_SPIN_DURATION));
+                }
+            }
             SpecOp::Method("spring", args) => {
                 if let [
                     Bridged::Str(property),
@@ -2665,24 +3003,44 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
+                "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
+                "on_window_mouse_up_left" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Left, *id))
+                }
+                "on_window_mouse_up_right" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Right, *id))
+                }
+                "on_window_mouse_up_middle" => {
+                    behavior.on_window_mouse_up.push((MouseButton::Middle, *id))
+                }
                 "on_hover" => behavior.on_hover = Some(*id),
                 "on_key_down" => behavior.on_key_down = Some(*id),
                 "on_key_up" => behavior.on_key_up = Some(*id),
                 "on_modifiers_changed" => behavior.on_modifiers_changed = Some(*id),
                 // The button is carried in the op name rather than beside it:
                 // `SpecOp::Callback` is a `&'static str` and a handle, and
-                // three fixed names cost nothing next to widening every op to
-                // carry an argument only these four use.
+                // a fixed name per button costs nothing next to widening every
+                // op to carry an argument only these use.
                 "on_mouse_down_left" => behavior.on_mouse_down.push((MouseButton::Left, *id)),
                 "on_mouse_down_right" => behavior.on_mouse_down.push((MouseButton::Right, *id)),
                 "on_mouse_down_middle" => behavior.on_mouse_down.push((MouseButton::Middle, *id)),
                 "on_mouse_up_left" => behavior.on_mouse_up.push((MouseButton::Left, *id)),
                 "on_mouse_up_right" => behavior.on_mouse_up.push((MouseButton::Right, *id)),
                 "on_mouse_up_middle" => behavior.on_mouse_up.push((MouseButton::Middle, *id)),
+                "on_mouse_down_back" => behavior.on_mouse_down.push((MOUSE_BACK, *id)),
+                "on_mouse_down_forward" => behavior.on_mouse_down.push((MOUSE_FORWARD, *id)),
+                "on_mouse_up_back" => behavior.on_mouse_up.push((MOUSE_BACK, *id)),
+                "on_mouse_up_forward" => behavior.on_mouse_up.push((MOUSE_FORWARD, *id)),
+                "on_window_mouse_up_back" => behavior.on_window_mouse_up.push((MOUSE_BACK, *id)),
+                "on_window_mouse_up_forward" => {
+                    behavior.on_window_mouse_up.push((MOUSE_FORWARD, *id))
+                }
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
+                "on_drop" => behavior.on_drop = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
+                "on_size_change" => behavior.on_size_change = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),
@@ -3211,6 +3569,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 .and_then(|value| value.as_str().ok())
                 .map(SharedString::from);
         }
+        "drag_paths" => {
+            let paths: Vec<std::path::PathBuf> = args
+                .iter()
+                .filter_map(|value| value.as_str().ok())
+                .map(std::path::PathBuf::from)
+                .collect();
+            behavior.drag_paths = (!paths.is_empty()).then(|| crate::DraggedPaths::new(paths));
+        }
         "href" => {
             behavior.href = args
                 .first()
@@ -3411,6 +3777,8 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                         "left" => Some(MouseButton::Left),
                         "right" => Some(MouseButton::Right),
                         "middle" => Some(MouseButton::Middle),
+                        "back" => Some(MOUSE_BACK),
+                        "forward" => Some(MOUSE_FORWARD),
                         _ => None,
                     });
         }
