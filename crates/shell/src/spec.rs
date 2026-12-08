@@ -1618,6 +1618,22 @@ impl SpecArena {
                         out.push_str(" :transition(?)");
                     }
                 }
+                SpecOp::Method("loop", args) => {
+                    if let [
+                        Bridged::Str(property),
+                        Bridged::Number(from),
+                        Bridged::Number(to),
+                        Bridged::Number(duration),
+                        Bridged::Str(easing),
+                    ] = args.as_slice()
+                    {
+                        out.push_str(&format!(
+                            " :loop({property}, {from}..{to}, {duration}ms, {easing})"
+                        ));
+                    } else {
+                        out.push_str(" :loop(?)");
+                    }
+                }
                 SpecOp::Method("spring", args) => {
                     if let [
                         Bridged::Str(property),

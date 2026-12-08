@@ -130,6 +130,7 @@ These are type-only concepts introduced by the JavaScript bridge itself. Import 
 | `MotionProperty`   | `"opacity"`, `"width"`, `"height"`, `"left"`, `"top"`                                                                                                                                                                               |
 | `MotionEasing`     | `"linear"`, `"ease-in"`, `"ease-out"`, `"ease-in-out"`                                                                                                                                                                              |
 | `TransitionPolicy` | `duration`, `delay`, `easing`                                                                                                                                                                                                       |
+| `LoopPolicy`       | `from`, `to`, `duration`, `easing`                                                                                                                                                                                                  |
 | `SpringPolicy`     | `response`, `damping`, `epsilon`                                                                                                                                                                                                    |
 
 `ScopePhase` describes which shell call owns the current `Context`. It is unrelated to GPUI's `DispatchPhase`, which controls capture and bubble ordering during event dispatch.
@@ -750,6 +751,7 @@ description is cached until that state or handler changes.
 | ------------------------------ | ---------------------------------------------------------- |
 | `transition(property, policy)` | Animates later target changes entirely in native GPUI code |
 | `spring(property, policy?)`    | Springs them instead                                       |
+| `loop(property, policy)`       | Swings the property between two values forever, natively   |
 
 The property is one of `"opacity"`, `"width"`, `"height"`, `"left"`, `"top"`, and the frames never enter JavaScript.
 

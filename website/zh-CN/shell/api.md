@@ -129,6 +129,7 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `MotionProperty`   | `"opacity"`、`"width"`、`"height"`、`"left"`、`"top"`                                                                                                                                                   |
 | `MotionEasing`     | `"linear"`、`"ease-in"`、`"ease-out"`、`"ease-in-out"`                                                                                                                                                  |
 | `TransitionPolicy` | `duration`、`delay`、`easing`                                                                                                                                                                           |
+| `LoopPolicy`       | `from`、`to`、`duration`、`easing`                                                                                                                                                                      |
 | `SpringPolicy`     | `response`、`damping`、`epsilon`                                                                                                                                                                        |
 
 `ScopePhase` 描述当前 `Context` 属于哪一种 shell 调用。它和 GPUI 的 `DispatchPhase` 无关；后者控制事件分发时 capture 与 bubble 的顺序。
@@ -743,6 +744,7 @@ dock 的 chrome 画出来的元素*做什么*。缓存的 chrome 描述没有脚
 | ------------------------------ | ---------------------------------------------- |
 | `transition(property, policy)` | 完全在原生 GPUI 代码里，对之后的目标变化做动画 |
 | `spring(property, policy?)`    | 改用弹簧                                       |
+| `loop(property, policy)`       | 完全在原生代码里，让属性在两个值之间来回循环   |
 
 property 取 `"opacity"`、`"width"`、`"height"`、`"left"`、`"top"` 之一，每一帧都不会进入 JavaScript。
 
