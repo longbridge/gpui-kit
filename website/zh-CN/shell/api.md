@@ -87,7 +87,7 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `Color`            | 一个 `gpui-base` 的 `ColorToken`，或 `#rgb` / `#rrggbb` / `#rrggbbaa` 字面量                             |
 | `Role`             | 一个无障碍 role，镜像 `gpui_kit::Role` 的 snake_case 拼写                                                |
 | `Anchor`           | 锚定浮层的哪个角固定在它的触发元素上                                                                     |
-| `MouseButton`      | `"left"`、`"right"` 或 `"middle"`                                                                        |
+| `MouseButton`      | `"left"`、`"right"`、`"middle"`，或侧键 `"back"`、`"forward"`                                            |
 | `ClickEvent`       | `click_count`、`modifiers`                                                                               |
 | `MouseMoveEvent`   | `position`、`local_position`、`bounds`、`modifiers`                                                      |
 | `MouseButtonEvent` | `button`、`click_count`、`position`、`modifiers`，以及元素绘制之后才有的局部几何                         |
