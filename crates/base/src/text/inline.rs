@@ -1555,11 +1555,21 @@ impl Element for Inline {
             let copy_layout = PaintedSelectionLayout::new(&text_layout);
             let adapter = &text_view_state.read(cx).selection_adapter;
             if is_selectable {
-                let text_bounds = Self::text_line_bounds(
-                    &copy_layout,
-                    text_layout.line_height(),
-                    window.content_mask().bounds,
-                );
+                let mask_bounds = window.content_mask().bounds;
+                let mut text_bounds =
+                    Self::text_line_bounds(&copy_layout, text_layout.line_height(), mask_bounds);
+                // A one-row fragment of a taller line box (one raised by a
+                // tall inline image) hits as text across the whole line, as
+                // a browser line does, not only across its glyph box.
+                if let Some(row) = self.selection_bounds
+                    && let [bounds] = text_bounds.as_mut_slice()
+                {
+                    *bounds = Bounds::from_corners(
+                        point(bounds.left(), bounds.top().min(row.top())),
+                        point(bounds.right(), bounds.bottom().max(row.bottom())),
+                    )
+                    .intersect(&mask_bounds);
+                }
                 adapter.register_inline(text_bounds);
                 adapter.register_text_run(
                     crate::TextSelectionRun::new(
