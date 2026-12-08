@@ -88,7 +88,7 @@ A subclass defines `init?(props, cx)`, which runs once, and `render(cx)`, which 
 | `Color`            | A `gpui-base` `ColorToken`, or a `#rgb` / `#rrggbb` / `#rrggbbaa` literal                                                          |
 | `Role`             | An accessibility role, mirroring `gpui_kit::Role` in snake_case                                                                    |
 | `Anchor`           | Which corner of an anchored surface is pinned to its trigger                                                                       |
-| `MouseButton`      | `"left"`, `"right"` or `"middle"`                                                                                                  |
+| `MouseButton`      | `"left"`, `"right"`, `"middle"`, or the side buttons `"back"` and `"forward"`                                                      |
 | `ClickEvent`       | `click_count`, `modifiers`                                                                                                         |
 | `MouseMoveEvent`   | `position`, `local_position`, `bounds`, `modifiers`                                                                                |
 | `MouseButtonEvent` | `button`, `click_count`, `position`, `modifiers`, and the local geometry once painted                                              |
@@ -752,6 +752,8 @@ description is cached until that state or handler changes.
 | `transition(property, policy)` | Animates later target changes entirely in native GPUI code |
 | `spring(property, policy?)`    | Springs them instead                                       |
 | `loop(property, policy)`       | Swings the property between two values forever, natively   |
+| `frames(list, interval)`      | Steps the element's text through `list`, one every `interval` ms, natively |
+| `spin(duration)`               | Turns an svg once every `duration` ms, natively, without rebuilding the view |
 
 The property is one of `"opacity"`, `"width"`, `"height"`, `"left"`, `"top"`, and the frames never enter JavaScript.
 

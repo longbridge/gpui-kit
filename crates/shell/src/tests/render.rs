@@ -791,7 +791,7 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
     // descriptor declares none of them, and the runtime refuses them for a
     // registered component that does not.
     assert!(declarations.contains(
-        "export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\"> & {"
+        "export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\" | \"frames\" | \"spin\"> & {"
     ));
     assert!(
         declarations
@@ -5980,6 +5980,21 @@ fn motion_rejects_non_finite_or_physically_invalid_policies(cx: &mut TestAppCont
             r#"div().loop("opacity", { from: 0.4, to: 1, duration: 0 })"#,
             "loop duration must be a finite positive number",
         ),
+        (
+            "frames-empty",
+            r#"div().frames([], 100)"#,
+            "expects a non-empty array of strings",
+        ),
+        (
+            "frames-too-fast",
+            r#"div().frames(["a"], 5)"#,
+            "at least 16 milliseconds",
+        ),
+        (
+            "spin-too-fast",
+            r#"div().spin(50)"#,
+            "at least 100 milliseconds",
+        ),
     ] {
         let source = format!(
             r#"
@@ -9107,6 +9122,91 @@ export default class Surface extends View {
     );
 }
 
+/// The mouse's side buttons reach a script by name, each only its own handler,
+/// and a left press reaches neither.
+#[gpui::test]
+fn a_script_hears_the_back_and_forward_buttons(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, NavigationDirection};
+
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Surface extends View {
+  init(_props, _cx) {
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(300)
+      .h(200)
+      .child(
+        div()
+          .id("target")
+          .w(100)
+          .h(50)
+          .on_mouse_down("back", (event, cx) => {
+            this.log.push(`down:${event.button}`);
+            cx.notify();
+          })
+          .on_mouse_down("forward", (event, cx) => {
+            this.log.push(`down:${event.button}`);
+            cx.notify();
+          })
+          .on_mouse_up("back", (event, cx) => {
+            this.log.push(`up:${event.button}`);
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("navigate", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+
+    let inside = point(px(20.), px(20.));
+    let back = MouseButton::Navigate(NavigationDirection::Back);
+    let forward = MouseButton::Navigate(NavigationDirection::Forward);
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    context.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(inside, MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_down(inside, back, Modifiers::default());
+    context.simulate_mouse_up(inside, back, Modifiers::default());
+    context.simulate_mouse_down(inside, forward, Modifiers::default());
+    context.simulate_mouse_up(inside, forward, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        tree.contains("log=down:back up:back down:forward"),
+        "back and forward each reach their own handlers, and a left press neither: {tree}"
+    );
+}
+
 /// One `on_drop` hears both shapes a path drag arrives in: files dragged in
 /// from the desktop, and a `drag_paths` row in the same window. A plain click
 /// on the row is still a click.
@@ -11130,6 +11230,59 @@ fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(
     assert_the_visible_window_follows_the_scroll(cx, &virtual_list_source(""));
 }
 
+/// A script reads where a tracked list is: how far it has scrolled, and the
+/// two sizes that tell it whether it is at the end.
+#[gpui::test]
+fn a_virtual_list_scroll_handle_reports_its_position(cx: &mut TestAppContext) {
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_flex, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+
+export default class Rows extends View {
+  init() {
+    this.scroll = VirtualListScrollHandle.new();
+  }
+
+  render(cx) {
+    const offset = this.scroll.offset();
+    const content = this.scroll.content_size();
+    const viewport = this.scroll.viewport_size();
+    return v_flex()
+      .w(300)
+      .h(400)
+      .child(
+        v_flex()
+          .h(200)
+          .child(
+            v_virtual_list("rows", 500, 20, (index) => String(index), (range) => {
+              const items = [];
+              for (let index = range.start; index < range.end; index++) {
+                items.push(div().h(20).child(`row ${index}`));
+              }
+              return items;
+            }).track_scroll(this.scroll),
+          ),
+      )
+      .child(`at ${offset.x},${offset.y} content ${content.width}x${content.height} viewport ${viewport.width}x${viewport.height}`);
+  }
+}
+"#;
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, source);
+
+    let text = redraw_and_read(&mut context, &view);
+    assert!(
+        text.contains("at 0,0 content 300x10000 viewport 300x200"),
+        "an unscrolled list of 500 20px rows in a 200px box: {text}"
+    );
+
+    scroll_by(&mut context, -200.);
+    let text = redraw_and_read(&mut context, &view);
+    assert!(
+        text.contains("at 0,200 content 300x10000 viewport 300x200"),
+        "200px down, read as a positive offset: {text}"
+    );
+}
+
 #[gpui::test]
 fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut TestAppContext) {
     let (runtime, _window, view, mut context) = mount_virtual_list(cx, "");
@@ -12331,4 +12484,37 @@ export default class History extends View {
     scroll_by(&mut context, 100.);
     assert_eq!(reported_visible_range(&mut context, &view), (10, 20, 120));
     assert_eq!(transcript_key_at(&mut context, &view, 5.), "p0-0");
+}
+
+#[gpui::test]
+fn frames_and_spin_survive_the_script_render(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div, svg } from "gpui-kit";
+
+export default class Busy extends View {
+  render() {
+    return div()
+      .child(div().frames(["a", "b"], 80))
+      .child(svg("icons/loader.svg").spin(900));
+  }
+}
+"#;
+    let view_type = runtime.load_source("frames-spin", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("render")
+    });
+    assert!(tree.contains(":frames(80ms, a|b)"), "{tree}");
+    assert!(tree.contains(":spin(900ms)"), "{tree}");
 }

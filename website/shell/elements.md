@@ -174,7 +174,7 @@ These are not styles; they report state to the base layer, which handles the int
 | `.overflow_y_scrollbar()`         | `div`, `h_flex`, `v_flex`                  | Scrolls vertically and paints a native scrollbar              |
 | `.on_key_down(handler)`           | [input-capable](#where-input-is-installed) | `handler(event, cx)` while this element holds the keyboard    |
 | `.on_key_up(handler)`             | [input-capable](#where-input-is-installed) | The same on release                                           |
-| `.on_mouse_down(button, handler)` | [input-capable](#where-input-is-installed) | A press of `"left"`, `"right"` or `"middle"`                  |
+| `.on_mouse_down(button, handler)` | [input-capable](#where-input-is-installed) | A press of `"left"`, `"right"`, `"middle"`, `"back"` or `"forward"` |
 | `.on_mouse_up(button, handler)`   | [input-capable](#where-input-is-installed) | Its release                                                   |
 | `.on_mouse_down_out(handler)`     | [input-capable](#where-input-is-installed) | A press anywhere **outside** this element                     |
 | `.on_scroll_wheel(handler)`       | [input-capable](#where-input-is-installed) | Wheel and trackpad scrolling over it                          |
