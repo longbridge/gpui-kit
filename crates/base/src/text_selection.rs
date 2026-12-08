@@ -1895,6 +1895,17 @@ struct WindowSelectionState {
     /// hits again. GPUI cannot tell the two apart, so an entry stays for the
     /// window's lifetime: one per element id.
     keep_regions: HashMap<GlobalElementId, Hitbox>,
+    /// Where each element marked with
+    /// [`crate::ElementExt::contain_text_selection`] was drawn, with how many
+    /// such elements enclose it and when it was drawn. Kept like
+    /// `keep_regions`.
+    containment_regions: HashMap<GlobalElementId, ContainmentRegion>,
+    /// Counts the containment regions drawn, to order overlapping ones.
+    containment_draws: u64,
+    /// The containment the current drag stays in, taken from where it was
+    /// pressed. `None` when the gesture started on a participant's text, and
+    /// the anchor's containment applies.
+    drag_containment: Option<Containment>,
     /// This entity, so that touch changes can notify observers from paths that
     /// only hold an [`App`].
     entity_id: Option<EntityId>,
@@ -2281,6 +2292,7 @@ impl WindowSelectionState {
         self.cursor = None;
         self.pending_extension_anchor = None;
         self.unit = None;
+        self.drag_containment = None;
         self.is_selecting = false;
         self.did_hit_text = false;
         if self.touch.reset() {
@@ -2682,6 +2694,7 @@ impl WindowSelectionState {
         self.did_hit_text = anchor.inside_text || cursor.inside_text;
         self.anchor = Some(anchor);
         self.cursor = Some(cursor);
+        self.drag_containment = None;
         self.is_selecting = true;
         self.touch.active = true;
         self.touch.menu_open = false;
@@ -2775,6 +2788,7 @@ impl WindowSelectionState {
         let unit = self.unit_of(&participant, start, end, click_count, cx)?;
         self.anchor = Some(unit.start.clone());
         self.cursor = Some(unit.end.clone());
+        self.drag_containment = None;
         self.did_hit_text = true;
         self.is_selecting = false;
         participant.update(cx, |state, cx| state.focus(window, cx));
@@ -2944,17 +2958,25 @@ impl WindowSelectionState {
         if !extend && !already_prepared {
             self.clear(cx);
         }
-        let endpoint = self.endpoint(position, window.as_deref(), None, cx);
+        let (endpoint, containment) = self.press_endpoint(position, window.as_deref(), cx);
         let focus_participant = endpoint
             .inside
             .then(|| endpoint.participant.clone())
             .flatten();
         // A shift-click extends only within the containment it lands in.
-        let anchor = previous_anchor
-            .filter(|anchor| self.containment_of(anchor) == self.containment_of(&endpoint))
-            .unwrap_or_else(|| endpoint.clone());
+        let previous_anchor = previous_anchor
+            .filter(|anchor| self.containment_of(anchor).as_ref() == Some(&containment));
+        // Nor by the unit of a double or triple click there.
+        if self.unit.as_ref().is_some_and(|unit| {
+            self.containment_of(&unit.start)
+                .is_some_and(|unit_containment| unit_containment != containment)
+        }) {
+            self.unit = None;
+        }
+        let anchor = previous_anchor.unwrap_or_else(|| endpoint.clone());
         self.anchor = Some(anchor.clone());
         self.cursor = Some(endpoint.clone());
+        self.drag_containment = Some(containment);
         self.did_hit_text = anchor.inside_text || endpoint.inside_text;
         self.is_selecting = true;
         // A shift-click after a double or triple click extends by its unit.
@@ -2973,10 +2995,11 @@ impl WindowSelectionState {
         if !self.is_selecting {
             return;
         }
-        let containment = self
-            .anchor
-            .as_ref()
-            .and_then(|anchor| self.containment_of(anchor));
+        let containment = self.drag_containment.clone().or_else(|| {
+            self.anchor
+                .as_ref()
+                .and_then(|anchor| self.containment_of(anchor))
+        });
         let endpoint = self.endpoint(position, window, containment.as_ref(), cx);
         match self.unit.clone() {
             Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
@@ -3356,6 +3379,48 @@ impl WindowSelectionState {
         Some(participants.get(&id)?.registration.containment.clone())
     }
 
+    /// Where a press at `position` anchors, and the containment its drag
+    /// stays in. A press on a participant takes that participant's
+    /// containment, even where its text overflows the marked element. One
+    /// on blank space takes the innermost marked element under it, so the
+    /// fallback to a nearby participant never crosses into another region.
+    fn press_endpoint(
+        &mut self,
+        position: Point<Pixels>,
+        window: Option<&Window>,
+        cx: &App,
+    ) -> (SelectionEndpoint, Containment) {
+        let hit = self.endpoint(position, window, None, cx);
+        if self.containment_regions.is_empty() {
+            return (hit, None);
+        }
+        if hit.inside
+            && let Some(containment) = self.containment_of(&hit)
+        {
+            return (hit, containment);
+        }
+        let containment = self.containment_at(position, window);
+        let endpoint = self.endpoint(position, window, Some(&containment), cx);
+        (endpoint, containment)
+    }
+
+    /// The innermost element marked with
+    /// [`crate::ElementExt::contain_text_selection`] at `position`, `None`
+    /// outside every one. Without a window, by bounds alone (tests).
+    fn containment_at(&self, position: Point<Pixels>, window: Option<&Window>) -> Containment {
+        if self.containment_regions.is_empty() {
+            return None;
+        }
+        self.containment_regions
+            .iter()
+            .filter(|(_, region)| {
+                region.hitbox.bounds.contains(&position)
+                    && window.is_none_or(|window| region.hitbox.is_hovered_at(position, window))
+            })
+            .max_by_key(|(_, region)| (region.depth, region.drawn))
+            .map(|(id, _)| id.clone())
+    }
+
     fn prune_dead_participants(&mut self) {
         self.participants
             .get_mut()
@@ -3378,6 +3443,17 @@ impl Global for PendingTextSelectionScopes {}
 /// The element marked with [`crate::ElementExt::contain_text_selection`] that
 /// a participant was painted in, `None` outside any.
 type Containment = Option<GlobalElementId>;
+
+/// Where an element marked with [`crate::ElementExt::contain_text_selection`]
+/// was last drawn.
+struct ContainmentRegion {
+    hitbox: Hitbox,
+    /// How many such elements enclose it.
+    depth: usize,
+    /// When it was drawn: of two overlapping regions at the same depth, the
+    /// later is on top.
+    drawn: u64,
+}
 
 /// What an element marks the participants painted inside it with.
 #[derive(Clone)]
@@ -3430,6 +3506,19 @@ fn current_text_selection_scope(
                 })
         })
         .flatten()
+}
+
+/// How many elements marked with [`crate::ElementExt::contain_text_selection`]
+/// enclose the element being drawn.
+fn text_selection_containment_depth(window_id: gpui::WindowId, cx: &App) -> usize {
+    cx.try_global::<TextSelectionScopeStacks>()
+        .and_then(|stacks| stacks.0.get(&window_id))
+        .map_or(0, |stack| {
+            stack
+                .iter()
+                .filter(|mark| matches!(mark, TextSelectionMark::Containment(_)))
+                .count()
+        })
 }
 
 fn current_text_selection_containment(
@@ -3724,7 +3813,7 @@ pub(crate) fn contain_text_selection(id: ElementId, element: impl IntoElement) -
 
 /// Keeps a selection that starts in its subtree inside it, and one that starts
 /// outside out of it. Its global id tells the subtrees apart from frame to
-/// frame.
+/// frame; its hitbox tells which one a press on blank space is in.
 struct TextSelectionContainment {
     id: ElementId,
     element: AnyElement,
@@ -3759,14 +3848,31 @@ impl Element for TextSelectionContainment {
         &mut self,
         id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let window_id = window.window_handle().window_id();
+        let depth = text_selection_containment_depth(window_id, cx);
         self.with_mark(id, window, cx, |element, window, cx| {
             element.prepaint(window, cx)
         });
+        // Above its children, so that one which occludes the content under
+        // it does not hide the region; `Normal`, so that they are still
+        // hovered and clicked. An overlay drawn later still covers it.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        if let (Some(id), Some(state)) = (id, WindowSelectionState::existing(window, cx)) {
+            state.update(cx, |state, _| {
+                state.containment_draws += 1;
+                let region = ContainmentRegion {
+                    hitbox,
+                    depth,
+                    drawn: state.containment_draws,
+                };
+                state.containment_regions.insert(id.clone(), region);
+            });
+        }
     }
 
     fn paint(
@@ -6928,6 +7034,204 @@ mod tests {
 
         press_at("gamma", 3, 1, false, cx);
         assert_eq!(drag_to("alpha", 0, cx), "gam");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "gam");
+    }
+
+    /// Two contained panes side by side, the left text lower than the right,
+    /// the right one's content occluding what is under it.
+    struct SideBySidePanesView;
+
+    impl Render for SideBySidePanesView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .h(px(200.))
+                            .pt(px(40.))
+                            .child(text(0, "left pane"))
+                            .contain_text_selection("left"),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .h(px(200.))
+                            .child(div().size_full().occlude().child(text(1, "right pane")))
+                            .contain_text_selection("right"),
+                    ),
+            )
+        }
+    }
+
+    fn press_at_point(position: Point<Pixels>, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+    }
+
+    #[gpui::test]
+    fn a_blank_press_in_a_contained_element_stays_in_it(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SideBySidePanesView);
+        painted_selection(cx);
+
+        // Below the right pane's text: anchored at its end, not at the
+        // left pane's text, whose top is the nearest above the press.
+        press_at_point(point(px(300.), px(150.)), cx);
+        assert_eq!(drag_to("right pane", 3, cx), "ht pane");
+        assert_eq!(drag_to("left pane", 3, cx), "");
+        release(1, cx);
+
+        // Beside the left pane's text, above it.
+        press_at_point(point(px(150.), px(10.)), cx);
+        assert_eq!(drag_to("left pane", 4, cx), "left");
+        assert_eq!(drag_to("right pane", 3, cx), "");
+        release(1, cx);
+    }
+
+    #[gpui::test]
+    fn a_shift_click_after_a_double_click_stays_out_of_other_panes(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SideBySidePanesView);
+        painted_selection(cx);
+
+        press_at("left pane", 1, 2, false, cx);
+        release(2, cx);
+        assert_eq!(painted_selection(cx), "left");
+
+        press_at("right pane", 7, 1, true, cx);
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "");
+    }
+
+    /// Uncontained text around a contained element.
+    struct TextAroundContainedView;
+
+    impl Render for TextAroundContainedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(text(0, "before"))
+                    .child(
+                        div()
+                            .pb(px(40.))
+                            .child(text(1, "inside"))
+                            .contain_text_selection("contained"),
+                    )
+                    .child(div().h(px(40.)))
+                    .child(text(2, "after")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_from_outside_never_reaches_contained_text(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TextAroundContainedView);
+        painted_selection(cx);
+
+        press_at("before", 0, 1, false, cx);
+        assert_eq!(drag_to("inside", 3, cx), "before");
+        assert_eq!(drag_to("after", 3, cx), "before\naft");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "before\naft");
+
+        // On the uncontained blank space between the contained element and
+        // `after`: anchored at the end of `before`, the uncontained text
+        // above, not in the contained text right above the press.
+        let gap = cx.update(|window, cx| {
+            let after = painted_position("after", 0, window, cx);
+            point(after.x, after.y - px(20.))
+        });
+        press_at_point(gap, cx);
+        assert_eq!(drag_to("inside", 3, cx), "");
+        assert_eq!(drag_to("after", 3, cx), "aft");
+        release(1, cx);
+
+        // From the contained text, a drag never leaves it.
+        press_at("inside", 0, 1, false, cx);
+        assert_eq!(drag_to("after", 3, cx), "inside");
+        // Above it, the cursor goes to its start.
+        assert_eq!(drag_to("before", 2, cx), "");
+        release(1, cx);
+    }
+
+    #[gpui::test]
+    fn a_shift_click_in_another_contained_element_starts_over(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| ContainedTextsView);
+        painted_selection(cx);
+
+        press_at("alpha", 0, 1, false, cx);
+        release(1, cx);
+        press_at("beta", 2, 1, true, cx);
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "alpha\nbe");
+
+        press_at("gamma", 3, 1, true, cx);
+        assert_eq!(painted_selection(cx), "");
+        assert_eq!(drag_to("gamma", 1, cx), "am");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "am");
+    }
+
+    /// A contained element inside another.
+    struct NestedContainedView;
+
+    impl Render for NestedContainedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(text(0, "outer one"))
+                    .child(
+                        div()
+                            .pb(px(40.))
+                            .child(text(1, "inner"))
+                            .contain_text_selection("inner"),
+                    )
+                    .child(text(2, "outer two"))
+                    .contain_text_selection("outer"),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn nested_contained_elements_keep_their_own_text(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| NestedContainedView);
+        painted_selection(cx);
+
+        // The inner element's text is left out of a selection across it.
+        press_at("outer one", 0, 1, false, cx);
+        assert_eq!(drag_to("outer two", 3, cx), "outer one\nout");
+        release(1, cx);
+
+        press_at("inner", 0, 1, false, cx);
+        assert_eq!(drag_to("outer two", 3, cx), "inner");
+        release(1, cx);
+
+        // Blank space in the inner element, below its text.
+        let blank = cx.update(|window, cx| {
+            let inner = painted_position("inner", 2, window, cx);
+            point(inner.x, inner.y + px(25.))
+        });
+        press_at_point(blank, cx);
+        assert_eq!(drag_to("inner", 2, cx), "ner");
+        assert_eq!(drag_to("outer one", 0, cx), "inner");
         release(1, cx);
     }
 
