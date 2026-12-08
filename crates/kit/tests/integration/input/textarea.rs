@@ -1624,7 +1624,14 @@ fn scrolling_page(
     let (handle, view) = common::open_window(cx, Some(size(px(480.), px(480.))), {
         let page = page.clone();
         move |window, cx| {
-            let text = cx.new(|cx| TextareaState::new(window, cx).default_value(value));
+            // Bounce on every platform: a bouncing textarea keeps a gesture
+            // it took at its end, where one that does not bounce (the default
+            // on Linux and Windows) hands the wheel on to the page.
+            let text = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .scroll_bounce(true)
+                    .default_value(value)
+            });
             cx.new(|_| ScrollingPage { text, page })
         }
     });

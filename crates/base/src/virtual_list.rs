@@ -1191,7 +1191,8 @@ mod tests {
 
     /// A 100px list 100px down a 300px page in a `ScrollBounce`, as
     /// `Scrollable` builds it; `own_bounce` wraps the list in a bounce of its
-    /// own, as `List` and `Command` do.
+    /// own, as `List` and `Command` do, and makes both bounce on every
+    /// platform (bounce is off by default on Linux and Windows).
     struct PageHarness {
         page: ScrollHandle,
         list: VirtualListScrollHandle,
@@ -1218,7 +1219,9 @@ mod tests {
             .w(px(if self.fills_page { 200. } else { 100. }))
             .h(px(if self.fills_page { 300. } else { 100. }));
             let list = if self.own_bounce {
-                crate::ScrollBounce::new("list-bounce", &self.list, list).into_any_element()
+                crate::ScrollBounce::new("list-bounce", &self.list, list)
+                    .enabled(true)
+                    .into_any_element()
             } else {
                 list.into_any_element()
             };
@@ -1237,6 +1240,7 @@ mod tests {
                     .child(list)
                     .child(div().h(px(600.)).w_full()),
             )
+            .enabled(self.own_bounce || crate::ScrollBounce::enabled_by_default())
         }
     }
 
