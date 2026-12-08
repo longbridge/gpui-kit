@@ -4995,6 +4995,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_inherited_foreground_builder() {
+        assert!(!TextViewStyle::default().inherits_foreground());
+        let style = TextViewStyle::default().with_inherited_foreground();
+        assert!(style.inherits_foreground());
+        assert!(style != TextViewStyle::default());
+    }
+
+    #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {
         let mut app = gpui::TestApp::new();
         let mut window = app.open_window(|_, _| gpui::Empty);

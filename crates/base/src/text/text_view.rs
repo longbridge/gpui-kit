@@ -965,6 +965,7 @@ impl Element for TextView {
             text_view_style = &block_style;
         }
         let foreground = text_view_style.foreground();
+        let inherits_foreground = text_view_style.inherits_foreground();
         let text_view_style = (*state.read(cx).text_view_style != *text_view_style)
             .then(|| Arc::new(text_view_style.clone()));
         let code_block_highlighter = self.code_block_highlighter.clone().or_else(|| {
@@ -1034,7 +1035,7 @@ impl Element for TextView {
             .when(crate::LayoutDirection::global(cx).is_rtl(), |this| {
                 crate::LogicalStyledExt::text_start(this, cx)
             })
-            .text_color(foreground)
+            .when(!inherits_foreground, |this| this.text_color(foreground))
             .on_action(move |_: &crate::input::Copy, window, cx| {
                 let text = TextSelection::selected_text(window, cx).trim().to_string();
                 if text.is_empty() {

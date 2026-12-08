@@ -41,6 +41,9 @@ pub struct TextViewStyle {
     /// when `None`.
     table_row_hover: Option<Hsla>,
     is_dark: bool,
+    /// Whether body text takes the container's text color instead of
+    /// [`Self::foreground`].
+    inherits_foreground: bool,
 }
 
 impl PartialEq for TextViewStyle {
@@ -66,6 +69,7 @@ impl PartialEq for TextViewStyle {
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
+            && self.inherits_foreground == other.inherits_foreground
     }
 }
 
@@ -114,7 +118,25 @@ impl TextViewStyle {
             table_background: None,
             table_row_hover: None,
             is_dark,
+            inherits_foreground: false,
         }
+    }
+
+    /// Lets body text take the text color of the container instead of
+    /// [`Self::foreground`], while the rest of this style still applies.
+    ///
+    /// This is for a view whose surrounding text color carries meaning, such
+    /// as a secondary-colored reply body, with an explicit style for its other
+    /// properties. Unlike `TextViewDefaults::inherit_text_color`, it also works
+    /// with an explicit style and leaves link and code colors alone.
+    pub fn with_inherited_foreground(mut self) -> Self {
+        self.inherits_foreground = true;
+        self
+    }
+
+    /// Whether body text takes the container's text color.
+    pub fn inherits_foreground(&self) -> bool {
+        self.inherits_foreground
     }
 
     /// Sets the default body-text color.
