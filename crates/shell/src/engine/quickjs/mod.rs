@@ -492,14 +492,17 @@ mod component_callback_value_tests {
             r#"() => __gpui.Button.new("child").on_click(() => {})"#,
             None,
         );
+        let (plain, _) = callback(&runtime, r#"() => __gpui.div().child("plain")"#, None);
         let (bad, _) = callback(
             &runtime,
             r#"() => { __gpui.Button.new("child").on_click(() => {}); throw new Error("failed render"); }"#,
             None,
         );
         let good = crate::ComponentElementCallback::from_runtime(&runtime, good);
+        let plain = crate::ComponentElementCallback::from_runtime(&runtime, plain);
         let bad = crate::ComponentElementCallback::from_runtime(&runtime, bad);
         let baseline = runtime.callbacks.borrow().len();
+        let baseline_generations = runtime.callbacks.borrow().generation_count();
         struct Probe {
             renderer: Option<crate::ComponentElementCallback>,
             failed: bool,
@@ -544,6 +547,17 @@ mod component_callback_value_tests {
             context.update(|window, cx| window.draw(cx).clear(cx));
             context.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(runtime.callbacks.borrow().len(), baseline);
+            probe.update(&mut context, |probe, cx| {
+                probe.renderer = Some(plain.clone());
+                cx.notify();
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(runtime.callbacks.borrow().len(), baseline);
+            assert_eq!(
+                runtime.callbacks.borrow().generation_count(),
+                baseline_generations,
+                "zero-callback inline rows must skip committing a callback generation"
+            );
             probe.update(&mut context, |probe, cx| {
                 probe.renderer = Some(bad.clone());
                 cx.notify();
@@ -2881,13 +2895,13 @@ impl ShellRuntime {
         Ok(())
     }
 
-    /// Delivers props to the child under a bounded ordinary-state/resource
+    /// Delivers props to the child under a bounded own-property/resource
     /// rollback boundary, and refreshes only after the causal wave succeeds.
-    /// Ordinary properties on reachable objects and callable objects are
-    /// restorable only while their post-update descriptors remain legally
-    /// redefinable/deletable. Private/internal JS state, non-configurable
-    /// additions/hardening and destructive release of pre-existing native
-    /// handles are outside that boundary.
+    /// The view instance's own properties are restorable only while their
+    /// post-update descriptors remain legally redefinable/deletable. Nested
+    /// objects reached from the instance, private/internal JS state,
+    /// non-configurable additions/hardening and destructive release of
+    /// pre-existing native handles are outside that boundary.
     fn update_nested_view(
         self: &Rc<Self>,
         handle: EntityHandle,
@@ -2910,11 +2924,9 @@ impl ShellRuntime {
         };
         // Only when the child has an `update` to run. Nothing else in this
         // path is script, so a child without one has nothing that could need
-        // rolling back -- and the checkpoint is the most expensive thing here
-        // by a wide margin: it walks every object reachable from the instance
-        // and reads a descriptor for every property on each. A view that holds
-        // its application, which is the ordinary way to write one, therefore
-        // paid for the whole model on every `set_props`.
+        // rolling back. The checkpoint captures only the view instance's own
+        // descriptors so a child holding a large application model does not
+        // walk the model on every `set_props`.
         let state_checkpoint = self.checkpoint_view_object_if_updatable(&object)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
@@ -3006,39 +3018,28 @@ impl ShellRuntime {
         })
     }
 
-    /// Captures reachable ordinary objects and callable objects without invoking getters.
-    /// The returned closure restores descriptors in place only when their
+    /// Captures the view instance's own property descriptors without invoking
+    /// getters, only when the child actually defines `update`.
+    ///
+    /// The returned closure restores those own descriptors in place while their
     /// post-update state still permits the required redefinition/deletion,
     /// preserving object identity for callbacks and tasks that already captured
-    /// the instance. Private/internal slots, non-configurable additions, and a
-    /// property hardened from configurable to non-configurable cannot be
-    /// restored by JavaScript reflection.
-    /// The checkpoint, for a child that has script to run.
-    ///
-    /// `update_in_context` returns without calling anything when the instance
-    /// has no `update`, so for such a child the walk journals a graph nothing
-    /// is going to touch.
+    /// the instance. Nested objects, private/internal slots, non-configurable
+    /// additions, and a property hardened from configurable to non-configurable
+    /// are outside the rollback boundary.
     fn checkpoint_view_object_if_updatable(
         &self,
         object: &ViewObject,
     ) -> Result<Option<ViewStateCheckpoint>> {
-        let updatable = self.with_js(|ctx| {
-            let instance = object.value.clone().restore(ctx)?;
-            let update: Value = instance.get("update")?;
-            Ok(!(update.is_undefined() || update.is_null()))
-        })?;
-        if !updatable {
-            return Ok(None);
-        }
-        self.checkpoint_view_object(object).map(Some)
-    }
-
-    fn checkpoint_view_object(&self, object: &ViewObject) -> Result<ViewStateCheckpoint> {
         self.with_js(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
+            let update: Value = instance.get("update")?;
+            if update.is_undefined() || update.is_null() {
+                return Ok(None);
+            }
             let checkpoint: Function = ctx.globals().get("__checkpoint_view")?;
             let restore: Function = checkpoint.call((instance,))?;
-            Ok(ViewStateCheckpoint(Persistent::save(ctx, restore)))
+            Ok(Some(ViewStateCheckpoint(Persistent::save(ctx, restore))))
         })
     }
 
@@ -3151,7 +3152,7 @@ impl ShellRuntime {
             }
         };
 
-        self.callbacks.borrow_mut().commit();
+        let callbacks = self.callbacks.borrow_mut().commit().then_some(callbacks);
         // Taking the arena publishes the description and leaves a fresh scratch
         // arena behind, so the snapshot owns its nodes outright rather than
         // sharing them with the next build.
@@ -3362,11 +3363,12 @@ impl ShellRuntime {
         match described {
             Ok((roots, keys)) => match callback_generation {
                 Some(generation) if self.callbacks.borrow().has_staged() => {
-                    self.callbacks.borrow_mut().commit();
+                    let committed = self.callbacks.borrow_mut().commit();
+                    debug_assert!(committed);
                     recording.open = false;
                     let snapshot = RenderSnapshot::new(
                         self,
-                        generation,
+                        Some(generation),
                         roots.first().copied().unwrap_or_default(),
                         arena,
                         entry.application.clone(),
@@ -5039,12 +5041,15 @@ impl ShellRuntime {
             let arena = temporary.finish();
             match described {
                 Ok(Some(root)) => {
-                    if let Some(generation) = callback_generation {
-                        self.callbacks.borrow_mut().commit();
+                    if let Some(generation) = callback_generation
+                        && self.callbacks.borrow().has_staged()
+                    {
+                        let committed = self.callbacks.borrow_mut().commit();
+                        debug_assert!(committed);
                         callbacks.active = false;
                         let snapshot = RenderSnapshot::new(
                             self,
-                            generation,
+                            Some(generation),
                             root,
                             arena,
                             entry.application.clone(),
@@ -5068,6 +5073,10 @@ impl ShellRuntime {
                                 .into_any_element(),
                         ))
                     } else {
+                        if callbacks.active {
+                            self.callbacks.borrow_mut().abort();
+                            callbacks.active = false;
+                        }
                         crate::materialize::try_materialize_subtree(self, &arena, root, window, cx)
                             .map(Some)
                     }
@@ -6685,52 +6694,29 @@ globalThis.__gpui = (() => {
   globalThis.__initialize = (instance, props) => {
     if (typeof instance.init === "function") instance.init(props, __async_cx());
   };
-  // This journals ordinary reachable object and callable descriptors only. Restoration succeeds
-  // only while post-update descriptors remain legally redefinable/deletable.
-  // Reflection cannot see private/internal slots or undo non-configurable
-  // additions/hardening; the public declaration documents that boundary.
+  // Shallow checkpoint of the view instance's own property descriptors only.
+  // Walking the reachable object graph made every `set_props` pay for any large
+  // model the view holds. Restoration succeeds only while post-update own
+  // descriptors remain legally redefinable/deletable; nested objects,
+  // private/internal slots, and non-configurable additions/hardening are
+  // outside the rollback boundary documented in the public declarations.
   globalThis.__checkpoint_view = (instance) => {
-    const snapshots = [];
-    const seen = new Set();
-    const pending = [instance];
-    let propertyCount = 0;
-    while (pending.length > 0) {
-      const value = pending.pop();
-      if (
-        value === null ||
-        (typeof value !== "object" && typeof value !== "function") ||
-        seen.has(value)
-      ) continue;
-      if (snapshots.length >= 10_000) {
-        throw new RangeError("a nested view update reached the 10,000-object rollback limit");
-      }
-      seen.add(value);
-      const descriptors = Object.getOwnPropertyDescriptors(value);
-      const keys = Reflect.ownKeys(descriptors);
-      propertyCount += keys.length;
-      if (propertyCount > 100_000) {
-        throw new RangeError("a nested view update reached the 100,000-property rollback limit");
-      }
-      snapshots.push([value, descriptors]);
-      for (const key of keys) {
-        const descriptor = descriptors[key];
-        if (Object.prototype.hasOwnProperty.call(descriptor, "value")) {
-          pending.push(descriptor.value);
-        }
-      }
+    if (
+      instance === null ||
+      (typeof instance !== "object" && typeof instance !== "function")
+    ) {
+      return () => {};
     }
+    const descriptors = Object.getOwnPropertyDescriptors(instance);
     return () => {
-      for (let index = snapshots.length - 1; index >= 0; index -= 1) {
-        const [value, descriptors] = snapshots[index];
-        const saved = new Set(Reflect.ownKeys(descriptors));
-        for (const key of Reflect.ownKeys(value)) {
-          if (!saved.has(key)) {
-            const current = Object.getOwnPropertyDescriptor(value, key);
-            if (current?.configurable) delete value[key];
-          }
+      const saved = new Set(Reflect.ownKeys(descriptors));
+      for (const key of Reflect.ownKeys(instance)) {
+        if (!saved.has(key)) {
+          const current = Object.getOwnPropertyDescriptor(instance, key);
+          if (current?.configurable) delete instance[key];
         }
-        Object.defineProperties(value, descriptors);
       }
+      Object.defineProperties(instance, descriptors);
     };
   };
 
