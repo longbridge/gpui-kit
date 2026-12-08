@@ -2074,7 +2074,7 @@ mod tests {
                 },
             )
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let menu = window.read_with(cx, |host, _| host.menu.clone()).unwrap();
         let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
         #[cfg(feature = "gpui-fast")]

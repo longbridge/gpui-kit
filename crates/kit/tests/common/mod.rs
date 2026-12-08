@@ -30,7 +30,7 @@ pub fn open_window<V: Render>(
 
 /// The output of a task the test has already run to completion, e.g. an
 /// `open_window` request after `run_until_parked`.
-pub fn ready<T>(task: gpui_kit::Task<T>) -> T {
+pub fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
     use std::future::Future as _;
     let mut task = std::pin::pin!(task);
     match task

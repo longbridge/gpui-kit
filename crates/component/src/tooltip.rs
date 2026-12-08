@@ -506,7 +506,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -568,7 +568,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -628,7 +628,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -858,7 +858,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         let builds = Rc::new(Cell::new(0));
@@ -1000,7 +1000,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
@@ -1086,7 +1086,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -1127,7 +1127,7 @@ mod tests {
                 move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 

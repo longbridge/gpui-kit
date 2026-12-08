@@ -273,7 +273,9 @@ mod tests {
     fn tab_stops_cross_shaped_runs_and_multibyte_characters() {
         let text = "é\t中\t\tz\t";
         let mut shaped = layout(text, 10., 28.);
-        let remaining = shaped.runs[0].glyphs.split_off(3);
+        let mut glyphs = std::mem::take(&mut shaped.runs[0].glyphs).into_vec();
+        let remaining = glyphs.split_off(3).into_iter().collect();
+        shaped.runs[0].glyphs = glyphs.into_iter().collect();
         shaped.runs.push(ShapedRun {
             font_id: FontId(1),
             glyphs: remaining,

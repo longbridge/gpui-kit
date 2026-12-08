@@ -404,7 +404,7 @@ fn open_picker(
     // `open_window` resolves on a later turn of the executor.
     cx.run_until_parked();
     let (handle, view) = cx
-        .executor()
+        .foreground_executor()
         .block_test(opening)
         .expect("open test window");
     let language = view.read_with(cx, |picker, _| picker.language.clone());

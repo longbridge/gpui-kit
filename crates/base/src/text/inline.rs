@@ -2850,7 +2850,7 @@ pub(super) mod test_fonts {
                 }
                 shaped_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs,
+                    glyphs: glyphs.into_iter().collect(),
                 });
                 run_start += run.len;
             }

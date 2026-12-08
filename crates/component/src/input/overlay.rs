@@ -797,7 +797,7 @@ mod tests {
                 },
             )
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -879,7 +879,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);

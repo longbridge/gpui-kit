@@ -38,7 +38,7 @@ mod rendering {
     // behavior, but its check-mark asset contains no path.
     /// The output of a task the test has already run to completion, e.g. an
     /// `open_window` request after `run_until_parked`.
-    fn ready<T>(task: gpui_kit::Task<T>) -> T {
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
         match task
@@ -422,14 +422,15 @@ mod rendering {
 
     fn gutter_baselines_stay_fixed_when_line_contents_change() {
         let mut cx = context(Arc::new(Assets));
-        let (handle, view) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             open_kit_window(Default::default(), cx, |window, cx| {
                 cx.new(|cx| GutterBaselineEditor {
                     state: cx.new(|cx| EditorState::new(window, cx).default_value("A\n\nA")),
                 })
             })
-            .unwrap()
         });
+        cx.run_until_parked();
+        let (handle, view) = ready(opening).unwrap();
         let handle = handle.into();
         let state = cx.update(|cx| view.read(cx).state.clone());
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
@@ -529,14 +530,15 @@ mod rendering {
 
     fn gutter_labels_ignore_body_decorations() {
         let mut cx = context(Arc::new(Assets));
-        let (handle, view) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             open_kit_window(Default::default(), cx, |_, cx| {
                 cx.new(|_| GutterLabels {
                     body_style: TextStyle::default(),
                 })
             })
-            .unwrap()
         });
+        cx.run_until_parked();
+        let (handle, view) = ready(opening).unwrap();
         let handle = handle.into();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
