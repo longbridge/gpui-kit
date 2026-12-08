@@ -160,7 +160,9 @@ comparable between runs.
 
 A window that is hidden or covered receives no frames from the system. The
 driver then completes frames itself, so input, `wait`, screenshots and
-recordings keep working.
+recordings keep working. In the default background mode a window may not
+appear on screen at all, or count as covered. To watch it, set
+`GPUI_KIT_DRIVER_FOREGROUND=1`, which lets the application become active.
 
 ## Refuse driver input to a window
 

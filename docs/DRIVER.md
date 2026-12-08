@@ -93,6 +93,11 @@ frame arrives within 100 ms. `wait`, `frame` and recording pump hidden windows
 the same way. `render_to_image` renders the current scene offscreen and works
 regardless of occlusion.
 
+In the default background mode, windows were never on screen in testing on
+macOS: `windows` reports every window as `visible: false`, and frames always
+come from the driver's own pumping. `GPUI_KIT_DRIVER_FOREGROUND=1` shows them,
+at the cost of activating the application.
+
 ## Element lookup
 
 Selectors match over `TestQueryExt::elements`, which returns raw observed
