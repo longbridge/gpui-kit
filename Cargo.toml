@@ -165,6 +165,16 @@ gpui-pre = { opt-level = 3 }
 gpui-fast = { opt-level = 3 }
 gpui-fast-platform = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
+# Screenshots and driver recordings swap every read-back pixel from BGRA.
+gpui-pre-apple = { opt-level = 3 }
+gpui-fast-apple = { opt-level = 3 }
+gpui-pre-wgpu = { opt-level = 3 }
+gpui-fast-wgpu = { opt-level = 3 }
+# PNG encoding of screenshots filters and compresses every pixel.
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
 tree-sitter = { opt-level = 3 }
 gpui-pre-sum-tree = { opt-level = 3 }
 ropey = { opt-level = 3 }
