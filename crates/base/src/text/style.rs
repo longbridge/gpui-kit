@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
+use gpui::{HighlightStyle, Hsla, Rems, SharedString, StyleRefinement, rems};
 
 use crate::ColorTokens;
 
@@ -41,6 +41,74 @@ pub struct TextViewStyle {
     /// when `None`.
     table_row_hover: Option<Hsla>,
     is_dark: bool,
+    /// List markers drawn as shapes, or glyph markers when `None`.
+    list_markers: Option<ListMarkers>,
+}
+
+/// List markers drawn as shapes instead of glyphs, for a denser, more
+/// technical look than `•`, `◦` and `1.`.
+///
+/// Bullets are a filled square, a hollow square and then a dash by depth.
+/// Top-level ordered items show their number zero-padded (`01`, `02`…) in a
+/// small tag, optionally joined by a 1px rail from one step to the next, so a
+/// numbered list reads as a sequence of steps. Nested ordered items keep their
+/// regular number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListMarkers {
+    color: Hsla,
+    number_border: Option<Hsla>,
+    number_font: Option<SharedString>,
+    rail: Option<Hsla>,
+}
+
+impl ListMarkers {
+    /// Markers in `color`, with no tag border, number font or rail.
+    pub fn new(color: Hsla) -> Self {
+        Self {
+            color,
+            number_border: None,
+            number_font: None,
+            rail: None,
+        }
+    }
+
+    /// Sets the border of the tag around top-level numbers.
+    pub fn with_number_border(mut self, color: Hsla) -> Self {
+        self.number_border = Some(color);
+        self
+    }
+
+    /// Sets the font family of top-level numbers, the body font by default.
+    pub fn with_number_font(mut self, family: impl Into<SharedString>) -> Self {
+        self.number_font = Some(family.into());
+        self
+    }
+
+    /// Sets the rail joining the steps of a top-level ordered list.
+    pub fn with_rail(mut self, color: Hsla) -> Self {
+        self.rail = Some(color);
+        self
+    }
+
+    /// The color of bullets and numbers.
+    pub fn color(&self) -> Hsla {
+        self.color
+    }
+
+    /// The border of the tag around top-level numbers, if set.
+    pub fn number_border(&self) -> Option<Hsla> {
+        self.number_border
+    }
+
+    /// The font family of top-level numbers, if set.
+    pub fn number_font(&self) -> Option<&SharedString> {
+        self.number_font.as_ref()
+    }
+
+    /// The rail joining the steps of a top-level ordered list, if set.
+    pub fn rail(&self) -> Option<Hsla> {
+        self.rail
+    }
 }
 
 impl PartialEq for TextViewStyle {
@@ -66,6 +134,7 @@ impl PartialEq for TextViewStyle {
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
+            && self.list_markers == other.list_markers
     }
 }
 
@@ -114,7 +183,20 @@ impl TextViewStyle {
             table_background: None,
             table_row_hover: None,
             is_dark,
+            list_markers: None,
         }
+    }
+
+    /// Draws list markers as shapes; see [`ListMarkers`]. Task-list
+    /// checkboxes are unchanged.
+    pub fn with_list_markers(mut self, markers: ListMarkers) -> Self {
+        self.list_markers = Some(markers);
+        self
+    }
+
+    /// The list markers drawn as shapes, if set.
+    pub fn list_markers(&self) -> Option<&ListMarkers> {
+        self.list_markers.as_ref()
     }
 
     /// Sets the default body-text color.

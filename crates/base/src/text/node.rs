@@ -37,7 +37,7 @@ use crate::{
 };
 
 use super::{
-    SelectionFormat, TextViewStyle,
+    ListMarkers, SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -3626,6 +3626,69 @@ fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> Elemen
     (kind, span.map_or(ix, |span| span.start)).into()
 }
 
+/// Minimum width of the column of a top-level number tag.
+const LIST_TAG_COLUMN: f32 = 36.;
+
+/// A list marker drawn as a shape: a number tag for top-level ordered items,
+/// the regular number for nested ones, and a filled square, a hollow square or
+/// a dash for bullets by depth.
+fn list_marker_shape(
+    ix: usize,
+    options: NodeRenderOptions,
+    markers: &ListMarkers,
+    line_height: Pixels,
+    indent: Pixels,
+) -> Div {
+    let color = markers.color();
+    let top_level_number = options.ordered && options.depth == 0;
+    let shape: AnyElement = match (options.ordered, options.depth) {
+        (true, 0) => {
+            let number = options.list_start.unwrap_or(1) as usize + ix;
+            div()
+                .h(px(18.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .rounded(px(2.))
+                .when_some(markers.number_border(), |this, border| {
+                    this.border_1().border_color(border)
+                })
+                .when_some(markers.number_font().cloned(), |this, font| {
+                    this.font_family(font)
+                })
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(color)
+                .child(format!("{number:02}"))
+                .into_any_element()
+        }
+        (true, _) => div()
+            .text_color(color)
+            .child(
+                list_item_prefix(ix, options.list_start, true, options.depth)
+                    .trim_end()
+                    .to_string(),
+            )
+            .into_any_element(),
+        (false, 0) => div().size(px(5.)).bg(color).into_any_element(),
+        (false, 1) => div()
+            .size(px(5.))
+            .border_1()
+            .border_color(color)
+            .into_any_element(),
+        (false, _) => div().w(px(6.)).h(px(1.)).bg(color).into_any_element(),
+    };
+    div()
+        .flex_none()
+        .w(indent)
+        .h(line_height)
+        .flex()
+        .items_center()
+        .when(top_level_number, |this| this.justify_center())
+        .when(!top_level_number, |this| this.pl(px(5.)))
+        .child(shape)
+}
+
 /// A link's underline: a hairline in a translucent link color, so a run of
 /// links reads as text first and as links second.
 fn link_underline(style: &TextViewStyle) -> gpui::UnderlineStyle {
@@ -4096,30 +4159,41 @@ impl BlockNode {
             .relative()
             .items_start()
             .content_start()
-            .when(!options.todo && checked.is_none(), |this| {
-                // The marker hangs in an indent column, right-aligned against
-                // the text like an outside list marker, and steps back in
-                // color so the item text leads.
-                this.child(
-                    div()
-                        .flex_none()
-                        .min_w(indent)
-                        .pr(indent * 0.3)
-                        .text_right()
-                        .text_color(style.muted_foreground())
-                        .refine_style(style.list_style())
-                        .child(
-                            list_item_prefix(
-                                ix,
-                                options.list_start,
-                                options.ordered,
-                                options.depth,
-                            )
-                            .trim_end()
-                            .to_string(),
-                        ),
-                )
-            })
+            .when_some(
+                style
+                    .list_markers()
+                    .filter(|_| !options.todo && checked.is_none()),
+                |this, markers| {
+                    this.child(list_marker_shape(ix, options, markers, line_height, indent))
+                },
+            )
+            .when(
+                !options.todo && checked.is_none() && style.list_markers().is_none(),
+                |this| {
+                    // The marker hangs in an indent column, right-aligned against
+                    // the text like an outside list marker, and steps back in
+                    // color so the item text leads.
+                    this.child(
+                        div()
+                            .flex_none()
+                            .min_w(indent)
+                            .pr(indent * 0.3)
+                            .text_right()
+                            .text_color(style.muted_foreground())
+                            .refine_style(style.list_style())
+                            .child(
+                                list_item_prefix(
+                                    ix,
+                                    options.list_start,
+                                    options.ordered,
+                                    options.depth,
+                                )
+                                .trim_end()
+                                .to_string(),
+                            ),
+                    )
+                },
+            )
             .when_some(checked, |this, checked| {
                 // Todo list checkbox
                 let check_svg = if style.is_dark() {
@@ -4205,7 +4279,18 @@ impl BlockNode {
                 span,
             } => {
                 let body = body_font_size(node_cx, window);
-                let indent = body * 1.4;
+                // A top-level number tag needs a wider column than a glyph.
+                let markers = node_cx.style.list_markers();
+                let tag = markers.is_some() && options.ordered && options.depth == 0;
+                let indent = if tag {
+                    (body * 1.4).max(px(LIST_TAG_COLUMN))
+                } else {
+                    body * 1.4
+                };
+                let rail = markers
+                    .and_then(|markers| markers.rail())
+                    .filter(|_| tag && !options.is_last);
+                let line_height = window.line_height();
                 let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
                     (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
                         handler.clone(),
@@ -4220,8 +4305,22 @@ impl BlockNode {
                 div()
                     .w_full()
                     .min_w_0()
+                    .relative()
                     // Items breathe a little apart, less than paragraphs do.
                     .when(ix > 0, |this| this.pt(body * 0.25))
+                    // Joins this step's tag to the next step's.
+                    .when_some(rail, |this, rail| {
+                        let gap = if ix > 0 { body * 0.25 } else { px(0.) };
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(indent / 2. - px(0.5))
+                                .top(gap + line_height)
+                                .bottom(-(body * 0.25))
+                                .w(px(1.))
+                                .bg(rail),
+                        )
+                    })
                     .when(*spread, |this| this.child(div()))
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
@@ -4993,6 +5092,23 @@ impl BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_list_markers_builder() {
+        let markers = ListMarkers::new(gpui::red())
+            .with_number_border(gpui::blue())
+            .with_number_font("Mono")
+            .with_rail(gpui::green());
+        assert_eq!(markers.color(), gpui::red());
+        assert_eq!(markers.number_border(), Some(gpui::blue()));
+        assert_eq!(markers.number_font().map(|f| f.as_ref()), Some("Mono"));
+        assert_eq!(markers.rail(), Some(gpui::green()));
+
+        let style = TextViewStyle::default().with_list_markers(markers.clone());
+        assert_eq!(style.list_markers(), Some(&markers));
+        assert!(TextViewStyle::default().list_markers().is_none());
+        assert!(style != TextViewStyle::default());
+    }
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {
