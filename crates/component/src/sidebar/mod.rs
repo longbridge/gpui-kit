@@ -26,7 +26,13 @@ pub use header::*;
 pub use menu::*;
 
 const DEFAULT_WIDTH: Pixels = px(255.);
-const COLLAPSED_WIDTH: Pixels = px(48.);
+/// The width of a [`Sidebar`] that is collapsed to its icons
+/// ([`SidebarCollapsible::Icon`]).
+///
+/// The sidebar sets this width over the one its caller gave it, so a layout
+/// that needs the width before the sidebar is laid out, such as a window's
+/// minimum size, reads it here.
+pub const COLLAPSED_WIDTH: Pixels = px(48.);
 const SIDEBAR_TRANSITION_DURATION: Duration = Duration::from_millis(200);
 
 /// The way a [`Sidebar`] behaves when it is collapsed.

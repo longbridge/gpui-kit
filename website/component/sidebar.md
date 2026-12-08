@@ -279,6 +279,14 @@ Sidebar::new()
     )
 ```
 
+A sidebar that is collapsed to its icons is `sidebar::COLLAPSED_WIDTH` wide, whatever width it was given. Read the constant when a layout needs that width before the sidebar is laid out, such as a window's minimum size:
+
+```rust
+use gpui_kit::component::sidebar::COLLAPSED_WIDTH;
+
+let min_width = COLLAPSED_WIDTH + content_min_width;
+```
+
 ### Interactive Header with Popup Menu
 
 ```rust
