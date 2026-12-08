@@ -165,6 +165,9 @@ pub struct ShellRoot {
     /// The performance HUD, while a script has asked for one. See
     /// [`ShellRoot::show_fps_monitor`].
     fps_hud: Option<FpsHudRequest>,
+    /// Size to the content and draw no background. See
+    /// [`ShellRoot::set_fit_content`].
+    fit_content: bool,
 }
 
 /// Where the performance HUD sits over the window and how it behaves.
@@ -245,7 +248,38 @@ impl ShellRoot {
             toast_clock_ticks: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
+            fit_content: false,
         }
+    }
+
+    /// Lays the root out at its content's size instead of filling the window,
+    /// and leaves its background to whatever is behind it.
+    ///
+    /// For a view that floats over host UI and sizes itself — a popover, a
+    /// HUD, a panel with rounded corners — the way CSS `width: fit-content`
+    /// sizes a box by what is in it. The two go together: a fitted root does
+    /// not cover the window, so a background of its own would only paint a
+    /// rectangle behind content that may want transparent corners; a host
+    /// that wants one draws it around the root.
+    ///
+    /// A fitted root is a column with `min-height: 0`: in a column container it
+    /// stops at the container's height, so content that is itself a scroll
+    /// area keeps scrolling. Its content is not drawn through a cached view,
+    /// because a cached view needs its size before its content is laid out.
+    ///
+    /// The overlay layers (sheet, dialogs, toasts) are positioned inside the
+    /// root, so in a fitted root they are confined to its box. A floating view
+    /// that needs a window-wide dialog should open it from a full-size root.
+    pub fn set_fit_content(&mut self, fit: bool, cx: &mut Context<Self>) {
+        if self.fit_content != fit {
+            self.fit_content = fit;
+            cx.notify();
+        }
+    }
+
+    /// Whether [`Self::set_fit_content`] asked for a content-sized root.
+    pub fn fits_content(&self) -> bool {
+        self.fit_content
     }
 
     pub(crate) fn with_application(
@@ -885,16 +919,24 @@ impl Render for ShellRoot {
                 cx.listener(Self::blur_on_background_press),
             )
             .relative()
-            .size_full()
-            .bg(colors.background)
+            .map(|root| {
+                if self.fit_content {
+                    root.flex().flex_col().min_h_0()
+                } else {
+                    root.size_full().bg(colors.background)
+                }
+            })
             .text_color(colors.foreground)
             // Painted back to front; see the stacking order on `ShellRoot`.
             .child(TextSelectionLayer)
-            .child(
+            .child(if self.fit_content {
+                self.content.clone().into_any_element()
+            } else {
                 self.content
                     .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            )
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element()
+            })
             // Its content's spinners, so a step does not rebuild the content.
             .child({
                 crate::materialize::show_spins_of(self.content.entity_id());
@@ -1272,6 +1314,65 @@ mod tests {
             let content = cx.new(|_| Content).into();
             ShellRoot::new(content, window, cx)
         })
+    }
+
+    /// Content-sized: a fitted root takes its content's height in its parent,
+    /// where a default root fills the parent.
+    #[gpui::test]
+    fn a_fitted_root_takes_its_contents_size(cx: &mut TestAppContext) {
+        struct Sized;
+        impl Render for Sized {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(120.)).h(px(40.))
+            }
+        }
+        struct Host {
+            root: Entity<ShellRoot>,
+            below: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let below = self.below.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(400.))
+                    .h(px(300.))
+                    .child(self.root.clone())
+                    .child(
+                        gpui::canvas(move |bounds, _, _| below.set(Some(bounds)), |_, _, _, _| {})
+                            .flex_shrink_0()
+                            .w(px(10.))
+                            .h(px(10.)),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let below = Rc::new(std::cell::Cell::new(None));
+        let below_for_host = below.clone();
+        let (host, cx) = cx.add_window_view(move |window, cx| {
+            let root = cx.new(|cx| {
+                let content = cx.new(|_| Sized).into();
+                ShellRoot::new(content, window, cx)
+            });
+            Host {
+                root,
+                below: below_for_host,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let filled = below.get().expect("painted").origin.y;
+        // The 10px marker shares the 300px column, so a filling root gets the
+        // rest of it.
+        assert_eq!(filled, px(290.), "a default root fills its parent");
+
+        let root = host.read_with(cx, |host, _| host.root.clone());
+        root.update(cx, |root, cx| root.set_fit_content(true, cx));
+        assert!(root.read_with(cx, |root, _| root.fits_content()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fitted = below.get().expect("painted").origin.y;
+        assert_eq!(fitted, px(40.), "a fitted root is as tall as its content");
     }
 
     fn view(cx: &mut VisualTestContext) -> AnyView {
