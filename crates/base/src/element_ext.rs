@@ -14,6 +14,18 @@ pub trait ElementExt: ParentElement + Sized {
         crate::text_selection::text_selection_scope(scope, self)
     }
 
+    /// Keeps a text selection that starts inside this element inside it, as
+    /// CSS `user-select: contain` does: a drag from its text never reaches
+    /// text outside it, and a drag from outside never reaches its text. The
+    /// text inside still selects together. `id` must be unique among this
+    /// element's siblings.
+    fn contain_text_selection(self, id: impl Into<ElementId>) -> impl IntoElement
+    where
+        Self: IntoElement,
+    {
+        crate::text_selection::contain_text_selection(id.into(), self)
+    }
+
     /// Keeps the window's text selection when this element is pressed, for
     /// one that acts on the selection, such as a button beside it: pressing
     /// anywhere on it neither clears the selection nor starts a new one, so
