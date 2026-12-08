@@ -128,8 +128,8 @@ fn materialize_factory_subtree(
 use smallvec::SmallVec;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, InteractiveElement, IntoElement,
-    Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, DefiniteLength, InteractiveElement,
+    IntoElement, Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 
@@ -416,6 +416,11 @@ struct Behavior {
     /// on an outside press through exactly this listener, and until now a
     /// script had no way to.
     on_mouse_down_out: Option<CallbackId>,
+    /// Paths dropped on this element: files dragged in from the desktop, or a
+    /// `drag_paths` source in the same window.
+    on_drop: Option<CallbackId>,
+    /// The paths this element offers when the pointer drags it.
+    drag_paths: Option<crate::DraggedPaths>,
     /// Wheel and trackpad scrolling over this element.
     on_scroll_wheel: Option<CallbackId>,
     /// A pinch-to-zoom gesture over this element.
@@ -653,6 +658,8 @@ impl Behavior {
             || self.on_window_mouse_move.is_some()
             || !self.on_window_mouse_up.is_empty()
             || self.on_mouse_down_out.is_some()
+            || self.on_drop.is_some()
+            || self.drag_paths.is_some()
             || self.on_scroll_wheel.is_some()
             || self.on_pinch.is_some()
             || !self.on_action.is_empty()
@@ -2162,6 +2169,8 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
             !behavior.on_window_mouse_up.is_empty(),
         ),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
+        ("on_drop", behavior.on_drop.is_some()),
+        ("drag_paths", behavior.drag_paths.is_some()),
         ("on_scroll_wheel", behavior.on_scroll_wheel.is_some()),
         ("on_pinch", behavior.on_pinch.is_some()),
         ("on_action", !behavior.on_action.is_empty()),
@@ -2326,6 +2335,8 @@ fn flex_element(
         && behavior.on_mouse_down.is_empty()
         && behavior.on_mouse_up.is_empty()
         && behavior.on_mouse_down_out.is_none()
+        && behavior.on_drop.is_none()
+        && behavior.drag_paths.is_none()
         && behavior.on_scroll_wheel.is_none()
         && behavior.on_pinch.is_none()
         && behavior.on_action.is_empty()
@@ -2359,6 +2370,7 @@ fn flex_element(
             dispatch_click(&runtime, callback, event, window, cx);
         });
     }
+    let stateful = with_path_drag_and_drop(stateful, &behavior, runtime);
     let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let bounds_writer = Rc::clone(&bounds);
     let mut stateful = stateful.on_prepaint(move |value, _, _| bounds_writer.set(Some(value)));
@@ -2427,6 +2439,43 @@ fn flex_element(
         (false, false) => stateful,
     };
     finish(stateful, refinement, children)
+}
+
+/// `drag_paths` and `on_drop`: paths as a drag value, the way a desktop file
+/// manager hands them over.
+///
+/// A drop listens for both shapes a path drag arrives in — GPUI's
+/// [`gpui::ExternalPaths`] for files from outside the app, and
+/// [`crate::DraggedPaths`] for a script source in this window — so a drop zone
+/// is written once for either. The source half is an ordinary GPUI drag: a
+/// click that does not move still reaches `on_click`.
+fn with_path_drag_and_drop<E>(element: E, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> E
+where
+    E: StatefulInteractiveElement,
+{
+    let mut element = element;
+    if !behavior.disabled
+        && let Some(paths) = &behavior.drag_paths
+    {
+        element = element.on_drag(paths.clone(), |paths, cursor_offset, _, cx| {
+            cx.new(|_| crate::drag_paths::DraggedPathsPreview::new(paths, cursor_offset))
+        });
+    }
+    if let Some(callback) = behavior.on_drop {
+        let external = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+            if let Some(runtime) = external.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+        let internal = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &crate::DraggedPaths, window, cx| {
+            if let Some(runtime) = internal.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+    }
+    element
 }
 
 /// Whether a hover transition from this snapshot still describes the pointer.
@@ -2863,6 +2912,7 @@ pub(in crate::materialize) fn resolve_ops(
                     behavior.on_window_mouse_up.push((MOUSE_FORWARD, *id))
                 }
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
+                "on_drop" => behavior.on_drop = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
@@ -3393,6 +3443,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 .first()
                 .and_then(|value| value.as_str().ok())
                 .map(SharedString::from);
+        }
+        "drag_paths" => {
+            let paths: Vec<std::path::PathBuf> = args
+                .iter()
+                .filter_map(|value| value.as_str().ok())
+                .map(std::path::PathBuf::from)
+                .collect();
+            behavior.drag_paths = (!paths.is_empty()).then(|| crate::DraggedPaths::new(paths));
         }
         "href" => {
             behavior.href = args
