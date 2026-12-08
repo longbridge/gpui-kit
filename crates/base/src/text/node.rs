@@ -3251,6 +3251,7 @@ impl Paragraph {
                     .object_fit(ObjectFit::Contain)
                     .max_w(relative(1.))
                     .when_some(image.width, |this, width| this.w(width))
+                    .when_some(image.height, |this, height| this.h(height))
                     .with_fallback(move || BrokenImage::new(alt.clone()).into_any_element())
                     .when_some(image_link, |this, link| {
                         linked_image(this, link.url, link_click_handler.clone())
