@@ -16,9 +16,9 @@ use std::rc::Weak;
 use gpui::ScrollStrategy;
 use gpui_base::NumberStep;
 use gpui_base::ValueMapping;
-use gpui_base::VirtualListScrollHandle;
 use gpui_base::input::{InputBaseState, InputModeKind};
 use gpui_base::slider::SliderValue;
+use gpui_base::{ScrollbarHandle as _, VirtualListScrollHandle};
 use rquickjs::{
     Ctx, FromJs, Function, Object, Persistent, Result as JsResult, Value, function::Func,
 };
@@ -1088,6 +1088,49 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }),
     )?;
 
+    // Where the list is, read back by the script as pairs of scalars that the
+    // prelude shapes into objects. The offset counts up from the start (GPUI's
+    // counts down as the content moves up), so a script reads how far it has
+    // scrolled; never negative, an overscroll included.
+    let offset = runtime.clone();
+    globals.set(
+        "__virtual_scroll_offset",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+                let offset = live_virtual_scroll(&ctx, &offset, handle)?.offset();
+                Ok(vec![scrolled(offset.x), scrolled(offset.y)])
+            },
+        ),
+    )?;
+    let content_size = runtime.clone();
+    globals.set(
+        "__virtual_scroll_content_size",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+                let size = live_virtual_scroll(&ctx, &content_size, handle)?.content_size();
+                Ok(vec![
+                    f64::from(f32::from(size.width)),
+                    f64::from(f32::from(size.height)),
+                ])
+            },
+        ),
+    )?;
+    let viewport_size = runtime.clone();
+    globals.set(
+        "__virtual_scroll_viewport_size",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+                let size = live_virtual_scroll(&ctx, &viewport_size, handle)?
+                    .viewport_bounds()
+                    .size;
+                Ok(vec![
+                    f64::from(f32::from(size.width)),
+                    f64::from(f32::from(size.height)),
+                ])
+            },
+        ),
+    )?;
+
     let discard_virtual_scroll = runtime.clone();
     globals.set(
         "__virtual_scroll_release",
@@ -1601,6 +1644,12 @@ fn refuse_mutation_in_render(ctx: &Ctx<'_>, api: &str) -> JsResult<()> {
         ));
     }
     Ok(())
+}
+
+/// How far a scroll area has moved from its start, from GPUI's offset, which
+/// falls below zero as the content scrolls.
+fn scrolled(offset: gpui::Pixels) -> f64 {
+    (-f64::from(f32::from(offset))).max(0.)
 }
 
 fn live_virtual_scroll(

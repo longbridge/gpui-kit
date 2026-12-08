@@ -254,6 +254,8 @@ and `sessionStorage`, and diagnostics are JavaScript's own global `console`.
 | `.href(url)` | Gives a `Link` an absolute HTTP(S) target opened by the host |
 | `.transition(property, policy)` | Animates a later target change in native Rust code |
 | `.loop(property, { from, to, duration })` | Swings a property back and forth forever in native Rust code, without calling the script again |
+| `.frames(list, interval)` | Shows one string after another as the element's text (a text spinner), redrawing only when the next one is due |
+| `.spin(duration)` | Turns an `svg` once every `duration` ms; in the window's root view a step repaints only the spinner |
 | `.spring(property, policy?)` | Springs a later target change in native Rust code |
 | `.overflow_scrollbar()` | Scrolls both axes and paints native scrollbars |
 | `.overflow_x_scrollbar()` / `.overflow_y_scrollbar()` | Scrolls one axis and paints its native scrollbar |
