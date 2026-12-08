@@ -9107,6 +9107,158 @@ export default class Surface extends View {
     );
 }
 
+/// One `on_drop` hears both shapes a path drag arrives in: files dragged in
+/// from the desktop, and a `drag_paths` row in the same window. A plain click
+/// on the row is still a click.
+#[gpui::test]
+fn a_drop_zone_receives_desktop_files_and_dragged_path_rows(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Files extends View {
+  init(_props, _cx) {
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(300)
+      .h(300)
+      .child(
+        div()
+          .id("row")
+          .w(300)
+          .h(50)
+          .drag_paths(["/tmp/a/report.md", "/tmp/b"])
+          .on_click((_event, cx) => {
+            this.log.push("click");
+            cx.notify();
+          }),
+      )
+      .child(
+        div()
+          .id("zone")
+          .w(300)
+          .h(100)
+          .on_drop((event, cx) => {
+            this.log.push(`drop:${event.paths.join(",")}`);
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+
+    let row = point(px(20.), px(20.));
+    let zone = point(px(20.), px(100.));
+
+    // A click without movement stays a click.
+    context.simulate_click(row, Modifiers::default());
+    context.run_until_parked();
+
+    // Files from the desktop.
+    context.simulate_event(gpui::FileDropEvent::Entered {
+        position: zone,
+        paths: gpui::ExternalPaths(
+            [std::path::PathBuf::from("/Users/me/photo.png")]
+                .into_iter()
+                .collect(),
+        ),
+    });
+    context.simulate_event(gpui::FileDropEvent::Submit { position: zone });
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    // The row dragged onto the zone.
+    context.simulate_mouse_move(row, None, Modifiers::default());
+    context.simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(
+        point(px(40.), px(60.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_move(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        tree.contains("log=click drop:/Users/me/photo.png drop:/tmp/a/report.md,/tmp/b"),
+        "a click, a desktop drop and a dragged row, each heard once: {tree}"
+    );
+}
+
+/// `drag_paths` refuses what no platform could hand over as a path.
+#[gpui::test]
+fn drag_paths_refuses_an_empty_list(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Files extends View {
+  render(_cx) {
+    let message = "none";
+    try {
+      div().id("row").drag_paths([]);
+    } catch (error) {
+      message = `${error.name}`;
+    }
+    return div().child(`error=${message}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop-empty", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree.contains("error=TypeError"), "{tree}");
+}
+
 /// A pinch reaches the element under it with GPUI's zoom delta and phase, so a
 /// script can zoom a viewport the way it would with the wheel.
 #[gpui::test]

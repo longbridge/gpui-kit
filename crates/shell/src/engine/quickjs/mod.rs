@@ -4285,6 +4285,33 @@ impl ShellRuntime {
         });
     }
 
+    /// Delivers a drop of paths as `{ paths }`, whether they came from the
+    /// desktop or from a `drag_paths` source in this window.
+    ///
+    /// The paths are lossily converted: a script works in strings, and a name
+    /// that is not valid Unicode has no faithful string to give it anyway.
+    pub(crate) fn dispatch_path_drop(
+        self: &Rc<Self>,
+        id: CallbackId,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.dispatch_simple_event(id, "path drop", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            let list = rquickjs::Array::new(ctx.clone())?;
+            for (index, path) in paths.into_iter().enumerate() {
+                list.set(index, path)?;
+            }
+            payload.set("paths", list)?;
+            Ok(payload)
+        });
+    }
+
     /// Delivers one mouse press or release to a script handler.
     ///
     /// One method for four element builders because the payload is the same
@@ -6567,6 +6594,15 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "toggle_zoom", [dockTarget(group, api), groupNode(group, api)]);
     return this;
   };
+  // The paths cross as one argument each: the bridge carries strings, not
+  // arrays, and the list is what the drop receives back.
+  methods.drag_paths = function (paths) {
+    if (!Array.isArray(paths)) {
+      throw new TypeError("drag_paths(paths) expects an array of path strings");
+    }
+    __apply(this.__id, "drag_paths", paths);
+    return this;
+  };
   methods.drag_tab = function (group, index) {
     const api = "drag_tab(group, index)";
     __apply(this.__id, "drag_tab", [dockTarget(group, api), groupNode(group, api), wholeAt(index, api)]);
@@ -7334,6 +7370,7 @@ impl ShellRuntime {
                 "on_mouse_down",
                 "on_mouse_up",
                 "on_mouse_down_out",
+                "on_drop",
                 "on_scroll_wheel",
                 "on_pinch",
                 "on_action",
@@ -8324,6 +8361,7 @@ impl ShellRuntime {
             | "on_key_up"
             | "on_modifiers_changed"
             | "on_mouse_down_out"
+            | "on_drop"
             | "on_scroll_wheel"
             | "on_pinch"
             | "tab_bar"
@@ -8388,6 +8426,7 @@ impl ShellRuntime {
             | "tab_index"
             | "tab_stop"
             | "href"
+            | "drag_paths"
             | "id"
             | "group"
             | "overflow_scroll"
@@ -8479,6 +8518,7 @@ impl ShellRuntime {
                     "loop" => "loop",
                     "spring" => "spring",
                     "href" => "href",
+                    "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
                 if name == "id"
@@ -8630,6 +8670,21 @@ impl ShellRuntime {
                     return Err(js_error::type_error(
                         ctx,
                         "tab_index(index) expects a whole number",
+                    ));
+                }
+                // A path is opaque data here, but an empty one or one with a
+                // NUL in it is no path any platform can hand over.
+                if name == "drag_paths"
+                    && (bridged.is_empty()
+                        || !bridged.iter().all(|value| {
+                            value
+                                .as_str()
+                                .is_ok_and(|path| !path.is_empty() && !path.contains('\0'))
+                        }))
+                {
+                    return Err(js_error::type_error(
+                        ctx,
+                        "drag_paths(paths) expects a non-empty array of non-empty path strings",
                     ));
                 }
                 if name == "href" {
@@ -10552,6 +10607,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_key_up" => "on_key_up",
         "on_modifiers_changed" => "on_modifiers_changed",
         "on_mouse_down_out" => "on_mouse_down_out",
+        "on_drop" => "on_drop",
         "on_scroll_wheel" => "on_scroll_wheel",
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
