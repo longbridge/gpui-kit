@@ -12,7 +12,7 @@ use markup5ever_rcdom::{Node, NodeData, RcDom};
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
     self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
-    Table, TableRow, TextMark,
+    Table, TableRow, TextMark, VerticalAlign,
 };
 
 const BLOCK_ELEMENTS: [&str; 36] = [
@@ -246,6 +246,12 @@ fn value_to_length(value: &str) -> Option<DefiniteLength> {
 }
 
 /// Get width, height from attributes or parse them from style attribute.
+fn attr_vertical_align(attrs: &RefCell<Vec<html5ever::Attribute>>) -> VerticalAlign {
+    attr_value(attrs, local_name!("align"))
+        .and_then(|align| VerticalAlign::from_html_align(&align))
+        .unwrap_or_default()
+}
+
 fn attr_width_height(
     attrs: &RefCell<Vec<html5ever::Attribute>>,
 ) -> (Option<DefiniteLength>, Option<DefiniteLength>) {
@@ -477,12 +483,14 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 let alt = attr_value(attrs, local_name!("alt"));
                 let title = attr_value(attrs, local_name!("title"));
                 let (width, height) = attr_width_height(attrs);
+                let vertical_align = attr_vertical_align(attrs);
 
                 paragraph.push_image(ImageNode {
                     url: src.into(),
                     alt: alt.map(Into::into),
                     width,
                     height,
+                    vertical_align,
                     title: title.map(Into::into),
                     ..Default::default()
                 });
@@ -580,6 +588,7 @@ fn parse_node(
                 let alt = attr_value(&attrs, local_name!("alt"));
                 let title = attr_value(&attrs, local_name!("title"));
                 let (width, height) = attr_width_height(&attrs);
+                let vertical_align = attr_vertical_align(&attrs);
 
                 let mut paragraph = HtmlParagraph::default();
                 paragraph.push_image(ImageNode {
@@ -588,6 +597,7 @@ fn parse_node(
                     alt: alt.map(Into::into),
                     width,
                     height,
+                    vertical_align,
                     ..Default::default()
                 });
 
@@ -1331,6 +1341,32 @@ mod tests {
         assert_eq!(super::value_to_length("100%"), Some(relative(1.)));
         assert_eq!(super::value_to_length("56%"), Some(relative(0.56)));
         assert_eq!(super::value_to_length("240"), Some(px(240.).into()));
+    }
+
+    #[test]
+    fn test_image_align() {
+        use crate::text::node::VerticalAlign;
+        let mut cx = NodeContext::default();
+        for (align, expected) in [
+            ("absmiddle", VerticalAlign::Middle),
+            ("middle", VerticalAlign::Middle),
+            ("TextTop", VerticalAlign::TextTop),
+            ("top", VerticalAlign::Top),
+            ("bottom", VerticalAlign::Baseline),
+            ("absbottom", VerticalAlign::Bottom),
+            ("left", VerticalAlign::Baseline),
+        ] {
+            let html =
+                format!(r#"<p>Hi <img src="https://example.com/e.png" align="{align}"></p>"#);
+            let document = super::parse(&html, &mut cx).unwrap();
+            // The image may be wrapped in a root block; its debug output
+            // names the alignment wherever it is.
+            let debug = format!("{:?}", document.blocks);
+            assert!(
+                debug.contains(&format!("vertical_align: {expected:?},")),
+                "align={align}: {debug}"
+            );
+        }
     }
 
     #[test]
