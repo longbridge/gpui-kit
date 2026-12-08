@@ -45,7 +45,6 @@ members = [
 resolver = "2"
 
 [workspace.package]
-publish = false
 edition = "2024"
 
 [workspace.dependencies]
@@ -55,9 +54,7 @@ gpui-base = { path = "crates/base", version = "0.13.0", default-features = false
 gpui-component-macros = { path = "crates/component-macros", version = "0.13.0" }
 gpui-kit-assets = { path = "crates/assets", version = "0.13.0", default-features = false }
 gpui-fps = { path = "crates/fps", version = "0.13.0", default-features = false }
-gpui-shell = { path = "crates/shell", version = "0.13.0", default-features = false }
 gpui-webview = { path = "crates/webview", version = "0.13.0", default-features = false }
-story = { path = "crates/story" }
 
 # GPUI comes from the `gpui-pre-*` snapshots of Zed's crates, and any snapshot
 # may change GPUI's API. These requirements are what the published gpui-kit
@@ -115,9 +112,6 @@ syntect = { version = "5.3.0", default-features = false, features = [
 ] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 tracing = "0.1.41"
-wasm-bindgen = "0.2.113"
-# Use errno stub for WASM
-errno = { version = "0.3.14", default-features = false }
 
 [workspace.dependencies.windows]
 features = ["Wdk", "Wdk_System", "Wdk_System_SystemServices"]
@@ -157,7 +151,6 @@ split-debuginfo = "unpacked"
 # long unoptimized, so optimizing them only adds compile time.
 [profile.dev.package]
 resvg = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 smol = { opt-level = 3 }
