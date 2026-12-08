@@ -140,10 +140,10 @@ impl TextView {
     }
     /// Fades streamed text in the way Claude reveals a reply: the words a `set_text` or
     /// `push_str` adds start transparent and light up one after another, each reaching full
-    /// color over 280 ms. A chunk far larger than one keystroke burst -- a backfill, a replay --
-    /// fades as a whole instead, since nobody typed it. Text that replaces rather than extends
-    /// the current content shows at once, and reduced motion disables the fade. Use
-    /// [`Self::motion`] for other timing.
+    /// color over 280 ms. A long update compresses the stagger so the last word still starts
+    /// within the 280 ms fade. Text that replaces rather than extends the current content
+    /// shows at once, and reduced motion disables the fade. Use [`Self::motion`] for other
+    /// timing.
     pub fn stream_fade(mut self, value: bool) -> Self {
         self.stream_fade = Some(value);
         self
