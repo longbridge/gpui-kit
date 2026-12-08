@@ -90,7 +90,7 @@ fn main() {
                 parent_clicks: 0,
             })
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

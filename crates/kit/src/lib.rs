@@ -37,7 +37,7 @@
 //!         .run(|cx| {
 //!             gpui_kit::init(cx);
 //!             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-//!                 .expect("failed to open window");
+//!                 .detach_and_log_err(cx);
 //!         });
 //! }
 //! ```
@@ -168,7 +168,7 @@ pub use gpui_base::is_mobile;
 ///         .run(|cx| {
 ///             gpui_kit::init(cx);
 ///             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-///                 .expect("failed to open window");
+///                 .detach_and_log_err(cx);
 ///         });
 /// }
 /// ```
@@ -183,22 +183,32 @@ pub use ::gpui_kit_assets as assets;
 /// Call [`init`] before opening application windows.
 /// The builder returns application content, not another Root.
 ///
-/// In an async context, call this inside `cx.update`.
+/// Like [`App::open_window`], the window opens asynchronously: the returned
+/// task resolves once it is open. Dropping a pending task cancels the
+/// request, so `.detach()` it (or `.detach_and_log_err(cx)`) when nothing
+/// needs the result. In an async context, call this inside `cx.update`.
 pub fn open_window<V: Render>(
     options: WindowOptions,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> Result<(AnyWindowHandle, Entity<V>)> {
-    let mut built = None;
-    let window = cx.open_window(options, |window, cx| {
-        let view = build(window, cx);
-        built = Some(view.clone());
-        cx.new(|cx| base::Root::new(view, window, cx))
-    })?;
-    Ok((
-        window.into(),
-        built.expect("open_window ran its build closure"),
-    ))
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Result<(AnyWindowHandle, Entity<V>)>> {
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let window = cx.open_window(options, {
+        let built = built.clone();
+        move |window, cx| {
+            let view = build(window, cx);
+            *built.borrow_mut() = Some(view.clone());
+            cx.new(|cx| base::Root::new(view, window, cx))
+        }
+    });
+    cx.spawn(async move |_| {
+        let window = window.await?;
+        let view = built
+            .borrow_mut()
+            .take()
+            .expect("open_window ran its build closure");
+        Ok((window.into(), view))
+    })
 }
 
 // Mobile applications provide their platform with `Application::with_platform`.

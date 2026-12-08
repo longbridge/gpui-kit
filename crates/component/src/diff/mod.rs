@@ -753,20 +753,31 @@ fn render_diff(
                 // single-axis wheel remapping. The sibling mask owns X input.
                 .when(!soft_wrap, |this| this.overflow_x_hidden())
                 .track_scroll(&horizontal)
-                .child(gpui_base::ScrollBounce::new(
-                    "diff-bounce",
-                    &scrollbar,
-                    list(scrollbar.clone(), move |ix, window, cx| {
-                        let row = &rows[ix];
-                        div()
-                            .id(("diff-file", row.file()))
-                            .w_full()
-                            .child(render_row(row, code.clone(), window, cx))
-                            .into_any_element()
+                .child({
+                    // The bounce wrapper owns the wheel input for the list
+                    // (it claims the gesture in the capture phase and moves
+                    // the offset itself), so a wheel scroll reaches the owner
+                    // only as the render the wrapper asks for. Observers of
+                    // the state are told here, with [`DiffEvent::Scrolled`].
+                    let entity = cx.entity();
+                    gpui_base::ScrollBounce::new(
+                        "diff-bounce",
+                        &scrollbar,
+                        list(scrollbar.clone(), move |ix, window, cx| {
+                            let row = &rows[ix];
+                            div()
+                                .id(("diff-file", row.file()))
+                                .w_full()
+                                .child(render_row(row, code.clone(), window, cx))
+                                .into_any_element()
+                        })
+                        .w(content_width)
+                        .h_full(),
+                    )
+                    .on_scroll(move |_, cx| {
+                        entity.update(cx, |_, cx| cx.emit(DiffEvent::Scrolled));
                     })
-                    .w(content_width)
-                    .h_full(),
-                ))
+                })
                 .children(pinned)
                 .into_any_element(),
             scrollbar.clone(),

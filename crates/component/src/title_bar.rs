@@ -671,11 +671,12 @@ mod tests {
             clicks: clicks.clone(),
         });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         (cx, clicks)
@@ -751,11 +752,12 @@ mod tests {
             start_padding,
         });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx

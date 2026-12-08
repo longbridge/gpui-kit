@@ -204,6 +204,17 @@ impl SliderState {
 
     /// Set the minimum value of the slider, default: 0.0
     pub fn min(mut self, min: f32) -> Self {
+        self.put_min(min);
+        self
+    }
+
+    /// Set the maximum value of the slider, default: 100.0
+    pub fn max(mut self, max: f32) -> Self {
+        self.put_max(max);
+        self
+    }
+
+    fn put_min(&mut self, min: f32) {
         if self.mapping.is_logarithmic() {
             assert!(
                 min > 0.0,
@@ -216,11 +227,9 @@ impl SliderState {
         }
         self.min = min;
         self.update_thumb_pos();
-        self
     }
 
-    /// Set the maximum value of the slider, default: 100.0
-    pub fn max(mut self, max: f32) -> Self {
+    fn put_max(&mut self, max: f32) {
         if self.mapping.is_logarithmic() {
             assert!(
                 max > self.min,
@@ -229,7 +238,6 @@ impl SliderState {
         }
         self.max = max;
         self.update_thumb_pos();
-        self
     }
 
     /// Set the step value of the slider, default: 1.0
@@ -299,6 +307,39 @@ impl SliderState {
     ) {
         self.value = value.into();
         self.update_thumb_pos();
+        cx.notify();
+    }
+
+    /// Update the minimum value after construction, such as when the length
+    /// of a media file becomes known after its seek bar is made. See
+    /// [`Self::min`].
+    ///
+    /// The thumb moves to its value's place in the new range. A value outside
+    /// the range stays as it is and its thumb stands at the nearer end, as
+    /// with [`Self::set_value`]. Emits no event.
+    ///
+    /// Under a logarithmic mapping this asserts as [`Self::min`] does: to move
+    /// the range above its current `max`, call [`Self::set_max`] first.
+    pub fn set_min(&mut self, min: f32, _: &mut Window, cx: &mut Context<Self>) {
+        self.put_min(min);
+        cx.notify();
+    }
+
+    /// Update the maximum value after construction. See [`Self::max`] and
+    /// [`Self::set_min`].
+    ///
+    /// Under a logarithmic mapping this asserts as [`Self::max`] does: to move
+    /// the range below its current `min`, call [`Self::set_min`] first.
+    pub fn set_max(&mut self, max: f32, _: &mut Window, cx: &mut Context<Self>) {
+        self.put_max(max);
+        cx.notify();
+    }
+
+    /// Update the step value after construction. See [`Self::step`].
+    ///
+    /// The value stays as it is; the next drag or key lands on the new step.
+    pub fn set_step(&mut self, step: f32, _: &mut Window, cx: &mut Context<Self>) {
+        self.step = step;
         cx.notify();
     }
 
@@ -1585,6 +1626,33 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.value(), SliderValue::Range(50., 50.));
             assert_eq!(state.percentage(), 0.5..0.5);
+        });
+    }
+
+    #[gpui::test]
+    fn a_range_and_step_set_after_construction_drive_the_thumb(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = sized(SliderState::new().default_value(50.), cx);
+        state.update_in(cx, |state, window, cx| {
+            state.set_max(200., window, cx);
+            state.set_min(-50., window, cx);
+            state.set_step(25., window, cx);
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.percentage(), 0.0..0.4);
+        });
+
+        // 32px is 30 in the new range, between the steps 25 and 50 counted from -50.
+        drag(&state, 32., false, cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.value()),
+            SliderValue::Single(25.)
+        );
+
+        // A value past the new end stays, and its thumb stands at the end.
+        state.update_in(cx, |state, window, cx| state.set_max(0., window, cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.value(), SliderValue::Single(25.));
+            assert_eq!(state.percentage(), 0.0..1.0);
         });
     }
 

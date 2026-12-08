@@ -7,7 +7,7 @@ documentation = "https://docs.rs/gpui-component"
 homepage = "https://gpui-kit.com"
 repository = "https://github.com/longbridge/gpui-kit"
 readme = "../../README.md"
-version = "0.12.0"
+version = "0.13.0"
 publish = true
 edition.workspace = true
 
@@ -91,7 +91,9 @@ tree-sitter-astro = ["tree-sitter", "dep:tree-sitter-astro-next"]
 tree-sitter-bash = ["tree-sitter", "dep:tree-sitter-bash"]
 tree-sitter-c = ["tree-sitter", "dep:tree-sitter-c"]
 tree-sitter-cmake = ["tree-sitter", "dep:tree-sitter-cmake"]
-tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp"]
+# The C++ highlight query chains tree-sitter-c's under the C++-specific
+# rules, so the C++ feature pulls the C grammar's query in.
+tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp", "tree-sitter-c"]
 tree-sitter-csharp = ["tree-sitter", "dep:tree-sitter-c-sharp"]
 tree-sitter-css = ["tree-sitter", "dep:tree-sitter-css"]
 tree-sitter-diff = ["tree-sitter", "dep:tree-sitter-diff"]
@@ -270,9 +272,26 @@ windows-collections = { version = "0.3", optional = true }
 windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-gpui-fast = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support", "bench-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
 indoc = "2"
+
+# The theme font-probe tests borrow the platform's real text system. macOS
+# constructs AppleTextSystem directly, because creating the Mac platform
+# requires the main thread (gpui-base's text_wrapper documents the
+# constraint); runtime_shaders keeps that crate's build script from needing a
+# full Xcode toolchain (the workspace's gpui_platform enables it everywhere
+# else). The other desktops borrow theirs through the platform selector, as
+# the wrap-width and shaping tests in gpui-base do.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dev-dependencies]
+# x11 keeps the Linux platform crate in the configuration gpui-kit itself
+# builds (its default features add x11 to the workspace's wayland): the jobs
+# that compile this dev-dependency without gpui-base's own would otherwise
+# build a wayland-only platform no CI job has built before.
+gpui_platform = { workspace = true, features = ["x11"] }
 
 [lints]
 workspace = true

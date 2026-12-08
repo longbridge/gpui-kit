@@ -1,4 +1,8 @@
-use std::{cell::RefCell, ops::RangeInclusive, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
 use crate::{
     GlobalState, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,
@@ -8,7 +12,7 @@ use crate::{
 use gpui::{App, Bounds, EntityId, Hitbox, Pixels, Point, WeakEntity, Window};
 
 use super::{
-    TextViewState, inline::InlineSelectionProjection,
+    TextViewState, hit_test::PaintedMarker, inline::InlineSelectionProjection,
     inline_object::InlineObjectSelectionProjection, node::CustomBlockSelectionProjection,
 };
 
@@ -95,14 +99,46 @@ pub(super) struct TextViewSelectionAdapter {
 
 /// The text a [`TextViewSelectionAdapter`]'s view painted this frame.
 #[derive(Default)]
-struct PaintedText {
+pub(super) struct PaintedText {
     text_bounds: Vec<Bounds<Pixels>>,
     text_runs: Vec<TextSelectionRun>,
     /// Each with the table cell it painted in, if any.
-    copy_projections: Vec<(CopyProjection, Option<Bounds<Pixels>>)>,
+    pub(super) copy_projections: Vec<(CopyProjection, Option<Bounds<Pixels>>)>,
     /// The caret boxes at the first and last selected character painted this
     /// frame, where the touch handles go.
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    /// What hit testing reads besides the copy projections, kept only for a
+    /// [hit-testable](TextViewState::hit_testable) view.
+    pub(super) hit_test: Option<PaintedHitTest>,
+}
+
+/// The rest of a frame that hit testing reads.
+pub(super) struct PaintedHitTest {
+    /// Lives as long as the element that painted the view stays in the
+    /// window, including frames replayed from a cached view.
+    painted: WeakEntity<PaintedMarker>,
+    /// The part of the view that showed.
+    pub(super) bounds: Bounds<Pixels>,
+    /// The revision of the document that was painted.
+    revision: usize,
+    /// Each image painted, which selects with the text around it and so has
+    /// no projection of its own, with the source it was drawn from.
+    pub(super) images: Vec<(Bounds<Pixels>, Range<usize>)>,
+}
+
+impl PaintedHitTest {
+    pub(super) fn new(
+        painted: WeakEntity<PaintedMarker>,
+        bounds: Bounds<Pixels>,
+        revision: usize,
+    ) -> Self {
+        Self {
+            painted,
+            bounds,
+            revision,
+            images: Vec::new(),
+        }
+    }
 }
 
 pub(super) enum CopyProjection {
@@ -316,12 +352,44 @@ impl TextViewSelectionAdapter {
             .push((projection, cell));
     }
 
-    pub(super) fn begin_frame(&self) {
+    /// Starts recording what the view paints, and what hit testing reads
+    /// when `hit_test` is given.
+    pub(super) fn begin_frame(&self, hit_test: Option<PaintedHitTest>) {
         let mut frame = self.frame.borrow_mut();
         frame.text_bounds.clear();
         frame.text_runs.clear();
         frame.copy_projections.clear();
         frame.selection_edges = None;
+        frame.hit_test = hit_test;
+    }
+
+    /// Whether this frame records what hit testing reads.
+    pub(super) fn records_hit_test(&self) -> bool {
+        self.frame.borrow().hit_test.is_some()
+    }
+
+    /// Records an image painted at `bounds` from `source`, when this frame
+    /// records what hit testing reads.
+    pub(super) fn register_image(&self, bounds: Bounds<Pixels>, source: Range<usize>) {
+        if let Some(hit_test) = &mut self.frame.borrow_mut().hit_test {
+            hit_test.images.push((bounds, source));
+        }
+    }
+
+    /// Runs `f` on the last frame painted, as long as it recorded what hit
+    /// testing reads, painted the document of `revision`, and its view is
+    /// still in the window.
+    pub(super) fn with_hit_test_frame<R>(
+        &self,
+        revision: usize,
+        f: impl FnOnce(&PaintedText, &PaintedHitTest) -> Option<R>,
+    ) -> Option<R> {
+        let frame = self.frame.borrow();
+        let hit_test = frame.hit_test.as_ref()?;
+        if hit_test.revision != revision || hit_test.painted.upgrade().is_none() {
+            return None;
+        }
+        f(&frame, hit_test)
     }
 
     /// Records one inline's painted selection ends. Inlines paint in document

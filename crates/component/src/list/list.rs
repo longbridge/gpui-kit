@@ -96,11 +96,22 @@ pub struct ListState<D: ListDelegate> {
     reset_on_cancel: bool,
     /// Items height recorded on the first paint while `hold_items_height` is on.
     held_items_height: Rc<Cell<Option<Pixels>>>,
+    /// The items height as last drawn, while it is recorded.
+    drawn_items_height: Rc<Cell<Option<Pixels>>>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
     _load_more_task: Task<()>,
     _query_input_subscription: Subscription,
+}
+
+/// The items heights a [`ListState`] records for [`List::hold_items_height`].
+#[derive(Clone)]
+pub(crate) struct ItemsHeight {
+    /// As last drawn.
+    pub(crate) drawn: Rc<Cell<Option<Pixels>>>,
+    /// As held: a popup above its trigger keeps its items at least this tall.
+    pub(crate) held: Rc<Cell<Option<Pixels>>>,
 }
 
 impl<D> ListState<D>
@@ -130,6 +141,7 @@ where
             scroll_handle: VirtualListScrollHandle::new(),
             reset_on_cancel: true,
             held_items_height: Rc::default(),
+            drawn_items_height: Rc::default(),
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -140,6 +152,15 @@ where
     /// next paint records it again. Call it when a popup menu is closed.
     pub(crate) fn reset_held_items_height(&self) {
         self.held_items_height.set(None);
+    }
+
+    /// The items heights recorded for [`List::hold_items_height`], shared
+    /// with the popup that shows the list.
+    pub(crate) fn items_height(&self) -> ItemsHeight {
+        ItemsHeight {
+            drawn: self.drawn_items_height.clone(),
+            held: self.held_items_height.clone(),
+        }
     }
 
     /// Sets whether the list is searchable, default is `false`.
@@ -629,6 +650,7 @@ where
         let scroll_handle = self.scroll_handle.clone();
         let record_items_height = self.options.record_items_height;
         let held_items_height = self.held_items_height.clone();
+        let drawn_items_height = self.drawn_items_height.clone();
         let items_min_height = self
             .options
             .hold_items_height
@@ -647,6 +669,7 @@ where
             .when_some(items_min_height, |this, h| this.min_h(h))
             .when(record_items_height, |this| {
                 this.on_prepaint(move |bounds, _, _| {
+                    drawn_items_height.set(Some(bounds.size.height));
                     if held_items_height.get().is_none() && bounds.size.height > px(0.) {
                         held_items_height.set(Some(bounds.size.height));
                     }

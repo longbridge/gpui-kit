@@ -51,8 +51,8 @@ This is a Rust workspace project with the following main crates:
 cargo run
 
 # Run individual examples
-cargo run --example hello_world
-cargo run --example table
+cargo run -p hello_world
+cargo run -p table_in_scrollable
 
 # Build the project
 cargo build
@@ -139,7 +139,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| MyView)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

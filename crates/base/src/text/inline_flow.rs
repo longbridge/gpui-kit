@@ -79,6 +79,8 @@ pub(super) enum InlineFlowItem {
         alt: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
+        /// The source the image was drawn from, for hit testing.
+        span: Option<Range<usize>>,
     },
 }
 
@@ -190,6 +192,9 @@ struct InlineFlowTypography {
     text_style: TextStyle,
     rem_size: Pixels,
     line_height: Pixels,
+    /// Line heights and glyph metrics snap to device pixels, so a layout made
+    /// at another scale factor (the window moved to another display) is stale.
+    scale_factor: f32,
 }
 
 #[derive(Default)]
@@ -327,6 +332,8 @@ pub(super) struct FlowPaintItem {
     element: AnyElement,
     background: Option<CodeBox>,
     overlays: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Where an image is drawn and the source it was drawn from.
+    image: Option<(Bounds<Pixels>, Range<usize>)>,
 }
 
 impl InlineFlow {
@@ -410,6 +417,7 @@ impl Element for InlineFlow {
             text_style: window.text_style(),
             rem_size: window.rem_size(),
             line_height: window.line_height(),
+            scale_factor: window.scale_factor(),
         };
         let image_sizes = measure_items
             .iter()
@@ -674,6 +682,7 @@ impl Element for InlineFlow {
                         element,
                         background: None,
                         overlays,
+                        image: None,
                     });
                 }
                 PositionedFragment::Text {
@@ -777,6 +786,7 @@ impl Element for InlineFlow {
                         element,
                         background,
                         overlays: Vec::new(),
+                        image: None,
                     });
                 }
                 PositionedFragment::Image {
@@ -789,14 +799,15 @@ impl Element for InlineFlow {
                         link,
                         title,
                         alt,
+                        span,
                         ..
                     } = &self.items[*item_ix]
                     else {
                         continue;
                     };
                     let (origin, fragment_size) = (*origin, *fragment_size);
-                    let overlays =
-                        report_box(*item_ix, Bounds::new(flow_origin + origin, fragment_size));
+                    let image_bounds = Bounds::new(flow_origin + origin, fragment_size);
+                    let overlays = report_box(*item_ix, image_bounds);
                     let mut element = Self::image_element(
                         elements.len(),
                         source,
@@ -821,6 +832,7 @@ impl Element for InlineFlow {
                         element,
                         background: None,
                         overlays,
+                        image: span.clone().map(|span| (image_bounds, span)),
                     });
                 }
             }
@@ -844,9 +856,12 @@ impl Element for InlineFlow {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let preserve_selection = crate::GlobalState::global(cx)
-            .text_view_state()
+        let view = crate::GlobalState::global(cx).text_view_state();
+        let preserve_selection = view
+            .as_ref()
             .is_some_and(|view| view.read(cx).preserve_inline_selection);
+        // Images record where they painted only for hit testing.
+        let hit_test_view = view.filter(|view| view.read(cx).selection_adapter.records_hit_test());
         for item in &self.items {
             if !preserve_selection
                 && let InlineFlowItem::Text { state, .. } = item
@@ -860,8 +875,14 @@ impl Element for InlineFlow {
             element,
             background,
             overlays,
+            image,
         } in prepaint
         {
+            if let Some(((bounds, span), view)) = image.as_ref().zip(hit_test_view.as_ref()) {
+                view.read(cx)
+                    .selection_adapter
+                    .register_image(*bounds, span.clone());
+            }
             if let Some(code) = background {
                 let mut style = gpui::Style::default();
                 style.corner_radii = gpui::Corners {
@@ -2929,6 +2950,7 @@ mod tests {
                 alt: "The build graph".into(),
                 width: None,
                 height: None,
+                span: None,
             }]
         }
 

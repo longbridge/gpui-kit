@@ -11,6 +11,7 @@ use gpui::{
     InspectorElementId, LayoutId, Pixels, Point, Size, Style, WeakEntity, Window, px,
 };
 
+use crate::beyond_window::beyond_window_area;
 use crate::input::{EditorState, PrepaintCaretGeometry};
 
 const CARET_GAP: Pixels = px(4.);
@@ -31,20 +32,23 @@ fn caret_top(geometry: PrepaintCaretGeometry) -> Pixels {
     geometry.cursor_bounds().origin.y + geometry.scroll_offset().y
 }
 
-/// Moves a popup that does not fit below the caret above it, when there is
-/// more room there.
+/// Moves a popup that does not fit below the caret in `room` above it, when
+/// there is more room there.
 fn fit_popup_origin(
     anchor: Point<Pixels>,
     popup_height: Pixels,
     geometry: PrepaintCaretGeometry,
-    viewport_height: Pixels,
+    room: Bounds<Pixels>,
 ) -> Point<Pixels> {
-    let space_below = viewport_height - anchor.y;
-    let space_above = caret_top(geometry) - CARET_GAP;
+    let space_below = room.bottom() - anchor.y;
+    let space_above = caret_top(geometry) - CARET_GAP - room.top();
     if popup_height <= space_below || space_above <= space_below {
         return anchor;
     }
-    Point::new(anchor.x, (space_above - popup_height).max(px(0.)))
+    Point::new(
+        anchor.x,
+        (caret_top(geometry) - CARET_GAP - popup_height).max(room.top()),
+    )
 }
 
 /// A popup positioned at the caret from the input's current-frame prepaint.
@@ -113,16 +117,18 @@ impl Element for CaretAnchoredPopup {
         };
         let anchor = caret_popup_anchor(geometry);
         let mut content = (self.build)(anchor, window, cx);
-        let viewport = window.viewport_size();
+        // Shown beyond the window, the popup fits the area around it instead.
+        let room = beyond_window_area(window)
+            .unwrap_or_else(|| Bounds::new(Point::default(), window.viewport_size()));
         let size = content.layout_as_root(
             Size {
-                width: AvailableSpace::Definite(viewport.width),
-                height: AvailableSpace::Definite(viewport.height),
+                width: AvailableSpace::Definite(room.size.width),
+                height: AvailableSpace::Definite(room.size.height),
             },
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, viewport.height);
+        let origin = fit_popup_origin(anchor, size.height, geometry, room);
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }

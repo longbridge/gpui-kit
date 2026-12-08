@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseDownEvent,
     ParentElement as _, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Subscription, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
@@ -10,6 +10,7 @@ use jiff::civil::{self, Weekday};
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -456,6 +457,16 @@ impl DatePickerState {
         self.set_open(false, window, cx);
     }
 
+    /// Closes on a press outside the calendar, like a menu, so that a press
+    /// the window only hears of as a press (its title bar, another app) closes
+    /// it too. A press on the field is left to its toggle.
+    fn dismiss(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bounds.contains(&event.position) {
+            return;
+        }
+        self.on_escape(&Cancel, window, cx);
+    }
+
     fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.clean(&ClickEvent::default(), window, cx);
     }
@@ -738,7 +749,7 @@ impl RenderOnce for DatePicker {
                     )
                     .input_text_size(self.size)
                     .input_size(self.size)
-                    .when(!state.open && !self.disabled, |this| {
+                    .when(!self.disabled, |this| {
                         this.on_click(
                             window.listener_for(&self.state, DatePickerState::toggle_calendar),
                         )
@@ -793,11 +804,8 @@ impl RenderOnce for DatePicker {
                             .occlude()
                             .p_3()
                             .popover_style(cx)
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                window.listener_for(&self.state, |view, _, window, cx| {
-                                    view.on_escape(&Cancel, window, cx);
-                                }),
+                            .on_mouse_down_out(
+                                window.listener_for(&self.state, DatePickerState::dismiss),
                             )
                             .child(
                                 h_flex()
@@ -850,8 +858,106 @@ impl RenderOnce for DatePicker {
                             ),
                         cx,
                     ))
-                    .with_priority(gpui_base::POPUP_PRIORITY),
+                    .with_priority(gpui_base::POPUP_PRIORITY)
+                    .extend_beyond_window(),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{MouseButton, VisualTestContext, point, size};
+
+    use super::*;
+
+    struct Harness {
+        state: Entity<DatePickerState>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(div().w(px(200.)).child(DatePicker::new(&self.state)))
+        }
+    }
+
+    /// The calendar closes on a press outside it, not on the release, so a
+    /// press the window only hears of as a press (its title bar, another app)
+    /// closes it too. A press on the field is left to the field's toggle.
+    #[gpui::test]
+    fn the_calendar_closes_on_a_press_outside_and_the_field_toggles_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let field = cx.update(|_, cx| state.read(cx).bounds.center());
+        let is_open = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).open);
+
+        cx.simulate_click(field, Default::default());
+        draw(cx);
+        assert!(is_open(cx));
+
+        cx.simulate_mouse_down(field, MouseButton::Left, Default::default());
+        assert!(is_open(cx), "the field's own press");
+        cx.simulate_mouse_up(field, MouseButton::Left, Default::default());
+        draw(cx);
+        assert!(!is_open(cx), "the field's click toggles it closed");
+
+        cx.simulate_click(field, Default::default());
+        draw(cx);
+        assert!(is_open(cx));
+        cx.simulate_mouse_down(
+            point(px(700.), px(550.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert!(!is_open(cx), "a press outside");
+    }
+
+    /// Shown beyond the window, the calendar closes on a press the window
+    /// cannot see: on its title bar, on another app, on the desktop.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn the_calendar_closes_on_a_press_the_window_cannot_see(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+        });
+        cx.update(|window, _| {
+            window.simulate_popup_room(Some(Bounds::new(
+                point(px(-500.), px(-500.)),
+                size(px(2000.), px(2000.)),
+            )))
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let field = cx.update(|_, cx| state.read(cx).bounds.center());
+        cx.simulate_click(field, Default::default());
+        draw(cx);
+        assert!(cx.update(|_, cx| state.read(cx).open));
+
+        cx.update(|window, cx| {
+            window.dispatch_event(gpui::PopupFrame::outside_press(), cx);
+        });
+        assert!(!cx.update(|_, cx| state.read(cx).open));
     }
 }

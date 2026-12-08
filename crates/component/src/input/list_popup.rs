@@ -6,15 +6,17 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Edges, Entity, Focusable as _, InteractiveElement,
-    IntoElement, MouseDownEvent, ParentElement, Pixels, Styled as _, Subscription, Task, Window,
-    deferred, rems,
+    IntoElement, Length, MouseDownEvent, ParentElement, Pixels, Styled as _, Subscription, Task,
+    Window, deferred, rems,
 };
 use gpui_base::{DeferredPopover, GlobalState};
 
 use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
-    list::{List, ListDelegate, ListEvent, ListState},
+    list::{ItemsHeight, List, ListDelegate, ListEvent, ListState},
+    searchable_list::state::{MenuSide, menu_popup},
     sizing::DROPDOWN_LIST_PADDING,
     v_flex,
 };
@@ -34,7 +36,8 @@ pub(super) trait InputList {
     fn select_prev(&self, window: &mut Window, cx: &mut App);
     fn confirm(&self, window: &mut Window, cx: &mut App);
     fn cancel(&self, window: &mut Window, cx: &mut App);
-    fn render(&self, size: Size) -> AnyElement;
+    fn render(&self, size: Size, max_h: Length) -> AnyElement;
+    fn items_height(&self, cx: &App) -> ItemsHeight;
 }
 
 impl<D: ListDelegate> InputList for Entity<ListState<D>> {
@@ -107,12 +110,17 @@ impl<D: ListDelegate> InputList for Entity<ListState<D>> {
         });
     }
 
-    fn render(&self, size: Size) -> AnyElement {
+    fn render(&self, size: Size, max_h: Length) -> AnyElement {
         List::new(self)
             .with_size(size)
-            .max_h(rems(20.))
+            .max_h(max_h)
+            .hold_items_height(false)
             .paddings(Edges::all(DROPDOWN_LIST_PADDING))
             .into_any_element()
+    }
+
+    fn items_height(&self, cx: &App) -> ItemsHeight {
+        self.read(cx).items_height()
     }
 }
 
@@ -136,6 +144,8 @@ pub(super) struct Menu {
     /// The input's bounds as last laid out, which the popup is placed against
     /// and which a press may land in without closing it.
     field: Bounds<Pixels>,
+    /// The side the popup is on while it shows, and how tall its list may be.
+    side: MenuSide,
     /// Held only while the popup shows, so the input's context menu keeps
     /// working when there is nothing to show.
     _deferred: Option<DeferredPopover>,
@@ -159,6 +169,7 @@ impl Menu {
             accepting: false,
             _end_accepting: Task::ready(()),
             field: Bounds::default(),
+            side: MenuSide::default(),
             _deferred: None,
             _subscriptions: [
                 observe,
@@ -236,6 +247,10 @@ impl Menu {
         let showing = self.is_showing(cx);
         if showing != self._deferred.is_some() {
             self._deferred = showing.then(|| GlobalState::register_deferred_popover(cx));
+            if !showing {
+                self.side.reset();
+                self.list.items_height(cx).held.set(None);
+            }
         }
     }
 
@@ -399,9 +414,12 @@ fn popup(
     field: Bounds<Pixels>,
     cx: &App,
 ) -> AnyElement {
-    deferred(crate::popover::dropdown_popup(
+    let side = menu.read(cx).side.clone();
+    deferred(menu_popup(
+        &side,
         ("input-list", input.entity_id()),
         field,
+        list.items_height(cx),
         v_flex()
             .occlude()
             .w(field.size.width)
@@ -420,10 +438,11 @@ fn popup(
                     })
                 }
             })
-            .child(list.render(size)),
+            .child(list.render(size, side.items_max_h(rems(20.).into()))),
         cx,
     ))
     .with_priority(gpui_base::POPUP_PRIORITY)
+    .extend_beyond_window()
     .into_any_element()
 }
 

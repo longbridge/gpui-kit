@@ -706,9 +706,12 @@ impl TabGroupSkin {
             )
             .last_empty_space(
                 // Empty space so a panel can be moved past the last tab.
+                // Stretch rather than `h_full`: the tab row's height comes
+                // from its tabs, and a percentage of that indefinite height
+                // resolves to zero, which leaves no strip to drop on.
                 div()
                     .id("tab-bar-empty-space")
-                    .h_full()
+                    .self_stretch()
                     .flex_grow_1()
                     .min_w_16()
                     .when(droppable, |this| {

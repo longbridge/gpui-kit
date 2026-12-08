@@ -1,6 +1,6 @@
 [package]
 name = "example-syntect"
-version = "0.12.0"
+version = "0.13.0"
 publish = false
 edition.workspace = true
 

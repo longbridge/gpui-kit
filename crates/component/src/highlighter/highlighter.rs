@@ -7,13 +7,13 @@ use gpui::{HighlightStyle, SharedString};
 use gpui_base::input::RopeExt as _;
 use instant::Instant;
 use ropey::{ChunkCursor, Rope};
+use smallvec::SmallVec;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::{ControlFlow, Range};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::Duration;
-use std::{
-    collections::{BTreeSet, HashMap},
-    ops::{ControlFlow, Range},
-};
 use sum_tree::Bias;
 use tree_sitter::{
     InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
@@ -38,6 +38,80 @@ const DEFERRED_PARSE_BUDGET: Duration = Duration::from_millis(4);
 /// Budget of one injection layer when the caller bounded the parse. A layer
 /// past it is dropped; an unbounded parse gives its layers no budget either.
 pub(crate) const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
+/// Upper bound on retained scratch capture capacity across `styles()` calls so
+/// a one-off full-file highlight does not hold a large buffer forever.
+const MAX_SCRATCH_CAPTURES: usize = 16 * 1024;
+
+/// A compiled tree-sitter highlight query with pre-interned capture names and
+/// per-pattern metadata, shared across injection layers of the same language.
+struct CompiledHighlightQuery {
+    query: Query,
+    capture_names: Vec<SharedString>,
+    allow_overlap_patterns: Vec<bool>,
+}
+
+impl CompiledHighlightQuery {
+    fn new(query: Query) -> Self {
+        let capture_names = query
+            .capture_names()
+            .iter()
+            .map(|&name| SharedString::from(name.to_string()))
+            .collect();
+        let allow_overlap_patterns = (0..query.pattern_count())
+            .map(|pattern_index| {
+                query
+                    .property_settings(pattern_index)
+                    .iter()
+                    .any(|prop| prop.key.as_ref() == "highlight.allow-overlap")
+            })
+            .collect();
+        Self {
+            query,
+            capture_names,
+            allow_overlap_patterns,
+        }
+    }
+}
+
+/// Reusable scratch buffers and theme-independent last-viewport capture cache
+/// for `styles()` and `match_styles()`.
+#[derive(Default)]
+struct StyleScratch {
+    query_cursor: Option<QueryCursor>,
+    /// Compact captures `(clipped_range, name_slot)` for `cached_key`.
+    captures: Vec<(Range<usize>, u32)>,
+    /// Distinct capture names referenced by `captures` (~10–30 entries).
+    cached_names: Vec<SharedString>,
+    /// `Some((generation, range))` when `captures`, `cached_names`, and sorted
+    /// `endpoints` match that state.
+    cached_key: Option<(u64, Range<usize>)>,
+    /// Last emitted style count for `cached_key`, used to size the output `Vec`.
+    cached_output_len: usize,
+    /// Maps query-local capture index to `name_slot + 1` (`0` = unassigned).
+    capture_to_slot: Vec<u32>,
+    /// Resolved styles aligned with `cached_names` for the current `theme`.
+    palette: Vec<HighlightStyle>,
+    /// Reusable sweep-line endpoint buffer (kept sorted for `cached_key`).
+    endpoints: Vec<(usize, usize)>,
+}
+
+impl StyleScratch {
+    fn trim_excess(&mut self) {
+        if self.captures.capacity() > MAX_SCRATCH_CAPTURES {
+            self.captures.clear();
+            self.captures.shrink_to(MAX_SCRATCH_CAPTURES);
+            self.cached_names.clear();
+            self.cached_key = None;
+            self.cached_output_len = 0;
+        }
+        if self.endpoints.capacity() > MAX_SCRATCH_CAPTURES * 2 + 2 {
+            self.endpoints.clear();
+            self.endpoints.shrink_to(MAX_SCRATCH_CAPTURES * 2 + 2);
+            self.cached_key = None;
+            self.cached_output_len = 0;
+        }
+    }
+}
 
 /// A syntax highlighter that supports incremental parsing, multiline text,
 /// and caching of highlight results.
@@ -45,6 +119,9 @@ pub(crate) const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
 pub struct SyntaxHighlighter {
     language: SharedString,
     query: Option<Query>,
+    /// Pre-interned capture names for `query`, avoiding per-token string
+    /// allocations in `match_styles` / `capture_names`.
+    capture_names: Vec<SharedString>,
     /// The full injections query. This is used to build injection layers during parsing.
     injections_query: Option<Arc<Query>>,
 
@@ -74,6 +151,11 @@ pub struct SyntaxHighlighter {
     deferred_injections: Mutex<Vec<DeferredInjection>>,
     /// Budget of one deferred layer, as for the layers parsed in `update`.
     deferred_injection_timeout: Option<Duration>,
+    /// Monotonic counter bumped whenever `tree`, `text`, or `injection_layers`
+    /// changes, invalidating the cached viewport captures in `scratch`.
+    generation: AtomicU64,
+    /// Reusable query cursor, sweep-line scratch buffers, and last-range cache.
+    scratch: Mutex<StyleScratch>,
 }
 
 /// Lock `mutex`, ignoring poisoning: the data is a cache rebuilt by every parse.
@@ -84,7 +166,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// An injection match left unparsed because the parse budget ran out.
 pub(crate) struct DeferredInjection {
     language_name: SharedString,
-    highlight_query: Arc<Query>,
+    highlight_query: Arc<CompiledHighlightQuery>,
     ranges: Vec<tree_sitter::Range>,
     byte_range: Range<usize>,
     /// The tree of the same layer from an earlier parse, edited to match the text.
@@ -104,7 +186,7 @@ pub(crate) struct ComputedInjections {
 /// Stores the parsed tree and the ranges it covers.
 pub(crate) struct InjectionLayer {
     pub(crate) language_name: SharedString,
-    highlight_query: Arc<Query>,
+    highlight_query: Arc<CompiledHighlightQuery>,
     pub(crate) ranges: Vec<tree_sitter::Range>,
     pub(crate) byte_range: Range<usize>,
     pub(crate) tree: Tree,
@@ -124,7 +206,7 @@ pub(crate) struct InjectionParseData {
 
 pub(crate) struct ReusableInjectionLayer {
     pub(crate) language_name: SharedString,
-    highlight_query: Arc<Query>,
+    highlight_query: Arc<CompiledHighlightQuery>,
     pub(crate) ranges: Vec<tree_sitter::Range>,
     pub(crate) tree: Tree,
     pub(crate) combined: bool,
@@ -142,21 +224,61 @@ impl From<InjectionLayer> for ReusableInjectionLayer {
     }
 }
 
-struct TextProvider<'a>(&'a Rope);
-struct ByteChunks<'a> {
-    cursor: ChunkCursor<'a>,
-    node_start: usize,
-    node_end: usize,
-    at_first: bool,
+struct TextProvider<'a> {
+    rope: &'a Rope,
+    chunk_start: usize,
+    chunk_bytes: &'a [u8],
 }
+
+impl<'a> TextProvider<'a> {
+    fn new(rope: &'a Rope) -> Self {
+        Self {
+            rope,
+            chunk_start: 0,
+            chunk_bytes: &[],
+        }
+    }
+}
+
+enum ByteChunks<'a> {
+    Single(Option<&'a [u8]>),
+    Multi {
+        cursor: ChunkCursor<'a>,
+        node_start: usize,
+        node_end: usize,
+        at_first: bool,
+    },
+}
+
 impl<'a> tree_sitter::TextProvider<&'a [u8]> for TextProvider<'a> {
     type I = ByteChunks<'a>;
 
     fn text(&mut self, node: tree_sitter::Node) -> Self::I {
         let range = node.byte_range();
-        let cursor = self.0.chunk_cursor_at(range.start);
+        if range.start >= range.end || range.start >= self.rope.len() {
+            return ByteChunks::Single(None);
+        }
 
-        ByteChunks {
+        let chunk_end = self.chunk_start + self.chunk_bytes.len();
+        if range.start >= self.chunk_start && range.end <= chunk_end {
+            return ByteChunks::Single(Some(
+                &self.chunk_bytes[range.start - self.chunk_start..range.end - self.chunk_start],
+            ));
+        }
+
+        let (chunk, chunk_start) = self.rope.chunk(range.start);
+        let chunk_bytes = chunk.as_bytes();
+        self.chunk_start = chunk_start;
+        self.chunk_bytes = chunk_bytes;
+
+        if range.end <= chunk_start + chunk_bytes.len() {
+            return ByteChunks::Single(Some(
+                &chunk_bytes[range.start - chunk_start..range.end - chunk_start],
+            ));
+        }
+
+        let cursor = self.rope.chunk_cursor_at(range.start);
+        ByteChunks::Multi {
             cursor,
             node_start: range.start,
             node_end: range.end,
@@ -169,30 +291,119 @@ impl<'a> Iterator for ByteChunks<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<Self::Item> {
-        if !self.at_first {
-            if !self.cursor.next() {
-                return None;
+        match self {
+            ByteChunks::Single(slice) => slice.take(),
+            ByteChunks::Multi {
+                cursor,
+                node_start,
+                node_end,
+                at_first,
+            } => {
+                if !*at_first && !cursor.next() {
+                    return None;
+                }
+                *at_first = false;
+
+                let chunk_byte_start = cursor.byte_offset();
+                if chunk_byte_start >= *node_end {
+                    return None;
+                }
+
+                let chunk = cursor.chunk().as_bytes();
+
+                // Slice the chunk to only include bytes within the node's range.
+                let start_in_chunk = node_start.saturating_sub(chunk_byte_start);
+                let end_in_chunk = (*node_end - chunk_byte_start).min(chunk.len());
+
+                if start_in_chunk >= end_in_chunk {
+                    return None;
+                }
+
+                Some(&chunk[start_in_chunk..end_in_chunk])
             }
         }
-        self.at_first = false;
-
-        let chunk_byte_start = self.cursor.byte_offset();
-        if chunk_byte_start >= self.node_end {
-            return None;
-        }
-
-        let chunk = self.cursor.chunk().as_bytes();
-
-        // Slice the chunk to only include bytes within the node's range.
-        let start_in_chunk = self.node_start.saturating_sub(chunk_byte_start);
-        let end_in_chunk = (self.node_end - chunk_byte_start).min(chunk.len());
-
-        if start_in_chunk >= end_in_chunk {
-            return None;
-        }
-
-        Some(&chunk[start_in_chunk..end_in_chunk])
     }
+}
+
+/// Fast UTF-8 char-boundary clipper over a `Rope`.
+///
+/// Pure-ASCII ropes skip chunk lookup entirely; multi-byte ropes reuse the
+/// current chunk so monotonic token offsets avoid repeated B-tree descents.
+struct FastCharBoundary<'a> {
+    text: &'a Rope,
+    text_len: usize,
+    is_ascii: bool,
+    chunk_start: usize,
+    chunk_bytes: &'a [u8],
+}
+
+impl<'a> FastCharBoundary<'a> {
+    fn new(text: &'a Rope) -> Self {
+        let text_len = text.len();
+        let is_ascii = text_len == text.len_chars();
+        Self {
+            text,
+            text_len,
+            is_ascii,
+            chunk_start: 0,
+            chunk_bytes: &[],
+        }
+    }
+
+    #[inline]
+    fn clip(&mut self, offset: usize, bias: Bias) -> usize {
+        if offset >= self.text_len {
+            return self.text_len;
+        }
+        if self.is_ascii {
+            return offset;
+        }
+        if offset < self.chunk_start || offset >= self.chunk_start + self.chunk_bytes.len() {
+            let (chunk, chunk_start) = self.text.chunk(offset);
+            self.chunk_start = chunk_start;
+            self.chunk_bytes = chunk.as_bytes();
+        }
+        // UTF-8 leading bytes (0xxxxxxx or 11xxxxxx) are char boundaries;
+        // continuation bytes have top two bits 10xxxxxx.
+        if (self.chunk_bytes[offset - self.chunk_start] & 0xC0) != 0x80 {
+            return offset;
+        }
+        self.text.clip_offset(offset, bias)
+    }
+}
+
+#[inline]
+fn clip_highlight_range(
+    boundary: &mut FastCharBoundary<'_>,
+    node_range: Range<usize>,
+    visible_range: &Range<usize>,
+) -> Option<Range<usize>> {
+    let start = node_range.start.max(visible_range.start);
+    let end = node_range.end.min(visible_range.end).max(start);
+    // The tree can be stale while a background reparse is pending (sync-parse
+    // timeout, or the large-text `edit_tree` path), so node offsets may fall
+    // inside multi-byte characters of the current text. Snap to char
+    // boundaries — text shaping panics on a mid-char style boundary.
+    let start = boundary.clip(start, Bias::Left);
+    let end = boundary.clip(end, Bias::Right);
+    (start < end).then_some(start..end)
+}
+
+#[inline]
+fn resolve_capture_slot(
+    slot: &mut u32,
+    highlight_name: &SharedString,
+    cached_names: &mut Vec<SharedString>,
+    palette: &mut Vec<HighlightStyle>,
+    theme: &dyn gpui_base::input::HighlightStyleResolver,
+) -> u32 {
+    if *slot == 0 {
+        let style = theme.style(highlight_name.as_ref()).unwrap_or_default();
+        cached_names.push(highlight_name.clone());
+        palette.push(style);
+        *slot = palette.len() as u32;
+    }
+    *slot - 1
 }
 
 /// Answer a tree-sitter read request at byte `offset`.
@@ -440,6 +651,7 @@ impl SyntaxHighlighter {
         Self {
             language,
             query: None,
+            capture_names: Vec::new(),
             injections_query: None,
             locals_pattern_index: 0,
             highlights_pattern_index: 0,
@@ -456,6 +668,8 @@ impl SyntaxHighlighter {
             injection_layers: Mutex::default(),
             deferred_injections: Mutex::default(),
             deferred_injection_timeout: None,
+            generation: AtomicU64::new(0),
+            scratch: Mutex::default(),
         }
     }
 
@@ -560,10 +774,16 @@ impl SyntaxHighlighter {
         }
 
         // let highlight_indices = vec![None; query.capture_names().len()];
+        let capture_names = query
+            .capture_names()
+            .iter()
+            .map(|&name| SharedString::from(name.to_string()))
+            .collect();
 
         Ok(Self {
             language: config.name.clone(),
             query: Some(query),
+            capture_names,
             injections_query,
 
             locals_pattern_index,
@@ -581,7 +801,17 @@ impl SyntaxHighlighter {
             injection_layers: Mutex::default(),
             deferred_injections: Mutex::default(),
             deferred_injection_timeout: None,
+            generation: AtomicU64::new(0),
+            scratch: Mutex::default(),
         })
+    }
+
+    fn invalidate_cache(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.scratch
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .cached_key = None;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -601,6 +831,7 @@ impl SyntaxHighlighter {
         }
         self.edit_injection_layers(edit.as_ref());
         self.text = text.clone();
+        self.invalidate_cache();
     }
 
     /// Keep the injection layers in step with `edit`, the way `Tree::edit`
@@ -717,6 +948,7 @@ impl SyntaxHighlighter {
         if self.text.eq(text) {
             return true;
         }
+        self.invalidate_cache();
 
         // If there's no grammar for the language, just update the text.
         if self.parser.language().is_none() {
@@ -860,8 +1092,8 @@ impl SyntaxHighlighter {
 
         fn resolve_language(
             language_name: &str,
-            query_cache: &mut HashMap<SharedString, Arc<Query>>,
-        ) -> Option<(SharedString, Arc<Query>)> {
+            query_cache: &mut HashMap<SharedString, Arc<CompiledHighlightQuery>>,
+        ) -> Option<(SharedString, Arc<CompiledHighlightQuery>)> {
             let config = LanguageRegistry::singleton().language(language_name)?;
             if let Some(query) = query_cache.get(&config.name) {
                 return Some((config.name, query.clone()));
@@ -869,7 +1101,7 @@ impl SyntaxHighlighter {
 
             let grammar = LanguageRegistry::singleton().grammar(language_name).ok()?;
             let query = match Query::new(&grammar, &config.highlights) {
-                Ok(query) => Arc::new(query),
+                Ok(query) => Arc::new(CompiledHighlightQuery::new(query)),
                 Err(error) => {
                     tracing::error!(
                         "failed to build injection query for {:?}: {:?}",
@@ -901,7 +1133,7 @@ impl SyntaxHighlighter {
         let mut matches = cursor.matches_with_options(
             &data.query,
             root_node,
-            TextProvider(text),
+            TextProvider::new(text),
             QueryCursorOptions::new().progress_callback(&mut query_progress),
         );
 
@@ -931,15 +1163,17 @@ impl SyntaxHighlighter {
         // Query objects are relatively expensive. Reuse one Arc per language
         // from the previous parse and compile only languages present in this
         // document, rather than eagerly retaining every registered grammar.
-        let mut highlight_queries: HashMap<SharedString, Arc<Query>> = data
+        let mut highlight_queries: HashMap<SharedString, Arc<CompiledHighlightQuery>> = data
             .old_layers
             .iter()
             .map(|layer| (layer.language_name.clone(), layer.highlight_query.clone()))
             .collect();
         // Cache raw names as well as canonical queries. Otherwise every fence with the
         // same info string would lock the registry and clone its language configuration.
-        let mut resolved_languages: HashMap<SharedString, Option<(SharedString, Arc<Query>)>> =
-            HashMap::new();
+        let mut resolved_languages: HashMap<
+            SharedString,
+            Option<(SharedString, Arc<CompiledHighlightQuery>)>,
+        > = HashMap::new();
         let mut new_layers = Vec::new();
         let mut deferred = Vec::new();
         let mut non_combined_parses = 0usize;
@@ -1099,7 +1333,7 @@ impl SyntaxHighlighter {
     /// Returns `None` when the parse exceeds `timeout`.
     fn parse_injection_layer(
         language_name: &SharedString,
-        highlight_query: Arc<Query>,
+        highlight_query: Arc<CompiledHighlightQuery>,
         ranges: Vec<tree_sitter::Range>,
         old_tree: Option<&Tree>,
         combined: bool,
@@ -1174,6 +1408,7 @@ impl SyntaxHighlighter {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner()) = injections.deferred;
         self.deferred_injection_timeout = injections.timeout;
+        self.invalidate_cache();
     }
 
     /// Parse injection layers after the main tree is updated.
@@ -1207,6 +1442,9 @@ impl SyntaxHighlighter {
     /// within [`DEFERRED_PARSE_BUDGET`]. Returns how many were parsed.
     fn parse_deferred_injections(&self, range: &Range<usize>) -> usize {
         let mut deferred = lock(&self.deferred_injections);
+        if deferred.is_empty() {
+            return 0;
+        }
         let start = Instant::now();
         let mut parsed = Vec::new();
         let mut new_layers = Vec::new();
@@ -1247,19 +1485,23 @@ impl SyntaxHighlighter {
         });
         drop(deferred);
 
+        let added_layers = !new_layers.is_empty();
         let mut layers = lock(&self.injection_layers);
         for layer in new_layers {
             let ix = layers
                 .partition_point(|existing| existing.byte_range.start <= layer.byte_range.start);
             layers.insert(ix, layer);
         }
+        if added_layers {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        drop(layers);
         parsed.len()
     }
 
     /// Match the visible ranges of nodes in the Tree for highlighting.
     fn match_styles(&self, range: Range<usize>) -> Vec<HighlightItem> {
         let mut highlights = vec![];
-        let mut injection_highlights = vec![];
         let Some(tree) = &self.tree else {
             return highlights;
         };
@@ -1270,8 +1512,36 @@ impl SyntaxHighlighter {
 
         let root_node = tree.root_node();
         let source = &self.text;
+        let mut scratch = lock(&self.scratch);
+        let query_cursor = scratch.query_cursor.get_or_insert_with(QueryCursor::new);
 
-        // Query pre-parsed injection layers.
+        query_cursor.set_byte_range(range.clone());
+        let mut matches = query_cursor.matches(query, root_node, TextProvider::new(source));
+
+        while let Some(query_match) = matches.next() {
+            for cap in query_match.captures() {
+                let Some(highlight_name) = self.capture_names.get(cap.index as usize) else {
+                    continue;
+                };
+
+                let node_range: Range<usize> = cap.node.start_byte()..cap.node.end_byte();
+
+                // Keep the first capture when consecutive captures share the same
+                // node range (e.g. "property" followed by "string" on 213..220).
+                if highlights
+                    .last()
+                    .is_some_and(|last| last.range == node_range)
+                {
+                    continue;
+                }
+                highlights.push(HighlightItem::new(node_range, highlight_name.clone()));
+            }
+        }
+        drop(matches);
+
+        // Injected languages are more specific than the host language. Keep
+        // them last so their colors win over broad Markdown captures such as
+        // `fenced_code_block @text.literal`.
         let mut last_layer_start = 0;
         let layers = lock(&self.injection_layers);
         for layer in layers.iter() {
@@ -1287,20 +1557,22 @@ impl SyntaxHighlighter {
                 break;
             }
 
-            let query = &layer.highlight_query;
-
-            let mut query_cursor = QueryCursor::new();
+            let compiled = &layer.highlight_query;
             query_cursor.set_byte_range(range.clone());
 
-            let mut matches =
-                query_cursor.matches(query, layer.tree.root_node(), TextProvider(&self.text));
+            let mut matches = query_cursor.matches(
+                &compiled.query,
+                layer.tree.root_node(),
+                TextProvider::new(&self.text),
+            );
 
             let mut last_end = 0usize;
             while let Some(m) = matches.next() {
-                let allow_overlapping_captures = query
-                    .property_settings(m.pattern_index)
-                    .iter()
-                    .any(|prop| prop.key.as_ref() == "highlight.allow-overlap");
+                let allow_overlapping_captures = compiled
+                    .allow_overlap_patterns
+                    .get(m.pattern_index)
+                    .copied()
+                    .unwrap_or(false);
 
                 for cap in m.captures() {
                     let node_range = cap.node.start_byte()..cap.node.end_byte();
@@ -1309,58 +1581,15 @@ impl SyntaxHighlighter {
                         continue;
                     }
 
-                    if let Some(highlight_name) = query.capture_names().get(cap.index as usize) {
+                    if let Some(highlight_name) = compiled.capture_names.get(cap.index as usize) {
                         if !allow_overlapping_captures {
                             last_end = node_range.end;
                         }
-                        injection_highlights.push(HighlightItem::new(
-                            node_range,
-                            SharedString::from(highlight_name.to_string()),
-                        ));
+                        highlights.push(HighlightItem::new(node_range, highlight_name.clone()));
                     }
                 }
             }
         }
-
-        let mut query_cursor = QueryCursor::new();
-        query_cursor.set_byte_range(range);
-
-        let mut matches = query_cursor.matches(query, root_node, TextProvider(source));
-
-        while let Some(query_match) = matches.next() {
-            for cap in query_match.captures() {
-                let node = cap.node;
-
-                let Some(highlight_name) = query.capture_names().get(cap.index as usize) else {
-                    continue;
-                };
-
-                let node_range: Range<usize> = node.start_byte()..node.end_byte();
-                let highlight_name = SharedString::from(highlight_name.to_string());
-
-                // Merge near range and same highlight name
-                let last_item = highlights.last();
-                let last_range = last_item.map(|item| &item.range).unwrap_or(&(0..0));
-                let last_highlight_name = last_item.map(|item| item.name.clone());
-
-                if last_range == &node_range {
-                    // case:
-                    // last_range: 213..220, last_highlight_name: Some("property")
-                    // last_range: 213..220, last_highlight_name: Some("string")
-                    highlights.push(HighlightItem::new(
-                        node_range,
-                        last_highlight_name.unwrap_or(highlight_name),
-                    ));
-                } else {
-                    highlights.push(HighlightItem::new(node_range, highlight_name));
-                }
-            }
-        }
-
-        // Injected languages are more specific than the host language. Keep
-        // them last so their colors win over broad Markdown captures such as
-        // `fenced_code_block @text.literal`.
-        highlights.extend(injection_highlights);
 
         // DO NOT REMOVE THIS PRINT, it's useful for debugging
         // for item in highlights {
@@ -1379,6 +1608,7 @@ impl SyntaxHighlighter {
         self.tree = None;
         self.text = Rope::new();
         self.edit_injection_layers(None);
+        self.invalidate_cache();
         let injections_query = self.injections_query.take();
         self.update(None, text, None);
         self.injections_query = injections_query;
@@ -1417,43 +1647,210 @@ impl SyntaxHighlighter {
         range: &Range<usize>,
         theme: &dyn gpui_base::input::HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        let mut styles = vec![];
-        let start_offset = range.start;
+        let Some(tree) = &self.tree else {
+            return vec![(range.start..range.end, HighlightStyle::default())];
+        };
+        let Some(query) = &self.query else {
+            return vec![(range.start..range.end, HighlightStyle::default())];
+        };
 
         self.parse_deferred_injections(range);
-        let highlights = self.match_styles(range.clone());
+        let generation = self.generation.load(Ordering::Acquire);
 
-        // let mut iter_count = 0;
-        for item in highlights {
-            // iter_count += 1;
-            let node_range = &item.range;
-            let name = &item.name;
+        let mut scratch = lock(&self.scratch);
+        let cache_hit = scratch
+            .cached_key
+            .as_ref()
+            .is_some_and(|(cached_gen, cached_range)| {
+                *cached_gen == generation && cached_range == range
+            });
 
-            // Avoid start larger than end
-            let mut node_range = node_range.start.max(range.start)..node_range.end.min(range.end);
-            if node_range.start > node_range.end {
-                node_range.end = node_range.start;
+        let StyleScratch {
+            query_cursor,
+            captures,
+            cached_names,
+            cached_key,
+            cached_output_len,
+            capture_to_slot,
+            palette,
+            endpoints,
+        } = &mut *scratch;
+
+        if cache_hit {
+            if captures.is_empty() {
+                return vec![(range.start..range.end, HighlightStyle::default())];
             }
-            // The tree can be stale while a background reparse is pending
-            // (sync-parse timeout, or the large-text `edit_tree` path), so
-            // node offsets may fall inside multi-byte characters of the
-            // current text. Snap to char boundaries — text shaping panics on
-            // a mid-char style boundary.
-            node_range = self.text.clip_offset(node_range.start, Bias::Left)
-                ..self.text.clip_offset(node_range.end, Bias::Right);
-            if node_range.is_empty() {
-                continue;
-            }
+            palette.clear();
+            palette.extend(
+                cached_names
+                    .iter()
+                    .map(|name| theme.style(name.as_ref()).unwrap_or_default()),
+            );
+            let styles =
+                sweep_sorted_endpoints(range, endpoints, (*cached_output_len).max(1), |ix| {
+                    palette[captures[ix].1 as usize]
+                });
+            *cached_output_len = styles.len();
+            return styles;
+        }
 
-            styles.push((node_range, theme.style(name.as_ref()).unwrap_or_default()));
+        let query_cursor = query_cursor.get_or_insert_with(QueryCursor::new);
+
+        captures.clear();
+        cached_names.clear();
+        palette.clear();
+        capture_to_slot.clear();
+        capture_to_slot.resize(self.capture_names.len(), 0);
+
+        let mut boundary = FastCharBoundary::new(&self.text);
+
+        // Query host tree first (lower precedence than injection layers).
+        query_cursor.set_byte_range(range.clone());
+        let mut matches =
+            query_cursor.matches(query, tree.root_node(), TextProvider::new(&self.text));
+        let mut last_raw_range: Option<Range<usize>> = None;
+        while let Some(query_match) = matches.next() {
+            for cap in query_match.captures() {
+                let cap_ix = cap.index as usize;
+                let Some(highlight_name) = self.capture_names.get(cap_ix) else {
+                    continue;
+                };
+
+                let node_range = cap.node.start_byte()..cap.node.end_byte();
+                // Keep the first capture when consecutive captures share the same
+                // raw node range, matching `match_styles`.
+                if last_raw_range.as_ref() == Some(&node_range) {
+                    continue;
+                }
+                last_raw_range = Some(node_range.clone());
+
+                let Some(clipped) = clip_highlight_range(&mut boundary, node_range, range) else {
+                    continue;
+                };
+
+                let slot = resolve_capture_slot(
+                    &mut capture_to_slot[cap_ix],
+                    highlight_name,
+                    cached_names,
+                    palette,
+                    theme,
+                );
+                captures.push((clipped, slot));
+            }
+        }
+        drop(matches);
+
+        // Query pre-parsed injection layers last so their styles override
+        // broader host captures (e.g. `fenced_code_block @text.literal`).
+        {
+            let layers = lock(&self.injection_layers);
+            let mut injection_slots: SmallVec<[(*const CompiledHighlightQuery, usize); 4]> =
+                SmallVec::new();
+            let mut last_layer_start = 0;
+
+            for layer in layers.iter() {
+                debug_assert!(layer.byte_range.start >= last_layer_start);
+                last_layer_start = layer.byte_range.start;
+
+                if layer.byte_range.end <= range.start {
+                    continue;
+                }
+                // Layers are sorted by start byte in compute_injection_layers.
+                if layer.byte_range.start >= range.end {
+                    break;
+                }
+
+                let compiled = &layer.highlight_query;
+                let query_ptr = Arc::as_ptr(compiled);
+                let slot_base = if let Some(&(_, base)) =
+                    injection_slots.iter().find(|&&(ptr, _)| ptr == query_ptr)
+                {
+                    base
+                } else {
+                    let base = capture_to_slot.len();
+                    capture_to_slot.resize(base + compiled.capture_names.len(), 0);
+                    injection_slots.push((query_ptr, base));
+                    base
+                };
+
+                query_cursor.set_byte_range(range.clone());
+                let mut matches = query_cursor.matches(
+                    &compiled.query,
+                    layer.tree.root_node(),
+                    TextProvider::new(&self.text),
+                );
+
+                let mut last_end = 0usize;
+                while let Some(m) = matches.next() {
+                    let allow_overlapping_captures = compiled
+                        .allow_overlap_patterns
+                        .get(m.pattern_index)
+                        .copied()
+                        .unwrap_or(false);
+
+                    for cap in m.captures() {
+                        let node_range = cap.node.start_byte()..cap.node.end_byte();
+                        if !allow_overlapping_captures && node_range.start < last_end {
+                            continue;
+                        }
+
+                        let cap_ix = cap.index as usize;
+                        let Some(highlight_name) = compiled.capture_names.get(cap_ix) else {
+                            continue;
+                        };
+                        if !allow_overlapping_captures {
+                            last_end = node_range.end;
+                        }
+
+                        let Some(clipped) = clip_highlight_range(&mut boundary, node_range, range)
+                        else {
+                            continue;
+                        };
+
+                        let slot = resolve_capture_slot(
+                            &mut capture_to_slot[slot_base + cap_ix],
+                            highlight_name,
+                            cached_names,
+                            palette,
+                            theme,
+                        );
+                        captures.push((clipped, slot));
+                    }
+                }
+            }
         }
 
         // If the matched styles is empty, return a default range.
-        if styles.len() == 0 {
-            return vec![(start_offset..range.end, HighlightStyle::default())];
+        if captures.is_empty() {
+            endpoints.clear();
+            if self.generation.load(Ordering::Acquire) == generation {
+                *cached_key = Some((generation, range.clone()));
+                *cached_output_len = 1;
+            } else {
+                *cached_key = None;
+                *cached_output_len = 0;
+            }
+            scratch.trim_excess();
+            return vec![(range.start..range.end, HighlightStyle::default())];
         }
 
-        let styles = unique_styles(&range, styles);
+        let styles = sweep_unique_styles(
+            range,
+            captures.len(),
+            |ix| captures[ix].0.clone(),
+            |ix| palette[captures[ix].1 as usize],
+            endpoints,
+        );
+        if self.generation.load(Ordering::Acquire) == generation
+            && captures.len() <= MAX_SCRATCH_CAPTURES
+        {
+            *cached_key = Some((generation, range.clone()));
+            *cached_output_len = styles.len();
+        } else {
+            *cached_key = None;
+            *cached_output_len = 0;
+        }
+        scratch.trim_excess();
 
         // NOTE: DO NOT remove this comment, it is used for debugging.
         // for style in &styles {
@@ -1505,6 +1902,112 @@ fn drop_in_background(value: impl Send + 'static) {
     }
 }
 
+const ENDPOINT_START_BIT: usize = 1usize << (usize::BITS - 1);
+const ENDPOINT_TOTAL_END_TAG: usize = ENDPOINT_START_BIT - 1;
+const ENDPOINT_TOTAL_START_TAG: usize = usize::MAX;
+
+/// Single-pass sweep-line merge of overlapping highlight ranges.
+///
+/// Sorts `(pos, tag)` endpoints in place (`sort_unstable`, zero auxiliary
+/// allocation), tracks whether any style range closed at the previous position
+/// instead of building a `BTreeSet`, and merges adjacent equal-style segments
+/// directly into the returned vector.
+fn sweep_unique_styles(
+    total_range: &Range<usize>,
+    len: usize,
+    mut range_at: impl FnMut(usize) -> Range<usize>,
+    style_at: impl FnMut(usize) -> HighlightStyle,
+    endpoints: &mut Vec<(usize, usize)>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    debug_assert!(len < ENDPOINT_TOTAL_END_TAG);
+    endpoints.clear();
+    endpoints.reserve(len * 2 + 2);
+    endpoints.push((total_range.start, ENDPOINT_TOTAL_START_TAG));
+    for i in 0..len {
+        let range = range_at(i);
+        if !range.is_empty() {
+            endpoints.push((range.start, ENDPOINT_START_BIT | i));
+            endpoints.push((range.end, i));
+        }
+    }
+
+    if endpoints.len() == 1 {
+        endpoints.clear();
+        return Vec::new();
+    }
+
+    endpoints.push((total_range.end, ENDPOINT_TOTAL_END_TAG));
+
+    // Sort by position, closing ended ranges before opening new ones at the
+    // same position and keeping input index order among ties.
+    endpoints.sort_unstable();
+
+    sweep_sorted_endpoints(
+        total_range,
+        endpoints,
+        len.saturating_add(len / 2).saturating_add(2),
+        style_at,
+    )
+}
+
+fn sweep_sorted_endpoints(
+    total_range: &Range<usize>,
+    endpoints: &[(usize, usize)],
+    initial_capacity: usize,
+    mut style_at: impl FnMut(usize) -> HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(initial_capacity);
+    let mut active_styles: SmallVec<[usize; 8]> = SmallVec::new();
+    let mut last_pos = total_range.start;
+    // True when at least one non-boundary style range ended at `last_pos`.
+    let mut significant_boundary = false;
+
+    for &(pos, tag) in endpoints {
+        if pos > last_pos {
+            let combined_style = match active_styles.as_slice() {
+                [] => HighlightStyle::default(),
+                &[idx] => style_at(idx),
+                indices => {
+                    let mut combined = HighlightStyle::default();
+                    for &idx in indices {
+                        merge_highlight_style(&mut combined, &style_at(idx));
+                    }
+                    combined
+                }
+            };
+
+            if !significant_boundary
+                && let Some((last_range, last_style)) = merged.last_mut()
+                && last_range.end == last_pos
+                && *last_style == combined_style
+            {
+                last_range.end = pos;
+            } else {
+                merged.push((last_pos..pos, combined_style));
+            }
+            significant_boundary = false;
+        }
+
+        if tag != ENDPOINT_TOTAL_START_TAG && tag != ENDPOINT_TOTAL_END_TAG {
+            if (tag & ENDPOINT_START_BIT) != 0 {
+                active_styles.push(tag & !ENDPOINT_START_BIT);
+            } else {
+                let style_idx = tag;
+                if active_styles.last() == Some(&style_idx) {
+                    active_styles.pop();
+                } else if let Some(pos) = active_styles.iter().rposition(|&i| i == style_idx) {
+                    active_styles.remove(pos);
+                }
+                significant_boundary = true;
+            }
+        }
+
+        last_pos = pos;
+    }
+
+    merged
+}
+
 /// To merge intersection ranges, let the subsequent range cover
 /// the previous overlapping range and split the previous range.
 ///
@@ -1519,89 +2022,23 @@ fn drop_in_background(value: impl Send + 'static) {
 /// To:
 ///
 /// AABCCDDCEEEE
+#[cfg(test)]
 pub(crate) fn unique_styles(
     total_range: &Range<usize>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let styles: Vec<_> = styles
-        .into_iter()
-        .filter(|(range, _)| !range.is_empty())
-        .collect();
-
     if styles.is_empty() {
         return styles;
     }
 
-    // Create intervals: (position, is_start, style_index)
-    let mut intervals: Vec<(usize, bool, usize)> = Vec::with_capacity(styles.len() * 2 + 2);
-    for (i, (range, _)) in styles.iter().enumerate() {
-        intervals.push((range.start, true, i));
-        intervals.push((range.end, false, i));
-    }
-
-    intervals.push((total_range.start, true, usize::MAX));
-    intervals.push((total_range.end, false, usize::MAX));
-
-    // Sort by position, with ends before starts at same position
-    // This ensures we close ranges before opening new ones at the same position
-    intervals.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    // Track significant intervals (where style ranges end) for merging decisions
-    let mut significant_intervals: BTreeSet<usize> = BTreeSet::new();
-    for (range, _) in &styles {
-        significant_intervals.insert(range.end);
-    }
-
-    let mut result: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut active_styles: Vec<usize> = Vec::new();
-    let mut last_pos = total_range.start;
-
-    for (pos, is_start, style_idx) in intervals {
-        // Skip total_range boundaries in active set management
-        let is_boundary = style_idx == usize::MAX;
-
-        if pos > last_pos {
-            let interval = last_pos..pos;
-            let combined_style = if active_styles.is_empty() {
-                HighlightStyle::default()
-            } else {
-                let mut combined = HighlightStyle::default();
-                for &idx in &active_styles {
-                    merge_highlight_style(&mut combined, &styles[idx].1);
-                }
-                combined
-            };
-            result.push((interval, combined_style));
-        }
-
-        if !is_boundary {
-            if is_start {
-                active_styles.push(style_idx);
-            } else {
-                active_styles.retain(|&i| i != style_idx);
-            }
-        }
-
-        last_pos = pos;
-    }
-
-    // Merge adjacent ranges with the same style, but not across significant boundaries
-    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(result.len());
-    for (range, style) in result {
-        if let Some((last_range, last_style)) = merged.last_mut() {
-            if last_range.end == range.start
-                && *last_style == style
-                && !significant_intervals.contains(&range.start)
-            {
-                // Merge adjacent ranges with same style, but not across significant boundaries
-                last_range.end = range.end;
-                continue;
-            }
-        }
-        merged.push((range, style));
-    }
-
-    merged
+    let mut endpoints = Vec::with_capacity(styles.len() * 2 + 2);
+    sweep_unique_styles(
+        total_range,
+        styles.len(),
+        |ix| styles[ix].0.clone(),
+        |ix| styles[ix].1,
+        &mut endpoints,
+    )
 }
 
 /// Merge other style (Other on top)
@@ -1790,6 +2227,135 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A C-shaped sample highlights through "cpp": the C++ grammar is a
+    /// superset of the C grammar's node types, but tree-sitter-cpp's own
+    /// query covers only the C++-specific nodes, so the C query must be
+    /// chained under it for comments, strings, numbers and primitive
+    /// types to capture. The C++-specific rules keep winning where the
+    /// two queries overlap: a template function's name stays a function,
+    /// not the variable the C query's identifier rule would make it.
+    /// Swift, C#, Protocol Buffers and CMake were registered with empty
+    /// highlights, so their comments and strings stayed plain.
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_shipped_queries_highlight_swift_csharp_proto_and_cmake() {
+        let samples = [
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "swift",
+                "// a comment\nlet s = \"hi\"\n",
+                "// a comment",
+                "hi",
+            ),
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "csharp",
+                "// a comment\nvar s = \"hi\";\n",
+                "// a comment",
+                "hi",
+            ),
+            (
+                "proto",
+                "// a comment\nimport \"other.proto\";\n",
+                "// a comment",
+                "other.proto",
+            ),
+            #[cfg(not(target_family = "wasm"))]
+            (
+                "cmake",
+                // Not on the first line: the grammar's shebang rule there depends on a
+                // Neovim-only predicate.
+                "set(NAME \"hi\")\n# a comment\n",
+                "# a comment",
+                "hi",
+            ),
+        ];
+        for (language, code, comment, string) in samples {
+            let rope = Rope::from_str(code);
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &rope, None);
+            let highlights = highlighter.match_styles(0..code.len());
+            assert!(
+                has_highlight_covering(&highlights, code, comment, "comment"),
+                "{language}: the comment should be highlighted"
+            );
+            assert!(
+                has_highlight_covering(&highlights, code, string, "string"),
+                "{language}: the string's text should be highlighted"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_cpp_highlights_c_shaped_constructs() {
+        let cpp = "template <typename T> T identity(T x) { return x; }\nchar *s = \"hi\";\n/* a comment */ int n = 7;\n";
+
+        let rope = Rope::from_str(cpp);
+        let mut highlighter = SyntaxHighlighter::new("cpp");
+        highlighter.update(None, &rope, None);
+
+        let highlights = highlighter.match_styles(0..cpp.len());
+        assert!(
+            has_highlight_covering(&highlights, cpp, "/* a comment */", "comment"),
+            "C-style comments should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "\"hi\"", "string"),
+            "C-style string literals should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "7", "number"),
+            "C-style numbers should be highlighted through the C++ grammar"
+        );
+        assert!(
+            has_highlight_covering(&highlights, cpp, "identity", "function"),
+            "the C++ query's template-function rule should keep capturing"
+        );
+
+        // Through a theme, the sample is styled per token instead of as
+        // one unstyled range, and the chain does not disturb the
+        // C++-specific captures: the template function's name keeps the
+        // function colour where the C query's identifier rule captures
+        // the same node as a variable (Default Light colours the two
+        // differently), and a C++-only keyword keeps its colour.
+        let theme = HighlightTheme::default_light();
+        let styles = highlighter.styles(&(0..cpp.len()), theme.as_ref());
+        let color_of = |text: &str| {
+            let start = cpp.find(text).unwrap();
+            styles
+                .iter()
+                .find(|(range, _)| range.start <= start && range.end >= start + text.len())
+                .and_then(|(_, style)| style.color)
+        };
+        let theme_color = |name: &str| theme.style(name).and_then(|style| style.color);
+        assert_eq!(
+            color_of("/* a comment */"),
+            theme_color("comment"),
+            "the comment is styled with the theme's comment colour"
+        );
+        assert_eq!(
+            color_of("\"hi\""),
+            theme_color("string"),
+            "the string literal is styled with the theme's string colour"
+        );
+        assert_eq!(
+            color_of("7"),
+            theme_color("number"),
+            "the number is styled with the theme's number colour"
+        );
+        assert_eq!(
+            color_of("identity"),
+            theme_color("function"),
+            "the template function's name keeps the function colour, not the variable colour the C query's identifier rule would give it"
+        );
+        assert_eq!(
+            color_of("typename"),
+            theme_color("keyword"),
+            "the C++-only keyword keeps its colour through the chain"
+        );
     }
 
     #[test]
@@ -2396,6 +2962,264 @@ $x = 1;
             vec![(2..2, red), (4..6, green)],
             vec![(0..4, clean), (4..6, green), (6..10, clean)],
         );
+    }
+
+    #[test]
+    fn test_unique_styles_matches_reference_sweep() {
+        use std::collections::BTreeSet;
+
+        fn reference_unique_styles(
+            total_range: &Range<usize>,
+            styles: Vec<(Range<usize>, HighlightStyle)>,
+        ) -> Vec<(Range<usize>, HighlightStyle)> {
+            let styles: Vec<_> = styles
+                .into_iter()
+                .filter(|(range, _)| !range.is_empty())
+                .collect();
+            if styles.is_empty() {
+                return styles;
+            }
+            let mut intervals: Vec<(usize, bool, usize)> = Vec::with_capacity(styles.len() * 2 + 2);
+            for (i, (range, _)) in styles.iter().enumerate() {
+                intervals.push((range.start, true, i));
+                intervals.push((range.end, false, i));
+            }
+            intervals.push((total_range.start, true, usize::MAX));
+            intervals.push((total_range.end, false, usize::MAX));
+            intervals.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+            let mut significant_intervals: BTreeSet<usize> = BTreeSet::new();
+            for (range, _) in &styles {
+                significant_intervals.insert(range.end);
+            }
+
+            let mut result: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+            let mut active_styles: Vec<usize> = Vec::new();
+            let mut last_pos = total_range.start;
+
+            for (pos, is_start, style_idx) in intervals {
+                let is_boundary = style_idx == usize::MAX;
+                if pos > last_pos {
+                    let combined_style = if active_styles.is_empty() {
+                        HighlightStyle::default()
+                    } else {
+                        let mut combined = HighlightStyle::default();
+                        for &idx in &active_styles {
+                            merge_highlight_style(&mut combined, &styles[idx].1);
+                        }
+                        combined
+                    };
+                    result.push((last_pos..pos, combined_style));
+                }
+                if !is_boundary {
+                    if is_start {
+                        active_styles.push(style_idx);
+                    } else {
+                        active_styles.retain(|&i| i != style_idx);
+                    }
+                }
+                last_pos = pos;
+            }
+
+            let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(result.len());
+            for (range, style) in result {
+                if let Some((last_range, last_style)) = merged.last_mut()
+                    && last_range.end == range.start
+                    && *last_style == style
+                    && !significant_intervals.contains(&range.start)
+                {
+                    last_range.end = range.end;
+                    continue;
+                }
+                merged.push((range, style));
+            }
+            merged
+        }
+
+        let bold = HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..Default::default()
+        };
+        let italic = HighlightStyle {
+            font_style: Some(gpui::FontStyle::Italic),
+            ..Default::default()
+        };
+        let palette = [
+            HighlightStyle::default(),
+            color_style(gpui::red()),
+            color_style(gpui::green()),
+            color_style(gpui::blue()),
+            bold,
+            italic,
+        ];
+
+        // Deterministic xorshift64 fuzz across overlapping, nested, touching,
+        // duplicate, empty, and out-of-range inputs.
+        let mut seed = 0x5EED_CAFE_BABEu64;
+        let mut next_u64 = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for case in 0..200 {
+            let total_start = (next_u64() % 12) as usize;
+            let total_end = total_start + (next_u64() % 48) as usize;
+            let total_range = total_start..total_end;
+            let count = (next_u64() % 24) as usize;
+            let mut input = Vec::with_capacity(count);
+            for _ in 0..count {
+                let a = (next_u64() % 64) as usize;
+                let b = a + (next_u64() % 20) as usize;
+                let style = palette[(next_u64() as usize) % palette.len()];
+                input.push((a..b, style));
+            }
+
+            let expected = reference_unique_styles(&total_range, input.clone());
+            let actual = unique_styles(&total_range, input);
+            assert_eq!(actual, expected, "mismatch on fuzz case {case}");
+        }
+    }
+
+    #[test]
+    fn test_fast_char_boundary_matches_clip_offset() {
+        let ascii = Rope::from("fn main() { println!(\"hello\"); }\n".repeat(40).as_str());
+        let unicode = Rope::from(
+            "// café 中文 🚀 emoji ✨\nlet text = \"你好世界🎉\";\n"
+                .repeat(40)
+                .as_str(),
+        );
+
+        for rope in [&ascii, &unicode] {
+            let mut fast = FastCharBoundary::new(rope);
+            for offset in 0..=(rope.len() + 8) {
+                assert_eq!(
+                    fast.clip(offset, Bias::Left),
+                    rope.clip_offset(offset, Bias::Left),
+                    "Bias::Left mismatch at offset {offset}"
+                );
+                assert_eq!(
+                    fast.clip(offset, Bias::Right),
+                    rope.clip_offset(offset, Bias::Right),
+                    "Bias::Right mismatch at offset {offset}"
+                );
+            }
+            // Reverse order exercises backward chunk switches.
+            for offset in (0..=(rope.len() + 8)).rev() {
+                assert_eq!(
+                    fast.clip(offset, Bias::Left),
+                    rope.clip_offset(offset, Bias::Left)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_styles_cache_handles_theme_switch_edits_and_injections() {
+        struct CustomResolver;
+        impl gpui_base::input::HighlightStyleResolver for CustomResolver {
+            fn style(&self, name: &str) -> Option<HighlightStyle> {
+                match name {
+                    "keyword" => Some(color_style(gpui::red())),
+                    "function" => Some(color_style(gpui::green())),
+                    "string" => Some(color_style(gpui::blue())),
+                    _ => None,
+                }
+            }
+        }
+
+        let source = "# Heading *italic*\n\n```rust\nfn alpha() { let s = \"hi\"; }\n```\n\n\
+                      ```rust\nfn beta() { let t = \"yo\"; }\n```\n\n\
+                      ```json\n{\"k\": \"v\"}\n```\n";
+        let rope = Rope::from_str(source);
+        let mut highlighter = SyntaxHighlighter::new("markdown");
+        assert!(highlighter.update(None, &rope, None));
+
+        let dark = HighlightTheme::default_dark();
+        let light = HighlightTheme::default_light();
+        let custom = CustomResolver;
+        let full = 0..rope.len();
+
+        // Populate cache with dark theme, then verify cache hit with dark,
+        // light, and custom resolvers all match a fresh highlighter.
+        let mut fresh = SyntaxHighlighter::new("markdown");
+        assert!(fresh.update(None, &rope, None));
+
+        let first_dark = highlighter.styles(&full, dark.as_ref());
+        assert_eq!(first_dark, fresh.styles(&full, dark.as_ref()));
+        assert_eq!(highlighter.styles(&full, dark.as_ref()), first_dark);
+        assert_eq!(
+            highlighter.styles(&full, light.as_ref()),
+            fresh.styles(&full, light.as_ref())
+        );
+        assert_eq!(
+            highlighter.styles(&full, &custom),
+            fresh.styles(&full, &custom)
+        );
+
+        // Scrolling to a sub-range and back keeps exact results.
+        let sub = source.find("```rust").unwrap()..source.find("```json").unwrap();
+        assert_eq!(
+            highlighter.styles(&sub, dark.as_ref()),
+            fresh.styles(&sub, dark.as_ref())
+        );
+        assert_eq!(highlighter.styles(&full, dark.as_ref()), first_dark);
+
+        // Editing invalidates cached captures immediately.
+        let edited = source.replace("fn alpha()", "fn renamed_alpha()");
+        let edited_rope = Rope::from_str(&edited);
+        assert!(highlighter.update(None, &edited_rope, None));
+        let mut fresh_edited = SyntaxHighlighter::new("markdown");
+        assert!(fresh_edited.update(None, &edited_rope, None));
+        assert_eq!(
+            highlighter.styles(&(0..edited_rope.len()), dark.as_ref()),
+            fresh_edited.styles(&(0..edited_rope.len()), dark.as_ref())
+        );
+
+        // `edit_tree` without reparse also invalidates cached captures.
+        let stale_rope = Rope::from_str("# 你好世界\n");
+        highlighter.edit_tree(None, &stale_rope);
+        let stale_styles = highlighter.styles(&(0..stale_rope.len()), dark.as_ref());
+        for (range, _) in &stale_styles {
+            assert!(
+                stale_rope.is_char_boundary(range.start) && stale_rope.is_char_boundary(range.end)
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_styles_cache_invalidates_after_deferred_injection_parse() {
+        const DEFERRED: usize = MAX_DEFERRED_PARSES_PER_CALL + 16;
+        const FENCE_COUNT: usize = MAX_NON_COMBINED_INJECTION_PARSES + DEFERRED;
+        let markdown = (0..FENCE_COUNT)
+            .map(|i| format!("```rust\nfn func_{i}() {{}}\n```\n"))
+            .collect::<String>();
+        let rope = Rope::from_str(&markdown);
+        let mut highlighter = SyntaxHighlighter::new("markdown");
+        assert!(highlighter.update(None, &rope, None));
+
+        let theme = HighlightTheme::default_dark();
+        let full = 0..markdown.len();
+
+        // First call parses one batch of deferred layers; second call parses
+        // the remaining batch and must invalidate the cached captures for `full`.
+        let first = highlighter.styles(&full, theme.as_ref());
+        let second = highlighter.styles(&full, theme.as_ref());
+        assert_ne!(
+            first, second,
+            "second call parsing remaining deferred layers must not serve stale cached captures"
+        );
+
+        let last_fn = markdown
+            .find(&format!("fn func_{}", FENCE_COUNT - 1))
+            .unwrap();
+        let keyword_color = theme.style("keyword").and_then(|s| s.color);
+        assert!(second.iter().any(|(range, style)| {
+            range.start <= last_fn && range.end >= last_fn + 2 && style.color == keyword_color
+        }));
     }
     #[test]
     fn values_dropped_in_the_background_are_freed_on_another_thread() {

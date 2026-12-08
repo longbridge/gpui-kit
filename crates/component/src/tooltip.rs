@@ -501,11 +501,12 @@ mod tests {
             builds,
         });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -562,11 +563,12 @@ mod tests {
         });
         let probe = cx.new(|_| AdjacentTriggers);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -621,11 +623,12 @@ mod tests {
         });
         let view = cx.new(|_| NestedInNative);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -847,12 +850,15 @@ mod tests {
         });
         let buttons = cx.new(|_| Buttons { shown, delay });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let content = cx.new(|_| CachedButtons(buttons.clone()));
-                cx.new(|cx| Root::new(content, window, cx))
+            cx.open_window(Default::default(), {
+                let buttons = buttons.clone();
+                move |window, cx| {
+                    let content = cx.new(|_| CachedButtons(buttons.clone()));
+                    cx.new(|cx| Root::new(content, window, cx))
+                }
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         let builds = Rc::new(Cell::new(0));
@@ -989,11 +995,12 @@ mod tests {
         });
         let view = cx.new(|_| TextTooltip(text));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
@@ -1074,11 +1081,12 @@ mod tests {
         cx.update(crate::init);
         let view = cx.new(|_| ShortAndLongTriggers);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -1114,11 +1122,12 @@ mod tests {
         });
         let view = cx.new(|_| ShortAndLongTriggers);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 

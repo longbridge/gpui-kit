@@ -105,7 +105,7 @@ gpui_kit::application()
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| AppView::new(window, cx))
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 ```
 
