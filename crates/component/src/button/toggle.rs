@@ -11,7 +11,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt,
-    styled::{FocusLine, focus_style, is_focus_visible},
+    styled::{FocusLine, FocusRingLayer, focus_style_in, is_focus_visible},
     tooltip::ComponentTooltip,
 };
 
@@ -50,6 +50,8 @@ pub struct Toggle {
     tooltip: ComponentTooltip,
     /// The text of the first [`label`](Self::label), used as the accessible name.
     label: Option<SharedString>,
+    /// Set by a segmented group, which paints the focus ring above the items.
+    focus_ring_layer: Option<FocusRingLayer>,
 }
 
 impl Toggle {
@@ -73,6 +75,7 @@ impl Toggle {
             on_click: None,
             tooltip: ComponentTooltip::default(),
             label: None,
+            focus_ring_layer: None,
         }
     }
 
@@ -251,7 +254,13 @@ impl RenderOnce for Toggle {
             // Keyboard focus must be visible on its own: in a segmented group
             // the focused item is otherwise indistinguishable from the rest.
             .when(focus_visible, |this| {
-                focus_style(this, FocusLine::Edge, window, cx)
+                focus_style_in(
+                    this,
+                    FocusLine::Edge,
+                    self.focus_ring_layer.as_ref(),
+                    window,
+                    cx,
+                )
             })
             .map(|this| self.tooltip.apply(this))
     }
@@ -371,6 +380,9 @@ impl RenderOnce for ToggleGroup {
             .map(|item| item.checked)
             .collect::<Vec<bool>>();
         let clicked_index = Rc::new(Cell::new(None));
+        // Adjacent segments touch, so the focused one's ring is painted above
+        // the rest rather than under its right-hand neighbour.
+        let focus_ring_layer = (self.segmented && items_len > 1).then(FocusRingLayer::default);
 
         BaseToggleGroup::new(self.id)
             .axis(Axis::Horizontal)
@@ -383,7 +395,9 @@ impl RenderOnce for ToggleGroup {
                     .children(self.items.into_iter().enumerate().map({
                         {
                             let clicked_index = clicked_index.clone();
-                            move |(ix, item)| {
+                            let focus_ring_layer = focus_ring_layer.clone();
+                            move |(ix, mut item)| {
+                                item.focus_ring_layer = focus_ring_layer.clone();
                                 let item = if !self.segmented || items_len == 1 {
                                     item
                                 } else if ix == 0 {
@@ -438,7 +452,8 @@ impl RenderOnce for ToggleGroup {
                                     })
                             }
                         }
-                    })),
+                    }))
+                    .when_some(focus_ring_layer, |this, layer| this.child(layer.overlay())),
             )
             .when_some(
                 (!disabled).then_some(self.on_click).flatten(),
@@ -850,6 +865,48 @@ mod tests {
         // The ring surrounds the second item only (it may sit just outside it).
         assert!(ring.origin.x > px(50.), "{ring:?}");
         assert!(ring.size.width < px(80.), "{ring:?}");
+    }
+
+    struct FilledFocusHarness;
+
+    impl Render for FilledFocusHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let primary = cx.theme().primary;
+            div().p(px(10.)).child(
+                ToggleGroup::new("filled")
+                    .segmented()
+                    .single()
+                    .outline()
+                    .child(
+                        Toggle::new("one")
+                            .label("One")
+                            .w(px(60.))
+                            .checked(true)
+                            .bg(primary)
+                            .border_color(primary),
+                    )
+                    .child(Toggle::new("two").label("Two").w(px(60.))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_segment_keeps_its_whole_outside_ring(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| FilledFocusHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The usual outside ring, around the checked first item; the group
+        // paints it after the second item, which would otherwise cover its
+        // right-hand side.
+        let ring = cx
+            .debug_bounds("focus-ring")
+            .expect("a keyboard-focused segment must show its ring");
+        assert!(ring.origin.x < px(10.), "{ring:?}");
+        assert!(ring.origin.x + ring.size.width > px(70.), "{ring:?}");
+        assert!(ring.origin.x + ring.size.width < px(80.), "{ring:?}");
     }
 
     #[test]
