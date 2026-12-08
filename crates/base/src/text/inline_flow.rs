@@ -15,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative, size,
 };
 
+use super::node::VerticalAlign;
 use super::state::ParagraphRows;
 use crate::text::text_view::{LinkClickHandlerFn, linked_image};
 
@@ -79,6 +80,7 @@ pub(super) enum InlineFlowItem {
         alt: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
+        vertical_align: VerticalAlign,
         /// The source the image was drawn from, for hit testing.
         span: Option<Range<usize>>,
     },
@@ -287,6 +289,7 @@ enum MeasureItem {
         alt: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
+        vertical_align: VerticalAlign,
     },
 }
 
@@ -428,6 +431,7 @@ impl Element for InlineFlow {
                     alt,
                     width,
                     height,
+                    ..
                 } => Some(measure_image_size(
                     ix,
                     source,
@@ -933,12 +937,14 @@ impl From<&InlineFlowItem> for MeasureItem {
                 alt,
                 width,
                 height,
+                vertical_align,
                 ..
             } => MeasureItem::Image {
                 source: source.clone(),
                 alt: alt.clone(),
                 width: *width,
                 height: *height,
+                vertical_align: *vertical_align,
             },
         }
     }
@@ -978,15 +984,25 @@ impl MeasureItem {
             }
             (
                 MeasureItem::Image {
-                    alt, width, height, ..
+                    alt,
+                    width,
+                    height,
+                    vertical_align,
+                    ..
                 },
                 MeasureItem::Image {
                     alt: other_alt,
                     width: other_width,
                     height: other_height,
+                    vertical_align: other_vertical_align,
                     ..
                 },
-            ) => alt == other_alt && width == other_width && height == other_height,
+            ) => {
+                alt == other_alt
+                    && width == other_width
+                    && height == other_height
+                    && vertical_align == other_vertical_align
+            }
             _ => false,
         }
     }
@@ -1011,6 +1027,7 @@ pub(super) fn intrinsic_width(
                 alt,
                 width,
                 height,
+                ..
             } => Some(measure_image_size(
                 ix,
                 source,
@@ -1281,14 +1298,25 @@ fn layout_measured_flow(
                         baseline: metrics.baseline,
                     });
                 }
-                MeasureItem::Image { .. } => {
+                MeasureItem::Image { vertical_align, .. } => {
                     if line_range.start <= item_start && item_end <= line_range.end {
                         let size = image_sizes[item_ix]
                             .expect("image size should be measured before layout");
                         line_width += size.width;
-                        let baseline = (size.height / 2. + body_baseline - line_height / 2.)
-                            .max(Pixels::ZERO)
-                            .min(size.height);
+                        // The distance from the image top to the line's
+                        // baseline, which places the image in the line.
+                        let baseline = match vertical_align {
+                            VerticalAlign::Baseline => size.height,
+                            VerticalAlign::Middle => (size.height / 2. + body_baseline
+                                - line_height / 2.)
+                                .max(Pixels::ZERO),
+                            // A short image may end above the baseline.
+                            VerticalAlign::TextTop => body_line.ascent.min(body_baseline),
+                            VerticalAlign::Top => body_baseline,
+                            VerticalAlign::Bottom => {
+                                (size.height - (line_height - body_baseline)).max(Pixels::ZERO)
+                            }
+                        };
                         line_ascent = line_ascent.max(baseline);
                         line_descent = line_descent.max(size.height - baseline);
                         line_fragments.push(LineFragmentLayout {
@@ -2950,6 +2978,7 @@ mod tests {
                 alt: "The build graph".into(),
                 width: None,
                 height: None,
+                vertical_align: VerticalAlign::default(),
                 span: None,
             }]
         }
@@ -3022,6 +3051,7 @@ mod tests {
             alt: SharedString::default(),
             width: None,
             height: None,
+            vertical_align: VerticalAlign::default(),
         }];
         let image_sizes = vec![Some(size(px(200.), px(60.)))];
 
@@ -3044,6 +3074,71 @@ mod tests {
             layout.size.width,
             px(100.)
         );
+    }
+
+    /// An inline image sits on the text baseline by default, as in browsers,
+    /// and `vertical_align` moves it like CSS `vertical-align` (#4424).
+    #[test]
+    fn inline_image_vertical_align_places_it_against_the_text() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
+        use gpui::{AbsoluteLength, Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(20.)),
+            ..Default::default()
+        };
+        let image_height = px(6.);
+        let mut place = |align: VerticalAlign| {
+            let items = vec![
+                MeasureItem::Text {
+                    text: "Hxy ".into(),
+                    links: Arc::from([]),
+                    highlights: Arc::from([]),
+                },
+                MeasureItem::Image {
+                    source: SharedUri::from("https://example.com/emoji.png").into(),
+                    alt: SharedString::default(),
+                    width: None,
+                    height: None,
+                    vertical_align: align,
+                },
+            ];
+            let image_sizes = vec![None, Some(size(px(6.), image_height))];
+            let layout = window.update(|_, window, cx| {
+                layout_flow(&items, &image_sizes, &style, None, window, cx)
+            });
+            let line_height = layout.size.height;
+            let top = layout
+                .fragments
+                .iter()
+                .find_map(|fragment| match fragment {
+                    PositionedFragment::Image { origin, .. } => Some(origin.y),
+                    _ => None,
+                })
+                .expect("the image is laid out");
+            (top, line_height)
+        };
+
+        let (top, line_height) = place(VerticalAlign::Top);
+        assert_eq!(top, px(0.), "top on the line top");
+        let (bottom_top, _) = place(VerticalAlign::Bottom);
+        assert!(
+            bottom_top + image_height <= line_height,
+            "bottom inside the line"
+        );
+        let (baseline_top, _) = place(VerticalAlign::Baseline);
+        assert!(
+            baseline_top < bottom_top,
+            "the baseline is above the line bottom by the descent"
+        );
+        let (middle_top, _) = place(VerticalAlign::Middle);
+        assert!(middle_top < baseline_top, "middle sits above the baseline");
+        let (text_top, _) = place(VerticalAlign::TextTop);
+        assert!(text_top < middle_top, "text-top sits above middle");
+        assert!(top <= text_top, "the line top is at or above the text top");
     }
 
     /// Line breaking must see the width of an inline code span in its own
@@ -3086,6 +3181,7 @@ mod tests {
                 alt: SharedString::default(),
                 width: None,
                 height: None,
+                vertical_align: VerticalAlign::default(),
             },
             MeasureItem::Text {
                 text: SharedString::from(tail_text),
@@ -3262,6 +3358,7 @@ mod tests {
                 alt: SharedString::default(),
                 width: None,
                 height: None,
+                vertical_align: VerticalAlign::default(),
             },
         ];
         let image_sizes = [None, Some(size(px(12.), px(12.)))];
@@ -3386,6 +3483,7 @@ mod tests {
                     alt: SharedString::default(),
                     width: None,
                     height: None,
+                    vertical_align: VerticalAlign::default(),
                 },
                 MeasureItem::Text {
                     text: text.into(),
