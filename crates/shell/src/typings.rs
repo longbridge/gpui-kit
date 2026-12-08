@@ -1312,9 +1312,9 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
    * this synchronous-looking call.
    *
    * A failed `update` has a bounded shell rollback:
-   * - ordinary reachable properties, including callable objects, are restored only while their post-update descriptors remain legally redefinable or deletable;
+   * - the view instance's own properties are restored only while their post-update descriptors remain legally redefinable or deletable;
    * - shell-owned entities, tasks and nested views newly created by the update are released.
-   * Unsupported mutations include JavaScript private fields and internal slots;
+   * Unsupported mutations include nested objects reached from the instance, JavaScript private fields and internal slots;
    * newly added non-configurable properties; making an existing configurable property non-configurable;
    * and pre-existing native handles explicitly released by update.
    */
@@ -5185,9 +5185,9 @@ mod tests {
     fn nested_update_rollback_contract_names_its_supported_boundary() {
         let declarations = base_declarations();
         for expected in [
-            "post-update descriptors remain legally redefinable or deletable",
-            "including callable objects",
+            "the view instance's own properties are restored only while their post-update descriptors remain legally redefinable or deletable",
             "shell-owned entities, tasks and nested views newly created by the update",
+            "nested objects reached from the instance",
             "JavaScript private fields and internal slots",
             "making an existing configurable property non-configurable",
             "pre-existing native handles explicitly released by update",

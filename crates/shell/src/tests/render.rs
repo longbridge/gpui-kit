@@ -461,7 +461,7 @@ fn a_registered_component_payload_reaches_its_materializer(cx: &mut TestAppConte
         ComponentPayload::new(String::from("alpha")),
     )));
     arena.attach(root, child).unwrap();
-    let snapshot = RenderSnapshot::new(&runtime, 0, root, arena, None, None);
+    let snapshot = RenderSnapshot::new(&runtime, Some(0), root, arena, None, None);
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
@@ -611,7 +611,7 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
         .push_op(root, SpecOp::Slot("failing", failing))
         .unwrap();
     arena.push_op(root, SpecOp::Slot("nested", nested)).unwrap();
-    let snapshot = RenderSnapshot::new(&runtime, 7, root, arena, None, None);
+    let snapshot = RenderSnapshot::new(&runtime, Some(7), root, arena, None, None);
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
@@ -3287,14 +3287,14 @@ import { v_flex, Checkbox, InputState } from "gpui-base";
 
 class Child extends View {
   init() {
-    this.callback = () => {};
-    this.callback.label = "callable-good";
-    this.state = { label: "good", clicks: 0 };
+    this.callback = () => "callable-good";
+    this.label = "good";
+    this.clicks = 0;
   }
   update(props) {
-    this.state.label = props.label;
-    this.state.partial = "must disappear";
-    this.callback.label = "callable-bad";
+    this.label = props.label;
+    this.partial = "must disappear";
+    this.callback = () => "callable-bad";
     this.input = InputState.new({ value: "must roll back" });
     this.tick = cx.timer.every(60_000, () => {});
     Promise.resolve().then(() => {
@@ -3304,8 +3304,8 @@ class Child extends View {
   }
   render(cx) {
     return Checkbox.new("child-after-failure")
-      .on_change((_checked, cx) => { this.state.clicks += 1; cx.notify(); })
-      .child(`${this.state.label}:${this.state.clicks}:${this.state.partial ?? "clean"}:${this.callback.label}`);
+      .on_change((_checked, cx) => { this.clicks += 1; cx.notify(); })
+      .child(`${this.label}:${this.clicks}:${this.partial ?? "clean"}:${this.callback()}`);
   }
 }
 
@@ -3384,6 +3384,126 @@ export default class Parent extends View {
     assert!(
         tree.contains("good:1:clean:callable-good"),
         "failed update leaked into child: {tree}"
+    );
+}
+
+#[gpui::test]
+fn nested_update_with_large_reachable_model_succeeds_and_rolls_back_own_fields(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { v_flex, Checkbox } from "gpui-base";
+
+class Child extends View {
+  init(props) {
+    this.model = props.model;
+    this.selected = props.selected;
+  }
+  update(props) {
+    this.selected = props.selected;
+    if (props.fail) {
+      this.partial = "must disappear";
+      throw new Error("reject large-model update");
+    }
+  }
+  render() {
+    return `selected:${this.selected}:rows:${this.model.rows.length}:partial:${this.partial ?? "clean"}`;
+  }
+}
+
+export default class Parent extends View {
+  init(_props, cx) {
+    // Exceeds the old 10,000-object deep checkpoint limit.
+    this.model = {
+      rows: Array.from({ length: 12_000 }, (_, i) => ({ id: i })),
+    };
+    this.child = cx.new(Child, { model: this.model, selected: 1 });
+  }
+  render() {
+    return v_flex()
+      .child(Checkbox.new("apply-ok").on_change(() => {
+        this.child.set_props({ selected: 42, fail: false });
+      }))
+      .child(Checkbox.new("apply-fail").on_change(() => {
+        this.child.set_props({ selected: 99, fail: true });
+      }))
+      .child(this.child);
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("nested-large-model-update.js", source)
+        .expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let parent = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate parent");
+    draw(&mut context, &parent);
+    let child = context.update(|_, cx| {
+        let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
+        (0..snapshot.len() as u32)
+            .filter_map(|id| snapshot.arena().node(id))
+            .find_map(|node| match node.component() {
+                Some(crate::spec::Component::ChildView(child)) => Some(child.view().clone()),
+                _ => None,
+            })
+            .expect("child")
+    });
+    let callback = |context: &mut VisualTestContext, target: &str| {
+        context.update(|_, cx| {
+            let snapshot = parent.read(cx).snapshot().expect("snapshot");
+            (0..snapshot.len() as u32)
+                .filter_map(|id| snapshot.arena().node(id))
+                .find(|node| {
+                    matches!(
+                        node.component(),
+                        Some(crate::spec::Component::Checkbox(id)) if id == target
+                    )
+                })
+                .and_then(|node| {
+                    node.ops().iter().find_map(|op| match op {
+                        crate::spec::SpecOp::Callback("on_change", id) => Some(*id),
+                        _ => None,
+                    })
+                })
+                .expect("callback")
+        })
+    };
+
+    let ok_cb = callback(&mut context, "apply-ok");
+    context.update(|window, cx| runtime.dispatch_change(ok_cb, true, window, cx));
+    draw(&mut context, &parent);
+    let after_ok = context.update(|_, cx| {
+        child
+            .read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        after_ok.contains("selected:42:rows:12000:partial:clean"),
+        "expected large-model update to succeed: {after_ok}"
+    );
+
+    let fail_cb = callback(&mut context, "apply-fail");
+    context.update(|window, cx| runtime.dispatch_change(fail_cb, true, window, cx));
+    context.update(|_, cx| child.update(cx, |view, cx| view.refresh(cx)));
+    draw(&mut context, &parent);
+    let after_fail = context.update(|_, cx| {
+        child
+            .read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        after_fail.contains("selected:42:rows:12000:partial:clean"),
+        "failed update leaked into child own fields: {after_fail}"
     );
 }
 
