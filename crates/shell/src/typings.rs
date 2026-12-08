@@ -1212,6 +1212,8 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
     local_position: Point;
     bounds: import("gpui-shell").ElementBounds;
     modifiers: Modifiers;
+    /** The button held during the move, if it is left, right or middle. */
+    pressed_button?: MouseButton;
   }
 
   /**
@@ -1465,6 +1467,16 @@ const ELEMENT_METHODS: &str = r#"    /**
     on_click<Self extends Element>(this: Self, handler: (event: ClickEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_mouse_move`, delivered while this element is hovered. */
     on_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
+    /**
+     * Every pointer move in the window, wherever the pointer is, with
+     * `local_position` against this element's box: for a drag that keeps
+     * following the pointer after it leaves the element it started on. It only
+     * observes, so the element under the pointer still gets the move, and
+     * `cx.stop_propagation()` has no effect here. Check
+     * `pressed_button` to end a drag whose release happened where no event
+     * reached the window.
+     */
+    on_window_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
@@ -1509,6 +1521,16 @@ const ELEMENT_METHODS: &str = r#"    /**
     ): Self;
     /** GPUI `InteractiveElement::on_mouse_up`, for one button. */
     on_mouse_up<Self extends Element>(this: Self,
+      button: MouseButton,
+      handler: (event: MouseButtonEvent, cx: Context) => void,
+    ): Self;
+    /**
+     * A release of `button` anywhere in the window, even over another element
+     * that handles it, so a drag that left this element still ends. It only
+     * observes, so the element under the pointer still gets the release, and
+     * `cx.stop_propagation()` has no effect here.
+     */
+    on_window_mouse_up<Self extends Element>(this: Self,
       button: MouseButton,
       handler: (event: MouseButtonEvent, cx: Context) => void,
     ): Self;
@@ -4377,12 +4399,14 @@ mod tests {
         "on_token_click",
         "on_token_hover",
         "on_mouse_move",
+        "on_window_mouse_move",
         "on_hover",
         "on_key_down",
         "on_key_up",
         "on_modifiers_changed",
         "on_mouse_down",
         "on_mouse_up",
+        "on_window_mouse_up",
         "on_mouse_down_out",
         "on_scroll_wheel",
         "on_pinch",
