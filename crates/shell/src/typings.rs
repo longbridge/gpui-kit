@@ -3202,7 +3202,8 @@ const BASE: &str = r#"  /** A row. */
    * it. Create it in `init()` and hand it to the list with `track_scroll`.
    *
    * A list without one still scrolls, and a `Scrollbar` named after the list
-   * still drives it; this is only needed to scroll it from code.
+   * still drives it; this is only needed to scroll it from code, or to read
+   * where it is.
    */
   export interface VirtualListScrollHandle {
     /**
@@ -3211,6 +3212,20 @@ const BASE: &str = r#"  /** A row. */
      */
     scroll_to_item(index: number, strategy?: "top" | "center"): void;
     scroll_to_bottom(): void;
+    /**
+     * How far the list has scrolled from its start, in pixels: `{ x: 0, y: 0 }`
+     * there, never negative. Values are the last layout's; a `scroll_to_*`
+     * request shows here once the list has run it. All zero before the first
+     * frame.
+     */
+    offset(): import("gpui-kit").Point;
+    /** The scrollable extent, in pixels, at least as large as the viewport. */
+    content_size(): import("gpui-kit").Size;
+    /**
+     * The size of the part on screen, in pixels. The list is at its end when
+     * `offset().y + viewport_size().height >= content_size().height - 1`.
+     */
+    viewport_size(): import("gpui-kit").Size;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
