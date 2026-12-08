@@ -752,6 +752,8 @@ description is cached until that state or handler changes.
 | `transition(property, policy)` | Animates later target changes entirely in native GPUI code |
 | `spring(property, policy?)`    | Springs them instead                                       |
 | `loop(property, policy)`       | Swings the property between two values forever, natively   |
+| `frames(list, interval)`      | Steps the element's text through `list`, one every `interval` ms, natively |
+| `spin(duration)`               | Turns an svg once every `duration` ms, natively, without rebuilding the view |
 
 The property is one of `"opacity"`, `"width"`, `"height"`, `"left"`, `"top"`, and the frames never enter JavaScript.
 

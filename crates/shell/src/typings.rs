@@ -288,7 +288,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
             .copied()
             // These native behaviors are not dispatched for registered
             // components unless supplied by their own descriptor.
-            .chain(["role", "transition", "spring", "loop"])
+            .chain(["role", "transition", "spring", "loop", "frames", "spin"])
             .filter(|behavior| !declared.contains(behavior))
             .collect::<Vec<_>>();
         let removed = declared
@@ -1992,6 +1992,18 @@ const ELEMENT_METHODS: &str = r#"    /**
      * the element's own value for the property.
      */
     loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
+    /**
+     * Shows one string of `list` after another as the element's text, one
+     * every `interval` milliseconds (at least 16), forever: a text spinner.
+     * Runs in native GPUI code and redraws only when the next string is due.
+     */
+    frames<Self extends Element>(this: Self, list: string[], interval: number): Self;
+    /**
+     * Turns an `svg` once every `duration` milliseconds (at least 100),
+     * linearly, forever: a spinner. Runs in native GPUI code; in the view a
+     * window shows, a step repaints only the spinner, not the view.
+     */
+    spin<Self extends Element>(this: Self, duration: number): Self;
     /** Springs later target changes entirely in native GPUI code. */
     spring<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy?: import("gpui-shell").SpringPolicy): Self;
 
@@ -4433,6 +4445,8 @@ mod tests {
         "close_delay",
         "transition",
         "loop",
+        "frames",
+        "spin",
         "spring",
         "hover",
         "active",
@@ -4487,6 +4501,8 @@ mod tests {
             "transition",
             "spring",
             "loop",
+            "frames",
+            "spin",
         ]) {
             assert!(
                 declarations.contains(&format!("{behavior}(unavailable: never): never;")),
@@ -4497,7 +4513,7 @@ mod tests {
         // explicitly redeclared as uncallable.
         assert!(
             declarations.contains(
-                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\">"
+                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\" | \"frames\" | \"spin\">"
             ),
             "{declarations}"
         );
