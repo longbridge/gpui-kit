@@ -43,7 +43,9 @@ const CONTEXT: &str = "ShellRoot";
 ///
 /// Toast timeouts are wall-clock, not frame-driven, so they have to be sampled;
 /// 50ms is below the threshold where a dismissal reads as late and far above
-/// the cost of one comparison per mounted toast.
+/// the cost of one comparison per mounted toast. The clock only runs while a
+/// toast is mounted: an app hosting dozens of roots must not wake each of them
+/// twenty times a second to find nothing to advance.
 const TOAST_TICK: Duration = Duration::from_millis(50);
 
 /// How many active toasts are mounted at once. Older toasts stay in the manager
@@ -149,6 +151,13 @@ pub struct ShellRoot {
     /// Source of ids for toasts pushed without one. Monotonic so that a
     /// replaced id can never collide with a live toast.
     next_toast_ordinal: u64,
+    /// Whether the toast lifecycle clock is running. It starts with the first
+    /// toast and stops once the last one has finished its exit.
+    toast_clock_running: bool,
+    /// How many times the toast clock has woken this root, for tests that
+    /// check an idle root is left alone.
+    #[cfg(test)]
+    toast_clock_ticks: usize,
     /// The window's one tooltip layer. Base owns the delay, the grace period
     /// between two triggers and the paint priority; the root owns only the
     /// decision to have one, and what an appearing tooltip looks like.
@@ -217,9 +226,8 @@ impl ShellRoot {
     /// Takes an [`AnyView`] rather than an `Entity<ScriptView>` so the host can
     /// mount a Rust view too — the error screen a failed script load falls back
     /// to is not a `ScriptView`, and the root must be able to carry it.
-    pub fn new(content: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(content: AnyView, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         install_key_bindings(cx);
-        Self::spawn_toast_clock(window, cx);
 
         Self {
             content,
@@ -232,6 +240,9 @@ impl ShellRoot {
             toast_state: ToastStackState::default(),
             toast_focus_handle: cx.focus_handle().tab_stop(true),
             next_toast_ordinal: 0,
+            toast_clock_running: false,
+            #[cfg(test)]
+            toast_clock_ticks: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
         }
@@ -510,16 +521,10 @@ impl ShellRoot {
     ///
     /// Toasts never take focus: they report what already happened, so stealing
     /// focus from the work that caused them would be a regression, not a
-    /// notification. `_window` is unused but kept in the signature because a
-    /// `&mut Window` is what makes this operation legal at all — it can only be
-    /// reached from an `Event` or `Task` call scope (`docs/gpui-shell.md`
-    /// §16.2).
-    pub fn push_toast(
-        &mut self,
-        toast: ToastRequest,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// notification. The `&mut Window` is what makes this operation legal at
+    /// all — it can only be reached from an `Event` or `Task` call scope
+    /// (`docs/gpui-shell.md` §16.2) — and what the toast clock runs in.
+    pub fn push_toast(&mut self, toast: ToastRequest, window: &mut Window, cx: &mut Context<Self>) {
         if !overlay_mutation_allowed("push_toast") {
             return;
         }
@@ -533,6 +538,7 @@ impl ShellRoot {
         };
         self.toasts
             .push(id, toast, options, cx.background_executor().now());
+        self.start_toast_clock(window, cx);
         cx.notify();
     }
 
@@ -563,15 +569,36 @@ impl ShellRoot {
         }
     }
 
-    /// Samples the toast lifecycle clock forever, until the root is dropped.
+    /// Whether the toast lifecycle clock is running, which it does only while a
+    /// toast is mounted.
+    pub fn toast_clock_running(&self) -> bool {
+        self.toast_clock_running
+    }
+
+    /// Samples the toast lifecycle clock until the last toast has left.
     ///
     /// Toast timeouts are the one part of this host that advances without any
-    /// input, so nothing else would wake the view to retire them.
-    fn spawn_toast_clock(window: &mut Window, cx: &mut Context<Self>) {
+    /// input, so nothing else would wake the view to retire them; with no toast
+    /// mounted there is nothing to retire, and the clock stops rather than
+    /// waking the root for nothing.
+    fn start_toast_clock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toast_clock_running {
+            return;
+        }
+        self.toast_clock_running = true;
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TOAST_TICK).await;
-                if this.update(cx, |this, cx| this.advance_toasts(cx)).is_err() {
+                let more = this.update(cx, |this, cx| {
+                    #[cfg(test)]
+                    {
+                        this.toast_clock_ticks += 1;
+                    }
+                    this.advance_toasts(cx);
+                    this.toast_clock_running = !this.toasts.is_empty();
+                    this.toast_clock_running
+                });
+                if !matches!(more, Ok(true)) {
                     break;
                 }
             }
@@ -1525,6 +1552,52 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
+    }
+
+    #[gpui::test]
+    fn the_toast_clock_runs_only_while_a_toast_is_mounted(cx: &mut TestAppContext) {
+        let (root, cx) = shell_root(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // An idle root is never woken: no toast, no clock.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!root.read_with(cx, |root, _| root.toast_clock_running()));
+        assert_eq!(root.read_with(cx, |root, _| root.toast_clock_ticks), 0);
+
+        root.update_in(cx, |root, window, cx| {
+            root.push_toast(
+                ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))),
+                window,
+                cx,
+            );
+            // A second toast does not start a second clock.
+            root.push_toast(
+                ToastRequest::new("Copied").with_timeout(Some(Duration::from_secs(1))),
+                window,
+                cx,
+            );
+        });
+        assert!(root.read_with(cx, |root, _| root.toast_clock_running()));
+
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
+        assert!(!root.read_with(cx, |root, _| root.toast_clock_running()));
+        let ticks = root.read_with(cx, |root, _| root.toast_clock_ticks);
+        assert!(ticks > 0);
+
+        // Once the stack is empty the clock stays stopped.
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |root, _| root.toast_clock_ticks), ticks);
+
+        // A later toast starts it again.
+        root.update_in(cx, |root, window, cx| {
+            root.push_toast(ToastRequest::new("Again"), window, cx)
+        });
+        assert!(root.read_with(cx, |root, _| root.toast_clock_running()));
     }
 
     #[gpui::test]
