@@ -283,6 +283,17 @@ cargo run -p gpui-base-examples -- text-view
 
 样式、语法高亮、继承字体或宽度变化时，已完成的选区默认保持相同的逻辑文本范围和复制内容，同时应用新的显示样式和换行布局。移动已挂载的视图不会用旧的鼠标矩形重新计算选区。新的选择操作或显式清除会正常更新选区；替换原文或 Markdown 解析配置仍会清除选区。拥有视图的代码必须保持状态和选择参与者挂载；这个行为不会固定外层虚拟列表中已卸载的行。
 
+## 选区确定后的回调
+
+应用不必轮询 `selected_text()`，`TextView::on_selection_change` 会在选区确定后调用处理函数：拖选后松开指针、双击或三击选中一个词或段落，以及调用 `select_all` 之后。双击和三击要等文字绘制时才会成为一段范围，所以处理函数在绘制它的那一帧之后运行。处理函数收到 `TextViewSelection`，包含复制得到的文字（去掉首尾空白）、能映射回原文时的 Markdown `source_range`，以及选区结束处的窗口坐标 `position`（全选时为 `None`）。已上报的选区被清除时（点击别处、调用 `clear_selection` 或替换文本），处理函数收到 `None`。拖动中的选区和没有选中任何内容的单击不会上报。挂上处理函数之前已有的选区会在第一帧上报；流式追加文本不会再次上报。
+
+```rust
+TextView::new(&state).on_selection_change(|selection, _, cx| match selection {
+    Some(selection) => show_quote_button(&selection.text, selection.position, cx),
+    None => hide_quote_button(cx),
+})
+```
+
 
 ## 构建外部富文本组件
 

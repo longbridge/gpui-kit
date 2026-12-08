@@ -151,6 +151,24 @@ impl Link {
 pub(crate) type LinkClickHandlerFn =
     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
 
+/// A selection a person finished making in a [`TextView`], as
+/// [`TextView::on_selection_change`] reports it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TextViewSelection {
+    /// The view's contribution to clipboard text, trimmed at both ends.
+    pub text: String,
+    /// The Markdown source byte range the selection came from, when the view
+    /// renders Markdown and the selection maps back to it.
+    pub source_range: Option<std::ops::Range<usize>>,
+    /// Where the selection ended, in window coordinates: where the pointer
+    /// was released, or the point of a double or triple click.
+    pub position: Option<gpui::Point<Pixels>>,
+}
+
+pub(crate) type SelectionChangeHandlerFn =
+    dyn Fn(Option<&TextViewSelection>, &mut Window, &mut App);
+
 pub(crate) type LinkTooltipFn =
     dyn Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync;
 pub(crate) type TaskToggleHandlerFn = dyn Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync;
@@ -281,6 +299,7 @@ pub struct TextView {
     reveal_handler: Option<Rc<RevealHandlerFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
     motion: Option<TextViewMotion>,
+    selection_change_handler: Option<Rc<SelectionChangeHandlerFn>>,
 }
 
 /// A plugin that can configure a [`TextView`].
@@ -334,6 +353,7 @@ impl TextView {
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
+            selection_change_handler: None,
         }
     }
 
@@ -364,6 +384,7 @@ impl TextView {
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
+            selection_change_handler: None,
         }
     }
 
@@ -394,6 +415,7 @@ impl TextView {
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
+            selection_change_handler: None,
         }
     }
 
@@ -457,6 +479,17 @@ impl TextView {
     /// `**bold**` (the Markdown source) rather than `bold`.
     pub fn selection_format(mut self, selection_format: SelectionFormat) -> Self {
         self.selection_format = selection_format;
+        self
+    }
+
+    /// Called when a selection settles (the pointer is released, or a
+    /// double or triple click selects a word or paragraph) with what was
+    /// selected, and with `None` when a reported selection is cleared.
+    pub fn on_selection_change<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(Option<&TextViewSelection>, &mut Window, &mut App) + 'static,
+    {
+        self.selection_change_handler = Some(Rc::new(handler));
         self
     }
 
@@ -963,6 +996,8 @@ impl Element for TextView {
                 state.set_motion(motion.clone());
             }
             state.selectable = self.selectable;
+            // Only track reports while a selection handler is attached.
+            state.set_selection_reporting(self.selection_change_handler.is_some());
             state.hover_cursor = self.style.mouse_cursor;
             state.selection_format = self.selection_format;
             state.scrollable = self.scrollable;
@@ -1165,6 +1200,18 @@ impl Element for TextView {
             request_layout.element.paint(window, cx);
         }
         GlobalState::global(cx).pop_text_view_state();
+
+        // A multi-click becomes a range only as its text paints, so
+        // the selection is read after the document has painted.
+        if let Some(handler) = &self.selection_change_handler
+            && state.read(cx).selection_report_pending
+            && let Some(selection) = state.update(cx, |state, cx| state.take_selection_report(cx))
+        {
+            let handler = handler.clone();
+            window.defer(cx, move |window, cx| {
+                handler(selection.as_ref(), window, cx)
+            });
+        }
 
         // Every list has scrolled by now, so the line of a reveal is where
         // it ends up this frame.
@@ -5823,5 +5870,186 @@ mod tests {
             "at its end the area around it scrolls: {:?}",
             outer.offset().y
         );
+    }
+}
+
+#[cfg(test)]
+mod selection_change_tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+        MouseUpEvent, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+        Window, div, px,
+    };
+
+    use super::{TextView, TextViewSelection};
+    use crate::text::TextViewState;
+
+    type Reports = Rc<RefCell<Vec<Option<TextViewSelection>>>>;
+
+    struct Root {
+        state: Entity<TextViewState>,
+        reports: Reports,
+    }
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let reports = self.reports.clone();
+            div().w(px(400.)).child(crate::TextSelectionLayer).child(
+                TextView::new(&self.state).on_selection_change(move |selection, _, _| {
+                    reports.borrow_mut().push(selection.cloned());
+                }),
+            )
+        }
+    }
+
+    fn open<'a>(
+        source: &'static str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<TextViewState>, Reports, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        let reports = Reports::default();
+        let (root, cx) = cx.add_window_view({
+            let reports = reports.clone();
+            move |_, cx| Root {
+                state: cx.new(|cx| TextViewState::markdown(source, cx)),
+                reports,
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let state = root.read_with(cx, |root, _| root.state.clone());
+        (state, reports, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn drag_reports_once_the_pointer_is_released(cx: &mut TestAppContext) {
+        let (state, reports, cx) = open("hello world again", cx);
+        assert!(reports.borrow().is_empty(), "nothing selected yet");
+
+        let (start, end) = state.read_with(cx, |state, _| {
+            (
+                state.selection_adapter.first_text_position(0),
+                state.selection_adapter.first_text_position(11),
+            )
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(
+            reports.borrow().is_empty(),
+            "a selection still being dragged is not reported"
+        );
+
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        {
+            let reports = reports.borrow();
+            assert_eq!(reports.len(), 1, "{reports:?}");
+            let selection = reports[0].as_ref().expect("a settled selection");
+            assert_eq!(selection.text, "hello world");
+            assert_eq!(selection.source_range, Some(0..11));
+            assert_eq!(selection.position, Some(end));
+        }
+
+        // A click that selects nothing clears the reported selection.
+        let at = state.read_with(cx, |state, _| {
+            state.selection_adapter.first_text_position(14)
+        });
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), 2, "{reports:?}");
+        assert_eq!(reports[1], None);
+    }
+
+    #[gpui::test]
+    fn plain_click_reports_nothing(cx: &mut TestAppContext) {
+        let (state, reports, cx) = open("hello world again", cx);
+        let at = state.read_with(cx, |state, _| {
+            state.selection_adapter.first_text_position(3)
+        });
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(reports.borrow().is_empty(), "{:?}", reports.borrow());
+    }
+
+    #[gpui::test]
+    fn double_click_reports_the_word_after_it_paints(cx: &mut TestAppContext) {
+        let (state, reports, cx) = open("hello world again", cx);
+        let at = state.read_with(cx, |state, _| {
+            state.selection_adapter.first_text_position(8)
+        });
+        for event in [true, false] {
+            if event {
+                cx.simulate_event(MouseDownEvent {
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 2,
+                    first_mouse: false,
+                });
+            } else {
+                cx.simulate_event(MouseUpEvent {
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 2,
+                });
+            }
+        }
+        draw(cx);
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let selection = reports[0].as_ref().expect("the double-clicked word");
+        assert_eq!(selection.text, "world");
+        assert_eq!(selection.source_range, Some(6..11));
+        assert!(selection.position.is_some());
+    }
+
+    #[gpui::test]
+    fn select_all_and_clear_are_reported(cx: &mut TestAppContext) {
+        let source = "hello **world**";
+        let (state, reports, cx) = open(source, cx);
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.select_all(cx)));
+        draw(cx);
+        {
+            let reports = reports.borrow();
+            assert_eq!(reports.len(), 1, "{reports:?}");
+            let selection = reports[0].as_ref().expect("select-all");
+            assert_eq!(selection.text, "hello world");
+            assert_eq!(selection.source_range, Some(0..source.len()));
+            assert_eq!(selection.position, None);
+        }
+
+        cx.update(|window, cx| crate::TextSelection::clear(window, cx));
+        draw(cx);
+        assert_eq!(reports.borrow().len(), 2);
+        assert_eq!(reports.borrow()[1], None, "clearing is reported");
+
+        // A clear with nothing reported stays quiet.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.clear_selection(cx)));
+        draw(cx);
+        assert_eq!(reports.borrow().len(), 2);
+
+        // So does the state's own clear after a select-all.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.select_all(cx)));
+        draw(cx);
+        cx.update(|_, cx| state.update(cx, |state, cx| state.clear_selection(cx)));
+        draw(cx);
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), 4, "{reports:?}");
+        assert!(reports[2].is_some());
+        assert_eq!(reports[3], None);
     }
 }
