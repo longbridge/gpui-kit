@@ -150,7 +150,7 @@ mod text_view;
 
 use crate::{
     capability::is_openable_url,
-    engine::ShellRuntime,
+    engine::{CallbackRegistrant, ShellRuntime},
     scroll::Scrollable,
     snapshot::RenderSnapshot,
     spec::{CallbackId, Component, SpecArena, SpecId, SpecNode, SpecOp},
@@ -468,6 +468,8 @@ struct Behavior {
     visible: Option<bool>,
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
+    /// Reports this element's laid-out size (border box) when it changes.
+    on_size_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// One handler for the whole list rather than one per row, and that is a
@@ -2019,6 +2021,7 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
         ("on_mouse_down", !behavior.on_mouse_down.is_empty()),
         ("on_mouse_up", !behavior.on_mouse_up.is_empty()),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
+        ("on_size_change", behavior.on_size_change.is_some()),
         ("on_scroll_wheel", behavior.on_scroll_wheel.is_some()),
         ("on_pinch", behavior.on_pinch.is_some()),
         ("on_action", !behavior.on_action.is_empty()),
@@ -2183,6 +2186,7 @@ fn flex_element(
         && behavior.on_mouse_down.is_empty()
         && behavior.on_mouse_up.is_empty()
         && behavior.on_mouse_down_out.is_none()
+        && behavior.on_size_change.is_none()
         && behavior.on_scroll_wheel.is_none()
         && behavior.on_pinch.is_none()
         && behavior.on_action.is_empty()
@@ -2247,18 +2251,26 @@ fn flex_element(
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
         stateful.extend(children);
-        return match (scroll_x, scroll_y) {
+        let element = match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
-                .id(identity)
+                .id(identity.clone())
                 .into_any_element(),
             (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal)
-                .id(identity)
+                .id(identity.clone())
                 .into_any_element(),
             (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical)
-                .id(identity)
+                .id(identity.clone())
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
+        return observe_size(
+            element,
+            identity,
+            behavior.on_size_change,
+            runtime,
+            window,
+            cx,
+        );
     }
     // The scroll position lives in window element state under this element's
     // own identity, which is the slot an explicit `Scrollbar` elsewhere in the
@@ -2280,7 +2292,119 @@ fn flex_element(
         }
         (false, false) => stateful,
     };
-    finish(stateful, refinement, children)
+    let size_change = behavior.on_size_change;
+    observe_size(
+        finish(stateful, refinement, children),
+        identity,
+        size_change,
+        runtime,
+        window,
+        cx,
+    )
+}
+
+/// Wraps an element so its laid-out size reaches `on_size_change`.
+///
+/// The wrapper takes the element's own layout node, so the bounds it sees are
+/// the element's border box. (A full-size child, the obvious alternative,
+/// sits inside the border and under-reports by its width.) The last size is
+/// kept in window state under the element's identity, with the application
+/// and view that heard it, so a repaint at the same size says nothing while a
+/// reloaded application, or another view drawing the same id, hears the
+/// current size once.
+fn observe_size(
+    element: AnyElement,
+    identity: gpui::ElementId,
+    callback: Option<CallbackId>,
+    runtime: &Rc<ShellRuntime>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(callback) = callback else {
+        return element;
+    };
+    let last = window
+        .use_keyed_state((identity, "size-change"), cx, |_, _| {
+            Rc::new(Cell::new(None::<(CallbackRegistrant, gpui::Size<Pixels>)>))
+        })
+        .read(cx)
+        .clone();
+    SizeObserver {
+        element,
+        last,
+        callback,
+        owner: runtime.callback_registrant(callback),
+        runtime: Rc::downgrade(runtime),
+    }
+    .into_any_element()
+}
+
+struct SizeObserver {
+    element: AnyElement,
+    last: Rc<Cell<Option<(CallbackRegistrant, gpui::Size<Pixels>)>>>,
+    owner: CallbackRegistrant,
+    callback: CallbackId,
+    runtime: Weak<ShellRuntime>,
+}
+
+impl gpui::Element for SizeObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        let current = (self.owner, bounds.size);
+        if self.last.replace(Some(current)) != Some(current) {
+            // After this frame: the handler may notify, and a notify during
+            // prepaint would be lost to the frame being drawn.
+            let runtime = self.runtime.clone();
+            let callback = self.callback;
+            window.defer(cx, move |window, cx| {
+                if let Some(runtime) = runtime.upgrade() {
+                    runtime.dispatch_size_change(callback, bounds.size, window, cx);
+                }
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
 }
 
 /// Whether a hover transition from this snapshot still describes the pointer.
@@ -2683,6 +2807,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
+                "on_size_change" => behavior.on_size_change = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),

@@ -1105,6 +1105,13 @@ pub(crate) fn task_count() -> usize {
     scheduler::task_count()
 }
 
+/// Who registered a callback; see [`ShellRuntime::callback_registrant`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallbackRegistrant {
+    application: Option<u64>,
+    view: Option<gpui::EntityId>,
+}
+
 pub(super) struct InputCallbackOwner {
     policy: Rc<Policy>,
     application: Option<Rc<ApplicationGeneration>>,
@@ -4285,6 +4292,40 @@ impl ShellRuntime {
         });
     }
 
+    /// Who registered a callback — the application and the view — so an
+    /// observer can tell a new listener (a reloaded application, another view
+    /// rendering the same element id) from the one it already reported to.
+    pub(crate) fn callback_registrant(&self, id: CallbackId) -> CallbackRegistrant {
+        let callbacks = self.callbacks.borrow();
+        let Some(entry) = callbacks.get(id) else {
+            return CallbackRegistrant::default();
+        };
+        CallbackRegistrant {
+            application: entry
+                .application
+                .as_ref()
+                .map(|application| application.id()),
+            view: entry.view.as_ref().map(|view| view.entity_id()),
+        }
+    }
+
+    /// Delivers an element's laid-out size as `{ width, height }` in logical
+    /// pixels, border included.
+    pub(crate) fn dispatch_size_change(
+        self: &Rc<Self>,
+        id: CallbackId,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_simple_event(id, "size change", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("width", f32::from(size.width))?;
+            payload.set("height", f32::from(size.height))?;
+            Ok(payload)
+        });
+    }
+
     /// Delivers one mouse press or release to a script handler.
     ///
     /// One method for four element builders because the payload is the same
@@ -7376,6 +7417,7 @@ impl ShellRuntime {
                 "viewport_from_layout",
                 "controls_right",
                 "on_resize",
+                "on_size_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8307,6 +8349,7 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_resize"
+            | "on_size_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -10558,6 +10601,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_visible_range_change" => "on_visible_range_change",
         "on_resize" => "on_resize",
+        "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

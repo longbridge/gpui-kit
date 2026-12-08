@@ -9107,6 +9107,91 @@ export default class Surface extends View {
     );
 }
 
+/// `on_size_change` reports the border box once after the first layout, stays
+/// quiet on a repaint at the same size, and reports again when the size
+/// changes — with no pointer involved.
+#[gpui::test]
+fn an_element_reports_its_size_when_it_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Sized extends View {
+  init(_props, _cx) {
+    this.wide = false;
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(400)
+      .h(300)
+      .child(
+        div()
+          .id("box")
+          .w(this.wide ? 200 : 100)
+          .h(50)
+          .border_4()
+          .p(6)
+          .on_size_change((size, cx) => {
+            this.log.push(`${size.width}x${size.height}`);
+            cx.notify();
+          })
+          .on_click((_event, cx) => {
+            this.wide = true;
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("size", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.run_until_parked();
+        }
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+
+    let first = tree(&mut context);
+    assert!(
+        first.contains("log=100x50"),
+        "one report of the border box after the first layout, none for the repaints that followed: {first}"
+    );
+    assert!(!first.contains("100x50 100x50"), "{first}");
+
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    let second = tree(&mut context);
+    assert!(
+        second.contains("log=100x50 200x50"),
+        "a second report once the width changed: {second}"
+    );
+    assert!(!second.contains("200x50 200x50"), "{second}");
+}
+
 /// A pinch reaches the element under it with GPUI's zoom delta and phase, so a
 /// script can zoom a viewport the way it would with the wheel.
 #[gpui::test]

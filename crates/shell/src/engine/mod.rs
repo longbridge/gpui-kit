@@ -135,6 +135,8 @@ pub(crate) mod quickjs;
 #[cfg(test)]
 pub(crate) use quickjs::ViewType;
 #[cfg(feature = "quickjs")]
+pub(crate) use quickjs::CallbackRegistrant;
+#[cfg(feature = "quickjs")]
 pub use quickjs::{LoadedApplication, ShellRuntime, ViewObject};
 
 /// Points the script-visible store at its backing file.
