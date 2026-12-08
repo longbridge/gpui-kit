@@ -1957,6 +1957,15 @@ const ELEMENT_METHODS: &str = r#"    /**
      */
     on_resize<Self extends Element>(this: Self, handler: (sizes: number[], cx: Context) => void): Self;
     /**
+     * `handler(size, cx)` with this element's size in logical pixels, border
+     * included: once after its first layout, then whenever the size changes,
+     * whatever caused it (a window resize, a parent, its own content). Like
+     * the web's `ResizeObserver` with `box: "border-box"`. It runs after
+     * layout, so a `cx.notify()` from it lays out again on the next frame.
+     * Use on a plain `div`, `h_flex` or `v_flex` with a stable `id`.
+     */
+    on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
+    /**
      * The orientation a `RadioGroup` or `ToggleGroup` announces.
      *
      * Semantic only: it does **not** lay the group out. A group is a plain
@@ -4473,6 +4482,7 @@ mod tests {
         "viewport_from_layout",
         "size_range",
         "on_resize",
+        "on_size_change",
         "set_position",
         "pressed",
         "start",
