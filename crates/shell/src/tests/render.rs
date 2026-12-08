@@ -5879,6 +5879,39 @@ export default class Motion extends View {
 }
 
 #[gpui::test]
+fn loop_declarations_survive_the_script_render(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Pulse extends View {
+  render() {
+    return div().id("pulse").loop("opacity", { from: 0.4, to: 1, duration: 600 });
+  }
+}
+"#;
+    let view_type = runtime.load_source("loop-motion", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("render")
+    });
+    assert!(
+        tree.contains(":loop(opacity, 0.4..1, 600ms, ease-in-out)"),
+        "the native loop and its default easing were not retained in the snapshot: {tree}"
+    );
+}
+
+#[gpui::test]
 fn transition_rejects_an_unknown_native_easing(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -5936,6 +5969,16 @@ fn motion_rejects_non_finite_or_physically_invalid_policies(cx: &mut TestAppCont
             "zero-epsilon",
             r#"div().left(20).spring("left", { epsilon: 0 })"#,
             "epsilon must be a finite positive number",
+        ),
+        (
+            "loop-without-range",
+            r#"div().loop("opacity", { duration: 600 })"#,
+            "needs finite numbers for from and to",
+        ),
+        (
+            "loop-zero-duration",
+            r#"div().loop("opacity", { from: 0.4, to: 1, duration: 0 })"#,
+            "loop duration must be a finite positive number",
         ),
     ] {
         let source = format!(

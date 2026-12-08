@@ -170,7 +170,7 @@ syntect = { workspace = true, optional = true }
 two-face = { workspace = true, optional = true }
 
 # Cross-platform time APIs (zero-cost on native, uses web APIs on WASM)
-instant.workspace = true
+web-time.workspace = true
 
 tree-sitter = { version = "0.27.2", optional = true }
 tree-sitter-astro-next = { version="0.1.1", optional = true }

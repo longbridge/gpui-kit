@@ -6041,6 +6041,32 @@ globalThis.__gpui = (() => {
     return this;
   };
 
+  // A loop runs natively from the first frame the element is drawn, and the
+  // script is never re-entered to move it.
+  methods.loop = function (property, options) {
+    property = String(property);
+    if (!["opacity", "width", "height", "left", "top"].includes(property)) {
+      throw new TypeError(
+        "loop(property, policy) supports opacity, width, height, left or top; got " +
+          JSON.stringify(property),
+      );
+    }
+    const policy = options ?? {};
+    if (!Number.isFinite(policy.from) || !Number.isFinite(policy.to)) {
+      throw new TypeError("loop(property, policy) needs finite numbers for from and to");
+    }
+    const duration = finitePositive(policy.duration, "loop duration");
+    const easing = policy.easing ?? "ease-in-out";
+    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
+      throw new TypeError(
+        "loop easing must be linear, ease-in, ease-out or ease-in-out; got " +
+          JSON.stringify(easing),
+      );
+    }
+    __apply(this.__id, "loop", [property, policy.from, policy.to, duration, easing]);
+    return this;
+  };
+
   methods.spring = function (property, options) {
     property = String(property);
     if (!["opacity", "width", "height", "left", "top"].includes(property)) {
@@ -8394,6 +8420,7 @@ impl ShellRuntime {
             | "open_delay"
             | "close_delay"
             | "transition"
+            | "loop"
             | "spring" => {
                 let bridged = args.values(method)?;
                 let name = match method {
@@ -8449,6 +8476,7 @@ impl ShellRuntime {
                     "open_delay" => "open_delay",
                     "close_delay" => "close_delay",
                     "transition" => "transition",
+                    "loop" => "loop",
                     "spring" => "spring",
                     "href" => "href",
                     _ => "accessibility_label",

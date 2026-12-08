@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Task, Window, div,
     prelude::FluentBuilder as _,
 };
-use instant::Duration;
+use std::time::Duration;
 
 use crate::{Popup, StyledExt as _};
 

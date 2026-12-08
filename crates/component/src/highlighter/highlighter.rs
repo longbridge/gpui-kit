@@ -5,7 +5,6 @@ use crate::highlighter::LanguageRegistry;
 use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
 use gpui_base::input::RopeExt as _;
-use instant::Instant;
 use ropey::{ChunkCursor, Rope};
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -19,6 +18,7 @@ use tree_sitter::{
     InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
     QueryCursorState, StreamingIterator, Tree,
 };
+use web_time::Instant;
 
 const MAX_INJECTION_RANGES: usize = 4096;
 const MAX_INJECTION_BYTES: usize = 512 * 1024;

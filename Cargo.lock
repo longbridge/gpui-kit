@@ -3834,7 +3834,6 @@ dependencies = [
  "html5ever 0.27.0",
  "image",
  "indoc",
- "instant",
  "itertools 0.14.0",
  "jiff 1.0.0",
  "lsp-types 0.97.0",
@@ -3914,7 +3913,6 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-sum-tree",
  "indoc",
- "instant",
  "itertools 0.14.0",
  "jiff 1.0.0",
  "log",
@@ -3983,6 +3981,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "uuid",
+ "web-time",
  "windows 0.62.2",
  "windows-collections 0.3.2",
  "windows-future 0.3.2",
@@ -5009,7 +5008,6 @@ dependencies = [
  "gpui-pre-reqwest",
  "gpui-webview",
  "image",
- "instant",
  "jiff 1.0.0",
  "libc",
  "quickjs-jit",
@@ -5027,6 +5025,7 @@ dependencies = [
  "tungstenite",
  "usvg",
  "wait-timeout",
+ "web-time",
  "windows 0.62.2",
  "wry",
 ]
@@ -5744,18 +5743,6 @@ name = "input"
 version = "0.13.0"
 dependencies = [
  "gpui-kit",
-]
-
-[[package]]
-name = "instant"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
-dependencies = [
- "cfg-if",
- "js-sys",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
