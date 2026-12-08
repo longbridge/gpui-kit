@@ -799,6 +799,9 @@ impl VirtualList {
                 return;
             }
             if phase.capture() {
+                // Give up a claim this list still holds from an earlier
+                // event, so a packet it declines is not stopped in bubble.
+                let _ = crate::scroll_bounce::claimed_around(id, window, cx);
                 let delta = event.delta.pixel_delta(window.line_height());
                 let along = if axis.is_vertical() {
                     delta.y.abs() >= delta.x.abs()
@@ -1225,9 +1228,11 @@ mod tests {
         }
         // Both are at their top: the page around the list stretches.
         assert_eq!(list.offset().y, px(0.));
-        assert!(
-            page.bounds().origin.y > page_origin || list.bounds().origin.y > list_origin,
-            "pulling past the top neither stretched the list nor the page"
+        assert!(page.bounds().origin.y > page_origin, "the page stretches");
+        assert_eq!(
+            list.bounds().origin.y - page.bounds().origin.y,
+            list_origin - page_origin,
+            "the list does not stretch inside the page"
         );
     }
 
