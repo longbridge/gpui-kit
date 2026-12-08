@@ -1544,6 +1544,20 @@ const ELEMENT_METHODS: &str = r#"    /**
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
     /**
+     * Paths dropped on this element, as `{ paths }`: files dragged in from the
+     * desktop, or a `drag_paths` source in the same window. Like HTML's `drop`
+     * event, but the paths are absolute strings rather than file handles.
+     * Use on a plain `div`, `h_flex` or `v_flex`.
+     */
+    on_drop<Self extends Element>(this: Self, handler: (event: { paths: string[] }, cx: Context) => void): Self;
+    /**
+     * Makes this element a drag source for `paths`: dragging it shows a small
+     * badge and drops on any `on_drop` in the window. A click that does not
+     * move still reaches `on_click`. Needs a stable `id`. Paths are not
+     * checked; the receiver decides what to do with them.
+     */
+    drag_paths<Self extends Element>(this: Self, paths: string[]): Self;
+    /**
      * GPUI `InteractiveElement::on_scroll_wheel`: wheel and trackpad scrolling
      * over this element.
      *
@@ -4417,6 +4431,7 @@ mod tests {
         "on_mouse_up",
         "on_window_mouse_up",
         "on_mouse_down_out",
+        "on_drop",
         "on_scroll_wheel",
         "on_pinch",
         "on_action",
@@ -4453,6 +4468,7 @@ mod tests {
         "tab_index",
         "tab_stop",
         "href",
+        "drag_paths",
         "id",
         "group",
         "overflow_scroll",

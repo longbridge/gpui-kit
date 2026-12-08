@@ -12,6 +12,8 @@ extend-ignore-re = [
     'pt-BR: "Alteração atual"',
     'pt-BR: "Aceitar a atual"',
     'pt-BR: "Atual aceita"',
+    # Valid Spanish translation of "Conflicts".
+    'es: "Conflictos"',
 ]
 
 [default.extend-words]
