@@ -3634,7 +3634,7 @@ fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> Elemen
 fn link_underline(style: &TextViewStyle) -> gpui::UnderlineStyle {
     gpui::UnderlineStyle {
         thickness: px(1.),
-        color: Some(style.link_underline().unwrap_or(style.link().opacity(0.4))),
+        color: Some(style.link().opacity(0.4)),
         ..Default::default()
     }
 }
@@ -4998,13 +4998,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strong_color_and_link_underline_follow_the_style() {
+    fn strong_color_follows_the_style() {
         let mut app = gpui::TestApp::new();
         let mut window = app.open_window(|_, _| gpui::Empty);
         window.update(|_, _, cx| {
             cx.set_global(crate::Theme::default());
             let strong = gpui::red();
-            let underline = gpui::blue();
             let link = LinkMark {
                 url: "https://example.com".into(),
                 ..Default::default()
@@ -5012,23 +5011,21 @@ mod tests {
             let paragraph = Paragraph {
                 children: vec![InlineNode::new("ab").marks(vec![
                     (0..1, TextMark::default().bold()),
-                    (1..2, TextMark::default().link(link)),
+                    (1..2, TextMark::default().bold().link(link)),
                 ])],
                 ..Default::default()
             };
 
+            let style = TextViewStyle::default().with_strong_color(strong);
+            let link_color = style.link();
             let styled = NodeContext {
-                style: Arc::new(
-                    TextViewStyle::default()
-                        .with_strong_color(strong)
-                        .with_link_underline(underline),
-                ),
+                style: Arc::new(style),
                 ..Default::default()
             };
             let (_, highlights, _) = paragraph.plain_render(&styled, cx);
             assert_eq!(highlights[0].1.style.color, Some(strong));
-            let link_underline = highlights[1].1.style.underline.expect("link underline");
-            assert_eq!(link_underline.color, Some(underline));
+            // Bold link keeps the link color.
+            assert_eq!(highlights[1].1.style.color, Some(link_color));
 
             // Unset, strong text keeps the surrounding color.
             let (_, highlights, _) = paragraph.plain_render(&NodeContext::default(), cx);
