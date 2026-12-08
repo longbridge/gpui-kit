@@ -194,6 +194,9 @@ fn shift_positions(node: &mut Node, origin: &Point) {
 enum InlineGroup<'a> {
     Node(&'a Node),
     Marked(TextMark, &'a [Node]),
+    /// A `<q>`: its children between the open and close tag nodes, drawn in
+    /// quotation marks.
+    Quoted(&'a Node, &'a [Node], &'a Node),
 }
 
 /// CommonMark hands each raw inline tag over as its own `Html` node, so
@@ -205,6 +208,18 @@ fn inline_groups(children: &[Node]) -> Vec<InlineGroup<'_>> {
     let mut groups = Vec::with_capacity(children.len());
     let mut ix = 0;
     while ix < children.len() {
+        if let Some((false, name, _)) = inline_html_tag(&children[ix])
+            && name == "q"
+            && let Some(close) = matching_close_tag(children, ix, &name)
+        {
+            groups.push(InlineGroup::Quoted(
+                &children[ix],
+                &children[ix + 1..close],
+                &children[close],
+            ));
+            ix = close + 1;
+            continue;
+        }
         if let Some((false, name, attrs)) = inline_html_tag(&children[ix])
             && let Some(mark) = inline_html_mark(&name, attrs)
             && let Some(close) = matching_close_tag(children, ix, &name)
@@ -217,6 +232,43 @@ fn inline_groups(children: &[Node]) -> Vec<InlineGroup<'_>> {
         ix += 1;
     }
     groups
+}
+
+thread_local! {
+    static QUOTE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Draws a `<q>` in quotation marks, as a browser does with `open-quote` and
+/// `close-quote`: double marks outside, single ones for a `<q>` inside
+/// another. Each mark maps back to its tag in the source.
+fn parse_quoted(
+    source: &str,
+    paragraph: &mut Paragraph,
+    open: &Node,
+    children: &[Node],
+    close: &Node,
+    cx: &mut NodeContext,
+) -> String {
+    let depth = QUOTE_DEPTH.with(|d| d.get());
+    let (open_mark, close_mark) = super::html::quote_marks(depth);
+    let mut text = String::from(open_mark);
+    paragraph.push(mapped_inline(source, open_mark, open, cx));
+    QUOTE_DEPTH.with(|d| d.set(depth + 1));
+    for group in inline_groups(children) {
+        text.push_str(&match group {
+            InlineGroup::Node(child) => parse_paragraph(source, paragraph, child, cx),
+            InlineGroup::Marked(mark, nodes) => {
+                merge_children_with_mark(source, paragraph, nodes, mark, cx)
+            }
+            InlineGroup::Quoted(open, nodes, close) => {
+                parse_quoted(source, paragraph, open, nodes, close, cx)
+            }
+        });
+    }
+    QUOTE_DEPTH.with(|d| d.set(depth));
+    paragraph.push(mapped_inline(source, close_mark, close, cx));
+    text.push_str(close_mark);
+    text
 }
 
 fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
@@ -338,6 +390,9 @@ fn parse_inline_children(
             }
             InlineGroup::Marked(mark, nodes) => {
                 merge_children_with_mark(source, paragraph, nodes, mark, cx);
+            }
+            InlineGroup::Quoted(open, nodes, close) => {
+                parse_quoted(source, paragraph, open, nodes, close, cx);
             }
         }
     }
@@ -608,6 +663,9 @@ fn merge_children_with_mark(
             InlineGroup::Node(child) => parse_paragraph(source, &mut child_paragraph, child, cx),
             InlineGroup::Marked(child_mark, nodes) => {
                 merge_children_with_mark(source, &mut child_paragraph, nodes, child_mark, cx)
+            }
+            InlineGroup::Quoted(open, nodes, close) => {
+                parse_quoted(source, &mut child_paragraph, open, nodes, close, cx)
             }
         };
         text.push_str(&child_text);
@@ -3532,6 +3590,24 @@ mod tests {
                     gpui::Rgba::try_from("#336699").unwrap().into()
                 ),
             ]
+        );
+    }
+
+    /// `<q>` is drawn in quotation marks, single ones when nested, in a
+    /// Markdown paragraph and in an HTML block alike (#4425).
+    #[test]
+    fn q_is_drawn_in_quotation_marks() {
+        let source = concat!(
+            "A <q>quotation</q> in a line, and one <q>with a <q>quotation</q> in it</q>, ",
+            "<strong><q>bold</q></strong>.\n\n",
+            "<p>A <q>quotation</q> and <q>a <q>nested</q> one</q>.</p>\n"
+        );
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        assert_eq!(
+            document.text(),
+            "A \u{201C}quotation\u{201D} in a line, and one \u{201C}with a \u{2018}quotation\u{2019} in it\u{201D}, \u{201C}bold\u{201D}.\n\
+             A \u{201C}quotation\u{201D} and \u{201C}a \u{2018}nested\u{2019} one\u{201D}.\n\n"
         );
     }
 

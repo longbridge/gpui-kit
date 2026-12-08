@@ -469,6 +469,13 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     Some(TextMark::default().link(link_mark)),
                 );
             }
+            local_name!("q") => {
+                let depth = quote_depth(node);
+                let (open, close) = quote_marks(depth);
+                paragraph.push_str(open);
+                merge_children_with_mark(node, paragraph, None);
+                paragraph.push_str(close);
+            }
             local_name!("br") => {
                 paragraph.push_break();
             }
@@ -503,6 +510,34 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             merge_children_with_mark(node, paragraph, None);
         }
     }
+}
+
+/// The quotation marks of a `<q>` nested in `depth` others: double outside,
+/// single inside, alternating as the English quote pairs of CSS `quotes`.
+pub(super) fn quote_marks(depth: usize) -> (&'static str, &'static str) {
+    if depth % 2 == 0 {
+        ("\u{201C}", "\u{201D}")
+    } else {
+        ("\u{2018}", "\u{2019}")
+    }
+}
+
+/// How many `<q>` elements enclose `node`.
+fn quote_depth(node: &Node) -> usize {
+    let mut depth = 0;
+    let mut parent = node.parent.take();
+    node.parent.set(parent.clone());
+    while let Some(weak) = parent {
+        let Some(current) = weak.upgrade() else { break };
+        if let NodeData::Element { name, .. } = &current.data
+            && name.local == local_name!("q")
+        {
+            depth += 1;
+        }
+        parent = current.parent.take();
+        current.parent.set(parent.clone());
+    }
+    depth
 }
 
 fn parse_node(
