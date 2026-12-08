@@ -1892,6 +1892,40 @@ mod tests {
         }
 
         #[gpui::test]
+        fn large_update_compresses_stagger_instead_of_fading_as_one_chunk(cx: &mut TestAppContext) {
+            let stagger = Duration::from_secs(4);
+            let state = fading_state("hello", cx);
+            state.update(cx, |state, _| {
+                state.set_motion(
+                    TextViewMotion::default()
+                        .with_stream_fade(FADE)
+                        .with_stream_fade_stagger(stagger)
+                        .with_stream_fade_easing(Easing::Linear),
+                )
+            });
+            // 3 gaps * 4 s = 12 s span > 10 s fade, so the stagger compresses to 10 s / 3.
+            state.update(cx, |state, cx| state.push_str(" one two three four", cx));
+            cx.run_until_parked();
+
+            state.update(cx, |state, _| {
+                let frame = state
+                    .stream_fade
+                    .frame(Instant::now() + FADE - Duration::from_secs(1), false)
+                    .expect("words still fading");
+                let fades = frame.fades(TextLeafKey::block(0)).expect("paragraph fades");
+                let ranges: Vec<_> = fades.iter().map(|(range, _)| range.clone()).collect();
+                assert_eq!(ranges, vec![5..10, 10..14, 14..20, 20..24]);
+                assert!(
+                    fades[0].1 < fades[1].1 && fades[1].1 < fades[2].1 && fades[2].1 < fades[3].1,
+                    "{fades:?}"
+                );
+                // The last word starts within one fade, so the whole burst finishes within 2 * FADE.
+                let done = Instant::now() + FADE * 2 + Duration::from_secs(1);
+                assert!(state.stream_fade.frame(done, false).is_none());
+            });
+        }
+
+        #[gpui::test]
         fn a_new_paragraph_fades_as_a_whole(cx: &mut TestAppContext) {
             let state = fading_state("first", cx);
             state.update(cx, |state, cx| state.push_str("\n\nsecond", cx));
