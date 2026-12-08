@@ -238,6 +238,7 @@ impl Settings {
         &self,
         state: &Entity<SettingsState>,
         selected_index: SelectIndex,
+        unfold_page: Option<usize>,
         filter: &SettingsFilter,
         _: &mut Window,
         cx: &mut App,
@@ -249,14 +250,16 @@ impl Settings {
             let groups = &filter.groups[page_ix];
             let is_page_active = selected_index.page_ix == page_ix
                 && (selected_index.group_ix.is_none() || groups.len() == 1);
-            // Going to a page opens its groups; clicking the title of
-            // the page on display again folds or unfolds them.
+            // Going to a page opens its groups, by a click or from the
+            // state; clicking the title of the page on display again folds
+            // or unfolds them.
             let is_page_shown = selected_index.page_ix == page_ix;
             SidebarMenuItem::new(page.title.clone())
                 .click_to_open(!is_page_shown)
                 .click_to_toggle(is_page_shown)
                 .when_some(page.icon.clone(), |this, icon| this.icon(icon))
                 .default_open(page.default_open)
+                .request_open(unfold_page == Some(page_ix))
                 .active(is_page_active)
                 .on_click({
                     let state = state.clone();
@@ -505,6 +508,9 @@ pub struct SettingsState {
     pub(super) reveal_request: Option<ElementId>,
     pub(super) revealed: Option<RevealedItem>,
     reveal_generation: usize,
+    /// The page the sidebar last showed as selected, `None` before the first
+    /// frame.
+    sidebar_page_ix: Option<usize>,
     /// Holds the tint, then fades it. A timer rather than a delayed
     /// `Sequence` step, which would draw every frame of the hold.
     _highlight_task: Option<Task<()>>,
@@ -548,6 +554,7 @@ impl SettingsState {
             reveal_request: None,
             revealed: None,
             reveal_generation: 0,
+            sidebar_page_ix: None,
             _highlight_task: None,
             _window_activation: None,
             _subscriptions,
@@ -624,6 +631,18 @@ impl SettingsState {
         });
         self.hold_highlight(window, cx);
         cx.notify();
+    }
+
+    /// Whether the sidebar unfolds the page of `selected` in this frame: the
+    /// selection moved to another page, however it moved, or the first frame
+    /// marks a group of the page. A page the user folds stays folded until then.
+    fn unfolds_in_sidebar(&mut self, selected: SelectIndex) -> bool {
+        let unfold = match self.sidebar_page_ix {
+            Some(page_ix) => page_ix != selected.page_ix,
+            None => selected.group_ix.is_some(),
+        };
+        self.sidebar_page_ix = Some(selected.page_ix);
+        unfold
     }
 
     /// Keep the tint while the window is inactive, and from when it is
@@ -862,8 +881,11 @@ impl RenderOnce for Settings {
             .with_size(self.size)
             .with_group_variant(self.group_variant);
         let sidebar_size_range = self.sidebar_size_range.clone();
+        let unfold_page = state
+            .update(cx, |state, _| state.unfolds_in_sidebar(selected))
+            .then_some(selected.page_ix);
         let sidebar = self
-            .render_sidebar(&state, selected, &filter, window, cx)
+            .render_sidebar(&state, selected, unfold_page, &filter, window, cx)
             .into_any_element();
 
         div()

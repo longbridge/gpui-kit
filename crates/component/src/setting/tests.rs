@@ -1072,3 +1072,101 @@ fn a_reveal_is_announced(cx: &mut TestAppContext) {
     reveal(&state, "custom", cx);
     assert_eq!(announcement(cx).as_deref(), Some("Fonts"));
 }
+
+#[cfg(feature = "test-support")]
+fn folded_page_pages() -> Vec<SettingPage> {
+    vec![
+        SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+        SettingPage::new("Appearance").group(SettingGroup::new().item(item("theme"))),
+        SettingPage::new("Editor").groups([
+            SettingGroup::new().title("Fonts").item(item("font")),
+            SettingGroup::new().title("Tabs").item(item("tab size")),
+            SettingGroup::new()
+                .title("Cursor")
+                .item(item("cursor style").id("cursor-style")),
+        ]),
+    ]
+}
+
+/// A sidebar row by its label: whether it is expanded and selected, or
+/// `None` while it is not drawn.
+#[cfg(feature = "test-support")]
+fn sidebar_row(
+    label: &str,
+    cx: &mut VisualTestContext,
+) -> Option<(Option<bool>, Option<bool>, gpui::Bounds<Pixels>)> {
+    cx.update(|window, _| {
+        gpui_base::test_support::find_all(window, &[], &"sidebar-item".into())
+            .into_iter()
+            .find(|row| row.label() == Some(label))
+            .map(|row| (row.expanded(), row.selected(), row.bounds()))
+    })
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn the_sidebar_unfolds_the_page_the_state_goes_to(cx: &mut TestAppContext) {
+    let (host, state, cx) = open_state_host(folded_page_pages(), None, cx);
+    let expanded = |label, cx: &mut VisualTestContext| sidebar_row(label, cx).map(|row| row.0);
+    let selected = |label, cx: &mut VisualTestContext| sidebar_row(label, cx).map(|row| row.1);
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    assert_eq!(selected("Tabs", cx), None);
+
+    // Going to a group of a folded page shows the group as selected.
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix: 2,
+                    group_ix: Some(1),
+                },
+                cx,
+            )
+        })
+    });
+    draw(cx);
+    assert_eq!(expanded("Editor", cx), Some(Some(true)));
+    assert_eq!(selected("Tabs", cx), Some(Some(true)));
+
+    // The user folds the page on display, and it stays folded.
+    let (_, _, bounds) = sidebar_row("Editor", cx).unwrap();
+    cx.simulate_click(
+        point(bounds.left() + px(16.), bounds.center().y),
+        Default::default(),
+    );
+    draw(cx);
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    for _ in 0..2 {
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+    }
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    assert_eq!(selected("Editor", cx), Some(Some(true)));
+
+    // Revealing an item on it from another page unfolds it again.
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(SelectIndex::default(), cx)
+        })
+    });
+    draw(cx);
+    reveal(&state, "cursor-style", cx);
+    assert_eq!(
+        cx.update(|_, cx| state.read(cx).selected_index()),
+        SelectIndex {
+            page_ix: 2,
+            group_ix: Some(2),
+        }
+    );
+    assert_eq!(expanded("Editor", cx), Some(Some(true)));
+    assert_eq!(selected("Cursor", cx), Some(Some(true)));
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn a_reveal_before_the_first_frame_unfolds_its_page(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_state_host(folded_page_pages(), Some("cursor-style"), cx);
+    next_frame(cx);
+    assert_eq!(sidebar_row("Editor", cx).map(|row| row.0), Some(Some(true)));
+    assert_eq!(sidebar_row("Cursor", cx).map(|row| row.1), Some(Some(true)));
+}
