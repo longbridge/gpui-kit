@@ -5758,4 +5758,70 @@ mod tests {
             "list content total jittered while scrolling: min={min} max={max} totals={totals:?}"
         );
     }
+
+    struct NestedScrollableTextView(Entity<TextViewState>, gpui::ScrollHandle);
+
+    impl Render for NestedScrollableTextView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("outer-viewport")
+                .w(px(240.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.1)
+                .child(div().h(px(100.)))
+                .child(
+                    div()
+                        .h(px(150.))
+                        .child(TextView::new(&self.0).scrollable(true)),
+                )
+                .child(div().h(px(600.)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_scrollable_text_view_at_its_end_lets_the_wheel_scroll_the_area_around_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let markdown = "Paragraph line.\n\n".repeat(40);
+        let outer = gpui::ScrollHandle::new();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            NestedScrollableTextView(
+                cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+                outer.clone(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        let wheel = |cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(20.), px(170.)),
+                delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            });
+            draw(cx);
+        };
+        let list_offset = |cx: &mut VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                use crate::ScrollbarHandle as _;
+                root.0.read(cx).list_state.offset().y
+            })
+        };
+        let top = list_offset(cx);
+        wheel(cx);
+        assert!(list_offset(cx) < top, "the text view scrolls first");
+        assert_eq!(outer.offset().y, px(0.), "the area around it does not");
+        for _ in 0..80 {
+            wheel(cx);
+        }
+        assert!(
+            outer.offset().y < px(0.),
+            "at its end the area around it scrolls: {:?}",
+            outer.offset().y
+        );
+    }
 }

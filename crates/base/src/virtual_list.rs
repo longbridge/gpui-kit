@@ -821,14 +821,27 @@ impl VirtualList {
                 return;
             }
             if phase.capture() {
+                // Give up a claim this list still holds from an earlier
+                // event, so a packet it declines is not stopped in bubble.
+                let _ = crate::scroll_bounce::claimed_around(id, window, cx);
                 let delta = event.delta.pixel_delta(window.line_height());
                 let along = if axis.is_vertical() {
                     delta.y.abs() >= delta.x.abs()
                 } else {
                     delta.x.abs() > delta.y.abs()
                 };
+                // At its edge the list leaves the wheel to the area around
+                // it, as `ScrollBounce` does; a packet that moves on neither
+                // axis (a gesture's start or end) stays with the list.
+                let max = handle.max_offset().along(axis);
+                let offset = handle.offset().along(axis);
+                let moved = delta.along(axis);
+                let has_room = moved == px(0.)
+                    || (moved < px(0.) && offset > -max)
+                    || (moved > px(0.) && offset < px(0.));
                 if along
-                    && handle.max_offset().along(axis) > px(0.)
+                    && max > px(0.)
+                    && has_room
                     && !crate::scroll_bounce::owner_scrolls(key, cx)
                 {
                     crate::scroll_bounce::claim_scroll(id, Some(key), cx);
@@ -1264,13 +1277,66 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_wheel_at_the_list_end_does_not_scroll_the_page(cx: &mut TestAppContext) {
-        let (page, list) = wheel_over_list(Axis::Vertical, false, false, point(0., 2.), cx);
+    fn the_wheel_at_the_list_end_scrolls_the_page(cx: &mut TestAppContext) {
+        let page = ScrollHandle::new();
+        let list = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let (page, list) = (page.clone(), list.clone());
+            move |_, _| PageHarness {
+                page,
+                list,
+                axis: Axis::Vertical,
+                own_bounce: false,
+                fills_page: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = -list.max_offset().y;
+        list.set_offset(point(px(0.), end));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(50.), px(150.)),
+            delta: gpui::ScrollDelta::Lines(point(0., -2.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(list.offset().y, end, "the list stays at its end");
+        assert!(page.offset().y < px(0.), "the page scrolls");
+    }
+
+    #[gpui::test]
+    fn a_trackpad_past_a_bouncing_list_edge_still_moves_something(cx: &mut TestAppContext) {
+        let page = ScrollHandle::new();
+        let list = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let (page, list) = (page.clone(), list.clone());
+            move |_, _| PageHarness {
+                page,
+                list,
+                axis: Axis::Vertical,
+                own_bounce: true,
+                fills_page: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let list_origin = list.bounds().origin.y;
+        let page_origin = page.bounds().origin.y;
+        for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Moved] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(50.), px(150.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        // Both are at their top: the page around the list stretches.
         assert_eq!(list.offset().y, px(0.));
+        assert!(page.bounds().origin.y > page_origin, "the page stretches");
         assert_eq!(
-            page.offset().y,
-            px(0.),
-            "the list keeps the wheel at its end"
+            list.bounds().origin.y - page.bounds().origin.y,
+            list_origin - page_origin,
+            "the list does not stretch inside the page"
         );
     }
 

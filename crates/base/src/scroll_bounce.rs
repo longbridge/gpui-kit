@@ -5,7 +5,7 @@ use crate::{OngoingScrollExt as _, ScrollbarHandle};
 use gpui::{
     AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Global,
     GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId,
-    OngoingScroll, Pixels, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
+    OngoingScroll, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
 };
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -227,6 +227,7 @@ struct State {
     /// Sign of the stream being suppressed, when it is known to be momentum
     /// that cannot reverse. `None` suppresses both directions.
     suppressed_direction: Option<f32>,
+    wheel_hold: WheelHold,
 }
 
 impl State {
@@ -252,6 +253,37 @@ const CATCH_DRAG_SLOP: f32 = 8.;
 // otherwise ends suppression, and would stay locked after one bounce.
 const MOMENTUM_GAP: Duration = Duration::from_millis(250);
 
+/// A wheel gesture a bouncing area has taken: the rest of it, and its
+/// momentum, stay with that area and stretch its edge instead of scrolling
+/// the areas around it, as a nested scroll view does on macOS. A new
+/// gesture, or a pause as long as the gap that ends momentum, lets go.
+#[derive(Default)]
+pub(crate) struct WheelHold(Option<Instant>);
+
+impl WheelHold {
+    /// Let go when `event` starts a new gesture.
+    pub(crate) fn begin(&mut self, event: &ScrollEvent) {
+        if event.touch_phase == TouchPhase::Started {
+            self.0 = None;
+        }
+    }
+
+    /// Note that the area took an event of the gesture at `now`: one that
+    /// `moved` the area starts holding the gesture when the area `bounces`
+    /// for it; one that did not, such as a lift, keeps a hold going.
+    pub(crate) fn hold(&mut self, bounces: bool, moved: bool, now: Instant) {
+        self.0 = (bounces && (moved || self.0.is_some())).then_some(now);
+    }
+
+    /// Whether `event`, arriving at `now`, continues the held gesture.
+    pub(crate) fn holds(&self, event: &ScrollEvent, now: Instant) -> bool {
+        event.touch_phase != TouchPhase::Started
+            && self
+                .0
+                .is_some_and(|at| now.saturating_duration_since(at) < MOMENTUM_GAP)
+    }
+}
+
 /// Which scroll area under the pointer takes the current wheel event.
 ///
 /// Capture runs from the outside in, so every area that could scroll writes
@@ -276,6 +308,25 @@ pub(crate) fn claim_scroll(hitbox: HitboxId, key: Option<ScrollKey>, cx: &mut Ap
     cx.default_global::<ScrollOwner>().0 = Some((hitbox, key));
 }
 
+/// Give up the current wheel event if `hitbox` still holds it from an
+/// earlier one.
+fn release_scroll(hitbox: HitboxId, cx: &mut App) {
+    let owner = cx.default_global::<ScrollOwner>();
+    if owner.0.is_some_and(|(id, _)| id == hitbox) {
+        owner.0 = None;
+    }
+}
+
+/// Whether a scroll area around `hitbox` has taken the current wheel event.
+/// Call it in the capture phase, before `hitbox` claims the event; it also
+/// gives up an event `hitbox` still holds from an earlier one.
+pub(crate) fn claimed_around(hitbox: HitboxId, window: &Window, cx: &mut App) -> bool {
+    release_scroll(hitbox, cx);
+    cx.default_global::<ScrollOwner>()
+        .0
+        .is_some_and(|(id, _)| id.should_handle_scroll(window))
+}
+
 pub(crate) fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
     cx.try_global::<ScrollOwner>()
         .is_some_and(|owner| owner.0.is_some_and(|(id, _)| id == hitbox))
@@ -294,6 +345,45 @@ pub(crate) fn owner_scrolls(key: ScrollKey, cx: &App) -> bool {
 /// this bound and must agree on it.
 fn max_scroll_extent(handle: &dyn ScrollbarHandle) -> Pixels {
     (handle.content_size().height - handle.viewport_bounds().size.height).max(px(0.))
+}
+
+/// Whether a scroll wheel area at `offset_y`, with `max` to scroll, takes a
+/// wheel event moving by `delta`.
+///
+/// It does while it has room to move that way; at an edge the wheel goes on
+/// to a scroll area around it, as nested scroll views do on the web and on
+/// macOS. A bouncing area keeps its stretched edge and the rest of a gesture
+/// it has taken, so that the gesture bounces at the edge rather than
+/// spilling over. It also takes the wheel to stretch an edge when it
+/// `may_stretch`: it bounces and no area around it takes the wheel.
+fn takes_wheel(
+    state: &State,
+    event: &ScrollEvent,
+    delta: Point<Pixels>,
+    offset_y: Pixels,
+    max: Pixels,
+    may_stretch: bool,
+    now: Instant,
+) -> bool {
+    if max <= px(0.) {
+        return false;
+    }
+    if state.overscroll.offset() != 0. || state.wheel_hold.holds(event, now) {
+        return true;
+    }
+    if delta.x.abs() > delta.y.abs() {
+        return false;
+    }
+    // A packet that moves on neither axis, such as a gesture's start or
+    // end, goes to the innermost area that can scroll, which tracks the
+    // gesture.
+    if delta.y == px(0.) {
+        return true;
+    }
+    let precise = matches!(event.delta, ScrollDelta::Pixels(_));
+    (delta.y < px(0.) && offset_y > -max)
+        || (delta.y > px(0.) && offset_y < px(0.))
+        || (may_stretch && precise)
 }
 
 #[doc(hidden)]
@@ -396,14 +486,29 @@ impl Element for ScrollBounce {
         cx: &mut App,
     ) {
         if self.scroll_wheel {
+            let state = prepaint.state.clone();
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
             let key = self.key;
-            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && hitbox.should_handle_scroll(window)
-                    && max_scroll_extent(handle.as_ref()) > px(0.)
-                {
+            let bounces = self.enabled && !cx.reduce_motion();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let claimed_around = claimed_around(hitbox, window, cx);
+                let mut state = state.borrow_mut();
+                state.wheel_hold.begin(event);
+                let takes = takes_wheel(
+                    &state,
+                    event,
+                    event.delta.pixel_delta(window.line_height()),
+                    handle.offset().y,
+                    max_scroll_extent(handle.as_ref()),
+                    bounces && !claimed_around,
+                    cx.background_executor().now(),
+                );
+                drop(state);
+                if takes {
                     claim_scroll(hitbox, key, cx);
                 }
             });
@@ -591,8 +696,13 @@ impl Element for ScrollBounce {
                         .touch_phase(event.touch_phase, cx.background_executor().now());
                     return;
                 }
+                let now = cx.background_executor().now();
                 let before = handle.offset();
-                let changed = if !bounces || matches!(event.delta, ScrollDelta::Lines(_)) {
+                let precise = matches!(event.delta, ScrollDelta::Pixels(_));
+                state
+                    .wheel_hold
+                    .hold(bounces && precise, delta.y != px(0.), now);
+                let changed = if !bounces || !precise {
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
                     let mut offset = before;
