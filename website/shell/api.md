@@ -88,7 +88,7 @@ A subclass defines `init?(props, cx)`, which runs once, and `render(cx)`, which 
 | `Color`            | A `gpui-base` `ColorToken`, or a `#rgb` / `#rrggbb` / `#rrggbbaa` literal                                                          |
 | `Role`             | An accessibility role, mirroring `gpui_kit::Role` in snake_case                                                                    |
 | `Anchor`           | Which corner of an anchored surface is pinned to its trigger                                                                       |
-| `MouseButton`      | `"left"`, `"right"` or `"middle"`                                                                                                  |
+| `MouseButton`      | `"left"`, `"right"`, `"middle"`, or the side buttons `"back"` and `"forward"`                                                      |
 | `ClickEvent`       | `click_count`, `modifiers`                                                                                                         |
 | `MouseMoveEvent`   | `position`, `local_position`, `bounds`, `modifiers`                                                                                |
 | `MouseButtonEvent` | `button`, `click_count`, `position`, `modifiers`, and the local geometry once painted                                              |

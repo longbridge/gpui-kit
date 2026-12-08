@@ -132,6 +132,10 @@ use gpui::{
     Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
+
+/// The mouse's side buttons, which a script names `back` and `forward`.
+const MOUSE_BACK: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Back);
+const MOUSE_FORWARD: MouseButton = MouseButton::Navigate(gpui::NavigationDirection::Forward);
 use gpui_base::{
     Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
     TextViewStyle, Theme,
@@ -2671,14 +2675,18 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_modifiers_changed" => behavior.on_modifiers_changed = Some(*id),
                 // The button is carried in the op name rather than beside it:
                 // `SpecOp::Callback` is a `&'static str` and a handle, and
-                // three fixed names cost nothing next to widening every op to
-                // carry an argument only these four use.
+                // a fixed name per button costs nothing next to widening every
+                // op to carry an argument only these use.
                 "on_mouse_down_left" => behavior.on_mouse_down.push((MouseButton::Left, *id)),
                 "on_mouse_down_right" => behavior.on_mouse_down.push((MouseButton::Right, *id)),
                 "on_mouse_down_middle" => behavior.on_mouse_down.push((MouseButton::Middle, *id)),
                 "on_mouse_up_left" => behavior.on_mouse_up.push((MouseButton::Left, *id)),
                 "on_mouse_up_right" => behavior.on_mouse_up.push((MouseButton::Right, *id)),
                 "on_mouse_up_middle" => behavior.on_mouse_up.push((MouseButton::Middle, *id)),
+                "on_mouse_down_back" => behavior.on_mouse_down.push((MOUSE_BACK, *id)),
+                "on_mouse_down_forward" => behavior.on_mouse_down.push((MOUSE_FORWARD, *id)),
+                "on_mouse_up_back" => behavior.on_mouse_up.push((MOUSE_BACK, *id)),
+                "on_mouse_up_forward" => behavior.on_mouse_up.push((MOUSE_FORWARD, *id)),
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
@@ -3411,6 +3419,8 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                         "left" => Some(MouseButton::Left),
                         "right" => Some(MouseButton::Right),
                         "middle" => Some(MouseButton::Middle),
+                        "back" => Some(MOUSE_BACK),
+                        "forward" => Some(MOUSE_FORWARD),
                         _ => None,
                     });
         }
