@@ -246,7 +246,7 @@ fn input_takes_typed_text_and_keystrokes(cx: &mut TestAppContext) {
     let found = ok(&mut session, "find id:name", cx);
     assert_eq!(found["elements"][0]["value"], "Ada 中文 😀");
     assert_eq!(found["elements"][0]["focused"], true);
-    ok(&mut session, "key cmd-a", cx);
+    ok(&mut session, "key secondary-a", cx);
     ok(&mut session, r#"type "Grace""#, cx);
     let value = cx.read_entity(&form, |form, cx| form.name.read(cx).value());
     assert_eq!(value, "Grace");
