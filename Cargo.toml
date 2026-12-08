@@ -90,7 +90,6 @@ reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features
 ] }
 
 anyhow = "1"
-instant = { version = "0.1", features = ["wasm-bindgen"] }
 log = "0.4"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 notify = "9.0.0"
@@ -116,6 +115,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 tracing = "0.1.41"
 wasm-bindgen = "0.2.113"
+web-time = "1"
 # Use errno stub for WASM
 errno = { version = "0.3.14", default-features = false }
 

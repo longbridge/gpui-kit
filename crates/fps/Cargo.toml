@@ -19,7 +19,7 @@ doctest = false
 # only crate that uses it, and cargo unifies features across the graph.
 gpui = { workspace = true, features = ["profiler"], optional = true }
 gpui-fast = { workspace = true, features = ["profiler"] , optional = true }
-web-time = "1"
+web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sysinfo = "0.37"

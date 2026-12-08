@@ -93,7 +93,7 @@ reqwest = { workspace = true, features = ["blocking"], optional = true }
 tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots", "url"], optional = true }
 
 anyhow.workspace = true
-instant.workspace = true
+web-time.workspace = true
 # Decode only bytes fetched through the document's network grant. Codec features
 # are shared with GPUI, whose image loader previously decoded these documents;
 # `png` is named because `bundle` also decodes and scales the icon it is given.
