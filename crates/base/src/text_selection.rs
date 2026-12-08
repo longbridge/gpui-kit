@@ -10,8 +10,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
+    AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId,
+    EventEmitter, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
     InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextLayout,
@@ -224,6 +224,9 @@ pub struct TextSelectionRegistration {
     bounds: Bounds<Pixels>,
     scroll_offset: Point<Pixels>,
     scope: TextSelectionScopeId,
+    /// The innermost element marked with
+    /// [`crate::ElementExt::contain_text_selection`] around the participant.
+    containment: Containment,
     document_order: u64,
     paint_order: bool,
     text_bounds: Vec<Bounds<Pixels>>,
@@ -240,6 +243,7 @@ impl TextSelectionRegistration {
             bounds,
             scroll_offset: Point::default(),
             scope: TextSelectionScopeId::default(),
+            containment: None,
             document_order: 0,
             paint_order: false,
             text_bounds: Vec::new(),
@@ -1475,9 +1479,11 @@ impl TextSelectionHandle {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(scope) = current_text_selection_scope(window.window_handle().window_id(), cx) {
+        let window_id = window.window_handle().window_id();
+        if let Some(scope) = current_text_selection_scope(window_id, cx) {
             registration.scope = scope;
         }
+        registration.containment = current_text_selection_containment(window_id, cx);
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
         };
@@ -2664,9 +2670,15 @@ impl WindowSelectionState {
             SelectionEdge::Start => point(held.left() - nudge, held.center().y),
             SelectionEdge::End => point(held.left() + nudge, held.center().y),
         };
-        let anchor = self.endpoint(anchor_point, None, cx);
+        let anchor = self.endpoint(anchor_point, None, None, cx);
         let drag = EdgeDrag::begin(edge, snapshot.edge(edge), finger);
-        let cursor = self.endpoint(drag.text_position(finger), Some(window), cx);
+        let containment = self.containment_of(&anchor);
+        let cursor = self.endpoint(
+            drag.text_position(finger),
+            Some(window),
+            containment.as_ref(),
+            cx,
+        );
         self.did_hit_text = anchor.inside_text || cursor.inside_text;
         self.anchor = Some(anchor);
         self.cursor = Some(cursor);
@@ -2753,7 +2765,7 @@ impl WindowSelectionState {
         if GlobalState::is_text_selection_suppressed(cx) {
             return None;
         }
-        let hit = self.endpoint(position, Some(window), cx);
+        let hit = self.endpoint(position, Some(window), None, cx);
         if !hit.inside_text {
             return None;
         }
@@ -2932,12 +2944,15 @@ impl WindowSelectionState {
         if !extend && !already_prepared {
             self.clear(cx);
         }
-        let endpoint = self.endpoint(position, window.as_deref(), cx);
+        let endpoint = self.endpoint(position, window.as_deref(), None, cx);
         let focus_participant = endpoint
             .inside
             .then(|| endpoint.participant.clone())
             .flatten();
-        let anchor = previous_anchor.unwrap_or_else(|| endpoint.clone());
+        // A shift-click extends only within the containment it lands in.
+        let anchor = previous_anchor
+            .filter(|anchor| self.containment_of(anchor) == self.containment_of(&endpoint))
+            .unwrap_or_else(|| endpoint.clone());
         self.anchor = Some(anchor.clone());
         self.cursor = Some(endpoint.clone());
         self.did_hit_text = anchor.inside_text || endpoint.inside_text;
@@ -2958,7 +2973,11 @@ impl WindowSelectionState {
         if !self.is_selecting {
             return;
         }
-        let endpoint = self.endpoint(position, window, cx);
+        let containment = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| self.containment_of(anchor));
+        let endpoint = self.endpoint(position, window, containment.as_ref(), cx);
         match self.unit.clone() {
             Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
             None => {
@@ -2972,10 +2991,13 @@ impl WindowSelectionState {
         self.publish_snapshots(cx);
     }
 
+    /// The participant under `position`, or the nearest one before it. With
+    /// `within`, only participants in that containment count.
     fn endpoint(
         &mut self,
         position: Point<Pixels>,
         window: Option<&Window>,
+        within: Option<&Containment>,
         cx: &App,
     ) -> SelectionEndpoint {
         self.prune_dead_participants();
@@ -2985,6 +3007,7 @@ impl WindowSelectionState {
 
         for registration in self.participants.borrow().values() {
             if registration.registration.scope != self.active_scope
+                || within.is_some_and(|within| registration.registration.containment != *within)
                 || registration.participant.upgrade().is_none()
             {
                 continue;
@@ -3143,6 +3166,9 @@ impl WindowSelectionState {
         let Some(cursor_registration) = self.participants.borrow().get(&cursor).cloned() else {
             return false;
         };
+        if registration.registration.containment != anchor_registration.registration.containment {
+            return false;
+        }
         let start = anchor_registration
             .document_order
             .min(cursor_registration.document_order);
@@ -3251,7 +3277,9 @@ impl WindowSelectionState {
         let mut bottom = None::<Pixels>;
         for participant in self.participants.borrow().values() {
             let registration = &participant.registration;
-            if registration.scope != self.active_scope {
+            if registration.scope != self.active_scope
+                || registration.containment != anchor.containment
+            {
                 continue;
             }
             let mask = registration.hitbox.content_mask.bounds;
@@ -3320,6 +3348,14 @@ impl WindowSelectionState {
         Some((participant, registration.registration))
     }
 
+    /// The containment of the participant `endpoint` lies in, `None` when no
+    /// participant registered this frame holds it.
+    fn containment_of(&self, endpoint: &SelectionEndpoint) -> Option<Containment> {
+        let id = endpoint.entity_id()?;
+        let participants = self.participants.borrow();
+        Some(participants.get(&id)?.registration.containment.clone())
+    }
+
     fn prune_dead_participants(&mut self) {
         self.participants
             .get_mut()
@@ -3339,12 +3375,23 @@ struct PendingTextSelectionScopes(HashMap<gpui::WindowId, TextSelectionScopeId>)
 
 impl Global for PendingTextSelectionScopes {}
 
+/// The element marked with [`crate::ElementExt::contain_text_selection`] that
+/// a participant was painted in, `None` outside any.
+type Containment = Option<GlobalElementId>;
+
+/// What an element marks the participants painted inside it with.
+#[derive(Clone)]
+enum TextSelectionMark {
+    Scope(TextSelectionScopeId),
+    Containment(GlobalElementId),
+}
+
 #[derive(Default)]
-struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionScopeId>>);
+struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionMark>>);
 
 impl Global for TextSelectionScopeStacks {}
 
-fn push_text_selection_scope(window_id: gpui::WindowId, scope: TextSelectionScopeId, cx: &mut App) {
+fn push_text_selection_mark(window_id: gpui::WindowId, mark: TextSelectionMark, cx: &mut App) {
     if !cx.has_global::<TextSelectionScopeStacks>() {
         cx.set_global(TextSelectionScopeStacks::default());
     }
@@ -3352,10 +3399,10 @@ fn push_text_selection_scope(window_id: gpui::WindowId, scope: TextSelectionScop
         .0
         .entry(window_id)
         .or_default()
-        .push(scope);
+        .push(mark);
 }
 
-fn pop_text_selection_scope(window_id: gpui::WindowId, cx: &mut App) {
+fn pop_text_selection_mark(window_id: gpui::WindowId, cx: &mut App) {
     let stacks = &mut cx.global_mut::<TextSelectionScopeStacks>().0;
     let remove_stack = stacks.get_mut(&window_id).is_some_and(|stack| {
         stack.pop();
@@ -3375,7 +3422,31 @@ fn current_text_selection_scope(
             cx.global::<TextSelectionScopeStacks>()
                 .0
                 .get(&window_id)
-                .and_then(|stack| stack.last().copied())
+                .and_then(|stack| {
+                    stack.iter().rev().find_map(|mark| match mark {
+                        TextSelectionMark::Scope(scope) => Some(*scope),
+                        TextSelectionMark::Containment(_) => None,
+                    })
+                })
+        })
+        .flatten()
+}
+
+fn current_text_selection_containment(
+    window_id: gpui::WindowId,
+    cx: &App,
+) -> Option<GlobalElementId> {
+    cx.has_global::<TextSelectionScopeStacks>()
+        .then(|| {
+            cx.global::<TextSelectionScopeStacks>()
+                .0
+                .get(&window_id)
+                .and_then(|stack| {
+                    stack.iter().rev().find_map(|mark| match mark {
+                        TextSelectionMark::Containment(id) => Some(id.clone()),
+                        TextSelectionMark::Scope(_) => None,
+                    })
+                })
         })
         .flatten()
 }
@@ -3386,9 +3457,18 @@ fn with_text_selection_scope<T>(
     cx: &mut App,
     callback: impl FnOnce(&mut App) -> T,
 ) -> T {
-    push_text_selection_scope(window_id, scope, cx);
+    with_text_selection_mark(window_id, TextSelectionMark::Scope(scope), cx, callback)
+}
+
+fn with_text_selection_mark<T>(
+    window_id: gpui::WindowId,
+    mark: TextSelectionMark,
+    cx: &mut App,
+    callback: impl FnOnce(&mut App) -> T,
+) -> T {
+    push_text_selection_mark(window_id, mark, cx);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(cx)));
-    pop_text_selection_scope(window_id, cx);
+    pop_text_selection_mark(window_id, cx);
     match result {
         Ok(result) => result,
         Err(payload) => std::panic::resume_unwind(payload),
@@ -3413,7 +3493,7 @@ impl TextSelection {
         live_text_selection_state(window, cx).is_some_and(|state| {
             state.update(cx, |state, cx| {
                 !state.keeps_selection_at(position, window)
-                    && state.endpoint(position, Some(window), cx).inside_text
+                    && state.endpoint(position, Some(window), None, cx).inside_text
             })
         })
     }
@@ -3632,6 +3712,95 @@ pub(crate) fn text_selection_scope(
     TextSelectionScopeMarker {
         scope,
         element: element.into_element(),
+    }
+}
+
+pub(crate) fn contain_text_selection(id: ElementId, element: impl IntoElement) -> impl IntoElement {
+    TextSelectionContainment {
+        id,
+        element: element.into_any_element(),
+    }
+}
+
+/// Keeps a selection that starts in its subtree inside it, and one that starts
+/// outside out of it. Its global id tells the subtrees apart from frame to
+/// frame.
+struct TextSelectionContainment {
+    id: ElementId,
+    element: AnyElement,
+}
+
+impl Element for TextSelectionContainment {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let layout_id = self.with_mark(id, window, cx, |element, window, cx| {
+            element.request_layout(window, cx)
+        });
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.with_mark(id, window, cx, |element, window, cx| {
+            element.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with_mark(id, window, cx, |element, window, cx| {
+            element.paint(window, cx)
+        });
+    }
+}
+
+impl TextSelectionContainment {
+    fn with_mark<T>(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        window: &mut Window,
+        cx: &mut App,
+        callback: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> T,
+    ) -> T {
+        let id = id
+            .expect("contain_text_selection has an element id")
+            .clone();
+        let window_id = window.window_handle().window_id();
+        let element = &mut self.element;
+        with_text_selection_mark(window_id, TextSelectionMark::Containment(id), cx, |cx| {
+            callback(element, window, cx)
+        })
     }
 }
 
@@ -3983,7 +4152,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                     .keeps_selection_at(event.start_position, window)
                 || !state.update(cx, |state, cx| {
                     state
-                        .endpoint(event.start_position, Some(window), cx)
+                        .endpoint(event.start_position, Some(window), None, cx)
                         .inside_text
                 })
             {
@@ -6657,6 +6826,48 @@ mod tests {
                         })),
                 )
         }
+    }
+
+    /// Two texts contained together, then one contained on its own.
+    struct ContainedTextsView;
+
+    impl Render for ContainedTextsView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(
+                        div()
+                            .child(text(0, "alpha"))
+                            .child(text(1, "beta"))
+                            .contain_text_selection("first"),
+                    )
+                    .child(
+                        div()
+                            .child(text(2, "gamma"))
+                            .contain_text_selection("second"),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_stays_in_the_element_containing_its_start(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| ContainedTextsView);
+        painted_selection(cx);
+
+        press_at("alpha", 0, 1, false, cx);
+        assert_eq!(drag_to("beta", 2, cx), "alpha\nbe");
+        assert_eq!(drag_to("gamma", 3, cx), "alpha\nbeta");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "alpha\nbeta");
+
+        press_at("gamma", 3, 1, false, cx);
+        assert_eq!(drag_to("alpha", 0, cx), "gam");
+        release(1, cx);
     }
 
     /// The middle of the character at `index` of `text`, as it was painted.
