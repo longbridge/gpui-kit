@@ -138,7 +138,10 @@ use gpui_base::{
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
-    motion::{Spring, Transition, spring, transition},
+    motion::{
+        Easing, IterationCount, Keyframe, Keyframes, PlaybackDirection, Spring, Timing, Transition,
+        animate_keyframes, spring, transition,
+    },
     v_flex,
 };
 
@@ -689,6 +692,16 @@ enum MotionPolicy {
         response: Duration,
         damping: f32,
         epsilon: f32,
+    },
+    /// Swings between `from` and `to` forever, ignoring the element's own
+    /// value for the property: CSS `animation-iteration-count: infinite` with
+    /// `animation-direction: alternate`, or SwiftUI's
+    /// `repeatForever(autoreverses: true)`. `duration` is one leg.
+    Loop {
+        from: f32,
+        to: f32,
+        duration: Duration,
+        easing: String,
     },
 }
 
@@ -2553,6 +2566,31 @@ pub(in crate::materialize) fn resolve_ops(
                     );
                 }
             }
+            SpecOp::Method("loop", args) => {
+                if let [
+                    Bridged::Str(property),
+                    Bridged::Number(from),
+                    Bridged::Number(to),
+                    Bridged::Number(duration),
+                    Bridged::Str(easing),
+                ] = args.as_slice()
+                    && let Some(property) = MotionProperty::parse(property)
+                {
+                    set_motion(
+                        &mut motions,
+                        Motion {
+                            property,
+                            policy: MotionPolicy::Loop {
+                                from: *from as f32,
+                                to: *to as f32,
+                                duration: checked_milliseconds(f64::from(*duration))
+                                    .unwrap_or(Duration::ZERO),
+                                easing: easing.clone(),
+                            },
+                        },
+                    );
+                }
+            }
             SpecOp::Method("spring", args) => {
                 if let [
                     Bridged::Str(property),
@@ -2699,6 +2737,35 @@ fn apply_motion(
 ) {
     for motion in motions {
         let channel = motion.property.channel();
+        if let MotionPolicy::Loop {
+            from,
+            to,
+            duration,
+            easing,
+        } = &motion.policy
+        {
+            let value = sample_loop(
+                (identity.clone(), channel),
+                *from,
+                *to,
+                *duration,
+                easing,
+                window,
+                cx,
+            );
+            match motion.property {
+                MotionProperty::Opacity => refinement.opacity = Some(value.clamp(0.0, 1.0)),
+                MotionProperty::Width => {
+                    refinement.size.width = Some(gpui::px(value.max(0.0)).into())
+                }
+                MotionProperty::Height => {
+                    refinement.size.height = Some(gpui::px(value.max(0.0)).into())
+                }
+                MotionProperty::Left => refinement.inset.left = Some(gpui::px(value).into()),
+                MotionProperty::Top => refinement.inset.top = Some(gpui::px(value).into()),
+            }
+            continue;
+        }
         match motion.property {
             MotionProperty::Opacity => {
                 if let Some(target) = refinement.opacity {
@@ -2774,6 +2841,37 @@ fn transition_policy(duration: Duration, delay: Duration, easing: &str) -> Trans
     }
 }
 
+/// Samples a looping motion. The playback is keyed on the element and
+/// property, so it keeps its phase across renders, and it asks for the next
+/// frame itself: the script is never re-entered to move it, and nothing runs
+/// while the element is not drawn.
+fn sample_loop(
+    id: (gpui::ElementId, &'static str),
+    from: f32,
+    to: f32,
+    duration: Duration,
+    easing: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let Ok(track) = Keyframes::try_new([Keyframe::new(0.0, from), Keyframe::new(1.0, to)]) else {
+        return to;
+    };
+    animate_keyframes(id, &track, loop_timing(duration, easing), window, cx).value
+}
+
+fn loop_timing(duration: Duration, easing: &str) -> Timing {
+    Timing::new(duration)
+        .iterations(IterationCount::Infinite)
+        .direction(PlaybackDirection::Alternate)
+        .ease(match easing {
+            "linear" => Easing::Linear,
+            "ease-in" => Easing::EaseIn,
+            "ease-out" => Easing::EaseOut,
+            _ => Easing::EaseInOut,
+        })
+}
+
 fn sample_f32(
     identity: gpui::ElementId,
     channel: &'static str,
@@ -2794,6 +2892,8 @@ fn sample_f32(
             window,
             cx,
         ),
+        // `apply_motion` samples a loop itself; it has no target to approach.
+        MotionPolicy::Loop { .. } => target,
         MotionPolicy::Spring {
             response,
             damping,
@@ -2830,6 +2930,8 @@ fn sample_pixels(
             window,
             cx,
         ),
+        // `apply_motion` samples a loop itself; it has no target to approach.
+        MotionPolicy::Loop { .. } => target,
         MotionPolicy::Spring {
             response,
             damping,
@@ -3475,6 +3577,85 @@ mod motion_identity_tests {
         )]
         let handle = handle.clone();
         assert!(!handle.tab_stop);
+    }
+
+    struct LoopView {
+        motions: SmallVec<[Motion; 2]>,
+        samples: std::rc::Rc<RefCell<Vec<Option<f32>>>>,
+    }
+
+    impl gpui::Render for LoopView {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            // The element's own value is replaced, not approached.
+            let mut refinement = StyleRefinement::default();
+            refinement.opacity = Some(0.5);
+            apply_motion(
+                gpui::ElementId::Name("pulse".into()),
+                &self.motions,
+                &mut refinement,
+                window,
+                cx,
+            );
+            self.samples.borrow_mut().push(refinement.opacity);
+            gpui::Empty
+        }
+    }
+
+    /// A loop moves on the native clock alone, there and back, and keeps
+    /// asking for frames after its first leg: the script is never asked to
+    /// render again to move it.
+    #[gpui::test]
+    fn a_loop_swings_between_its_values_without_the_script(cx: &mut gpui::TestAppContext) {
+        let samples = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let mut motions = SmallVec::new();
+        set_motion(
+            &mut motions,
+            Motion {
+                property: MotionProperty::Opacity,
+                policy: MotionPolicy::Loop {
+                    from: 0.2,
+                    to: 1.0,
+                    duration: Duration::from_millis(100),
+                    easing: "linear".to_owned(),
+                },
+            },
+        );
+        let window = cx.open_window(gpui::size(gpui::px(100.), gpui::px(100.)), {
+            let samples = samples.clone();
+            move |_, _| LoopView { motions, samples }
+        });
+        cx.run_until_parked();
+        let last = |samples: &RefCell<Vec<Option<f32>>>| {
+            samples.borrow().last().copied().flatten().unwrap()
+        };
+        assert!((last(&samples) - 0.2).abs() < 1e-4, "starts at `from`");
+
+        let mut step = |ms: u64| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            let frames = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(frames, 1, "a loop asks for the next frame by itself");
+            last(&samples)
+        };
+        assert!(
+            (step(50) - 0.6).abs() < 1e-4,
+            "halfway through the first leg"
+        );
+        assert!((step(40) - 0.92).abs() < 1e-4, "near `to`");
+        assert!(
+            (step(60) - 0.6).abs() < 1e-4,
+            "halfway back: it reverses at `to`"
+        );
+        assert!(
+            (step(1000) - 0.6).abs() < 1e-4,
+            "and keeps going on later legs"
+        );
     }
 
     /// One written list of anchors serves the parser, the check the prelude

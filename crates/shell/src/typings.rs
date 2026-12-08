@@ -288,7 +288,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
             .copied()
             // These native behaviors are not dispatched for registered
             // components unless supplied by their own descriptor.
-            .chain(["role", "transition"])
+            .chain(["role", "transition", "spring", "loop"])
             .filter(|behavior| !declared.contains(behavior))
             .collect::<Vec<_>>();
         let removed = declared
@@ -1985,6 +1985,13 @@ const ELEMENT_METHODS: &str = r#"    /**
     close_delay<Self extends Element>(this: Self, ms: number): Self;
     /** Animates later target changes entirely in native GPUI code. */
     transition<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: number | import("gpui-shell").TransitionPolicy): Self;
+    /**
+     * Swings the property between `from` and `to` forever, there and back,
+     * entirely in native GPUI code: the script is not called again to move
+     * it, and it costs nothing while the element is not drawn. It replaces
+     * the element's own value for the property.
+     */
+    loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
     /** Springs later target changes entirely in native GPUI code. */
     spring<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy?: import("gpui-shell").SpringPolicy): Self;
 
@@ -2152,6 +2159,14 @@ const SHELL_TYPES: &str = r#"  /** A path coordinate in pixels or as a percentag
     duration: number;
     /** Delay in milliseconds. */
     delay?: number;
+    easing?: MotionEasing;
+  }
+  export interface LoopPolicy {
+    from: number;
+    to: number;
+    /** Milliseconds for one leg, `from` to `to`; the way back takes as long. */
+    duration: number;
+    /** Default `"ease-in-out"`. */
     easing?: MotionEasing;
   }
   export interface SpringPolicy {
@@ -4417,6 +4432,7 @@ mod tests {
         "open_delay",
         "close_delay",
         "transition",
+        "loop",
         "spring",
         "hover",
         "active",
@@ -4466,10 +4482,12 @@ mod tests {
         let _ = &registry as &ComponentRegistry;
         let declarations = super::declarations_with_components(&registry.freeze().unwrap());
 
-        for behavior in super::REGISTERED_COMMON_BEHAVIORS
-            .into_iter()
-            .chain(["role", "transition"])
-        {
+        for behavior in super::REGISTERED_COMMON_BEHAVIORS.into_iter().chain([
+            "role",
+            "transition",
+            "spring",
+            "loop",
+        ]) {
             assert!(
                 declarations.contains(&format!("{behavior}(unavailable: never): never;")),
                 "`{behavior}` must be declared uncallable on a component that does not declare it"
@@ -4479,7 +4497,7 @@ mod tests {
         // explicitly redeclared as uncallable.
         assert!(
             declarations.contains(
-                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\">"
+                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\">"
             ),
             "{declarations}"
         );
@@ -5240,6 +5258,10 @@ mod tests {
         assert!(declarations.contains(
             "type MotionProperty = \"opacity\" | \"width\" | \"height\" | \"left\" | \"top\";"
         ));
+        assert!(declarations.contains(
+            "loop<Self extends Element>(this: Self, property: import(\"gpui-shell\").MotionProperty, policy: import(\"gpui-shell\").LoopPolicy): Self;"
+        ));
+        assert!(declarations.contains("export interface LoopPolicy {"));
         assert!(!declarations.contains("on_animation_frame"));
     }
 
