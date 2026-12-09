@@ -1259,6 +1259,95 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "test-support")]
+    #[derive(Clone)]
+    struct StarredItem(gpui::SharedString);
+
+    #[cfg(feature = "test-support")]
+    impl crate::searchable_list::SearchableListItem for StarredItem {
+        type Value = gpui::SharedString;
+
+        fn title(&self) -> gpui::SharedString {
+            self.0.clone()
+        }
+
+        fn render(&self, _: &mut gpui::Window, _: &mut gpui::App) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+
+            crate::h_flex().child("★").child(self.0.clone())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.0
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    struct StarredSelect {
+        state: gpui::Entity<SelectState<SearchableVec<StarredItem>>>,
+    }
+
+    #[cfg(feature = "test-support")]
+    impl gpui::Render for StarredSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div().child(Select::new(&self.state).w(gpui::px(200.)))
+        }
+    }
+
+    /// Rows with custom content are still named after their titles, on the
+    /// node that carries the list item role.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_popup_rows_are_named_after_their_titles(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let items = ["Rust", "Go", "C++"]
+                .into_iter()
+                .map(|title| StarredItem(title.into()))
+                .collect::<Vec<_>>();
+            StarredSelect {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(items),
+                        Some(IndexPath::new(1)),
+                        window,
+                        cx,
+                    )
+                }),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut rows = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|row| row.role() == Some(gpui::Role::ListItem))
+                .collect::<Vec<_>>()
+        });
+        rows.sort_by_key(|row| row.bounds().top());
+        let rows = rows
+            .iter()
+            .map(|row| (row.label(), row.selected() == Some(true)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (Some("Rust"), false),
+                (Some("Go"), true),
+                (Some("C++"), false)
+            ]
+        );
+    }
+
     #[gpui::test]
     fn test_select_initial_selection_seeds_cursor(cx: &mut TestAppContext) {
         cx.update(crate::init);

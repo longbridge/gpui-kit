@@ -21,6 +21,7 @@ use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
 
 pub(crate) fn init(cx: &mut App) {
@@ -602,10 +603,13 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
             .id(id)
+            .test_support()
             .role(Role::ListItem)
+            .when_some(accessibility_label, |this, label| this.aria_label(label))
             .aria_position_in_set(ix.row + 1)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
