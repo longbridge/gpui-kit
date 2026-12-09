@@ -43,11 +43,9 @@ use crate::{
 const CONTEXT: &'static str = "TextView";
 // Keep coalescing bounded so sustained streams still render intermediate updates.
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
-/// The largest text a full replacement parses synchronously, so its first
-/// layout has the exact height. Larger text is parsed on the background
-/// executor and lays out the previous document until that parse lands
-/// ([`TextViewState::is_parsing`]).
-pub const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+// Preserve exact first-layout height for small documents while bounding the
+// amount of source parsed synchronously on the UI thread.
+const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
@@ -896,9 +894,13 @@ impl TextViewState {
 
     /// Whether the text was replaced and the background parse of the new text
     /// has not landed yet: the view still lays out the previous document (an
-    /// empty one for a new state), so its height is not final. Only full
-    /// replacements over [`MAX_SYNC_FULL_REPLACE_BYTES`] wait; appends and a
-    /// failed parse do not count.
+    /// empty one for a new state), so its height is not final.
+    ///
+    /// Only large full replacements are parsed in the background; small ones
+    /// and appends are parsed at once and never count. It is set as soon as
+    /// [`Self::set_text`] returns, so a host can check it in the same frame.
+    /// A failed parse does not count either: the view then shows the error,
+    /// and its height is final.
     pub fn is_parsing(&self) -> bool {
         self.committed_revision < self.full_update_revision && self.parsed_error.is_none()
     }
