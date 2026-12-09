@@ -157,8 +157,13 @@ fn spawn_stdin(requests: Sender<Request>) {
 fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(), String> {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_socket() => std::fs::remove_file(path)
-            .map_err(|error| format!("cannot replace {}: {error}", path.display()))?,
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            if std::os::unix::net::UnixStream::connect(path).is_ok() {
+                return Err(format!("{} is in use by another driver", path.display()));
+            }
+            std::fs::remove_file(path)
+                .map_err(|error| format!("cannot replace {}: {error}", path.display()))?
+        }
         Ok(_) => return Err(format!("{} exists and is not a socket", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
@@ -487,5 +492,33 @@ impl Runtime {
             }
             cx.quit();
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    #[test]
+    fn replaces_only_a_stale_socket() {
+        // The macOS temporary directory is too long for a socket path.
+        let dir = PathBuf::from(format!("/tmp/gpui-kit-driver-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.sock");
+        std::fs::remove_file(&path).ok();
+
+        let live = UnixListener::bind(&path).unwrap();
+        let (requests, _incoming) = smol::channel::unbounded();
+        let error = spawn_socket(&path, requests.clone()).unwrap_err();
+        assert!(error.contains("in use"), "{error}");
+        UnixStream::connect(&path).expect("the live socket is kept");
+
+        drop(live);
+        spawn_socket(&path, requests).expect("a stale socket is replaced");
+        UnixStream::connect(&path).expect("the driver listens");
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dir).ok();
     }
 }
