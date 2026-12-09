@@ -11708,6 +11708,75 @@ mod tests {
         );
     }
 
+    /// While the window is inactive, Cmd-hover and Cmd-click read the current
+    /// keyboard state instead of the stale modifiers of the mouse event, as
+    /// after a Cmd-click that brought a browser to the front.
+    #[gpui::test]
+    fn test_modifier_hover_and_click_while_the_window_is_inactive(cx: &mut TestAppContext) {
+        struct Target;
+
+        impl crate::input::DefinitionProvider for Target {
+            fn definitions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: &mut Window,
+                _: &mut gpui::App,
+            ) -> gpui::Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
+                gpui::Task::ready(Ok(vec![lsp_types::LocationLink {
+                    origin_selection_range: None,
+                    target_uri: "file:///tmp/target.rs".parse().unwrap(),
+                    target_range: Default::default(),
+                    target_selection_range: Default::default(),
+                }]))
+            }
+        }
+
+        cx.update(crate::init);
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let shown = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        cx.update(|_, cx| {
+            view.input.update(cx, |state, _| {
+                state.extras.lsp.definition_provider = Some(Rc::new(Target));
+                let shown = shown.clone();
+                state.extras.lsp.show_document = Some(Rc::new(move |params, _, _| {
+                    shown.borrow_mut().push(params.uri.to_string());
+                    true
+                }));
+            });
+        });
+        setup_cursors(&mut cx, &view.input, "|alpha beta");
+        let center = |cx: &mut VisualTestContext, range: Range<usize>| {
+            view.input.read_with(cx, |state, _| {
+                state.range_to_bounds(&range).unwrap().center()
+            })
+        };
+        let held = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        let alpha = center(&mut cx, 1..2);
+        let beta = center(&mut cx, 7..8);
+
+        cx.deactivate_window();
+        crate::input::lsp::set_test_current_modifiers(Some(held));
+        cx.simulate_mouse_move(alpha, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.extras.hover_definition.is_same(1));
+        });
+        cx.simulate_mouse_down(alpha, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(alpha, MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(*shown.borrow(), ["file:///tmp/target.rs"]);
+
+        // Releasing Cmd while another app is active removes the link on the next move.
+        crate::input::lsp::set_test_current_modifiers(Some(gpui::Modifiers::default()));
+        cx.simulate_mouse_move(beta, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.extras.hover_definition.is_empty());
+        });
+        crate::input::lsp::set_test_current_modifiers(None);
+    }
+
     #[gpui::test]
     fn test_alt_drag_selects_a_block_and_replaces_each_row(cx: &mut TestAppContext) {
         cx.update(crate::init);
