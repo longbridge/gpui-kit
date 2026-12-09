@@ -137,32 +137,30 @@ impl Label {
             let matched_str = matched.as_str();
             if !matched_str.is_empty() {
                 let search_lower = matched_str.to_lowercase();
-                let full_text_lower = full_text.to_lowercase();
+                let (full_text_lower, offsets) = lowercase_with_offsets(full_text);
 
                 if matched.is_prefix() {
                     // For prefix matching, only check if the text starts with the search term
                     if full_text_lower.starts_with(&search_lower) {
-                        ranges.push(0..matched_str.len());
+                        ranges.push(0..offsets[search_lower.len() - 1].end);
                     }
                 } else {
                     // For full matching, find all occurrences
                     let mut search_start = 0;
                     while let Some(pos) = full_text_lower[search_start..].find(&search_lower) {
                         let match_start = search_start + pos;
-                        let match_end = match_start + matched_str.len();
+                        let match_end = match_start + search_lower.len();
 
-                        if match_end <= full_text.len() {
-                            ranges.push(match_start..match_end);
-                        }
+                        ranges.push(offsets[match_start].start..offsets[match_end - 1].end);
 
                         search_start = match_start + 1;
-                        while !full_text.is_char_boundary(search_start)
-                            && search_start < full_text.len()
+                        while search_start < full_text_lower.len()
+                            && !full_text_lower.is_char_boundary(search_start)
                         {
                             search_start += 1;
                         }
 
-                        if search_start >= full_text.len() {
+                        if search_start >= full_text_lower.len() {
                             break;
                         }
                     }
@@ -272,6 +270,27 @@ pub(crate) fn highlight_matches(text: SharedString, query: &str, cx: &App) -> St
     StyledText::new(text).with_highlights(highlights)
 }
 
+/// `text` lowercased, with the byte range in `text` of the character behind
+/// every byte of the lowercase form.
+///
+/// Lowercasing is not byte-for-byte: `İ` becomes two characters and `ẞ` a
+/// shorter one. Mapping the lowercased offsets back keeps a match range on
+/// character boundaries.
+fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len());
+    for (start, ch) in text.char_indices() {
+        let range = start..start + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            lower.push(lower_ch);
+            for _ in 0..lower_ch.len_utf8() {
+                offsets.push(range.clone());
+            }
+        }
+    }
+    (lower, offsets)
+}
+
 /// The byte ranges of `text` that case-insensitively equal `query`, without
 /// overlaps.
 fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -331,6 +350,30 @@ mod tests {
         assert_eq!(match_ranges("Café Crème", "CRÈ"), vec![6..10]);
         assert_eq!(match_ranges("İstanbul", "i̇s"), vec![0..3]);
         assert_eq!(match_ranges("İstanbul", "i"), Vec::<Range<usize>>::new());
+    }
+
+    /// Lowercasing can change a character's byte length (`İ` becomes two
+    /// characters and `ẞ` a shorter one), so a range found in the lowercased
+    /// copy cannot be reused as an offset into the original text.
+    #[test]
+    fn highlights_stay_on_character_boundaries_when_lowercasing_changes_length() {
+        let text = "İstanbul";
+        let label = Label::new(text).highlights("i");
+        assert_eq!(label.highlight_ranges(text), vec![0..2]);
+
+        let label = Label::new(text).highlights(HighlightsMatch::Prefix("i".into()));
+        assert_eq!(label.highlight_ranges(text), vec![0..2]);
+
+        // `ẞ` lowercases to the shorter `ß`, which used to shift the range
+        // inside the `ẞ`.
+        let text = "ẞx";
+        let label = Label::new(text).highlights("x");
+        assert_eq!(label.highlight_ranges(text), vec![3..4]);
+
+        // An expanding match is found at every occurrence, not only the first.
+        let text = "İİ";
+        let label = Label::new(text).highlights("İ");
+        assert_eq!(label.highlight_ranges(text), vec![0..2, 2..4]);
     }
 
     struct MaskedLabels;
