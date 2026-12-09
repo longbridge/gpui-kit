@@ -1358,6 +1358,7 @@ impl PopupMenu {
         const INNER_PADDING: Rems = rems(0.5);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
+        let clickable = item.is_clickable();
 
         let (item_height, radius) = match self.size {
             Size::Small => (rems(1.25), options.radius.half()),
@@ -1373,7 +1374,9 @@ impl PopupMenu {
             .items_center()
             .selected(selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if *hovered {
+                // A disabled row is not an interaction target: selecting it
+                // would open its submenu and let the arrow keys enter it.
+                if *hovered && clickable {
                     // Pointing elsewhere closes the open submenu; take back
                     // the focus the keyboard may have moved into it.
                     if this.selected_index != Some(ix)
@@ -2218,5 +2221,76 @@ mod tests {
             "a long submenu label should truncate to a single line instead of wrapping (height: {:?})",
             menu_bounds.size.height
         );
+    }
+
+    /// Hovering a disabled submenu row must not select it: a selected row
+    /// draws its submenu and lets the arrow keys enter it, so a disabled one
+    /// would open and take focus like an enabled one.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_disabled_submenu_does_not_open_on_hover(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, ElementId, Render};
+        use gpui_base::test_support::find;
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                let submenu = PopupMenu::build(window, cx, |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Child"))
+                });
+                menu.item(PopupMenuItem::new("One"))
+                    .item(PopupMenuItem::submenu("Disabled", submenu).disabled(true))
+                    .item(PopupMenuItem::new("Two"))
+            });
+            MenuHost { menu }
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (disabled_row, enabled_row) = cx.update(|window, _| {
+            let bounds = |ix: usize| {
+                find(window, &[], &ElementId::from(ix))
+                    .unwrap_or_else(|| panic!("missing menu row {ix}"))
+                    .bounds()
+            };
+            (bounds(1), bounds(0))
+        });
+
+        cx.simulate_mouse_move(disabled_row.center(), None, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(
+                menu.selected_index, None,
+                "hover must not select a disabled row"
+            );
+            assert!(menu.active_submenu().is_none());
+        });
+        cx.update(|window, _| {
+            assert!(
+                find(window, &[], &"submenu".into()).is_none(),
+                "a disabled submenu row must not open its submenu"
+            );
+        });
+
+        // The same hover on an enabled row selects it, so the check above is
+        // not passing because hover never reached the menu at all.
+        cx.simulate_mouse_move(enabled_row.center(), None, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.selected_index, Some(0), "hover selects an enabled row");
+        });
     }
 }
