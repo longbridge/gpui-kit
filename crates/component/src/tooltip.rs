@@ -803,6 +803,37 @@ mod tests {
         );
     }
 
+    /// Nothing is drawn from a pressed trigger, so a press and its end do not
+    /// notify the window state, which every view reading it would render again.
+    #[gpui::test]
+    fn a_press_and_its_end_do_not_notify_the_window_state(cx: &mut TestAppContext) {
+        let builds = Rc::new(Cell::new(0));
+        let (mut cx, _) = open(cx, false, builds);
+        let at = point(px(50.), px(25.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+
+        let notifies = Rc::new(Cell::new(0));
+        cx.update(|window, cx| {
+            let state = window
+                .root::<gpui_base::Root>()
+                .flatten()
+                .and_then(|root| root.read(cx).plugin::<crate::root::WindowState>())
+                .expect("the window has a window state");
+            let notifies = notifies.clone();
+            cx.observe(&state, move |_, _| notifies.set(notifies.get() + 1))
+                .detach();
+        });
+
+        click_with_drift(&mut cx, at);
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        assert_eq!(notifies.get(), 0, "the window state was not notified");
+
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+    }
+
     struct Buttons {
         shown: [bool; 2],
         delay: Duration,
