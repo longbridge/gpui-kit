@@ -1,4 +1,4 @@
-use crate::input::InputState;
+use crate::{a11y_disabled::A11yDisabledExt as _, input::InputState};
 use std::rc::Rc;
 
 use gpui::{
@@ -596,6 +596,7 @@ impl RenderOnce for ColorPicker {
             })
             .children(self.children)
             .refine_style(&self.style)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -771,14 +772,75 @@ impl RenderOnce for ColorSwatch {
             )
             .children(self.children)
             .refine_style(&self.style)
+            .a11y_disabled(disabled)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, hsla, px};
+    use gpui::{Element as _, TestAppContext, accesskit, hsla, px};
     use std::{cell::RefCell, rc::Rc};
+
+    struct DisabledProbe {
+        nodes: Rc<RefCell<Vec<(bool, Role, accesskit::Node)>>>,
+    }
+
+    impl Render for DisabledProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let nodes = self.nodes.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let mut nodes = nodes.borrow_mut();
+                    nodes.clear();
+                    for disabled in [false, true] {
+                        let picker = ColorPicker::new("picker")
+                            .disabled(disabled)
+                            .render(window, cx)
+                            .into_element();
+                        let mut node =
+                            accesskit::Node::new(picker.a11y_role().unwrap_or(Role::Unknown));
+                        picker.write_a11y_info(&mut node);
+                        nodes.push((disabled, Role::Button, node));
+
+                        let swatch = ColorSwatch::new("swatch", hsla(0., 1., 0.5, 1.))
+                            .disabled(disabled)
+                            .render(window, cx)
+                            .into_element();
+                        let mut node =
+                            accesskit::Node::new(swatch.a11y_role().unwrap_or(Role::Unknown));
+                        swatch.write_a11y_info(&mut node);
+                        nodes.push((disabled, Role::RadioButton, node));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn disabled_controls_mark_their_nodes_disabled(cx: &mut TestAppContext) {
+        let nodes = Rc::default();
+        let (_, cx) = cx.add_window_view({
+            let nodes = Rc::clone(&nodes);
+            move |_, _| DisabledProbe { nodes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        assert_eq!(nodes.len(), 4);
+        let states = nodes
+            .iter()
+            .map(|(disabled, _, node)| (*disabled, node.is_disabled()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [(false, false), (false, false), (true, true), (true, true)]
+        );
+        for (disabled, role, node) in nodes.iter() {
+            assert_eq!(node.role(), *role, "disabled {disabled}");
+        }
+    }
 
     #[test]
     fn parses_every_supported_hex_width() {
