@@ -81,15 +81,16 @@ impl gpui_shell::ComponentMaterializer for EditorProbe {
                 state.read(cx).value()
             ))
         })?;
-        EDITOR_OBSERVATIONS.lock().unwrap().push(observation);
+        EDITOR_OBSERVATIONS.with(|observations| observations.borrow_mut().push(observation));
         PROBED_EDITOR.with(|probed| *probed.borrow_mut() = Some(state.clone()));
         Ok(gpui::div().into_any_element())
     }
 }
 
-static EDITOR_OBSERVATIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
+// Each `#[gpui::test]` runs on its own thread, so the probe's records stay per test.
 thread_local! {
+    static EDITOR_OBSERVATIONS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static PROBED_EDITOR: std::cell::RefCell<Option<Entity<gpui_component::input::EditorState>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -167,7 +168,7 @@ export default class Media extends View {
     .child(new EditorProbe(this.editor)); }
 }
 "#;
-    EDITOR_OBSERVATIONS.lock().unwrap().clear();
+    EDITOR_OBSERVATIONS.with(|observations| observations.borrow_mut().clear());
     let (mut context, view, _app) = mount(cx, source);
     for _ in 0..2 {
         draw(&mut context, view.clone());
@@ -185,7 +186,7 @@ export default class Media extends View {
         }
         context.update(|_, cx| view.update(cx, |view, cx| view.refresh(cx)));
     }
-    let observations = EDITOR_OBSERVATIONS.lock().unwrap();
+    let observations = EDITOR_OBSERVATIONS.with(|observations| observations.borrow().clone());
     assert!(observations.len() >= 2, "{observations:?}");
     assert!(
         observations
