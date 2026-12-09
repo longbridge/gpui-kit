@@ -9,6 +9,17 @@ use super::{InputBaseState, TextareaMode};
 /// this type — those methods live on [`super::EditorState`].
 pub type TextareaState = InputBaseState<TextareaMode>;
 
+impl TextareaState {
+    /// Set whether text edits are recorded for undo and redo. Defaults to `true`.
+    ///
+    /// Pass `false` to clear history and skip recording subsequent edits,
+    /// including programmatic updates to a read-only textarea.
+    pub fn undo_history(mut self, enabled: bool) -> Self {
+        self.undo_manager.set_enabled(enabled);
+        self
+    }
+}
+
 /// An unstyled ordinary multi-line text input.
 #[derive(IntoElement)]
 pub struct Textarea {

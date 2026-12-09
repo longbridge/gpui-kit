@@ -9719,6 +9719,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_textarea_without_undo_history_does_not_record_programmatic_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let input_view =
+            InputView::build_textarea(cx, |state| state.readonly(true).undo_history(false));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("first\nold", window, cx);
+                state.set_selected_range(6..9, cx);
+                state.replace("new", window, cx);
+                state.insert("\nlast", window, cx);
+            });
+        });
+
+        cx.update(|_, cx| {
+            let state = input.read(cx);
+            assert_eq!(state.value(), "first\nnew\nlast");
+            assert!(!state.undo_manager.has_undos());
+        });
+    }
+
+    #[gpui::test]
     fn test_undo_manager_composition_isolated_from_long_typing(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
