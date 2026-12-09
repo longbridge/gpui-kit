@@ -399,8 +399,9 @@ impl Styled for Notification {
     }
 }
 
-/// Line height of the notification text. The icon sits in a box of the same height so it
-/// stays centred on the first line at any `Theme::font_size`.
+/// Line height of the title and message. The icon sits in a box of the same height so it
+/// stays centred on the first line at any `Theme::font_size`. Set on the title and message
+/// only, so custom `content` keeps the line height it inherits.
 fn first_line_height() -> Rems {
     rems(1.25)
 }
@@ -456,12 +457,22 @@ impl Render for Notification {
                 v_flex()
                     .flex_1()
                     .overflow_hidden()
-                    .line_height(first_line_height())
                     .when_some(self.title.clone(), |this, title| {
-                        this.child(div().text_sm().font_semibold().child(title))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .font_semibold()
+                                .child(title),
+                        )
                     })
                     .when_some(self.message.clone(), |this, message| {
-                        this.child(div().text_sm().child(message))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .child(message),
+                        )
                     })
                     .when_some(content, |this, content| this.child(content)),
             )
