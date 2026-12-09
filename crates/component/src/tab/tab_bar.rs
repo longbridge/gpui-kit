@@ -495,15 +495,26 @@ impl RenderOnce for TabBar {
         // the right end. Show that end on the first laid-out frame, as a
         // left-to-right bar shows its left end.
         if rtl {
-            let started =
-                window.use_keyed_state(format!("{}-rtl-start", self.id), cx, |_, _| false);
-            if !*started.read(cx) && scroll_handle.bounds().size.width > px(0.) {
-                let max = scroll_handle.max_offset().x;
-                let offset = scroll_handle.offset();
-                if max > px(0.) && offset.x == px(0.) {
-                    scroll_handle.set_offset(point(-max, offset.y));
+            let start = window.use_keyed_state(format!("{}-rtl-start", self.id), cx, |_, _| {
+                RtlStart::Pending
+            });
+            let phase = *start.read(cx);
+            if phase != RtlStart::Started {
+                if scroll_handle.bounds().size.width > px(0.) {
+                    let max = scroll_handle.max_offset().x;
+                    let offset = scroll_handle.offset();
+                    if max > px(0.) && offset.x == px(0.) {
+                        scroll_handle.set_offset(point(-max, offset.y));
+                    }
+                    start.update(cx, |start, _| *start = RtlStart::Started);
+                } else if phase == RtlStart::Pending {
+                    // Nothing is laid out yet, so there is no end to show.
+                    // A view nothing changed may not render again on its
+                    // own, so ask for the frame that lays the strip out.
+                    start.update(cx, |start, _| *start = RtlStart::Asked);
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
                 }
-                started.update(cx, |started, _| *started = true);
             }
         }
         let reveal = TabReveal {
@@ -844,6 +855,18 @@ struct TabReveal {
     rtl: bool,
     /// Strip children before the tabs: the trailing space in RTL.
     leading: usize,
+}
+
+/// How far showing the first tab of a right-to-left strip has got.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RtlStart {
+    /// No frame has laid the strip out yet.
+    #[default]
+    Pending,
+    /// The frame that lays the strip out was asked for.
+    Asked,
+    /// The strip was laid out, and its end shown.
+    Started,
 }
 
 #[derive(Clone, Copy)]
@@ -2352,8 +2375,10 @@ mod tests {
                 selected_index: 0,
             }
         });
+        // The first frame lays the strip out; the bar asks for the next one
+        // to show the end its first tab sits at.
         draw(cx);
-        draw(cx);
+        next_frame(cx);
 
         assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
         let viewport = scroll_handle.bounds();
