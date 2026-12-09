@@ -311,6 +311,7 @@ impl DockArea {
             return;
         }
         let open = pane.dock.is_open();
+        pane.dock.set_live_size(None);
         pane.dock.set_open(!open);
         // A closed dock takes its displayed panel off screen, which the
         // active-state contract counts as no panel being displayed — that is
@@ -354,8 +355,10 @@ impl DockArea {
     ) {
         if let Some(pane) = self.docks.get_mut(&placement) {
             let previous = pane.dock.size();
+            let had_live_size = pane.dock.live_size().is_some();
+            pane.dock.set_live_size(None);
             pane.dock.set_size(size);
-            if pane.dock.size() == previous {
+            if pane.dock.size() == previous && !had_live_size {
                 return;
             }
             cx.notify();
@@ -1497,7 +1500,16 @@ impl DockArea {
             self.renderer.closed_dock_extent(placement)
         };
         if size <= px(0.) {
-            return Some(div().into_any_element());
+            if pane.dock.live_size().is_none() {
+                return Some(div().into_any_element());
+            }
+            // Keep the renderer's dock chrome mounted while a resize drag is in
+            // progress so window-level resize trackers still receive pointer
+            // moves back up and the releasing mouse-up.
+            let chrome = self
+                .renderer
+                .render_dock(&dock, Empty.into_any_element(), window, cx);
+            return Some(dock_frame(&dock, px(0.)).child(chrome).into_any_element());
         }
 
         let content = self.render_node(pane.tree.root(), window, cx);
