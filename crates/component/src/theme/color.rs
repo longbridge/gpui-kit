@@ -218,9 +218,9 @@ impl Colorize for Hsla {
 
         Hsla {
             h: lerp_hue(self.h * 360., other.h * 360., factor) / 360.,
-            s: self.s * factor + other.s * inv,
-            l: self.l * factor + other.l * inv,
-            a: self.a * factor + other.a * inv,
+            s: self.s * inv + other.s * factor,
+            l: self.l * inv + other.l * factor,
+            a: self.a * inv + other.a * factor,
         }
     }
 
@@ -1039,6 +1039,19 @@ mod tests {
         assert_eq!(red.mix(blue, 0.5).to_hex(), "#FF00FF");
         assert_eq!(green.mix(red, 0.5).to_hex(), "#FFFF00");
         assert_eq!(blue.mix(yellow, 0.2).to_hex(), "#0099FF");
+    }
+
+    #[test]
+    fn test_mix_reaches_each_endpoint() {
+        let red = Hsla::parse_hex("#FF0000").unwrap();
+        let gray = Hsla::parse_hex("#808080").unwrap();
+
+        // Every channel mixes toward `other`, as the hue channel does: a
+        // factor of 0 keeps `self` and 1 gives `other`.
+        assert_eq!(red.mix(gray, 0.0).to_hex(), red.to_hex());
+        assert_eq!(red.mix(gray, 1.0).to_hex(), gray.to_hex());
+        // A quarter of the way takes a quarter of the saturation.
+        assert_eq!(red.mix(gray, 0.25).s, 0.75);
     }
 
     #[test]
