@@ -196,8 +196,11 @@ impl Encoder for FfmpegEncoder {
                 "[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse",
             ]),
         };
+        // The `file:` protocol keeps ffmpeg from reading the path as a URL or an option.
+        let mut output = std::ffi::OsString::from("file:");
+        output.push(&self.path);
         let mut child = command
-            .arg(&self.path)
+            .arg(output)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
