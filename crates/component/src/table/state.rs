@@ -726,8 +726,8 @@ where
     // Scroll to the column at the given index.
     pub fn scroll_to_col(&mut self, col_ix: usize, cx: &mut Context<Self>) {
         let scrollable_cols = self.scrollable_cols();
-        // Right-fixed columns are always in view.
-        if col_ix >= scrollable_cols.end {
+        // Fixed columns are always in view.
+        if col_ix < scrollable_cols.start || col_ix >= scrollable_cols.end {
             self.pending_scroll_to_col = None;
             return;
         }
@@ -4360,6 +4360,78 @@ mod tests {
                 assert_eq!(cell.bounds().origin.x, header.origin.x);
             }
         });
+    }
+
+    struct FixedLeftScrollDelegate;
+
+    impl TableDelegate for FixedLeftScrollDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            10
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            3
+        }
+
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            let column =
+                Column::new(format!("col-{col_ix}"), format!("Col {col_ix}")).width(px(100.));
+            if col_ix < 2 {
+                column.fixed_left()
+            } else {
+                column
+            }
+        }
+
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    struct FixedLeftScrollTable(Entity<TableState<FixedLeftScrollDelegate>>);
+
+    impl Render for FixedLeftScrollTable {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).h(px(200.)).child(DataTable::new(&self.0))
+        }
+    }
+
+    /// A left-fixed column is always in view, so scrolling to it keeps the
+    /// horizontal offset, exactly like a right-fixed column.
+    #[gpui::test]
+    fn scroll_to_a_left_fixed_column_keeps_the_horizontal_offset(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            FixedLeftScrollTable(cx.new(|cx| TableState::new(FixedLeftScrollDelegate, window, cx)))
+        });
+        let table = view.read_with(cx, |view, _| view.0.clone());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        draw(cx);
+
+        cx.update(|_, cx| table.update(cx, |table, cx| table.scroll_to_col(8, cx)));
+        draw(cx);
+        let scrolled = cx.update(|_, cx| table.read(cx).horizontal_scroll_handle.offset().x);
+        assert!(
+            scrolled < px(0.),
+            "expected a scrolled table, got {scrolled:?}"
+        );
+
+        cx.update(|_, cx| table.update(cx, |table, cx| table.scroll_to_col(0, cx)));
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| table.read(cx).horizontal_scroll_handle.offset().x),
+            scrolled,
+            "scrolling to a left-fixed column must not move the offset"
+        );
     }
 
     #[gpui::test]
