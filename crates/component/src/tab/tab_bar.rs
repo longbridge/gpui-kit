@@ -950,8 +950,15 @@ impl TabReveal {
             show_right(&mut offset, want_right);
             show_left(&mut offset, want_left);
         }
-        show_right(&mut offset, tab.right());
-        show_left(&mut offset, tab.left());
+        // The tab itself wins on a narrow bar, from its start edge: the left
+        // edge left to right, the right edge right to left.
+        if self.rtl {
+            show_left(&mut offset, tab.left());
+            show_right(&mut offset, tab.right());
+        } else {
+            show_right(&mut offset, tab.right());
+            show_left(&mut offset, tab.left());
+        }
         Some(offset.min(px(0.)).max(-max))
     }
 
@@ -2388,5 +2395,62 @@ mod tests {
             "first tab {first:?} is outside viewport {viewport:?} at offset {:?}",
             scroll_handle.offset()
         );
+    }
+
+    struct WideRevealHarness {
+        scroll_handle: ScrollHandle,
+    }
+
+    impl Render for WideRevealHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(100.))
+                .debug_selector(|| "wide-reveal-bar".into())
+                .child(
+                    TabBar::new("wide-reveal-tabs")
+                        .w_full()
+                        .track_scroll(&self.scroll_handle)
+                        .child(
+                            Tab::new()
+                                .w(px(150.))
+                                .label("Wide")
+                                .debug_selector(|| "wide-reveal-tab".into())
+                                .on_click(|_, _, _| {}),
+                        ),
+                )
+        }
+    }
+
+    /// A tab wider than the bar cannot show both edges. The reveal shows where
+    /// the tab starts, so in a right-to-left bar its right edge must end at the
+    /// bar's right edge, not its left one.
+    #[gpui::test]
+    fn a_right_to_left_reveal_shows_a_wide_tabs_start_edge(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+            cx.set_reduce_motion(true);
+        });
+        let scroll_handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| WideRevealHarness { scroll_handle }
+        });
+        draw(cx);
+        draw(cx);
+
+        let bar = cx.debug_bounds("wide-reveal-bar").unwrap();
+        let tab = cx.debug_bounds("wide-reveal-tab").unwrap();
+        assert!(
+            tab.size.width > bar.size.width,
+            "the tab must be wider than the bar"
+        );
+
+        cx.simulate_click(tab.center(), Modifiers::default());
+        draw(cx);
+
+        let tab = cx.debug_bounds("wide-reveal-tab").unwrap();
+        assert_eq!(tab.right(), bar.right(), "the tab start edge");
+        assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
     }
 }
