@@ -216,7 +216,9 @@ impl DescriptionList {
         let mut rows = vec![];
         let mut current_span = 0;
         for item in items.into_iter() {
-            let span = item._span().unwrap_or(columns);
+            // An item cannot span more than the whole row: a wider span would
+            // open an empty row in front of it and then overflow its own.
+            let span = item._span().unwrap_or(columns).min(columns);
             if rows.is_empty() {
                 rows.push(vec![]);
             }
@@ -382,5 +384,18 @@ mod tests {
         assert_eq!(rows[1].len(), 3);
         assert_eq!(rows[2].len(), 1);
         assert_eq!(rows[3].len(), 1);
+    }
+
+    #[test]
+    fn test_group_item_rows_clamps_a_span_wider_than_the_columns() {
+        // A span wider than the column count must not open an empty row in
+        // front of the item: it fills its row instead.
+        let items = vec![
+            DescriptionItem::new("wide").span(4),
+            DescriptionItem::new("next"),
+        ];
+        let rows = super::DescriptionList::group_item_rows(items, 3);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.is_empty()));
     }
 }
