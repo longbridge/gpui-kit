@@ -180,11 +180,13 @@ impl SidebarMenu {
     }
 
     /// Add multiple [`SidebarMenuItem`] child menu items to the sidebar menu.
+    ///
+    /// Like [`SidebarMenu::child`], this adds to the items already added.
     pub fn children(
         mut self,
         children: impl IntoIterator<Item = impl Into<SidebarMenuItem>>,
     ) -> Self {
-        self.items = children.into_iter().map(Into::into).collect();
+        self.items.extend(children.into_iter().map(Into::into));
         self
     }
 }
@@ -410,8 +412,9 @@ impl SidebarMenuItem {
         self
     }
 
+    /// Add multiple child items to the submenu, keeping the ones already added.
     pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Self>>) -> Self {
-        self.children = children.into_iter().map(Into::into).collect();
+        self.children.extend(children.into_iter().map(Into::into));
         self
     }
 
@@ -1041,5 +1044,25 @@ mod tests {
                 assert_eq!(item.expanded(), None, "{:?}", item.label());
             }
         });
+    }
+
+    #[test]
+    fn children_keeps_the_items_added_before_it() {
+        let menu = SidebarMenu::new()
+            .child(SidebarMenuItem::new("Inbox"))
+            .children([SidebarMenuItem::new("Archive")])
+            .child(SidebarMenuItem::new("Trash"));
+        let labels: Vec<_> = menu.items.iter().map(|item| item.label.clone()).collect();
+        assert_eq!(labels, ["Inbox", "Archive", "Trash"]);
+
+        let item = SidebarMenuItem::new("Projects")
+            .children([SidebarMenuItem::new("Design")])
+            .children([SidebarMenuItem::new("Engineering")]);
+        let labels: Vec<_> = item
+            .children
+            .iter()
+            .map(|item| item.label.clone())
+            .collect();
+        assert_eq!(labels, ["Design", "Engineering"]);
     }
 }
