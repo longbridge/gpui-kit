@@ -44,8 +44,9 @@ the same executor as the running driver. It and the recording types are
 `open_window` calls `prepare_window` before creating the window. The first
 call decides whether to start; a refused start in a release build logs one
 line. When the driver runs, every window opened through `open_window` is
-added to the session, and the window options are moved to a secondary
-display and to `GPUI_KIT_DRIVER_SIZE` when given.
+added to the session, and `GPUI_KIT_DRIVER_SIZE`, when given, sets the size
+of its window options. Windows opened with `cx.open_window` directly are not
+seen by the driver.
 
 ## Transports and the main thread
 

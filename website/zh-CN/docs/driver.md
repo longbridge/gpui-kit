@@ -69,6 +69,8 @@ socket 文件权限为 `0600`。路径上已有 socket 时会被替换；若是�
 
 ## 命令
 
+命令集尚不稳定：driver 成熟之前，命令和回复格式可能在任何版本中变化。
+
 坐标是相对窗口左上角的逻辑像素。目标可以是 `x y`，也可以是选择器。
 
 | 命令 | 作用 |
@@ -114,7 +116,7 @@ socket 文件权限为 `0600`。路径上已有 socket 时会被替换；若是�
 
 在 macOS 上，driver 会阻止应用成为活动应用。`cx.activate(true)`、`window.activate_window()` 等请求既不会把应用切到前台，也不会抢走你正在使用的应用的键盘焦点，输入仍会送达被驱动的窗口。设置 `GPUI_KIT_DRIVER_FOREGROUND=1` 或发送 `foreground on` 可恢复正常激活。
 
-有副显示器时，新窗口会在副显示器上打开。`GPUI_KIT_DRIVER_SIZE=1200x800` 固定新窗口尺寸，方便对比不同运行的截图。
+`GPUI_KIT_DRIVER_SIZE=1200x800` 固定新窗口尺寸，方便对比不同运行的截图。
 
 窗口隐藏或被遮挡时，系统不会再给它发帧，driver 会自行完成帧，因此输入、`wait`、截图和录像都照常工作。默认的后台模式下，窗口可能根本不显示在屏幕上，或被视为遮挡。想亲眼看到窗口，请设置 `GPUI_KIT_DRIVER_FOREGROUND=1`，代价是应用会被激活。
 
@@ -153,4 +155,5 @@ gpui_kit::open_window(options, cx, |window, cx| {
 - 真实指针划过被驱动的窗口时仍会产生悬停事件。
 - 窗口始终不会成为活动窗口，因此呈现非活动外观，例如依赖 `window.is_window_active()` 的焦点环。
 - 只有 macOS 能让应用留在后台。在 Linux 和 Windows 上，`cx.activate(true)` 仍会把窗口切到前台。
+- 只有经 `gpui_kit::open_window` 打开的窗口受 driver 控制。直接用 `cx.open_window` 打开的窗口不会出现在 `windows` 的结果里。
 - `appearance` 需要 Kit 的 `component` feature，主题由它提供。
