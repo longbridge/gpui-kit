@@ -235,6 +235,7 @@ impl CalendarState {
             self.current_month = v.month() as u8;
             self.current_year = v.year().into();
         }
+        self.sync_year_page();
         true
     }
     pub fn select_date(&mut self, value: civil::Date) -> bool {
@@ -293,11 +294,19 @@ impl CalendarState {
             .chunks(20)
             .map(<[_]>::to_vec)
             .collect();
-        self.year_page = self
+        self.year_page = 0;
+        self.sync_year_page();
+    }
+    /// Keep the visible year page on the page that holds the current year, so
+    /// the year view opens where the calendar is.
+    fn sync_year_page(&mut self) {
+        if let Some(page) = self
             .years
             .iter()
-            .position(|v| v.contains(&self.current_year))
-            .unwrap_or(0) as i32;
+            .position(|years| years.contains(&self.current_year))
+        {
+            self.year_page = page as i32;
+        }
     }
     pub fn offset_year_month(&self, offset: usize) -> (i32, u32) {
         let n = self.current_month as i64 - 1 + offset as i64;
@@ -351,6 +360,7 @@ impl CalendarState {
         } else {
             self.current_month -= 1;
         }
+        self.sync_year_page();
     }
     pub fn next_month(&mut self) {
         if self.current_month == 12 {
@@ -359,6 +369,7 @@ impl CalendarState {
         } else {
             self.current_month += 1;
         }
+        self.sync_year_page();
     }
     pub fn view(&self) -> CalendarView {
         self.view
@@ -1182,6 +1193,24 @@ mod tests {
             while s.next_year_page() {}
             assert!(!s.has_next_year_page());
             assert!(!s.next_year_page());
+        });
+    }
+
+    #[gpui::test]
+    fn year_page_follows_the_current_year(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_year_range((2000, 2041));
+            s.apply_date(Date::Single(Some(civil::date(2040, 6, 1))));
+            assert!(s.years_on_page().contains(&2040));
+            assert!(!s.has_next_year_page());
+            s.apply_date(Date::Single(Some(civil::date(2001, 6, 1))));
+            assert!(s.years_on_page().contains(&2001));
+            assert!(!s.has_prev_year_page());
+            s.apply_date(Date::Single(Some(civil::date(2019, 12, 1))));
+            assert!(s.years_on_page().contains(&2019));
+            s.next_month();
+            assert!(s.years_on_page().contains(&2020));
         });
     }
 
