@@ -1799,6 +1799,9 @@ where
         let col_group = self.col_groups.remove(col_ix);
         self.col_groups.insert(to_ix, col_group);
         self.rebuild_col_origins();
+        // The group header cells hold the width they spanned when the layout
+        // was built, so they follow the moved columns only when rebuilt.
+        self.update_header_layout(cx);
 
         cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
         cx.notify();
@@ -4170,6 +4173,68 @@ mod tests {
         ) -> impl IntoElement {
             div()
         }
+    }
+
+    struct GroupedWidthsDelegate;
+
+    impl TableDelegate for GroupedWidthsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            4
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            1
+        }
+
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            Column::new(format!("col-{col_ix}"), format!("Col {col_ix}"))
+                .width([100., 200., 300., 400.][col_ix])
+        }
+
+        fn group_headers(&self, _: &App) -> Option<Vec<Vec<ColumnGroup>>> {
+            Some(vec![vec![
+                ColumnGroup::new("First", 2),
+                ColumnGroup::new("Second", 2),
+            ]])
+        }
+
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// A group header cell is as wide as the columns it spans. Moving a column
+    /// reorders `col_groups`, so the layout that holds those widths has to be
+    /// rebuilt as well, or the group headers keep the old spans.
+    #[gpui::test]
+    fn moving_a_column_rebuilds_the_group_header_layout(cx: &mut TestAppContext) {
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| TableState::new(GroupedWidthsDelegate, window, cx));
+        window
+            .update(cx, |table, window, cx| {
+                let group_widths = |table: &TableState<GroupedWidthsDelegate>| {
+                    table.header_layout[0]
+                        .iter()
+                        .map(|cell| cell.width)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(group_widths(table), vec![px(300.), px(700.)]);
+
+                table.move_column(0, 2, window, cx);
+
+                assert_eq!(
+                    table.col_origins,
+                    vec![px(0.), px(200.), px(500.), px(600.), px(1000.)]
+                );
+                assert_eq!(group_widths(table), vec![px(500.), px(500.)]);
+            })
+            .unwrap();
     }
 
     /// Page keys move the selection within the rows; an empty table has none,
