@@ -4,8 +4,8 @@
 /// `cx.activate(true)` and `window.activate_window()` neither raise it nor
 /// take keyboard focus from the application the user is working in.
 ///
-/// Leaving the background restores the policy the application had before,
-/// so an accessory application does not gain a Dock icon.
+/// Leaving the background restores the policy the application had when it
+/// last entered it, so an accessory application does not gain a Dock icon.
 #[cfg(target_os = "macos")]
 pub(crate) fn set_background(background: bool) {
     use objc2::MainThreadMarker;
@@ -13,24 +13,22 @@ pub(crate) fn set_background(background: bool) {
     use std::cell::Cell;
 
     thread_local! {
-        static ORIGINAL: Cell<Option<NSApplicationActivationPolicy>> = const { Cell::new(None) };
+        static RESTORE: Cell<NSApplicationActivationPolicy> =
+            const { Cell::new(NSApplicationActivationPolicy::Regular) };
     }
 
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
     let app = NSApplication::sharedApplication(main_thread);
-    let current = app.activationPolicy();
-    let original = ORIGINAL.with(|original| {
-        if original.get().is_none() && current != NSApplicationActivationPolicy::Prohibited {
-            original.set(Some(current));
-        }
-        original.get()
-    });
     let policy = if background {
+        let current = app.activationPolicy();
+        if current != NSApplicationActivationPolicy::Prohibited {
+            RESTORE.with(|restore| restore.set(current));
+        }
         NSApplicationActivationPolicy::Prohibited
     } else {
-        original.unwrap_or(NSApplicationActivationPolicy::Regular)
+        RESTORE.with(Cell::get)
     };
     app.setActivationPolicy(policy);
 }

@@ -70,7 +70,9 @@ and changes it later only on explicit request. The driver sets
 `NSApplicationActivationPolicyProhibited` when it starts, which is inside that
 callback. From then on `cx.activate(true)` and `window.activate_window()` do
 not activate the application: `NSApp.isActive` stays false, no window becomes
-key, and `window.is_window_active()` is false.
+key, and `window.is_window_active()` is false. Entering the background records
+the current policy, and leaving it (`foreground on`) restores that policy
+rather than `Regular`, so an `Accessory` application gets no Dock icon.
 
 GPUI's focus and key dispatch do not depend on the key window, so clicking an
 Input focuses it and typed text and key bindings reach it. Styles that read
