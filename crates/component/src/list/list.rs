@@ -560,6 +560,9 @@ where
                 .find(|section| self.delegate.items_count(*section, cx) > 0)
                 .map(|section| IndexPath::default().section(section))
         };
+        // Empty sections are skipped, so section 0 may render no header or
+        // footer. Measure the section the sample row comes from instead.
+        let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
         if let Some(index) = item_to_measure {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
@@ -569,14 +572,14 @@ where
 
         if let Some(mut el) = self
             .delegate
-            .render_section_header(0, window, cx)
+            .render_section_header(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_header_size = el.layout_as_root(available_space, window, cx);
         }
         if let Some(mut el) = self
             .delegate
-            .render_section_footer(0, window, cx)
+            .render_section_footer(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
@@ -1168,6 +1171,102 @@ mod measurement_tests {
                     let element = list.render(window, cx).into_element();
                     assert_eq!(element.a11y_role(), Some(Role::List));
                 });
+                div()
+            },
+        );
+    }
+
+    struct SectionedDelegate {
+        counts: Vec<usize>,
+    }
+
+    impl ListDelegate for SectionedDelegate {
+        type Item = ListItem;
+        fn sections_count(&self, _: &App) -> usize {
+            self.counts.len()
+        }
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.counts[section]
+        }
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+        fn render_item(
+            &mut self,
+            index: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(index.row))
+        }
+        fn render_section_header(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(24.)))
+        }
+        fn render_section_footer(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(16.)))
+        }
+    }
+
+    impl SectionedDelegate {
+        /// Empty sections are not rendered, so this delegate renders no
+        /// header or footer for them.
+        fn has_rows(&self, section: usize) -> bool {
+            self.counts.get(section).copied().unwrap_or(0) > 0
+        }
+    }
+
+    #[gpui::test]
+    fn measures_section_chrome_from_a_section_that_renders(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                for counts in [vec![0, 2], vec![2, 0]] {
+                    let list = cx.new(|cx| {
+                        ListState::new(
+                            SectionedDelegate {
+                                counts: counts.clone(),
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                    list.update(cx, |list, cx| {
+                        list.prepare_items_if_needed(window, cx);
+                        let section = counts.iter().position(|count| *count > 0).unwrap();
+                        for (entry, expected) in [
+                            (RowEntry::SectionHeader(section), px(24.)),
+                            (RowEntry::SectionFooter(section), px(16.)),
+                        ] {
+                            let position = list
+                                .rows_cache
+                                .entities
+                                .iter()
+                                .position(|row| *row == entry)
+                                .unwrap_or_else(|| panic!("{counts:?} renders {entry:?}"));
+                            assert_eq!(
+                                list.rows_cache.entries_sizes[position].height, expected,
+                                "{counts:?} measures {entry:?}"
+                            );
+                        }
+                    });
+                }
                 div()
             },
         );
