@@ -3,7 +3,7 @@ import DocsLayout from '../layouts/DocsLayout.astro';
 import { getShowcaseReadme } from '../lib/showcases.ts';
 const { app, lang = 'en' } = Astro.props;
 const isZh = lang === 'zh-CN';
-const html = await getShowcaseReadme(app);
+const html = app.hasReadme ? await getShowcaseReadme(app) : '';
 ---
 <DocsLayout title={`${app.name} — GPUI Kit`} description={app.description} lang={lang}>
   <div class="showcase-detail">
@@ -22,7 +22,7 @@ const html = await getShowcaseReadme(app);
     <div class="showcase-detail__previews">
       {app.previews.map((src, index) => <img src={src} alt={`${app.name} — ${index + 1}`} loading={index ? 'lazy' : 'eager'} decoding="async" />)}
     </div>
-    <div class="showcase-detail__readme" set:html={html} />
+    {html && <div class="showcase-detail__readme" set:html={html} />}
   </div>
 </DocsLayout>
 <style>
