@@ -38,6 +38,12 @@ const DEFERRED_PARSE_BUDGET: Duration = Duration::from_millis(4);
 /// Budget of one injection layer when the caller bounded the parse. A layer
 /// past it is dropped; an unbounded parse gives its layers no budget either.
 pub(crate) const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
+#[cfg(test)]
+thread_local! {
+    /// Injection layers this thread has started parsing, so tests can check
+    /// how much work a pass did without timing it.
+    static INJECTION_LAYER_PARSES: Cell<usize> = const { Cell::new(0) };
+}
 /// Upper bound on retained scratch capture capacity across `styles()` calls so
 /// a one-off full-file highlight does not hold a large buffer forever.
 const MAX_SCRATCH_CAPTURES: usize = 16 * 1024;
@@ -2238,6 +2244,8 @@ impl SyntaxHighlighter {
         timeout: Option<Duration>,
         parsers: &mut HashMap<SharedString, Option<Parser>>,
     ) -> LayerParseOutcome {
+        #[cfg(test)]
+        INJECTION_LAYER_PARSES.with(|parses| parses.set(parses.get() + 1));
         let Some(parser) = get_or_init_parser(language_name, parsers) else {
             return LayerParseOutcome::Failed;
         };
@@ -5202,7 +5210,7 @@ $x = 1;
         // Build fresh parse data with NO reusable old layers so every match must parse.
         let mut data = hl.injection_parse_data().unwrap();
         data.old_layers.clear();
-        let start = Instant::now();
+        INJECTION_LAYER_PARSES.with(|parses| parses.set(0));
         let result = SyntaxHighlighter::compute_injection_layers(
             data,
             &tree,
@@ -5210,14 +5218,16 @@ $x = 1;
             Some(INJECTION_PARSE_TIMEOUT),
             Some(Duration::from_micros(50)),
         );
-        let elapsed = start.elapsed();
         assert!(
             result.is_none(),
             "cold parse of 512 macros must abort once total time exceeds query_budget"
         );
+        // Count the layers parsed rather than timing the pass: wall time on
+        // shared CI runners varies too much for a millisecond bound.
+        let parses = INJECTION_LAYER_PARSES.with(Cell::get);
         assert!(
-            elapsed < Duration::from_millis(20),
-            "budget abort should happen promptly without parsing all 512 layers (took {elapsed:?})"
+            parses <= 8,
+            "budget abort should stop parsing layers promptly, not parse all 512 (parsed {parses})"
         );
     }
 
