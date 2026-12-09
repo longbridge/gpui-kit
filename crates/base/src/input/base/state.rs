@@ -11413,6 +11413,7 @@ mod tests {
                         },
                         cx,
                     );
+                    assert_eq!(state.indent_tab_size().tab_size, tab_size);
                     state.prewrap(font.clone(), font_size, space_width * 5. + RIGHT_MARGIN, cx);
                     assert_eq!(state.display_map().wrap_row_count(), expected_rows);
                 }
