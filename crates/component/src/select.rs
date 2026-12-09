@@ -136,6 +136,8 @@ where
     icon: Option<Icon>,
     title_prefix: Option<SharedString>,
     focus_ring_enabled: bool,
+    /// The menu just opened: reveal the committed item on its first frame.
+    reveal_selected: bool,
 }
 
 /// A Select element.
@@ -302,6 +304,7 @@ where
             icon: None,
             title_prefix: None,
             focus_ring_enabled: true,
+            reveal_selected: false,
         }
     }
 
@@ -466,6 +469,9 @@ where
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         let dismissed = self.state.open && !open;
+        if open && !self.state.open {
+            self.reveal_selected = true;
+        }
         if self.state.open && !open {
             self.state.menu_side.reset();
             // Deferred: `set_open` may run inside a list update.
@@ -566,6 +572,15 @@ where
             list.delegate_mut().size = self.state.size;
             list.delegate_mut().highlight_matches = self.state.highlight_matches;
         });
+
+        if self.reveal_selected && self.state.open {
+            self.reveal_selected = false;
+            // A picker opens on its current value: put the committed item in
+            // view before the popup lays its list out.
+            self.state.list.update(cx, |list, cx| {
+                list.scroll_to_selected_item(window, cx);
+            });
+        }
 
         div().size_full().relative().child(
             div()
@@ -1079,6 +1094,51 @@ mod tests {
         assert!(
             placed.bottom() >= bottom_limit - px(1.),
             "it takes the room: {placed:?}"
+        );
+    }
+
+    /// A picker opens on its current value: the menu shows the selected
+    /// item, not the top of the list.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn opening_the_menu_reveals_the_selected_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+            MenuSideProbe {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(items),
+                        Some(IndexPath::new(30)),
+                        window,
+                        cx,
+                    )
+                }),
+                top: gpui::px(0.),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+
+        // Down opens the menu the way the keyboard does.
+        cx.simulate_keystrokes("down");
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let visible = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|row| row.role() == Some(gpui::Role::ListItem) && row.visible())
+                .filter_map(|row| row.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            visible.iter().any(|title| title == "Item 30"),
+            "the selected item should be in view when the menu opens, but only {visible:?} is",
         );
     }
 
