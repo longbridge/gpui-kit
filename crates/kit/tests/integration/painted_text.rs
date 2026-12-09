@@ -1,8 +1,20 @@
+use std::time::Duration;
+
 use crate::common;
-use gpui_component::{avatar::Avatar, button::Button, kbd::Kbd, label::Label, text::TextView};
+use gpui_component::{
+    avatar::Avatar,
+    button::Button,
+    kbd::Kbd,
+    label::Label,
+    text::{TextView, html, markdown},
+    tooltip::Tooltip,
+};
 use gpui_kit::base::test_support::{snapshots, texts};
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, Context, Keystroke, TestAppContext, Window, div, prelude::*, px, size};
+use gpui_kit::test::{TestSupportExt, TestWindowExt};
+use gpui_kit::{
+    AppContext, Context, Keystroke, TestAppContext, Window, WindowOptions, div, prelude::*, px,
+    size,
+};
 
 struct Painted;
 impl Render for Painted {
@@ -54,6 +66,62 @@ fn painted_text_and_alternative_text_are_observed(cx: &mut TestAppContext) {
         assert_eq!(save.description(), Some("Write the file to disk"));
     })
     .unwrap();
+}
+
+struct RichTooltips;
+
+impl Render for RichTooltips {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_col().children(
+            [
+                ("markdown", markdown("**Rendered Markdown tooltip**")),
+                (
+                    "html",
+                    html("<p><strong>Rendered HTML tooltip</strong></p>"),
+                ),
+            ]
+            .map(|(id, text)| {
+                div()
+                    .id(id)
+                    .child(id)
+                    .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                    .test_support()
+            }),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn rich_tooltips_paint_parsed_text(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let task = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| RichTooltips)
+        })
+    });
+    cx.run_until_parked();
+    let (handle, _) = common::ready(task).unwrap();
+
+    for (trigger, expected) in [
+        ("markdown", "Rendered Markdown tooltip"),
+        ("html", "Rendered HTML tooltip"),
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| window.hover(trigger, cx))
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let painted = texts(window);
+            assert!(
+                painted
+                    .iter()
+                    .any(|text| text.visible() && text.text() == expected),
+                "{expected:?} was not painted: {painted:?}"
+            );
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
