@@ -24,13 +24,12 @@
 //! driver `click` sends the same events as `TestWindowExt::click` in a
 //! headless test. On macOS the application is kept from becoming active;
 //! set `GPUI_KIT_DRIVER_FOREGROUND=1` to keep normal activation.
-//! `GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows, which open
-//! on a secondary display when there is one.
+//! `GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows.
 //!
 //! Screenshots and recordings need GPUI's offscreen renderer: Metal on macOS,
 //! WGPU on Linux. Windows has none. See the "Driving an app" guide for the
 //! full protocol.
-use crate::{App, Bounds, Window, WindowBounds, WindowOptions, px, size};
+use crate::{App, Bounds, Window, WindowBounds, WindowOptions};
 
 mod activation;
 mod command;
@@ -63,31 +62,20 @@ pub fn deny_input(window: &Window) {
     session::deny(window.window_handle().window_id());
 }
 
-/// Starts the driver if requested and places the window for it.
+/// Starts the driver if requested and applies `GPUI_KIT_DRIVER_SIZE`.
 pub(crate) fn prepare_window(mut options: WindowOptions, cx: &mut App) -> WindowOptions {
     runtime::start_once(cx);
     if !runtime::is_running() {
         return options;
     }
-    let requested = std::env::var(launch::SIZE_VARIABLE)
+    let Some(window_size) = std::env::var(launch::SIZE_VARIABLE)
         .ok()
-        .and_then(|value| launch::parse_size(&value));
-    let primary = cx.primary_display().map(|display| display.id());
-    let secondary = cx
-        .displays()
-        .into_iter()
-        .map(|display| display.id())
-        .find(|&id| Some(id) != primary);
-    if secondary.is_none() && requested.is_none() {
+        .and_then(|value| launch::parse_size(&value))
+    else {
         return options;
-    }
-    let window_size = requested
-        .or_else(|| options.window_bounds.map(|bounds| bounds.get_bounds().size))
-        .unwrap_or_else(|| size(px(1024.), px(768.)));
-    let display = secondary.or(options.display_id);
-    options.display_id = display;
+    };
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-        display,
+        options.display_id,
         window_size,
         cx,
     )));

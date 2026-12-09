@@ -44,8 +44,9 @@ the same executor as the running driver. It and the recording types are
 `open_window` calls `prepare_window` before creating the window. The first
 call decides whether to start; a refused start in a release build logs one
 line. When the driver runs, every window opened through `open_window` is
-added to the session, and the window options are moved to a secondary
-display and to `GPUI_KIT_DRIVER_SIZE` when given.
+added to the session, and `GPUI_KIT_DRIVER_SIZE`, when given, sets the size
+of its window options. Windows opened with `cx.open_window` directly are not
+seen by the driver.
 
 ## Transports and the main thread
 
@@ -69,7 +70,9 @@ and changes it later only on explicit request. The driver sets
 `NSApplicationActivationPolicyProhibited` when it starts, which is inside that
 callback. From then on `cx.activate(true)` and `window.activate_window()` do
 not activate the application: `NSApp.isActive` stays false, no window becomes
-key, and `window.is_window_active()` is false.
+key, and `window.is_window_active()` is false. Entering the background records
+the current policy, and leaving it (`foreground on`) restores that policy
+rather than `Regular`, so an `Accessory` application gets no Dock icon.
 
 GPUI's focus and key dispatch do not depend on the key window, so clicking an
 Input focuses it and typed text and key bindings reach it. Styles that read
