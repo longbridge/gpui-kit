@@ -382,6 +382,7 @@ where
 
         if removed {
             self.state.sync_snapshot(cx);
+            cx.notify();
         }
 
         removed
@@ -1518,6 +1519,44 @@ mod tests {
             state.update(cx, |s, cx| s.remove_selected_index(IndexPath::new(0), cx));
             assert_eq!(state.read(cx).selected_values(), &["Vue"]);
         });
+    }
+
+    /// Removing a selected index repaints the combobox, so its trigger stops
+    /// showing the removed item.
+    #[gpui::test]
+    fn test_remove_selected_index_notifies(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["React", "Vue", "Angular"]);
+            cx.new(|cx| {
+                ComboboxState::new(
+                    items,
+                    vec![IndexPath::new(0), IndexPath::new(1)],
+                    window,
+                    cx,
+                )
+                .multiple(true)
+            })
+        });
+
+        let notified = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                assert!(state.remove_selected_index(IndexPath::new(0), cx));
+            });
+        });
+
+        assert_eq!(
+            notified.get(),
+            1,
+            "removing a selected index must repaint the combobox"
+        );
     }
 
     #[gpui::test]
