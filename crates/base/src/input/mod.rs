@@ -32,6 +32,8 @@ mod element;
 mod highlighting;
 #[path = "editor/indent.rs"]
 mod indent;
+#[path = "editor/indent_guides.rs"]
+mod indent_guides;
 #[path = "base/inline_tokens.rs"]
 mod inline_tokens;
 mod input;

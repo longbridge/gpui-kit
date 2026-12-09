@@ -9,6 +9,8 @@ use gpui::{
 };
 use ropey::RopeSlice;
 
+use crate::input::indent_guides::{CONTEXT_SCAN_LINES, row_guides};
+
 #[derive(Debug, Copy, Clone)]
 pub struct TabSize {
     /// Default is 2
@@ -105,6 +107,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         layout.width
     }
 
+    /// The indent guides of the visible rows.
+    ///
+    /// Blank lines (empty, or only spaces, tabs and `\r`) take their guides
+    /// from the lines around them, also beyond the viewport's edges, and a
+    /// wrapped line draws its guides over all of its rows.
     pub(super) fn layout_indent_guides(
         &self,
         state: &InputBaseState<M>,
@@ -117,56 +124,56 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return None;
         }
 
-        let indent_width =
-            self.measure_indent_width(text_style, state.mode.tab_size().tab_size, window);
-
         let tab_size = state.mode.tab_size();
+        let width = tab_size.tab_size;
+        let (Some(&first), Some(&last)) = (
+            last_layout.visible_buffer_lines.first(),
+            last_layout.visible_buffer_lines.last(),
+        ) else {
+            return None;
+        };
+        if width == 0 {
+            return None;
+        }
+        let indent_width = self.measure_indent_width(text_style, width, window);
+
+        let indent_of = |row: usize| -> Option<usize> {
+            let line = state.text.slice_line(row);
+            if line.chars().all(|ch| matches!(ch, ' ' | '\t' | '\r')) {
+                None
+            } else {
+                Some(tab_size.indent_count(&line))
+            }
+        };
+        let rows: Vec<Option<usize>> = last_layout
+            .visible_buffer_lines
+            .iter()
+            .map(|&row| indent_of(row))
+            .collect();
+        let above = (first.saturating_sub(CONTEXT_SCAN_LINES)..first)
+            .rev()
+            .find_map(&indent_of);
+        let below = (last + 1..state.text.lines_len().min(last + 1 + CONTEXT_SCAN_LINES))
+            .find_map(&indent_of);
+        let guides = row_guides(&rows, above, below, width);
+
         let line_height = last_layout.line_height;
         let mut builder = PathBuilder::stroke(px(1.));
         let mut offset_y = last_layout.visible_top;
-        let mut last_indents = vec![];
-
-        for (ix, (&buffer_line, line_layout)) in last_layout
-            .visible_buffer_lines
-            .iter()
-            .zip(last_layout.lines.iter())
-            .enumerate()
-        {
+        for (ix, (&count, line_layout)) in guides.iter().zip(last_layout.lines.iter()).enumerate() {
             let (spacer_above, spacer_below) = last_layout.spacers(ix);
             offset_y += spacer_above;
-            let line = state.text.slice_line(buffer_line);
-            let mut current_indents = vec![];
-            if line.len() > 0 {
-                let indent_count = tab_size.indent_count(&line);
-                for offset in (0..indent_count).step_by(tab_size.tab_size) {
-                    let x = if indent_count > 0 {
-                        indent_width * offset as f32 / tab_size.tab_size as f32
-                    } else {
-                        px(0.)
-                    };
-
-                    let pos = point(x + last_layout.text_origin_x, offset_y);
-
-                    builder.move_to(pos);
-                    builder.line_to(point(pos.x, pos.y + line_height));
-                    current_indents.push(pos.x);
-                }
-            } else if last_indents.len() > 0 {
-                for x in &last_indents {
-                    let pos = point(*x, offset_y);
-                    builder.move_to(pos);
-                    builder.line_to(point(pos.x, pos.y + line_height));
-                }
-                current_indents = last_indents.clone();
+            let height = line_layout.wrapped_lines.len().max(1) * line_height;
+            for level in 0..count {
+                let x = last_layout.text_origin_x + indent_width * level as f32;
+                builder.move_to(point(x, offset_y));
+                builder.line_to(point(x, offset_y + height));
             }
-
-            offset_y += line_layout.wrapped_lines.len() * line_height + spacer_below;
-            last_indents = current_indents;
+            offset_y += height + spacer_below;
         }
 
         builder.translate(bounds.origin);
-        let path = builder.build().unwrap();
-        Some(path)
+        builder.build().ok()
     }
 }
 
