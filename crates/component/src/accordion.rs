@@ -545,6 +545,19 @@ mod tests {
         (toggled, cx)
     }
 
+    /// Press and release `key` on the focused element. `dispatch_keystroke`
+    /// only sends the key down event, and a button-like element activates on
+    /// the release.
+    fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
+
     /// The header is the item's interactive part, so Tab has to reach it and
     /// Enter or Space then toggles it exactly like a click.
     #[gpui::test]
@@ -560,7 +573,7 @@ mod tests {
             crate::test_redraw(window, cx);
         });
 
-        cx.simulate_keystrokes("enter");
+        press(cx, "enter");
         assert_eq!(*toggled.borrow(), vec![0]);
     }
 
@@ -572,7 +585,7 @@ mod tests {
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| assert!(window.focused(cx).is_none()));
 
-        cx.simulate_keystrokes("enter");
+        press(cx, "enter");
         assert!(toggled.borrow().is_empty());
     }
 
