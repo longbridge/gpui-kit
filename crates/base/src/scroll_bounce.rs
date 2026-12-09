@@ -684,7 +684,8 @@ impl Element for ScrollBounce {
                     crate::event::wheel_pixels(event.delta, window.line_height(), bounds.size);
                 let precise = event.delta.precise();
                 let mut state = state.borrow_mut();
-                if precise {
+                // Page steps are independent of any preceding trackpad gesture.
+                if precise || matches!(event.delta, ScrollDelta::Lines(_)) {
                     state
                         .ongoing_scroll
                         .lock_axis(&mut delta, event.touch_phase);
