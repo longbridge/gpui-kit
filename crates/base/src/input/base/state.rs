@@ -1243,26 +1243,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.mode.ensure_highlighter_factory(factory);
     }
 
-    /// Syntax style runs for `range`, resolved with the editor's highlight
-    /// styles, for views drawn outside the editor that show its text, such as
-    /// a minimap.
-    ///
-    /// Returns `None` outside the code editor, until its highlighter has been
-    /// created (on the first layout after a highlighter factory is set), and
-    /// while painting borrows it. Like [`InputHighlighter::styles`], the runs
-    /// are ordered and cover `range`.
-    pub fn syntax_styles(
-        &self,
-        range: &Range<usize>,
-    ) -> Option<Vec<(Range<usize>, gpui::HighlightStyle)>> {
-        let LayoutMode::CodeEditor { highlighter, .. } = &self.mode else {
-            return None;
-        };
-        let highlighter = highlighter.try_borrow().ok()?;
-        let highlighter = highlighter.as_ref()?;
-        Some(highlighter.styles(range, self.editor_style.highlight_styles.as_ref()))
-    }
-
     pub fn set_editor_style(&mut self, style: InputEditorStyle) {
         self.editor_style = style.clone();
         self.projected_editor_style = style;
@@ -10308,87 +10288,6 @@ mod tests {
         );
     }
 
-    /// `syntax_styles` reads the highlighter's style runs once the highlighter
-    /// exists.
-    #[gpui::test]
-    fn test_syntax_styles_reads_the_highlighter(cx: &mut TestAppContext) {
-        use crate::input::{FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter};
-        use gpui::HighlightStyle;
-
-        fn keyword() -> HighlightStyle {
-            HighlightStyle {
-                color: Some(gpui::red()),
-                ..Default::default()
-            }
-        }
-
-        /// Colors the first word of the text.
-        struct FirstWord;
-
-        impl InputHighlighter for FirstWord {
-            fn language(&self) -> SharedString {
-                "first-word".into()
-            }
-
-            fn update(
-                &mut self,
-                _: Option<InputEdit>,
-                _: &Rope,
-                _: bool,
-                _: &mut Window,
-                _: &mut Context<EditorState>,
-            ) {
-            }
-
-            fn styles(
-                &self,
-                range: &Range<usize>,
-                _: &dyn HighlightStyleResolver,
-            ) -> Vec<(Range<usize>, HighlightStyle)> {
-                let word_end = 3.clamp(range.start, range.end);
-                [
-                    (range.start..word_end, keyword()),
-                    (word_end..range.end, HighlightStyle::default()),
-                ]
-                .into_iter()
-                .filter(|(range, _)| !range.is_empty())
-                .collect()
-            }
-
-            fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
-                Vec::new()
-            }
-        }
-
-        let input_view = InputView::new(cx);
-        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
-        let input = input_view.input;
-
-        cx.update(|window, cx| {
-            input.update(cx, |state, cx| {
-                state.set_value("fn main() {}", window, cx);
-                assert_eq!(state.syntax_styles(&(0..5)), None);
-                state.set_highlighter_factory(
-                    Rc::new(|_: &str| {
-                        let highlighter: Box<dyn InputHighlighter> = Box::new(FirstWord);
-                        Some(highlighter)
-                    }),
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-
-        cx.update(|_, cx| {
-            input.read_with(cx, |state, _| {
-                assert_eq!(
-                    state.syntax_styles(&(0..5)),
-                    Some(vec![(0..3, keyword()), (3..5, HighlightStyle::default())])
-                );
-            })
-        });
-    }
-
     /// One keypress records a single edit with the text right after it.
     #[gpui::test]
     fn test_last_input_edits_single_insert(cx: &mut TestAppContext) {
@@ -11237,6 +11136,7 @@ mod tests {
             cx.update(|_, cx| {
                 input.read_with(cx, |state, _| {
                     state
+                        .display_map
                         .folded_ranges()
                         .iter()
                         .map(|f| f.start_line)
@@ -15095,11 +14995,6 @@ impl InputBaseState<crate::input::EditorMode> {
     /// The fold candidates, as reported by the highlighter.
     pub fn fold_candidates(&self) -> &[crate::input::FoldRange] {
         self.display_map.fold_candidates()
-    }
-
-    /// The fold candidates that are folded now.
-    pub fn folded_ranges(&self) -> &[crate::input::FoldRange] {
-        self.display_map.folded_ranges()
     }
 
     /// Unfold any folded ranges that hide the given position.
