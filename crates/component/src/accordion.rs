@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    percentage, prelude::FluentBuilder as _, rems,
+    SharedString, StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder as _,
+    rems,
 };
 
 use crate::{
