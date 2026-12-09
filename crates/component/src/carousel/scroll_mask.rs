@@ -174,8 +174,15 @@ impl Element for CarouselScrollMask {
                     return;
                 }
 
-                let mut delta = event.delta.pixel_delta(window.line_height());
-                if event.delta.precise() {
+                let line_height = window.line_height();
+                #[cfg(feature = "gpui-fast")]
+                let mut delta = event
+                    .delta
+                    .pixel_delta_for_viewport(line_height, bounds.size);
+                #[cfg(not(feature = "gpui-fast"))]
+                let mut delta = event.delta.pixel_delta(line_height);
+                let precise = event.delta.precise();
+                if precise {
                     ongoing_scroll
                         .borrow_mut()
                         .lock_axis(&mut delta, event.touch_phase);
@@ -197,7 +204,6 @@ impl Element for CarouselScrollMask {
                     delta.x = gpui::Pixels::ZERO;
                 }
 
-                let precise = event.delta.precise();
                 let primary_delta = if axis.is_horizontal() {
                     delta.x
                 } else {

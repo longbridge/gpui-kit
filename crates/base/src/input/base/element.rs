@@ -1224,15 +1224,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 if !phase.capture() || !hitbox.should_handle_scroll(window) {
                     return;
                 }
-                let line_height = state
-                    .read(cx)
-                    .last_layout
-                    .as_ref()
-                    .map_or(window.line_height(), |layout| layout.line_height);
-                let delta = event.delta.pixel_delta(line_height);
                 let now = cx.background_executor().now();
                 let claimed_around = crate::scroll_bounce::claimed_around(hitbox, window, cx);
                 let takes = state.update(cx, |state, cx| {
+                    let delta = state.wheel_pixels(event, window.line_height());
                     state.begin_scroll(event);
                     let takes = state.takes_scroll(event, delta, claimed_around, now, cx);
                     state.wheel_taken = Some(takes);

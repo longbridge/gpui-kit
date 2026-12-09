@@ -824,7 +824,11 @@ impl VirtualList {
                 // Give up a claim this list still holds from an earlier
                 // event, so a packet it declines is not stopped in bubble.
                 let _ = crate::scroll_bounce::claimed_around(id, window, cx);
-                let delta = event.delta.pixel_delta(window.line_height());
+                let delta = crate::event::wheel_pixels(
+                    event.delta,
+                    window.line_height(),
+                    handle.bounds().size,
+                );
                 let along = if axis.is_vertical() {
                     delta.y.abs() >= delta.x.abs()
                 } else {

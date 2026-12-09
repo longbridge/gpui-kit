@@ -1923,11 +1923,8 @@ where
                 let Some(runtime) = runtime.upgrade() else {
                     return;
                 };
-                // A line delta is converted here rather than in the script,
-                // because the line height it needs is the window's and a
-                // script has no way to ask for it. Both delta shapes therefore
-                // arrive as pixels, and `delta_lines` keeps the original when
-                // there was one.
+                // Scripts receive pixels. Line steps use the window's line
+                // height, and page steps use the element's viewport.
                 let line_height = window.line_height();
                 runtime.dispatch_scroll_wheel(
                     callback,

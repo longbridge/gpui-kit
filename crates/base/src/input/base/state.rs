@@ -3139,18 +3139,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
+    pub(super) fn wheel_pixels(
+        &self,
+        event: &ScrollEvent,
+        window_line_height: Pixels,
+    ) -> Point<Pixels> {
+        let line_height = self
+            .last_layout
+            .as_ref()
+            .map_or(window_line_height, |layout| layout.line_height);
+        crate::event::wheel_pixels(event.delta, line_height, self.input_bounds.size)
+    }
+
     pub(super) fn on_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let line_height = self
-            .last_layout
-            .as_ref()
-            .map(|layout| layout.line_height)
-            .unwrap_or(window.line_height());
-        let delta = event.delta.pixel_delta(line_height);
+        let delta = self.wheel_pixels(event, window.line_height());
         let now = cx.background_executor().now();
 
         // An event the text declines scrolls the areas around it instead.
