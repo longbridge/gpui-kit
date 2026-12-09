@@ -248,67 +248,70 @@ impl RenderOnce for Slider {
                 .axis(axis)
                 .start(start)
                 .disabled(self.disabled)
-                .when(!self.disabled, |this| {
-                    this.absolute()
-                        // In rems, like the thumb (`size_4`) and the bar (`h_1p5`)
-                        // they center it on, so they hold at any rem size.
-                        .when(axis.is_horizontal(), |this| {
-                            this.top(THUMB_CROSS_OFFSET)
-                                .inset_s(position, cx)
-                                .ms(THUMB_MAIN_OFFSET, cx)
-                        })
-                        .when(axis.is_vertical(), |this| {
-                            this.bottom(position)
-                                .left(THUMB_CROSS_OFFSET)
-                                .mb(THUMB_MAIN_OFFSET)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .rounded_full_style(cx)
-                        .bg(bar_color.opacity(0.5))
-                        .size_4()
-                        .p(px(1.))
-                        .on_hover({
-                            let interaction = ring.interaction.clone();
-                            move |entered, _, cx| {
-                                let entered = *entered;
-                                interaction.update(cx, |interaction, cx| {
-                                    if interaction.hovered != entered {
-                                        interaction.hovered = entered;
-                                        cx.notify();
-                                    }
-                                });
-                            }
-                        })
-                        // The base thumb stops propagation on mouse down to own
-                        // the drag, so the press is read in the capture phase.
-                        .capture_any_mouse_down(ring.press_listener(true))
-                        .capture_any_mouse_up(ring.press_listener(false))
-                        .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
-                        // The ring grows outward from the thumb's edge: inset by
-                        // its own width so its inner edge sits flush against it.
-                        .child(
-                            div()
-                                .flex_none()
-                                .absolute()
-                                .top(-ring.width)
-                                .left(-ring.width)
-                                .right(-ring.width)
-                                .bottom(-ring.width)
-                                .rounded_full_style(cx)
-                                .border(ring.width)
-                                .border_color(ring.color),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .size_full()
-                                .rounded_full_style(cx)
-                                .bg(thumb_bg),
-                        )
+                .absolute()
+                // In rems, like the thumb (`size_4`) and the bar (`h_1p5`)
+                // they center it on, so they hold at any rem size.
+                .when(axis.is_horizontal(), |this| {
+                    this.top(THUMB_CROSS_OFFSET)
+                        .inset_s(position, cx)
+                        .ms(THUMB_MAIN_OFFSET, cx)
                 })
+                .when(axis.is_vertical(), |this| {
+                    this.bottom(position)
+                        .left(THUMB_CROSS_OFFSET)
+                        .mb(THUMB_MAIN_OFFSET)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .rounded_full_style(cx)
+                .bg(bar_color.opacity(0.5))
+                .size_4()
+                .p(px(1.))
+                // A disabled thumb stands on its value and keeps its look; only
+                // the pointer state that the hover ring and the drag need is
+                // dropped.
+                .when(!self.disabled, |this| {
+                    this.on_hover({
+                        let interaction = ring.interaction.clone();
+                        move |entered, _, cx| {
+                            let entered = *entered;
+                            interaction.update(cx, |interaction, cx| {
+                                if interaction.hovered != entered {
+                                    interaction.hovered = entered;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    // The base thumb stops propagation on mouse down to own
+                    // the drag, so the press is read in the capture phase.
+                    .capture_any_mouse_down(ring.press_listener(true))
+                    .capture_any_mouse_up(ring.press_listener(false))
+                    .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
+                })
+                // The ring grows outward from the thumb's edge: inset by
+                // its own width so its inner edge sits flush against it.
+                .child(
+                    div()
+                        .flex_none()
+                        .absolute()
+                        .top(-ring.width)
+                        .left(-ring.width)
+                        .right(-ring.width)
+                        .bottom(-ring.width)
+                        .rounded_full_style(cx)
+                        .border(ring.width)
+                        .border_color(ring.color),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size_full()
+                        .rounded_full_style(cx)
+                        .bg(thumb_bg),
+                )
         };
 
         BaseSlider::new(&self.state)
@@ -401,12 +404,51 @@ mod tests {
         cx: &mut TestAppContext,
         disabled: bool,
     ) -> (&mut gpui::VisualTestContext, Entity<SliderState>) {
+        harness_at(cx, disabled, 0.)
+    }
+
+    fn harness_at(
+        cx: &mut TestAppContext,
+        disabled: bool,
+        value: f32,
+    ) -> (&mut gpui::VisualTestContext, Entity<SliderState>) {
         cx.update(crate::theme::init);
-        let state = cx.new(|_| SliderState::new());
+        let state = cx.new(|_| SliderState::new().default_value(value));
         let result = state.clone();
         let (_, cx) = cx.add_window_view(move |_, _| Harness { state, disabled });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         (cx, result)
+    }
+
+    /// The end thumb's size, and how far its center stands from the slider
+    /// root's left edge.
+    fn end_thumb(window: &Window, state: &Entity<SliderState>) -> (gpui::Size<Pixels>, Pixels) {
+        use gpui_base::test_support as observation;
+
+        let root = observation::find(window, &[], &("slider", state.entity_id()).into())
+            .expect("the slider root is observed");
+        let thumb = observation::find(window, &[], &("slider-thumb", 0u32).into())
+            .expect("the end thumb is observed");
+        (
+            thumb.bounds().size,
+            thumb.bounds().center().x - root.bounds().left(),
+        )
+    }
+
+    #[gpui::test]
+    fn disabled_slider_keeps_its_thumb_on_the_value(cx: &mut TestAppContext) {
+        let enabled = {
+            let (cx, state) = harness_at(cx, false, 40.);
+            cx.update(|window, _| end_thumb(window, &state))
+        };
+        let disabled = {
+            let (cx, state) = harness_at(cx, true, 40.);
+            cx.update(|window, _| end_thumb(window, &state))
+        };
+        assert_eq!(
+            disabled, enabled,
+            "disabling a slider changes its interaction, not where its thumb stands"
+        );
     }
 
     #[gpui::test]
