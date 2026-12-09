@@ -7,6 +7,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
     menu::DropdownMenu as _,
+    select::{SearchableVec, Select, SelectState},
     slider::{Slider, SliderState, SliderValue},
 };
 use gpui_kit::driver::{self, Session};
@@ -411,4 +412,46 @@ fn a_window_can_deny_input(cx: &mut TestAppContext) {
         true
     );
     cx.read_entity(&form, |form, _| assert!(!form.agree));
+}
+
+struct Picker {
+    language: Entity<SelectState<SearchableVec<&'static str>>>,
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p_4()
+            .w(px(240.))
+            .child(Select::new(&self.language).accessibility_label("Language"))
+    }
+}
+
+#[gpui_kit::test]
+fn a_select_option_is_found_and_chosen_by_label(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, picker) = common::open_window(cx, Some(size(px(480.), px(360.))), |window, cx| {
+        let language = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec!["Rust", "Go", "C++"]),
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.new(|_| Picker { language })
+    });
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let mut session = session(handle.into());
+    ok(&mut session, "click label:Language", cx);
+    let found = ok(&mut session, "find label:Go", cx);
+    assert_eq!(found["count"], 1);
+    assert_eq!(found["elements"][0]["role"], "listitem");
+    ok(&mut session, "click label:Go", cx);
+    cx.run_until_parked();
+    let language = cx.read_entity(&picker, |picker, _| picker.language.clone());
+    cx.read_entity(&language, |language, _| {
+        assert_eq!(language.selected_value(), Some(&"Go"))
+    });
 }
