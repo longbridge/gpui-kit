@@ -1263,6 +1263,17 @@ where
 
         cx.stop_propagation();
 
+        // A column can opt out of selection, e.g. an action column of buttons
+        // or checkboxes: its cells never become the selected cell.
+        if !self
+            .col_groups
+            .get(col_ix)
+            .map(|col_group| col_group.column.selectable)
+            .unwrap_or(false)
+        {
+            return;
+        }
+
         let is_double_click = e.click_count() == 2;
 
         // When the row header column is hidden, a single click on the
@@ -1460,6 +1471,11 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let rows_count = self.delegate.rows_count(cx);
+        if rows_count == 0 {
+            return;
+        }
+
         let step = self.page_item_count(cx);
 
         // Cell selection mode: move up by page within the same column
@@ -4130,6 +4146,70 @@ mod tests {
             .unwrap();
     }
 
+    struct EmptyRowsDelegate;
+
+    impl TableDelegate for EmptyRowsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            1
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            0
+        }
+
+        fn column(&self, _: usize, _: &App) -> Column {
+            Column::new("value", "Value")
+        }
+
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// Page keys move the selection within the rows; an empty table has none,
+    /// so they must leave the selection alone, as arrow navigation does.
+    #[gpui::test]
+    fn page_navigation_keeps_an_empty_table_unselected(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| TableState::new(EmptyRowsDelegate, window, cx));
+        let selected_rows = Rc::new(RefCell::new(Vec::new()));
+
+        window
+            .update(cx, |table, window, cx| {
+                let selected_rows = selected_rows.clone();
+                let _subscription = cx.subscribe_self(move |_, event: &TableEvent, _| {
+                    if let TableEvent::SelectRow(row_ix) = event {
+                        selected_rows.borrow_mut().push(*row_ix);
+                    }
+                });
+
+                table.action_select_page_up(&SelectPageUp, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::None,
+                    "PageUp must not select a row that does not exist"
+                );
+
+                table.action_select_page_down(&SelectPageDown, window, cx);
+                assert_eq!(table.selection(), TableSelection::None);
+            })
+            .unwrap();
+
+        assert!(
+            selected_rows.borrow().is_empty(),
+            "an empty table must not emit SelectRow, got rows {:?}",
+            selected_rows.borrow()
+        );
+    }
+
     #[test]
     fn table_cell_id_packs_row_and_col_without_collisions() {
         assert_eq!(table_cell_id(0, 0), ElementId::from(("table-cell", 0u64)));
@@ -4316,5 +4396,90 @@ mod tests {
             visible_cols.contains(&8),
             "expected column 8 in visible range, got {visible_cols:?}"
         );
+    }
+
+    struct SelectableColumnsDelegate;
+
+    impl TableDelegate for SelectableColumnsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            2
+        }
+        fn rows_count(&self, _: &App) -> usize {
+            3
+        }
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            let column =
+                Column::new(format!("col-{col_ix}"), format!("Col {col_ix}")).width(px(120.));
+            if col_ix == 1 {
+                column.selectable(false)
+            } else {
+                column
+            }
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    /// A column that opts out of selection keeps its cells out of the
+    /// selection when they are clicked, as `Column::selectable` documents.
+    /// Columns that did not opt out still select normally.
+    #[gpui::test]
+    fn clicking_a_cell_in_a_non_selectable_column_keeps_the_selection(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseClickEvent, MouseUpEvent};
+
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| {
+            TableState::new(SelectableColumnsDelegate, window, cx).cell_selectable(true)
+        });
+
+        window
+            .update(cx, |table, window, cx| {
+                let click_cell =
+                    |table: &mut TableState<SelectableColumnsDelegate>,
+                     row: usize,
+                     col: usize,
+                     window: &mut Window,
+                     cx: &mut Context<TableState<SelectableColumnsDelegate>>| {
+                        let position = point(px(10.), px(10.));
+                        let click = ClickEvent::Mouse(MouseClickEvent {
+                            down: MouseDownEvent {
+                                button: MouseButton::Left,
+                                position,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            },
+                            up: MouseUpEvent {
+                                button: MouseButton::Left,
+                                position,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            },
+                        });
+                        table.on_cell_click(&click, row, col, window, cx);
+                    };
+
+                click_cell(table, 0, 1, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::None,
+                    "a non-selectable column must not select its cells"
+                );
+
+                click_cell(table, 0, 0, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 0),
+                    "a selectable column still selects its cells"
+                );
+            })
+            .unwrap();
     }
 }

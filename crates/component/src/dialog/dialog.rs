@@ -726,7 +726,11 @@ impl RenderOnce for Dialog {
         let visibility = self
             .motion
             .map_or(1.0, |motion| motion.visibility.clamp(0., 1.));
-        let fade_overlay = closing && self.props.overlay_visible;
+        // The backdrop paints in the base's deferred pass, where this
+        // layer's opacity no longer applies, so the dim is painted here
+        // instead: it then fades with the surface on the entrance too,
+        // as it already did on the exit.
+        let paint_overlay = self.props.overlay_visible;
         let travel = motion.distance_short.to_pixels(window.rem_size());
         let width = self
             .props
@@ -772,7 +776,7 @@ impl RenderOnce for Dialog {
                     .when(!closing, |this| this.occlude())
                     .w(view_size.width)
                     .h(view_size.height)
-                    .when(fade_overlay, |this| {
+                    .when(paint_overlay, |this| {
                         this.child(div().absolute().inset_0().bg(overlay_color(true, cx)))
                     })
                     .child(
@@ -798,10 +802,7 @@ impl RenderOnce for Dialog {
                                     div()
                                         .absolute()
                                         .size_full()
-                                        .window_control_area(WindowControlArea::Drag)
-                                        .when(self.props.overlay_visible, |overlay| {
-                                            overlay.bg(overlay_color(true, cx))
-                                        }),
+                                        .window_control_area(WindowControlArea::Drag),
                                 )
                             })
                             .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))
@@ -2171,6 +2172,63 @@ pub(crate) mod tests {
                         && (quad.bounds.size.height.0 - height).abs() < 1.0
                 })
                 .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .fold(0.0_f32, f32::max)
+        })
+    }
+
+    /// The dim behind a dialog fades with the surface on the way in, as it
+    /// already does on the way out. The backdrop paints in the base's deferred
+    /// pass, where the layer's own opacity no longer applies, so the entrance
+    /// must paint the dim itself instead of leaving it at full strength.
+    #[gpui::test]
+    fn the_backdrop_fades_in_with_the_surface(cx: &mut TestAppContext) {
+        for entrance in [
+            DialogEntrance::SlideDown,
+            DialogEntrance::Fade,
+            DialogEntrance::FadeSlide,
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            cx.update(|_, cx| cx.set_reduce_motion(false));
+            open(cx, move |dialog, _, _| {
+                dialog.title("Fading").child("body").entrance(entrance)
+            });
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            frame(cx);
+
+            let surface = surface_alpha(cx);
+            let overlay = cx.update(|_, cx| cx.theme().overlay.a);
+            let backdrop = backdrop_alpha(cx);
+            assert!(
+                surface < 0.95,
+                "{entrance:?} should still be entering, surface alpha {surface}"
+            );
+            assert!(
+                (backdrop - overlay * surface).abs() < 0.002,
+                "{entrance:?}: the backdrop must fade with the surface, \
+                 backdrop {backdrop}, overlay {overlay}, surface {surface}"
+            );
+        }
+    }
+
+    /// The alpha of the dim painted behind the dialog, sampled in a corner the
+    /// surface and its shadow never reach.
+    fn backdrop_alpha(cx: &mut VisualTestContext) -> f32 {
+        let scale = cx.update(|window, _| window.scale_factor());
+        let at = point(px(5.), px(5.));
+        let (x, y) = (f32::from(at.x) * scale, f32::from(at.y) * scale);
+        cx.update(|window, _| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    x >= quad.bounds.origin.x.0
+                        && x <= quad.bounds.right().0
+                        && y >= quad.bounds.origin.y.0
+                        && y <= quad.bounds.bottom().0
+                })
+                .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .filter(|alpha| *alpha < 1.0)
                 .fold(0.0_f32, f32::max)
         })
     }
