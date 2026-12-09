@@ -327,7 +327,11 @@ impl Render for SliderStory {
                                             .child(format!("{}", self.slider1_value)),
                                     ),
                             )
-                            .child(Slider::new(&self.slider1).disabled(self.disabled)),
+                            .child(
+                                Slider::new(&self.slider1)
+                                    .accessibility_label("Output volume")
+                                    .disabled(self.disabled),
+                            ),
                     ),
             )
             .child(
@@ -354,7 +358,11 @@ impl Render for SliderStory {
                                             .child(format!("${}", self.slider3.read(cx).value())),
                                     ),
                             )
-                            .child(Slider::new(&self.slider3).disabled(self.disabled)),
+                            .child(
+                                Slider::new(&self.slider3)
+                                    .accessibility_label("Price range")
+                                    .disabled(self.disabled),
+                            ),
                     ),
             )
             .child(
@@ -383,6 +391,7 @@ impl Render for SliderStory {
                             )
                             .child(
                                 Slider::new(&self.slider_reverse)
+                                    .accessibility_label("Storage remaining")
                                     .horizontal()
                                     .reverse()
                                     .disabled(self.disabled),
@@ -414,7 +423,9 @@ impl Render for SliderStory {
                                 v_flex()
                                     .px_4()
                                     .child(
-                                        Slider::new(&self.slider_duration).disabled(self.disabled),
+                                        Slider::new(&self.slider_duration)
+                                            .accessibility_label("Duration (months)")
+                                            .disabled(self.disabled),
                                     )
                                     .child(div().relative().w_full().h(px(34.)).children(
                                         (0..=12).map(|month| {
@@ -503,7 +514,11 @@ impl Render for SliderStory {
                                             )),
                                     ),
                             )
-                            .child(Slider::new(&self.slider_temperature).disabled(self.disabled)),
+                            .child(
+                                Slider::new(&self.slider_temperature)
+                                    .accessibility_label("Color temperature")
+                                    .disabled(self.disabled),
+                            ),
                     ),
             )
             .child(
@@ -534,6 +549,7 @@ impl Render for SliderStory {
                             .justify_center()
                             .child(
                                 Slider::new(&self.slider_hsl[0])
+                                    .accessibility_label("Hue")
                                     .vertical()
                                     .disabled(self.disabled),
                             )
@@ -552,6 +568,7 @@ impl Render for SliderStory {
                             .justify_center()
                             .child(
                                 Slider::new(&self.slider_hsl[1])
+                                    .accessibility_label("Saturation")
                                     .vertical()
                                     .disabled(self.disabled),
                             )
@@ -570,6 +587,7 @@ impl Render for SliderStory {
                             .justify_center()
                             .child(
                                 Slider::new(&self.slider_hsl[2])
+                                    .accessibility_label("Lightness")
                                     .vertical()
                                     .disabled(self.disabled),
                             )
@@ -588,6 +606,7 @@ impl Render for SliderStory {
                             .justify_center()
                             .child(
                                 Slider::new(&self.slider_hsl[3])
+                                    .accessibility_label("Alpha")
                                     .vertical()
                                     .disabled(self.disabled),
                             )
@@ -620,6 +639,7 @@ impl Render for SliderStory {
                             )
                             .child(
                                 Slider::new(&self.slider_logarithmic)
+                                    .accessibility_label("Speed")
                                     .horizontal()
                                     .disabled(self.disabled),
                             ),
@@ -643,6 +663,7 @@ impl Render for SliderStory {
                             )
                             .child(
                                 Slider::new(&self.slider_db)
+                                    .accessibility_label("Level")
                                     .horizontal()
                                     .disabled(self.disabled),
                             ),
