@@ -422,15 +422,23 @@ impl MaskPattern {
             Self::Pattern { tokens, .. } => {
                 let mut result = String::new();
                 let mask_text_chars: Vec<char> = mask_text.chars().collect();
-                for (text_index, token) in tokens.iter().enumerate() {
+                let mut text_index = 0;
+                for token in tokens {
                     if text_index >= mask_text_chars.len() {
                         break;
                     }
                     let ch = mask_text_chars[text_index];
-                    let unmask_ch = token.unmask_char(ch);
-                    if let Some(ch) = unmask_ch {
+                    // Walk the pattern the same way `is_valid` does: a
+                    // separator the text leaves out is skipped, so the
+                    // characters after it keep their tokens instead of being
+                    // shifted onto it and dropped.
+                    if !token.is_match(ch) {
+                        continue;
+                    }
+                    if let Some(ch) = token.unmask_char(ch) {
                         result.push(ch);
                     }
+                    text_index += 1;
                 }
                 result
             }
@@ -615,6 +623,22 @@ mod tests {
         let unmasked_text = mask.unmask(&masked_text);
         assert_eq!(unmasked_text, "123456A(111)");
         assert_eq!(mask.is_valid(&masked_text), true);
+    }
+
+    #[test]
+    fn test_unmask_pattern_text_without_separators() {
+        // `is_valid` accepts a text that leaves out the pattern's separators,
+        // so `unmask` must not shift the following characters onto separator
+        // tokens and drop them.
+        let mask = MaskPattern::new("999-999");
+        assert_eq!(mask.is_valid("123456"), true);
+        assert_eq!(mask.unmask("123456"), "123456");
+
+        let mask = MaskPattern::new("(AA)999-999");
+        assert_eq!(mask.is_valid("(AB)123456"), true);
+        assert_eq!(mask.unmask("(AB)123456"), "AB123456");
+        // The fully masked text round-trips as before.
+        assert_eq!(mask.unmask("(AB)123-456"), "AB123456");
     }
 
     #[test]
