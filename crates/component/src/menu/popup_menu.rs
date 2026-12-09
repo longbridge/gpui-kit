@@ -292,6 +292,13 @@ impl PopupMenuItem {
         matches!(self, PopupMenuItem::Separator)
     }
 
+    /// Whether the row is a menu item for accessibility. Separators and group
+    /// labels are presentational, so they are not counted in the item set.
+    #[inline]
+    fn is_menu_item(&self) -> bool {
+        !matches!(self, PopupMenuItem::Separator | PopupMenuItem::Label(_))
+    }
+
     fn has_left_icon(&self, check_side: Side) -> bool {
         match self {
             PopupMenuItem::Item { icon, checked, .. } => {
@@ -1411,15 +1418,17 @@ impl PopupMenu {
                 .border_b(px(2.))
                 .border_color(cx.theme().border)
                 .disabled(true),
-            PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
-                h_flex()
-                    .flex_row_dir(cx)
-                    .cursor_default()
-                    .items_center()
-                    .gap_x_1()
-                    .children(Self::render_icon(has_left_icon, false, None, window, cx))
-                    .child(div().flex_1().child(label.clone())),
-            ),
+            PopupMenuItem::Label(label) => {
+                this.presentational().disabled(true).cursor_default().child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .cursor_default()
+                        .items_center()
+                        .gap_x_1()
+                        .children(Self::render_icon(has_left_icon, false, None, window, cx))
+                        .child(div().flex_1().child(label.clone())),
+                )
+            }
             PopupMenuItem::ElementItem {
                 render,
                 icon,
@@ -1689,12 +1698,12 @@ impl Render for PopupMenu {
 
         let view = cx.entity();
         let items_count = self.menu_items.len();
-        // Separators stay out of the accessibility tree, so the items are
-        // numbered without them.
+        // Separators and group labels stay out of the accessibility tree, so
+        // the items are numbered without them.
         let set_size = self
             .menu_items
             .iter()
-            .filter(|item| !item.is_separator())
+            .filter(|item| item.is_menu_item())
             .count();
         let mut position = 0;
 
@@ -1757,12 +1766,12 @@ impl Render for PopupMenu {
                             // Ignore last separator
                             .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
                             .map(|(ix, item)| {
-                                let is_separator = item.is_separator();
-                                if !is_separator {
+                                let is_menu_item = item.is_menu_item();
+                                if is_menu_item {
                                     position += 1;
                                 }
                                 self.render_item(ix, item, options, window, cx)
-                                    .when(!is_separator, |this| {
+                                    .when(is_menu_item, |this| {
                                         this.position_in_set(position, set_size)
                                     })
                             }),
@@ -1911,6 +1920,18 @@ mod tests {
                 .a11y_label(),
             Some("Custom".into())
         );
+    }
+
+    #[gpui::test]
+    fn only_actionable_rows_are_menu_items(cx: &mut gpui::TestAppContext) {
+        let submenu = cx.update(|cx| cx.new(|cx| PopupMenu::new(cx)));
+
+        assert!(PopupMenuItem::new("Fast").is_menu_item());
+        assert!(PopupMenuItem::new("Off").disabled(true).is_menu_item());
+        assert!(PopupMenuItem::submenu("More", submenu).is_menu_item());
+        assert!(PopupMenuItem::element(|_, _| div()).is_menu_item());
+        assert!(!PopupMenuItem::label("Recommended").is_menu_item());
+        assert!(!PopupMenuItem::separator().is_menu_item());
     }
 
     #[gpui::test]
