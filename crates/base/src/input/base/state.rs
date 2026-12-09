@@ -567,6 +567,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Whether the text took the current wheel event, decided in the
     /// capture phase where the scroll areas around it are known.
     pub(super) wheel_taken: Option<bool>,
+    /// A pending physical start transferred with this dispatch's claim.
+    pub(super) wheel_start: bool,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
     /// Authoritative `f64` vertical scroll offset (`<= 0.0`) to preserve precision past `2^24` px.
@@ -1121,6 +1123,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             overscroll: Overscroll::default(),
             wheel_hold: Default::default(),
             wheel_taken: None,
+            wheel_start: false,
             scroll_size: gpui::size(px(0.), px(0.)),
             scroll_y_f64: 0.0,
             deferred_scroll_y_f64: None,
@@ -3157,11 +3160,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         let now = cx.background_executor().now();
 
         // An event the text declines scrolls the areas around it instead.
-        self.wheel_hold.begin(event);
-        let takes = match self.wheel_taken.take() {
+        self.begin_scroll(event, cx);
+        let captured = self.wheel_taken.take();
+        let takes = match captured {
             Some(takes) => takes,
-            None => self.takes_scroll(event, delta, false, now, cx),
+            None => {
+                crate::scroll_bounce::observe_scroll(
+                    event,
+                    gpui::DispatchPhase::Capture,
+                    window,
+                    cx,
+                );
+                self.takes_scroll(event, delta, false, now, cx)
+            }
         };
+        let mut start = std::mem::take(&mut self.wheel_start);
         if !takes {
             if self.diagnostic_popover.take().is_some() {
                 cx.notify();
@@ -3170,6 +3183,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        if captured.is_none() {
+            start |= crate::scroll_bounce::take_scroll_start(event, window, cx);
+        }
+        // Clear after fallback observation: this handler now applies the
+        // original phase and delta, including a terminal on input padding.
+        let _ = self.wheel_hold.take_end();
         let old_offset = self.scroll_handle.offset();
         let old_y_f64 = self.effective_scroll_y_f64();
         let precise = matches!(event.delta, gpui::ScrollDelta::Pixels(_));
@@ -3181,8 +3200,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
         let bounces = self.bounces(event, delta, cx);
-        if bounces {
+        if bounces
+            && event.touch_phase == gpui::TouchPhase::Started
+            && delta == Point::default()
+            && self.overscroll.offset() == 0.
+        {
+            // A zero start has not acquired movement; the eventual owner
+            // receives it through the shared pending-start claim.
+            self.overscroll.reset();
+        } else if bounces {
             let mut overscroll = std::mem::take(&mut self.overscroll);
+            if start {
+                overscroll.packet(
+                    0.,
+                    gpui::TouchPhase::Started,
+                    self.input_bounds.size.height.as_f32(),
+                    now,
+                    |_| 0.,
+                );
+            }
             let stretched = overscroll.packet(
                 delta.y.as_f32(),
                 event.touch_phase,
@@ -3191,15 +3227,21 @@ impl<M: InputModeKind> InputBaseState<M> {
                 |dy| {
                     let before_x = self.scroll_handle.offset().x;
                     let before_y = self.effective_scroll_y_f64();
-                    self.update_scroll_offset_parts(
-                        before_x + delta.x,
-                        before_y + f64::from(dy),
-                        cx,
-                    );
+                    self.update_scroll_offset_parts(before_x, before_y + f64::from(dy), cx);
                     (self.scroll_y_f64 - before_y) as f32
                 },
             );
             self.overscroll = overscroll;
+            // The vertical engine can use the entire y delta on its edge
+            // without calling the logical-scroll closure. Apply x once even
+            // then, including a sideways terminal that releases the drag.
+            if delta.x != px(0.) {
+                self.update_scroll_offset_parts(
+                    old_offset.x + delta.x,
+                    self.effective_scroll_y_f64(),
+                    cx,
+                );
+            }
             if stretched {
                 cx.notify();
             }
@@ -3228,8 +3270,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             );
         }
 
-        self.wheel_hold
-            .hold(bounces, delta != Point::default(), now);
+        self.wheel_hold.hold(
+            bounces,
+            delta != Point::default() || self.overscroll.is_dragging(),
+            now,
+            window,
+            cx.entity().entity_id(),
+            cx,
+        );
         cx.stop_propagation();
 
         if self.diagnostic_popover.take().is_some() {
@@ -3246,8 +3294,24 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.scroll_bounce
             && matches!(event.delta, gpui::ScrollDelta::Pixels(_))
             && !cx.reduce_motion()
-            && delta.y.abs() >= delta.x.abs()
+            && (delta.y.abs() >= delta.x.abs()
+                || (self.overscroll.is_dragging()
+                    && matches!(
+                        event.touch_phase,
+                        gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                    )))
             && self.overflows_vertically()
+    }
+
+    /// A resting finger retains an acquired drag beyond the momentum gap.
+    pub(super) fn holds_scroll(
+        &self,
+        event: &ScrollEvent,
+        now: crate::overscroll::Instant,
+    ) -> bool {
+        event.touch_phase != gpui::TouchPhase::Started
+            && ((self.wheel_hold.is_current() && self.overscroll.is_dragging())
+                || self.wheel_hold.holds(event, now))
     }
 
     /// Whether the text takes a wheel event moving by `delta` from the
@@ -3265,7 +3329,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         now: crate::overscroll::Instant,
         cx: &App,
     ) -> bool {
-        if self.overscroll.offset() != 0. || self.wheel_hold.holds(event, now) {
+        if self.overscroll.offset() != 0. || self.holds_scroll(event, now) {
             return true;
         }
         if delta.y.abs() >= delta.x.abs() {
@@ -3295,9 +3359,54 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// Let go of a held wheel gesture when `event` starts a new one.
-    pub(super) fn begin_scroll(&mut self, event: &ScrollEvent) {
+    /// Observe new starts even outside the text, so a former owner lets go
+    /// when a different area acquires the new gesture.
+    pub(super) fn begin_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let interrupted = self.wheel_hold.take_interruption();
+        let terminal = matches!(
+            event.touch_phase,
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+        );
+        let mut changed = false;
+        if !terminal || interrupted.is_some() {
+            changed |= self.finish_wheel_end();
+        }
         self.wheel_hold.begin(event);
+        if let Some(at) = interrupted.or_else(|| {
+            (event.touch_phase == gpui::TouchPhase::Started).then(|| cx.background_executor().now())
+        }) {
+            changed |= self.overscroll.interrupt_drag(at);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// A skipped owner finishes only the physical phase; the terminal delta
+    /// belongs to whichever viewport or interactive child consumed it.
+    fn finish_wheel_end(&mut self) -> bool {
+        if let Some((phase, at)) = self.wheel_hold.take_end()
+            && self.overscroll.is_dragging()
+        {
+            let extent = self.input_bounds().size.height.as_f32();
+            let changed = self.overscroll.packet(0., phase, extent, at, |_| 0.);
+            if !self.overscroll.is_dragging() {
+                self.wheel_hold.note_release(at);
+            }
+            changed
+        } else {
+            false
+        }
+    }
+
+    /// Preserve an earlier release before retiring a subsequently interrupted
+    /// gesture. Prepaint also runs when no later wheel event reaches the Input.
+    pub(super) fn release_interrupted_scroll(&mut self) {
+        let interrupted = self.wheel_hold.take_interruption();
+        self.finish_wheel_end();
+        if let Some(at) = interrupted {
+            self.overscroll.interrupt_drag(at);
+        }
     }
 
     /// Whether multi-line text is taller than the input.

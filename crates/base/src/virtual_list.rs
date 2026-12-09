@@ -817,6 +817,7 @@ impl VirtualList {
         // Registered before the base paints: capture runs before the
         // children claim, and bubble runs after the base's own handler.
         window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+            crate::scroll_bounce::observe_scroll(event, phase, window, cx);
             if !id.should_handle_scroll(window) {
                 return;
             }
@@ -844,9 +845,9 @@ impl VirtualList {
                     && has_room
                     && !crate::scroll_bounce::owner_scrolls(key, cx)
                 {
-                    crate::scroll_bounce::claim_scroll(id, Some(key), cx);
+                    crate::scroll_bounce::claim_scroll(id, Some(key), false, event, window, cx);
                 }
-            } else if crate::scroll_bounce::owns_scroll(id, cx) {
+            } else if crate::scroll_bounce::take_scroll(id, event, cx).is_some() {
                 cx.stop_propagation();
             }
         });
