@@ -655,9 +655,18 @@ fn spread_labels(items: &mut [LabelLayout], top: f32, bottom: f32) {
         }
     }
 
-    // Keep the top-most label within bounds.
+    // Keep the top-most label within bounds. Clamping the first label can
+    // close the gap to the next one (or leave it above the band), so push the
+    // rest down from the new anchor. When the band is too short for every
+    // label the last one may leave it: no fixed band can hold them all.
     if items[0].y < top {
         items[0].y = top;
+        for i in 1..n {
+            let min_y = items[i - 1].y + TEXT_HEIGHT;
+            if items[i].y < min_y {
+                items[i].y = min_y;
+            }
+        }
     }
 }
 
@@ -774,5 +783,32 @@ mod tests {
         let labelled = PieChart::new(vec![1f32]).label(|_| "Tech".into());
         assert!(labelled.tooltip_name.is_none());
         assert!(labelled.label.is_some());
+    }
+
+    fn spread_label(y: f32) -> LabelLayout {
+        LabelLayout {
+            arc_x: 0.,
+            arc_y: 0.,
+            label_x: 0.,
+            y,
+            text: "Label".into(),
+            line_color: gpui::black(),
+        }
+    }
+
+    /// The relaxation promises one text height between neighbours, inside the
+    /// band. A target that starts above the band broke that promise: clamping
+    /// the first label to `top` landed it exactly on the second.
+    #[test]
+    fn spread_labels_keeps_its_gap_after_clamping_to_the_top() {
+        let mut items = vec![spread_label(-100.), spread_label(0.)];
+        spread_labels(&mut items, 0., 100.);
+        assert!(items[0].y >= 0.);
+        assert!(items[1].y <= 100.);
+        assert!(
+            items[1].y - items[0].y >= TEXT_HEIGHT,
+            "labels overlap after the top clamp: {:?}",
+            items.iter().map(|item| item.y).collect::<Vec<_>>()
+        );
     }
 }
