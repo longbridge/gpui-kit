@@ -585,6 +585,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) gutter_order: [GutterColumn; 4],
     /// The widest measured unwrapped line width and what it was measured for.
     pub(super) longest_line_width: Cell<Option<(LongestLineKey, Pixels)>>,
+    /// Cell geometry of long visible lines, shaped one window at a time.
+    pub(super) long_lines: std::cell::RefCell<super::long_lines::LongLineCache>,
     pub(super) editor_paddings: Edges<Pixels>,
     /// The style this state paints with: what was projected onto it, with
     /// every colour left unset resolved from the palette that is current. It
@@ -1130,6 +1132,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             gutter_side: Side::Left,
             gutter_order: GutterColumn::DEFAULT_ORDER,
             longest_line_width: Cell::new(None),
+            long_lines: Default::default(),
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
             placeholder: SharedString::default(),
@@ -12238,6 +12241,111 @@ mod tests {
                 assert_eq!(state.selections(), vec![(4..7, true)]);
             });
         });
+    }
+
+    /// A long monospace line is shaped only around the viewport, while carets,
+    /// hit testing and the scroll extent keep exact cell geometry across the whole line.
+    #[gpui::test]
+    fn long_monospace_lines_shape_only_their_visible_window(cx: &mut TestAppContext) {
+        let view = InputView::build_editor(cx, |state| {
+            let mut long_lines = state.long_lines.borrow_mut();
+            long_lines.forced_advance = Some(px(8.));
+            long_lines.trust_shaped_windows = true;
+            drop(long_lines);
+            state.soft_wrap(false)
+        });
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let ascii = "abcdefghij".repeat(1000);
+        let czech = "žluťoučký kůň ".repeat(400);
+        let text = format!("short\n{ascii}\n{czech}\n");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text.as_str(), window, cx));
+        });
+        cx.run_until_parked();
+
+        let advance =
+            cx.update(|window, cx| input.read(cx).long_lines.borrow_mut().advance(window));
+        let advance = advance.expect("the forced test cell advance is used");
+
+        input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().unwrap();
+            assert!(!layout.line(0).unwrap().wrapped_lines[0].is_windowed());
+            for row in [1, 2] {
+                let line = layout.line(row).unwrap();
+                let row_line = &line.wrapped_lines[0];
+                assert!(row_line.is_windowed(), "row {row} should be windowed");
+                let shaped: usize = row_line.shaped_ranges().iter().map(|r| r.len()).sum();
+                assert!(shaped < 2_000, "row {row} shaped {shaped} bytes");
+                let columns = row_line.text.chars().count();
+                // Exact geometry far outside the shaped window.
+                assert_eq!(row_line.width, advance * columns as f32);
+                let (byte, _) = row_line.text.char_indices().nth(3_000).unwrap();
+                assert_eq!(row_line.x_for_index(byte), advance * 3_000.);
+                assert_eq!(row_line.closest_index_for_x(advance * 3_000.2), byte);
+            }
+            let longest = state.scroll_size.width;
+            assert!(
+                longest >= advance * 10_000.,
+                "scroll extent covers the long line"
+            );
+        });
+
+        // Jump to the end of the long line: the frame must shape the window around the caret.
+        let end = 6 + ascii.len();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range_with_direction(end..end, false, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().unwrap();
+            let row_line = &layout.line(1).unwrap().wrapped_lines[0];
+            let shaped = row_line.shaped_ranges();
+            assert!(
+                shaped.iter().any(|range| range.end == ascii.len()),
+                "the window follows the caret to the line end: {shaped:?}"
+            );
+        });
+    }
+
+    /// A shaped window whose glyphs leave the cell grid (here: the test text system's zero-wide
+    /// glyphs, standing in for a bold or italic face with a different advance) is not joined to
+    /// the cell-measured rest of the line: the line falls back to full shaping.
+    #[gpui::test]
+    fn long_lines_whose_window_leaves_the_cell_grid_are_shaped_in_full(cx: &mut TestAppContext) {
+        let view = InputView::build_editor(cx, |state| {
+            state.long_lines.borrow_mut().forced_advance = Some(px(8.));
+            state.soft_wrap(false)
+        });
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let ascii = "abcdefghij".repeat(1000);
+        let text = format!("short\n{ascii}\n");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text.as_str(), window, cx));
+        });
+        cx.run_until_parked();
+
+        for _ in 0..2 {
+            input.read_with(&cx, |state, _| {
+                let layout = state.last_layout.as_ref().unwrap();
+                let row_line = &layout.line(1).unwrap().wrapped_lines[0];
+                assert!(
+                    !row_line.is_windowed(),
+                    "the off-grid window must not be used"
+                );
+                assert_eq!(row_line.shaped_ranges(), vec![0..ascii.len()]);
+            });
+            // The next frame keeps the full-shaping path for the rejected line.
+            cx.update(|window, cx| {
+                input.update(cx, |_, cx| cx.notify());
+                window.refresh();
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]
