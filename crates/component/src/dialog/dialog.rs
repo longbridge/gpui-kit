@@ -1,3 +1,4 @@
+use super::CONTENT_CONTEXT;
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
@@ -832,6 +833,9 @@ impl RenderOnce for Dialog {
                                     v_flex()
                                         .id("surface")
                                         .test_support()
+                                        // Enter belongs to a control inside the
+                                        // content; only the host confirms.
+                                        .key_context(CONTENT_CONTEXT)
                                         .debug_selector(move || format!("dialog-{layer_ix}"))
                                         .bg(cx.theme().tokens.background)
                                         .border_1()
@@ -996,8 +1000,8 @@ impl RenderOnce for Dialog {
 pub(crate) mod tests {
     use super::*;
     use gpui::{
-        AppContext as _, Bounds, Context, Render, StatefulInteractiveElement as _, TestAppContext,
-        VisualTestContext, size,
+        AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
+        StatefulInteractiveElement as _, TestAppContext, VisualTestContext, size,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -2231,5 +2235,122 @@ pub(crate) mod tests {
                 .filter(|alpha| *alpha < 1.0)
                 .fold(0.0_f32, f32::max)
         })
+    }
+
+    /// Presses `key` as the platform delivers it: a key down followed by the
+    /// matching key up, which is where a focused control's native activation
+    /// happens.
+    fn press_key(cx: &mut VisualTestContext, key: &str) {
+        let keystroke =
+            cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// Enter belongs to a focused control inside a dialog, exactly like Space:
+    /// it must activate the control, not confirm the dialog around it.
+    #[gpui::test]
+    fn enter_activates_a_focused_control_instead_of_confirming(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let clicked = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        let click_cb = clicked.clone();
+        let button_focus = cx.update(|_, cx| cx.focus_handle());
+        let tracked = button_focus.clone();
+        open(cx, move |dialog, _, _| {
+            let confirm_cb = confirm_cb.clone();
+            let click_cb = click_cb.clone();
+            let tracked = tracked.clone();
+            dialog
+                .title("Rename")
+                .on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+                .footer(
+                    div().child(
+                        Button::new("dialog-body-action")
+                            .label("Action")
+                            .track_focus(&tracked)
+                            .on_click(move |_, _, _| click_cb.set(click_cb.get() + 1)),
+                    ),
+                )
+        });
+        cx.update(|window, cx| button_focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        press_key(cx, "space");
+        assert_eq!(clicked.get(), 1, "space activates the focused button");
+
+        press_key(cx, "enter");
+        assert_eq!(clicked.get(), 2, "enter activates the focused button");
+        assert_eq!(confirmed.get(), 0, "enter does not confirm the dialog");
+    }
+
+    /// The content context only outranks the host where a control lives: with
+    /// nothing focusable inside, Enter still confirms the dialog.
+    #[gpui::test]
+    fn enter_confirms_the_dialog_when_the_host_holds_focus(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        open(cx, move |dialog, _, _| {
+            let confirm_cb = confirm_cb.clone();
+            dialog
+                .close_button(false)
+                .title("Confirm")
+                .on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+                .child("Read only")
+        });
+
+        press_key(cx, "enter");
+        assert_eq!(
+            confirmed.get(),
+            1,
+            "the dialog confirms when it holds focus"
+        );
+    }
+
+    /// A confirm alert focuses its Cancel button first, so Enter there must
+    /// cancel: confirming would run the destructive action the user backed out of.
+    #[gpui::test]
+    fn enter_on_the_focused_cancel_button_of_an_alert_cancels(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let ok = Rc::new(Cell::new(0usize));
+        let cancel = Rc::new(Cell::new(0usize));
+        let ok_cb = ok.clone();
+        let cancel_cb = cancel.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let ok_cb = ok_cb.clone();
+                let cancel_cb = cancel_cb.clone();
+                alert
+                    .title("Delete file?")
+                    .confirm()
+                    .on_ok(move |_, _, _| {
+                        ok_cb.set(ok_cb.get() + 1);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| {
+                        cancel_cb.set(cancel_cb.get() + 1);
+                        true
+                    })
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        press_key(cx, "enter");
+        let (ok, cancel) = (ok.get(), cancel.get());
+        assert_eq!((ok, cancel), (0, 1), "enter: ok={ok} cancel={cancel}");
     }
 }
