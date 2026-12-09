@@ -288,7 +288,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
             .copied()
             // These native behaviors are not dispatched for registered
             // components unless supplied by their own descriptor.
-            .chain(["role", "transition", "spring", "loop"])
+            .chain(["role", "transition", "spring", "loop", "frames", "spin"])
             .filter(|behavior| !declared.contains(behavior))
             .collect::<Vec<_>>();
         let removed = declared
@@ -849,8 +849,13 @@ fn anchor_type() -> String {
         let _ = writeln!(out, "    | \"{name}\"");
     }
     out.push_str("    ;\n\n");
-    out.push_str("  /** Which pointer button opens a `Popover`. */\n");
-    out.push_str("  export type MouseButton = \"left\" | \"right\" | \"middle\";\n\n");
+    out.push_str("  /**\n");
+    out.push_str("   * A pointer button, for `on_mouse_down`, `on_mouse_up` and which one opens\n");
+    out.push_str("   * a `Popover`. `back` and `forward` are the mouse's side buttons.\n");
+    out.push_str("   */\n");
+    out.push_str(
+        "  export type MouseButton = \"left\" | \"right\" | \"middle\" | \"back\" | \"forward\";\n\n",
+    );
     out
 }
 
@@ -1207,6 +1212,8 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
     local_position: Point;
     bounds: import("gpui-shell").ElementBounds;
     modifiers: Modifiers;
+    /** The button held during the move, if it is left, right or middle. */
+    pressed_button?: MouseButton;
   }
 
   /**
@@ -1460,6 +1467,16 @@ const ELEMENT_METHODS: &str = r#"    /**
     on_click<Self extends Element>(this: Self, handler: (event: ClickEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_mouse_move`, delivered while this element is hovered. */
     on_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
+    /**
+     * Every pointer move in the window, wherever the pointer is, with
+     * `local_position` against this element's box: for a drag that keeps
+     * following the pointer after it leaves the element it started on. It only
+     * observes, so the element under the pointer still gets the move, and
+     * `cx.stop_propagation()` has no effect here. Check
+     * `pressed_button` to end a drag whose release happened where no event
+     * reached the window.
+     */
+    on_window_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
@@ -1508,6 +1525,16 @@ const ELEMENT_METHODS: &str = r#"    /**
       handler: (event: MouseButtonEvent, cx: Context) => void,
     ): Self;
     /**
+     * A release of `button` anywhere in the window, even over another element
+     * that handles it, so a drag that left this element still ends. It only
+     * observes, so the element under the pointer still gets the release, and
+     * `cx.stop_propagation()` has no effect here.
+     */
+    on_window_mouse_up<Self extends Element>(this: Self,
+      button: MouseButton,
+      handler: (event: MouseButtonEvent, cx: Context) => void,
+    ): Self;
+    /**
      * GPUI `InteractiveElement::on_mouse_down_out`: a press anywhere *outside*
      * this element, delivered during the capture phase.
      *
@@ -1516,6 +1543,20 @@ const ELEMENT_METHODS: &str = r#"    /**
      * for any button.
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
+    /**
+     * Paths dropped on this element, as `{ paths }`: files dragged in from the
+     * desktop, or a `drag_paths` source in the same window. Like HTML's `drop`
+     * event, but the paths are absolute strings rather than file handles.
+     * Use on a plain `div`, `h_flex` or `v_flex`.
+     */
+    on_drop<Self extends Element>(this: Self, handler: (event: { paths: string[] }, cx: Context) => void): Self;
+    /**
+     * Makes this element a drag source for `paths`: dragging it shows a small
+     * badge and drops on any `on_drop` in the window. A click that does not
+     * move still reaches `on_click`. Needs a stable `id`. Paths are not
+     * checked; the receiver decides what to do with them.
+     */
+    drag_paths<Self extends Element>(this: Self, paths: string[]): Self;
     /**
      * GPUI `InteractiveElement::on_scroll_wheel`: wheel and trackpad scrolling
      * over this element.
@@ -1879,8 +1920,8 @@ const ELEMENT_METHODS: &str = r#"    /**
     /** Scrolls vertically and paints a base-layer scrollbar. */
     overflow_y_scrollbar<Self extends Element>(this: Self): Self;
     /**
-     * A `Scrollbar`'s visibility policy. Omitted, it follows the theme, which
-     * is what every bar painted by `overflow_*_scrollbar` does.
+     * The visibility policy of a `Scrollbar`, or of the bar an
+     * `overflow_*_scrollbar` element paints. Omitted, it follows the theme.
      */
     mode<Self extends Element>(this: Self, value: import("gpui-base").ScrollbarMode): Self;
     /**
@@ -1915,6 +1956,15 @@ const ELEMENT_METHODS: &str = r#"    /**
      * the group resize.
      */
     on_resize<Self extends Element>(this: Self, handler: (sizes: number[], cx: Context) => void): Self;
+    /**
+     * `handler(size, cx)` with this element's size in logical pixels, border
+     * included: once after its first layout, then whenever the size changes,
+     * whatever caused it (a window resize, a parent, its own content). Like
+     * the web's `ResizeObserver` with `box: "border-box"`. It runs after
+     * layout, so a `cx.notify()` from it lays out again on the next frame.
+     * Use on a plain `div`, `h_flex` or `v_flex` with a stable `id`.
+     */
+    on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
     /**
      * The orientation a `RadioGroup` or `ToggleGroup` announces.
      *
@@ -1992,6 +2042,18 @@ const ELEMENT_METHODS: &str = r#"    /**
      * the element's own value for the property.
      */
     loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
+    /**
+     * Shows one string of `list` after another as the element's text, one
+     * every `interval` milliseconds (at least 16), forever: a text spinner.
+     * Runs in native GPUI code and redraws only when the next string is due.
+     */
+    frames<Self extends Element>(this: Self, list: string[], interval: number): Self;
+    /**
+     * Turns an `svg` once every `duration` milliseconds (at least 100),
+     * linearly, forever: a spinner. Runs in native GPUI code; in the view a
+     * window shows, a step repaints only the spinner, not the view.
+     */
+    spin<Self extends Element>(this: Self, duration: number): Self;
     /** Springs later target changes entirely in native GPUI code. */
     spring<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy?: import("gpui-shell").SpringPolicy): Self;
 
@@ -3190,7 +3252,8 @@ const BASE: &str = r#"  /** A row. */
    * it. Create it in `init()` and hand it to the list with `track_scroll`.
    *
    * A list without one still scrolls, and a `Scrollbar` named after the list
-   * still drives it; this is only needed to scroll it from code.
+   * still drives it; this is only needed to scroll it from code, or to read
+   * where it is.
    */
   export interface VirtualListScrollHandle {
     /**
@@ -3199,6 +3262,20 @@ const BASE: &str = r#"  /** A row. */
      */
     scroll_to_item(index: number, strategy?: "top" | "center"): void;
     scroll_to_bottom(): void;
+    /**
+     * How far the list has scrolled from its start, in pixels: `{ x: 0, y: 0 }`
+     * there, never negative. Values are the last layout's; a `scroll_to_*`
+     * request shows here once the list has run it. All zero before the first
+     * frame.
+     */
+    offset(): import("gpui-kit").Point;
+    /** The scrollable extent, in pixels, at least as large as the viewport. */
+    content_size(): import("gpui-kit").Size;
+    /**
+     * The size of the part on screen, in pixels. The list is at its end when
+     * `offset().y + viewport_size().height >= content_size().height - 1`.
+     */
+    viewport_size(): import("gpui-kit").Size;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -4351,13 +4428,16 @@ mod tests {
         "on_token_click",
         "on_token_hover",
         "on_mouse_move",
+        "on_window_mouse_move",
         "on_hover",
         "on_key_down",
         "on_key_up",
         "on_modifiers_changed",
         "on_mouse_down",
         "on_mouse_up",
+        "on_window_mouse_up",
         "on_mouse_down_out",
+        "on_drop",
         "on_scroll_wheel",
         "on_pinch",
         "on_action",
@@ -4394,6 +4474,7 @@ mod tests {
         "tab_index",
         "tab_stop",
         "href",
+        "drag_paths",
         "id",
         "group",
         "overflow_scroll",
@@ -4407,6 +4488,7 @@ mod tests {
         "viewport_from_layout",
         "size_range",
         "on_resize",
+        "on_size_change",
         "set_position",
         "pressed",
         "start",
@@ -4439,6 +4521,8 @@ mod tests {
         "close_delay",
         "transition",
         "loop",
+        "frames",
+        "spin",
         "spring",
         "hover",
         "active",
@@ -4493,6 +4577,8 @@ mod tests {
             "transition",
             "spring",
             "loop",
+            "frames",
+            "spin",
         ]) {
             assert!(
                 declarations.contains(&format!("{behavior}(unavailable: never): never;")),
@@ -4503,7 +4589,7 @@ mod tests {
         // explicitly redeclared as uncallable.
         assert!(
             declarations.contains(
-                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\">"
+                "export type PlainElement = Omit<NativeElement, \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\" | \"spring\" | \"loop\" | \"frames\" | \"spin\">"
             ),
             "{declarations}"
         );

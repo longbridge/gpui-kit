@@ -87,9 +87,9 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `Color`            | 一个 `gpui-base` 的 `ColorToken`，或 `#rgb` / `#rrggbb` / `#rrggbbaa` 字面量                             |
 | `Role`             | 一个无障碍 role，镜像 `gpui_kit::Role` 的 snake_case 拼写                                                |
 | `Anchor`           | 锚定浮层的哪个角固定在它的触发元素上                                                                     |
-| `MouseButton`      | `"left"`、`"right"` 或 `"middle"`                                                                        |
+| `MouseButton`      | `"left"`、`"right"`、`"middle"`，或侧键 `"back"`、`"forward"`                                            |
 | `ClickEvent`       | `click_count`、`modifiers`                                                                               |
-| `MouseMoveEvent`   | `position`、`local_position`、`bounds`、`modifiers`                                                      |
+| `MouseMoveEvent`   | `position`、`local_position`、`bounds`、`modifiers`，按住按钮时还有 `pressed_button`                     |
 | `MouseButtonEvent` | `button`、`click_count`、`position`、`modifiers`，以及元素绘制之后才有的局部几何                         |
 | `ScrollWheelEvent` | 以像素表示的 `delta`；设备按行上报时还有 `delta_lines`；以及 `touch_phase`                               |
 | `KeyEvent`         | `keystroke`（整个组合键，平台修饰键在所有平台上都拼作 `cmd`）、`key`、`key_char`、`modifiers`、`is_held` |
@@ -612,6 +612,8 @@ render() {
 | `on_mouse_down(button, handler)`   | 按下该按钮时的 `(MouseButtonEvent, cx)`                                     |
 | `on_mouse_up(button, handler)`     | 松开时的 `(MouseButtonEvent, cx)`                                           |
 | `on_mouse_down_out(handler)`       | 在该元素之外任意位置按下时的 `(MouseButtonEvent, cx)`                       |
+| `on_window_mouse_move(handler)`    | 窗口内任意位置移动指针时的 `(MouseMoveEvent, cx)`，用于拖出元素的拖动       |
+| `on_window_mouse_up(button, handler)` | 在窗口内任意位置松开该按钮时的 `(MouseButtonEvent, cx)`                  |
 | `on_scroll_wheel(handler)`         | 滚轮或触控板滚动时的 `(ScrollWheelEvent, cx)`                               |
 | `on_pinch(handler)`                | 触控板或触摸屏双指缩放每一步的 `(PinchEvent, cx)`                           |
 | `on_action(action, handler)`       | 该命名 action 被派发到此元素或其内部时的 `(ActionEvent, cx)`                |
@@ -745,6 +747,8 @@ dock 的 chrome 画出来的元素*做什么*。缓存的 chrome 描述没有脚
 | `transition(property, policy)` | 完全在原生 GPUI 代码里，对之后的目标变化做动画 |
 | `spring(property, policy?)`    | 改用弹簧                                       |
 | `loop(property, policy)`       | 完全在原生代码里，让属性在两个值之间来回循环   |
+| `frames(list, interval)`      | 在原生代码里，每隔 `interval` 毫秒把元素文字换成 `list` 的下一项 |
+| `spin(duration)`               | 在原生代码里，让 svg 每 `duration` 毫秒转一圈，不重建视图 |
 
 property 取 `"opacity"`、`"width"`、`"height"`、`"left"`、`"top"` 之一，每一帧都不会进入 JavaScript。
 

@@ -365,25 +365,33 @@ impl Render for ScriptView {
             (None, Some(message)) => Some((ViewFailure::Render, message)),
             (None, None) => None,
         };
-        let element = match (failure, self.current.as_ref()) {
-            (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
-            // A build that failed left the last good snapshot in place, so the
-            // interface is still there to show. Reporting over it beats
-            // replacing it: the reader keeps their scroll, their focus and
-            // whatever they were reading, and still learns what broke.
-            (Some((failure, message)), Some(snapshot)) => div()
-                .relative()
-                .size_full()
-                .child(materialize(&self.runtime, snapshot, window, cx))
-                .child(error_banner(failure, message, window, cx))
-                .into_any_element(),
-            // Nothing to keep: this view has never rendered successfully.
-            (Some((failure, message)), None) => error_overlay(failure, message, window, cx),
-            // Unreachable in practice: a build either publishes a snapshot or
-            // records an error. An empty element is the honest answer if it ever
-            // is reached, rather than a panic in a render.
-            (None, None) => div().into_any_element(),
-        };
+        // The view a ShellRoot shows leaves its spinners to it, unless an
+        // error banner is drawn over them.
+        let may_host = matches!(self.ownership, ViewOwnership::Root) && failure.is_none();
+        let (element, again) = crate::materialize::build_view(entity, may_host, || {
+            match (failure, self.current.as_ref()) {
+                (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
+                // A build that failed left the last good snapshot in place, so the
+                // interface is still there to show. Reporting over it beats
+                // replacing it: the reader keeps their scroll, their focus and
+                // whatever they were reading, and still learns what broke.
+                (Some((failure, message)), Some(snapshot)) => div()
+                    .relative()
+                    .size_full()
+                    .child(materialize(&self.runtime, snapshot, window, cx))
+                    .child(error_banner(failure, message, window, cx))
+                    .into_any_element(),
+                // Nothing to keep: this view has never rendered successfully.
+                (Some((failure, message)), None) => error_overlay(failure, message, window, cx),
+                // Unreachable in practice: a build either publishes a snapshot or
+                // records an error. An empty element is the honest answer if it ever
+                // is reached, rather than a panic in a render.
+                (None, None) => div().into_any_element(),
+            }
+        });
+        if again {
+            crate::materialize::wake_now(window, cx);
+        }
         nesting_frame(entity, height, element)
     }
 }

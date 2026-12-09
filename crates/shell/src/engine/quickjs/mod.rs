@@ -1105,6 +1105,13 @@ pub(crate) fn task_count() -> usize {
     scheduler::task_count()
 }
 
+/// Who registered a callback; see [`ShellRuntime::callback_registrant`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallbackRegistrant {
+    application: Option<u64>,
+    view: Option<gpui::EntityId>,
+}
+
 pub(super) struct InputCallbackOwner {
     policy: Rc<Policy>,
     application: Option<Rc<ApplicationGeneration>>,
@@ -4253,6 +4260,18 @@ impl ShellRuntime {
             event_bounds.set("height", f32::from(bounds.size.height))?;
             payload.set("bounds", event_bounds)?;
             payload.set("modifiers", modifiers_object(&ctx, event.modifiers)?)?;
+            // Absent when no button is held, so a drag followed with
+            // `on_window_mouse_move` can tell it was released somewhere no
+            // release event reached, such as outside the window.
+            let pressed = match event.pressed_button {
+                Some(gpui::MouseButton::Left) => Some("left"),
+                Some(gpui::MouseButton::Right) => Some("right"),
+                Some(gpui::MouseButton::Middle) => Some("middle"),
+                _ => None,
+            };
+            if let Some(pressed) = pressed {
+                payload.set("pressed_button", pressed)?;
+            }
             handler.call::<_, ()>((
                 payload,
                 context_object(ctx, ContextBinding::Call(generation))?,
@@ -4281,6 +4300,67 @@ impl ShellRuntime {
         self.dispatch_simple_event(id, "action", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
             payload.set("action", action)?;
+            Ok(payload)
+        });
+    }
+
+    /// Who registered a callback — the application and the view — so an
+    /// observer can tell a new listener (a reloaded application, another view
+    /// rendering the same element id) from the one it already reported to.
+    pub(crate) fn callback_registrant(&self, id: CallbackId) -> CallbackRegistrant {
+        let callbacks = self.callbacks.borrow();
+        let Some(entry) = callbacks.get(id) else {
+            return CallbackRegistrant::default();
+        };
+        CallbackRegistrant {
+            application: entry
+                .application
+                .as_ref()
+                .map(|application| application.id()),
+            view: entry.view.as_ref().map(|view| view.entity_id()),
+        }
+    }
+
+    /// Delivers an element's laid-out size as `{ width, height }` in logical
+    /// pixels, border included.
+    pub(crate) fn dispatch_size_change(
+        self: &Rc<Self>,
+        id: CallbackId,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_simple_event(id, "size change", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("width", f32::from(size.width))?;
+            payload.set("height", f32::from(size.height))?;
+            Ok(payload)
+        });
+    }
+
+    /// Delivers a drop of paths as `{ paths }`, whether they came from the
+    /// desktop or from a `drag_paths` source in this window.
+    ///
+    /// The paths are lossily converted: a script works in strings, and a name
+    /// that is not valid Unicode has no faithful string to give it anyway.
+    pub(crate) fn dispatch_path_drop(
+        self: &Rc<Self>,
+        id: CallbackId,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.dispatch_simple_event(id, "path drop", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            let list = rquickjs::Array::new(ctx.clone())?;
+            for (index, path) in paths.into_iter().enumerate() {
+                list.set(index, path)?;
+            }
+            payload.set("paths", list)?;
             Ok(payload)
         });
     }
@@ -6067,6 +6147,30 @@ globalThis.__gpui = (() => {
     return this;
   };
 
+  // Steps the element's text through `list`, one string every `interval`
+  // milliseconds, forever (CSS `steps()` with an infinite iteration count): a
+  // text spinner. It runs natively and asks for a redraw only when the next
+  // string is due; the script is never re-entered to advance it.
+  methods.frames = function (list, interval) {
+    if (!Array.isArray(list) || list.length === 0 || !list.every((s) => typeof s === "string")) {
+      throw new TypeError("frames(list, interval) expects a non-empty array of strings");
+    }
+    const step = finitePositive(interval, "frames interval");
+    if (step < 16) throw new RangeError("frames interval must be at least 16 milliseconds");
+    __apply(this.__id, "frames", [step, ...list]);
+    return this;
+  };
+
+  // Turns an svg once every `duration` milliseconds, linearly, forever. In
+  // the view a ShellRoot shows, the turning is painted by the root and never
+  // rebuilds the view; the script is never re-entered either way.
+  methods.spin = function (duration) {
+    const period = finitePositive(duration, "spin duration");
+    if (period < 100) throw new RangeError("spin duration must be at least 100 milliseconds");
+    __apply(this.__id, "spin", [period]);
+    return this;
+  };
+
   methods.spring = function (property, options) {
     property = String(property);
     if (!["opacity", "width", "height", "left", "top"].includes(property)) {
@@ -6158,9 +6262,10 @@ globalThis.__gpui = (() => {
   // an unknown button name is refused rather than falling back to the left one.
   methods.mouse_button = function (value) {
     value = String(value);
-    if (!["left", "right", "middle"].includes(value)) {
+    if (!["left", "right", "middle", "back", "forward"].includes(value)) {
       throw new TypeError(
-        "mouse_button(value) must be left, right or middle; got " + JSON.stringify(value),
+        "mouse_button(value) must be left, right, middle, back or forward; got " +
+          JSON.stringify(value),
       );
     }
     __apply(this.__id, "mouse_button", [value]);
@@ -6567,6 +6672,15 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "toggle_zoom", [dockTarget(group, api), groupNode(group, api)]);
     return this;
   };
+  // The paths cross as one argument each: the bridge carries strings, not
+  // arrays, and the list is what the drop receives back.
+  methods.drag_paths = function (paths) {
+    if (!Array.isArray(paths)) {
+      throw new TypeError("drag_paths(paths) expects an array of path strings");
+    }
+    __apply(this.__id, "drag_paths", paths);
+    return this;
+  };
   methods.drag_tab = function (group, index) {
     const api = "drag_tab(group, index)";
     __apply(this.__id, "drag_tab", [dockTarget(group, api), groupNode(group, api), wholeAt(index, api)]);
@@ -6700,6 +6814,18 @@ globalThis.__gpui = (() => {
       __virtual_scroll_to_item(handle, index, String(strategy ?? "top"));
     },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
+    offset: () => {
+      const [x, y] = __virtual_scroll_offset(handle);
+      return { x, y };
+    },
+    content_size: () => {
+      const [width, height] = __virtual_scroll_content_size(handle);
+      return { width, height };
+    },
+    viewport_size: () => {
+      const [width, height] = __virtual_scroll_viewport_size(handle);
+      return { width, height };
+    },
     release: () => __virtual_scroll_release(handle),
   });
 
@@ -7327,13 +7453,16 @@ impl ShellRuntime {
                 "on_click",
                 "on_link_click",
                 "on_mouse_move",
+                "on_window_mouse_move",
                 "on_hover",
                 "on_key_down",
                 "on_key_up",
                 "on_modifiers_changed",
                 "on_mouse_down",
                 "on_mouse_up",
+                "on_window_mouse_up",
                 "on_mouse_down_out",
+                "on_drop",
                 "on_scroll_wheel",
                 "on_pinch",
                 "on_action",
@@ -7376,6 +7505,7 @@ impl ShellRuntime {
                 "viewport_from_layout",
                 "controls_right",
                 "on_resize",
+                "on_size_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8244,11 +8374,11 @@ impl ShellRuntime {
                     self.push_op(id, SpecOp::ActionCallback(action.into(), callback)),
                 )
             }
-            // The only two element methods that take an argument *and* a
+            // The only element methods that take an argument *and* a
             // handler. The button is folded into the recorded op name — three
             // fixed names GPUI's own `MouseButton` maps onto — so the op stays
             // the `(&'static str, CallbackId)` pair every other callback uses.
-            "on_mouse_down" | "on_mouse_up" => {
+            "on_mouse_down" | "on_mouse_up" | "on_window_mouse_up" => {
                 if scope::current_phase() == Some(ScopePhase::Layout)
                     && !self.interactive_inline_layout.get()
                 {
@@ -8269,7 +8399,7 @@ impl ShellRuntime {
                             ctx,
                             &format!(
                                 "{method}(button, handler) expects a button first: \
-                                 \"left\", \"right\" or \"middle\""
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         )
                     })?;
@@ -8286,12 +8416,22 @@ impl ShellRuntime {
                     ("on_mouse_up", "left") => "on_mouse_up_left",
                     ("on_mouse_up", "right") => "on_mouse_up_right",
                     ("on_mouse_up", "middle") => "on_mouse_up_middle",
+                    ("on_window_mouse_up", "left") => "on_window_mouse_up_left",
+                    ("on_window_mouse_up", "right") => "on_window_mouse_up_right",
+                    ("on_window_mouse_up", "middle") => "on_window_mouse_up_middle",
+                    // The mouse's side buttons.
+                    ("on_mouse_down", "back") => "on_mouse_down_back",
+                    ("on_mouse_down", "forward") => "on_mouse_down_forward",
+                    ("on_mouse_up", "back") => "on_mouse_up_back",
+                    ("on_mouse_up", "forward") => "on_mouse_up_forward",
+                    ("on_window_mouse_up", "back") => "on_window_mouse_up_back",
+                    ("on_window_mouse_up", "forward") => "on_window_mouse_up_forward",
                     (_, other) => {
                         return Err(js_error::type_error(
                             ctx,
                             &format!(
-                                "`{other}` is not a mouse button; \
-                                 expected \"left\", \"right\" or \"middle\""
+                                "`{other}` is not a mouse button; expected \
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         ));
                     }
@@ -8307,6 +8447,7 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_resize"
+            | "on_size_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -8319,11 +8460,13 @@ impl ShellRuntime {
             | "on_item_secondary_click"
             | "on_visible_range_change"
             | "on_mouse_move"
+            | "on_window_mouse_move"
             | "on_hover"
             | "on_key_down"
             | "on_key_up"
             | "on_modifiers_changed"
             | "on_mouse_down_out"
+            | "on_drop"
             | "on_scroll_wheel"
             | "on_pinch"
             | "tab_bar"
@@ -8388,6 +8531,7 @@ impl ShellRuntime {
             | "tab_index"
             | "tab_stop"
             | "href"
+            | "drag_paths"
             | "id"
             | "group"
             | "overflow_scroll"
@@ -8421,6 +8565,8 @@ impl ShellRuntime {
             | "close_delay"
             | "transition"
             | "loop"
+            | "frames"
+            | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
                 let name = match method {
@@ -8477,8 +8623,11 @@ impl ShellRuntime {
                     "close_delay" => "close_delay",
                     "transition" => "transition",
                     "loop" => "loop",
+                    "frames" => "frames",
+                    "spin" => "spin",
                     "spring" => "spring",
                     "href" => "href",
+                    "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
                 if name == "id"
@@ -8630,6 +8779,21 @@ impl ShellRuntime {
                     return Err(js_error::type_error(
                         ctx,
                         "tab_index(index) expects a whole number",
+                    ));
+                }
+                // A path is opaque data here, but an empty one or one with a
+                // NUL in it is no path any platform can hand over.
+                if name == "drag_paths"
+                    && (bridged.is_empty()
+                        || !bridged.iter().all(|value| {
+                            value
+                                .as_str()
+                                .is_ok_and(|path| !path.is_empty() && !path.contains('\0'))
+                        }))
+                {
+                    return Err(js_error::type_error(
+                        ctx,
+                        "drag_paths(paths) expects a non-empty array of non-empty path strings",
                     ));
                 }
                 if name == "href" {
@@ -9796,6 +9960,8 @@ fn mouse_button_payload<'js>(
         match button {
             gpui::MouseButton::Right => "right",
             gpui::MouseButton::Middle => "middle",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Back) => "back",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward) => "forward",
             _ => "left",
         },
     )?;
@@ -10547,17 +10713,20 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_click" => "on_click",
         "on_link_click" => "on_link_click",
         "on_mouse_move" => "on_mouse_move",
+        "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",
         "on_key_down" => "on_key_down",
         "on_key_up" => "on_key_up",
         "on_modifiers_changed" => "on_modifiers_changed",
         "on_mouse_down_out" => "on_mouse_down_out",
+        "on_drop" => "on_drop",
         "on_scroll_wheel" => "on_scroll_wheel",
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_visible_range_change" => "on_visible_range_change",
         "on_resize" => "on_resize",
+        "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

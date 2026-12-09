@@ -1435,6 +1435,26 @@ available to a script; the script re-derives them with `when`.
 `on_scroll_wheel` and `on_pinch` are GPUI's own `InteractiveElement` builders, installed
 together by `materialize::with_input_handlers`.
 
+`on_window_mouse_move` and `on_window_mouse_up(button, …)` are installed there
+too, for a drag that leaves its element. GPUI's element listeners only hear
+what lands on the element's hitbox, so these register `Window::on_mouse_event`
+from a canvas child while painting, in the capture phase. They only observe:
+the element under the pointer still gets the event even when it stops
+propagation, and a `cx.stop_propagation()` in these handlers is undone. A move
+carries `pressed_button` while a button is held, so a drag released where no
+event reached the window ends on the next move.
+
+```js
+div()
+  .on_mouse_down("left", (e, cx) => this.startDrag(e, cx))
+  .on_window_mouse_move((e, cx) => {
+    if (!this.dragging) return;
+    if (e.pressed_button !== "left") return this.cancelDrag(cx);
+    this.dragTo(e.position, cx);
+  })
+  .on_window_mouse_up("left", (e, cx) => this.endDrag(e, cx));
+```
+
 ```js
 div()
   .track_focus(this.handle)
