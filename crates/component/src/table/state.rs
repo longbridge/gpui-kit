@@ -1460,6 +1460,11 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let rows_count = self.delegate.rows_count(cx);
+        if rows_count == 0 {
+            return;
+        }
+
         let step = self.page_item_count(cx);
 
         // Cell selection mode: move up by page within the same column
@@ -4128,6 +4133,70 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    struct EmptyRowsDelegate;
+
+    impl TableDelegate for EmptyRowsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            1
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            0
+        }
+
+        fn column(&self, _: usize, _: &App) -> Column {
+            Column::new("value", "Value")
+        }
+
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// Page keys move the selection within the rows; an empty table has none,
+    /// so they must leave the selection alone, as arrow navigation does.
+    #[gpui::test]
+    fn page_navigation_keeps_an_empty_table_unselected(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| TableState::new(EmptyRowsDelegate, window, cx));
+        let selected_rows = Rc::new(RefCell::new(Vec::new()));
+
+        window
+            .update(cx, |table, window, cx| {
+                let selected_rows = selected_rows.clone();
+                let _subscription = cx.subscribe_self(move |_, event: &TableEvent, _| {
+                    if let TableEvent::SelectRow(row_ix) = event {
+                        selected_rows.borrow_mut().push(*row_ix);
+                    }
+                });
+
+                table.action_select_page_up(&SelectPageUp, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::None,
+                    "PageUp must not select a row that does not exist"
+                );
+
+                table.action_select_page_down(&SelectPageDown, window, cx);
+                assert_eq!(table.selection(), TableSelection::None);
+            })
+            .unwrap();
+
+        assert!(
+            selected_rows.borrow().is_empty(),
+            "an empty table must not emit SelectRow, got rows {:?}",
+            selected_rows.borrow()
+        );
     }
 
     #[test]
