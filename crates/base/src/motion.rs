@@ -969,6 +969,23 @@ mod motion_track_tests {
     }
 
     #[test]
+    fn a_duplicate_keyframe_offset_keeps_its_last_frame() {
+        let track = Keyframes::try_new([
+            Keyframe::new(0.0, 0.0_f32),
+            Keyframe::new(0.5, 10.0_f32),
+            Keyframe::new(0.5, 20.0_f32),
+            Keyframe::new(1.0, 30.0_f32),
+        ])
+        .unwrap();
+
+        // The last frame at a repeated offset overrides the earlier ones, as
+        // in CSS, so the first segment interpolates toward 20, not 10.
+        assert_eq!(track.sample(0.25), 10.0);
+        assert_eq!(track.sample(0.5), 20.0);
+        assert_eq!(track.sample(0.75), 25.0);
+    }
+
+    #[test]
     fn discrete_values_switch_only_at_the_requested_progress() {
         let value = Discrete::new("old", "new").switch_at(0.75).unwrap();
         assert_eq!(value.sample(0.749), "old");
