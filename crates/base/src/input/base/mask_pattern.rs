@@ -373,6 +373,25 @@ impl MaskPattern {
                 let chars_before = chars_before(&|_| true);
                 let mut masked_cursor = (chars_before == 0).then_some(0);
                 for (pos, token) in tokens.iter().enumerate() {
+                    // A separator already in the text is redundant where the
+                    // pattern has not reached its own separator yet, e.g. after
+                    // a character was inserted just before it. Skip it instead
+                    // of stopping the mask there and dropping the text after it.
+                    while text_index < text_chars.len()
+                        && !token.is_match(text_chars[text_index])
+                        && matches!(
+                            token,
+                            MaskToken::Digit | MaskToken::Letter | MaskToken::LetterOrDigit
+                        )
+                        && tokens
+                            .iter()
+                            .any(|t| matches!(t, MaskToken::Sep(c) if *c == text_chars[text_index]))
+                    {
+                        text_index += 1;
+                        if text_index == chars_before {
+                            masked_cursor = Some(result.len());
+                        }
+                    }
                     if text_index >= text_chars.len() {
                         break;
                     }
@@ -791,6 +810,12 @@ mod tests {
         assert_eq!(mask(&phone, "1234", 0), ("(123)4".into(), 0));
         // Input the pattern drops leaves the cursor at the end.
         assert_eq!(mask(&phone, "12a4", 4), ("(12".into(), 3));
+        // A separator the text already has, where the pattern has not reached
+        // its own yet, is skipped instead of ending the mask: inserting a
+        // digit just before it must not drop the text after it.
+        assert_eq!(mask(&phone, "1239)4", 4), ("(123)94".into(), 6));
+        let phone3 = MaskPattern::new("999-999-999");
+        assert_eq!(mask(&phone3, "1239-456", 4), ("123-945-6".into(), 5));
         let date = MaskPattern::new("9999年99月");
         assert_eq!(mask(&date, "202412", 6), ("2024年12".into(), 9));
 
