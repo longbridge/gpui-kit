@@ -2,9 +2,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     Anchor, AnyElement, App, Background, Bounds, ClickEvent, Context, Edges, ElementId, Entity,
-    EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -398,28 +398,28 @@ impl Sizable for TabBar {
 impl RenderOnce for TabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let default_gap = match self.size {
-            Size::Small | Size::XSmall => px(8.),
-            Size::Large => px(16.),
-            _ => px(12.),
+            Size::Small | Size::XSmall => rems(0.5),
+            Size::Large => rems(1.),
+            _ => rems(0.75),
         };
         let (bg, paddings, gap): (Background, _, _) = match self.variant {
             TabVariant::Tab => {
-                let padding = Edges::all(px(0.));
-                (cx.theme().tokens.tab_bar.into(), padding, px(0.))
+                let padding = Edges::all(Rems::ZERO);
+                (cx.theme().tokens.tab_bar.into(), padding, Rems::ZERO)
             }
             TabVariant::Outline => {
-                let padding = Edges::all(px(0.));
+                let padding = Edges::all(Rems::ZERO);
                 (cx.theme().transparent.into(), padding, default_gap)
             }
             TabVariant::Pill => {
-                let padding = Edges::all(px(0.));
-                (cx.theme().transparent.into(), padding, px(4.))
+                let padding = Edges::all(Rems::ZERO);
+                (cx.theme().transparent.into(), padding, rems(0.25))
             }
             TabVariant::Segmented => {
                 let padding_x = match self.size {
-                    Size::XSmall => px(2.),
-                    Size::Small => px(3.),
-                    _ => px(4.),
+                    Size::XSmall => rems(0.125),
+                    Size::Small => rems(0.1875),
+                    _ => rems(0.25),
                 };
                 let padding = Edges {
                     left: padding_x,
@@ -427,22 +427,26 @@ impl RenderOnce for TabBar {
                     ..Default::default()
                 };
 
-                (cx.theme().tokens.tab_bar_segmented.into(), padding, px(2.))
+                (
+                    cx.theme().tokens.tab_bar_segmented.into(),
+                    padding,
+                    rems(0.125),
+                )
             }
             TabVariant::Underline => {
                 // This gap is same as the tab inner_paddings
                 let gap = match self.size {
-                    Size::XSmall => px(10.),
-                    Size::Small => px(12.),
-                    Size::Large => px(20.),
-                    _ => px(16.),
+                    Size::XSmall => rems(0.625),
+                    Size::Small => rems(0.75),
+                    Size::Large => rems(1.25),
+                    _ => rems(1.),
                 };
 
-                (cx.theme().transparent.into(), Edges::all(px(0.)), gap)
+                (cx.theme().transparent.into(), Edges::all(Rems::ZERO), gap)
             }
             TabVariant::Folder => (
                 cx.theme().tokens.tab_bar.into(),
-                Edges::all(px(0.)),
+                Edges::all(Rems::ZERO),
                 FOLDER_TAB_GAP,
             ),
         };
@@ -451,7 +455,7 @@ impl RenderOnce for TabBar {
         // suffix center on the full height like the tabs' content does.
         let tabs_top_padding = match self.variant {
             TabVariant::Folder => FolderTabMetrics::new(self.size, cx).top_padding,
-            _ => px(0.),
+            _ => Rems::ZERO,
         };
 
         let has_indicator = matches!(
