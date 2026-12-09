@@ -576,6 +576,7 @@ impl PreparedItem {
         let is_open = row.expanded;
         let is_focused = focused_item == Some(&row.id);
         let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
+        let context_menu = item.context_menu.clone();
 
         div()
             .when_some(focus.cloned(), |this, focus| {
@@ -726,16 +727,8 @@ impl PreparedItem {
                             this
                         }
                     })
-                    .map(|this| {
-                        if let Some(context_menu) = item.context_menu {
-                            this.context_menu(move |menu, window, cx| {
-                                context_menu(menu, window, cx)
-                            })
-                            .into_any_element()
-                        } else {
-                            this.a11y_disabled(is_disabled).into_any_element()
-                        }
-                    }),
+                    .a11y_disabled(is_disabled)
+                    .into_any_element(),
             )
             .when(is_open, |this| {
                 this.child(
@@ -756,7 +749,14 @@ impl PreparedItem {
                         ),
                 )
             })
-            .into_any_element()
+            .map(|this| {
+                if let Some(context_menu) = context_menu {
+                    this.context_menu(move |menu, window, cx| context_menu(menu, window, cx))
+                        .into_any_element()
+                } else {
+                    this.into_any_element()
+                }
+            })
     }
 }
 
@@ -860,6 +860,11 @@ mod tests {
                 SidebarMenu::new()
                     .child(SidebarMenuItem::new("Inbox"))
                     .child(SidebarMenuItem::new("Archive").disable(true))
+                    .child(
+                        SidebarMenuItem::new("Deleted")
+                            .disable(true)
+                            .context_menu(|menu, _, _| menu),
+                    )
                     .render("menu", window, cx)
             }
         }
@@ -879,6 +884,7 @@ mod tests {
             };
             assert_eq!(disabled("Inbox"), None);
             assert_eq!(disabled("Archive"), Some(true));
+            assert_eq!(disabled("Deleted"), Some(true));
         });
     }
 
