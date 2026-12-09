@@ -4,7 +4,8 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DefiniteLength, DismissEvent, Edges,
     EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    RenderOnce, StyleRefinement, Styled, Window, WindowControlArea, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     ElementExt as _, LayoutDirection, LogicalStyledExt as _, Sheet as BaseSheet,
@@ -185,7 +186,13 @@ impl RenderOnce for Sheet {
             .occlude()
             .w(size.width)
             .h(size.height)
-            .bg(overlay_color(self.overlay, cx));
+            .bg(overlay_color(self.overlay, cx))
+            // The overlay covers the window title bar. Keep that strip a
+            // window drag area, as the dialog backdrop is, instead of a dead
+            // strip that swallows the press.
+            .when(self.overlay, |this| {
+                this.window_control_area(WindowControlArea::Drag)
+            });
 
         let surface = v_flex()
             .id("sheet-content")
@@ -274,6 +281,7 @@ impl RenderOnce for Sheet {
             .left(frame_insets.left)
             .w(size.width)
             .h(size.height)
+            .dismiss_before_y(frame_insets.top + top)
             .focus_handle(self.focus_handle)
             .overlay_interactive(self.overlay)
             .overlay_closable(self.overlay && self.overlay_closable)
@@ -287,6 +295,80 @@ impl RenderOnce for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::WindowState;
+    use gpui::{
+        AppContext as _, Context, Modifiers, Render, StatefulInteractiveElement as _,
+        TestAppContext, VisualTestContext, point, size,
+    };
+    use std::cell::Cell;
+
+    struct SheetHost {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for SheetHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().size_full().child(
+                div()
+                    .id("under-sheet")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(200.))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+        }
+    }
+
+    fn sheet_window(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let counter = clicks.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| SheetHost { clicks: counter });
+            crate::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, clicks)
+    }
+
+    fn open_sheet(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.open_sheet(cx, |sheet, _, _| sheet.title("Inspector").child("Details"))
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The overlay covers the window title bar, which is window chrome. A
+    /// press there must neither dismiss the sheet nor reach the application
+    /// below it, while the overlay below still dismisses.
+    #[gpui::test]
+    fn a_press_on_the_title_bar_does_not_dismiss_the_sheet(cx: &mut TestAppContext) {
+        let (cx, clicks) = sheet_window(cx);
+        open_sheet(cx);
+
+        cx.simulate_click(point(px(100.), px(10.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_some(),
+                "a press on the title bar dismissed the sheet"
+            );
+        });
+        assert_eq!(clicks.get(), 0, "the press reached the application");
+
+        cx.simulate_click(point(px(100.), px(100.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_none(),
+                "the overlay below the title bar no longer dismisses the sheet"
+            );
+        });
+    }
 
     #[test]
     fn rtl_mirrors_left_and_right_sheets() {
