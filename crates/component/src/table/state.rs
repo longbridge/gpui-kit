@@ -1263,6 +1263,17 @@ where
 
         cx.stop_propagation();
 
+        // A column can opt out of selection, e.g. an action column of buttons
+        // or checkboxes: its cells never become the selected cell.
+        if !self
+            .col_groups
+            .get(col_ix)
+            .map(|col_group| col_group.column.selectable)
+            .unwrap_or(false)
+        {
+            return;
+        }
+
         let is_double_click = e.click_count() == 2;
 
         // When the row header column is hidden, a single click on the
@@ -4385,5 +4396,90 @@ mod tests {
             visible_cols.contains(&8),
             "expected column 8 in visible range, got {visible_cols:?}"
         );
+    }
+
+    struct SelectableColumnsDelegate;
+
+    impl TableDelegate for SelectableColumnsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            2
+        }
+        fn rows_count(&self, _: &App) -> usize {
+            3
+        }
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            let column =
+                Column::new(format!("col-{col_ix}"), format!("Col {col_ix}")).width(px(120.));
+            if col_ix == 1 {
+                column.selectable(false)
+            } else {
+                column
+            }
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    /// A column that opts out of selection keeps its cells out of the
+    /// selection when they are clicked, as `Column::selectable` documents.
+    /// Columns that did not opt out still select normally.
+    #[gpui::test]
+    fn clicking_a_cell_in_a_non_selectable_column_keeps_the_selection(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseClickEvent, MouseUpEvent};
+
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| {
+            TableState::new(SelectableColumnsDelegate, window, cx).cell_selectable(true)
+        });
+
+        window
+            .update(cx, |table, window, cx| {
+                let click_cell =
+                    |table: &mut TableState<SelectableColumnsDelegate>,
+                     row: usize,
+                     col: usize,
+                     window: &mut Window,
+                     cx: &mut Context<TableState<SelectableColumnsDelegate>>| {
+                        let position = point(px(10.), px(10.));
+                        let click = ClickEvent::Mouse(MouseClickEvent {
+                            down: MouseDownEvent {
+                                button: MouseButton::Left,
+                                position,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            },
+                            up: MouseUpEvent {
+                                button: MouseButton::Left,
+                                position,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            },
+                        });
+                        table.on_cell_click(&click, row, col, window, cx);
+                    };
+
+                click_cell(table, 0, 1, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::None,
+                    "a non-selectable column must not select its cells"
+                );
+
+                click_cell(table, 0, 0, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 0),
+                    "a selectable column still selects its cells"
+                );
+            })
+            .unwrap();
     }
 }
