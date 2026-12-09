@@ -3816,7 +3816,7 @@ pub(super) struct PrepaintState {
     range_decoration_frames: Vec<(Path, Hsla)>,
     gutter_decorations: Vec<PaintQuad>,
     hover_definition_hitbox: Option<Hitbox>,
-    indent_guides_path: Option<Path>,
+    indent_guides_path: Option<crate::input::indent::IndentGuidePaths>,
     /// The whole input, for deciding whether a long press started in it.
     hitbox: Hitbox,
     bounds: Bounds<Pixels>,
@@ -5023,8 +5023,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
 
             // Paint indent guides
-            if let Some(path) = prepaint.indent_guides_path.take() {
-                window.paint_path(path, editor_style.border.opacity(0.85));
+            if let Some(guides) = prepaint.indent_guides_path.take() {
+                if let Some(path) = guides.normal {
+                    window.paint_path(path, editor_style.border.opacity(0.85));
+                }
+                if let Some(path) = guides.active {
+                    window.paint_path(path, editor_style.muted_foreground.opacity(0.6));
+                }
             }
 
             // Application decorations sit below the user's selection.

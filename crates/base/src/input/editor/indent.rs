@@ -107,7 +107,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         layout.width
     }
 
-    /// The indent guides of the visible rows.
+    /// The indent guides of the visible rows, split into the normal guides
+    /// and the guide of the block that holds the cursor.
     ///
     /// Blank lines (empty, or only spaces, tabs and `\r`) take their guides
     /// from the lines around them, also beyond the viewport's edges, and a
@@ -119,7 +120,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         last_layout: &LastLayout,
         text_style: &TextStyle,
         window: &mut Window,
-    ) -> Option<Path> {
+    ) -> Option<IndentGuidePaths> {
         if !state.is_multi_line() || !state.mode.has_indent_guides() {
             return None;
         }
@@ -155,26 +156,50 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .find_map(&indent_of);
         let below = (last + 1..state.text.lines_len().min(last + 1 + CONTEXT_SCAN_LINES))
             .find_map(&indent_of);
-        let guides = row_guides(&rows, above, below, width);
+        let cursor_row = state.text.offset_to_point(state.cursor()).row;
+        let cursor = last_layout
+            .visible_buffer_lines
+            .iter()
+            .position(|&row| row == cursor_row);
+        let guides = row_guides(&rows, above, below, width, cursor);
 
         let line_height = last_layout.line_height;
-        let mut builder = PathBuilder::stroke(px(1.));
+        let mut normal = PathBuilder::stroke(px(1.));
+        let mut active = PathBuilder::stroke(px(1.));
+        let mut has_active = false;
         let mut offset_y = last_layout.visible_top;
-        for (ix, (&count, line_layout)) in guides.iter().zip(last_layout.lines.iter()).enumerate() {
+        for (ix, (row, line_layout)) in guides.iter().zip(last_layout.lines.iter()).enumerate() {
             let (spacer_above, spacer_below) = last_layout.spacers(ix);
             offset_y += spacer_above;
             let height = line_layout.wrapped_lines.len().max(1) * line_height;
-            for level in 0..count {
+            for level in 0..row.count {
                 let x = last_layout.text_origin_x + indent_width * level as f32;
+                let builder = if row.active == Some(level) {
+                    has_active = true;
+                    &mut active
+                } else {
+                    &mut normal
+                };
                 builder.move_to(point(x, offset_y));
                 builder.line_to(point(x, offset_y + height));
             }
             offset_y += height + spacer_below;
         }
 
-        builder.translate(bounds.origin);
-        builder.build().ok()
+        normal.translate(bounds.origin);
+        active.translate(bounds.origin);
+        Some(IndentGuidePaths {
+            normal: normal.build().ok(),
+            active: has_active.then(|| active.build().ok()).flatten(),
+        })
     }
+}
+
+/// The laid-out indent guides of one frame.
+pub(crate) struct IndentGuidePaths {
+    pub(crate) normal: Option<Path>,
+    /// The guide of the block that holds the cursor, drawn stronger.
+    pub(crate) active: Option<Path>,
 }
 
 /// Indent guides are a code-editor affordance.
