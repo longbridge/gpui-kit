@@ -2,9 +2,9 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use anyhow::Result;
 use gpui::{App, Context, Font, Pixels, SharedString, Task, Window};
-use instant::Duration;
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel};
 use ropey::Rope;
+use std::time::Duration;
 
 use crate::input::{EditorMode, InputBaseState, Lsp, RopeExt};
 

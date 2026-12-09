@@ -38,7 +38,7 @@ use crate::{
     text::selection::word_range_at,
     text::state::LineSpan,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
-    text_selection::text_rows_extent,
+    text_selection::{SelectionLayout, project_selection_lines, rows_extent_for_lines},
 };
 
 /// The style applied to one range of inline text.
@@ -671,33 +671,13 @@ impl PaintedSelectionLayout {
         }
     }
 
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        let mut origin = self.bounds.origin;
-        let mut start = 0;
-        for line in &self.lines {
-            let end = start + line.len();
-            if index < start {
-                break;
-            }
-            if index <= end {
-                return Some(origin + line.position_for_index(index - start, self.line_height)?);
-            }
-            origin.y += line.size(self.line_height).height;
-            start = end + 1;
-        }
-        None
-    }
-
     fn rows_extent(&self) -> (Pixels, Pixels) {
-        let top = self.bounds.top();
-        let mut last_line_top = top;
-        for line in self.lines.iter().take(self.lines.len().saturating_sub(1)) {
-            last_line_top += line.size(self.line_height).height;
-        }
-        let last_row_top = self.lines.last().map_or(top, |line| {
-            last_line_top + line.wrap_boundaries.len() as f32 * self.line_height
-        });
-        (top, last_row_top + self.line_height)
+        rows_extent_for_lines(
+            &self.lines,
+            self.bounds.top(),
+            self.line_height,
+            self.line_height,
+        )
     }
 }
 
@@ -1575,11 +1555,21 @@ impl Element for Inline {
             let copy_layout = PaintedSelectionLayout::new(&text_layout);
             let adapter = &text_view_state.read(cx).selection_adapter;
             if is_selectable {
-                let text_bounds = Self::text_line_bounds(
-                    &copy_layout,
-                    text_layout.line_height(),
-                    window.content_mask().bounds,
-                );
+                let mask_bounds = window.content_mask().bounds;
+                let mut text_bounds =
+                    Self::text_line_bounds(&copy_layout, text_layout.line_height(), mask_bounds);
+                // A one-row fragment of a taller line box (one raised by a
+                // tall inline image) hits as text across the whole line, as
+                // a browser line does, not only across its glyph box.
+                if let Some(row) = self.selection_bounds
+                    && let [bounds] = text_bounds.as_mut_slice()
+                {
+                    *bounds = Bounds::from_corners(
+                        point(bounds.left(), bounds.top().min(row.top())),
+                        point(bounds.right(), bounds.bottom().max(row.bottom())),
+                    )
+                    .intersect(&mask_bounds);
+                }
                 adapter.register_inline(text_bounds);
                 adapter.register_text_run(
                     crate::TextSelectionRun::new(
@@ -1949,23 +1939,24 @@ fn range_carets(
 
 trait SelectionGeometry {
     fn len(&self) -> usize;
+    fn origin(&self) -> Point<Pixels>;
     fn line_height(&self) -> Pixels;
-    fn rows_extent(&self) -> (Pixels, Pixels);
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>>;
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R;
 }
 
 impl SelectionGeometry for TextLayout {
     fn len(&self) -> usize {
         TextLayout::len(self)
     }
+    fn origin(&self) -> Point<Pixels> {
+        TextLayout::bounds(self).origin
+    }
     fn line_height(&self) -> Pixels {
         TextLayout::line_height(self)
     }
-    fn rows_extent(&self) -> (Pixels, Pixels) {
-        text_rows_extent(self, self.line_height())
-    }
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        TextLayout::position_for_index(self, index)
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
+        let lines = TextLayout::line_layouts(self);
+        f(&lines)
     }
 }
 
@@ -1973,14 +1964,14 @@ impl SelectionGeometry for PaintedSelectionLayout {
     fn len(&self) -> usize {
         self.len
     }
+    fn origin(&self) -> Point<Pixels> {
+        self.bounds.origin
+    }
     fn line_height(&self) -> Pixels {
         self.line_height
     }
-    fn rows_extent(&self) -> (Pixels, Pixels) {
-        self.rows_extent()
-    }
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        self.position_for_index(index)
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
+        f(&self.lines)
     }
 }
 
@@ -1993,56 +1984,22 @@ fn project_selection(
     selection_start: Point<Pixels>,
     selection_end: Point<Pixels>,
 ) -> Option<Selection> {
-    if text.is_empty() {
-        return None;
-    }
-    let line_height = text_layout.line_height();
-    let (rows_top, rows_bottom) = match selection_bounds {
-        Some(bounds) => (bounds.top(), bounds.bottom()),
-        None => text_layout.rows_extent(),
-    };
-    let band_top = selection_start.y.min(selection_end.y);
-    let band_bottom = selection_start.y.max(selection_end.y);
-    if rows_bottom <= band_top || rows_top > band_bottom {
-        return None;
-    }
-    if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= text.len() {
-        return Some((0..text.len()).into());
-    }
-
-    let row_left = text_layout.position_for_index(0).map(|origin| origin.x);
-    let mut selection: Option<Selection> = None;
-    for (offset, c) in text.char_indices() {
-        let Some(mut pos) = text_layout.position_for_index(offset) else {
-            continue;
-        };
-        let next_offset = offset + c.len_utf8();
-        let mut char_width = line_height.half();
-        match (text_layout.position_for_index(next_offset), row_left) {
-            (Some(next_pos), _) if next_pos.y == pos.y => char_width = next_pos.x - pos.x,
-            // GPUI places a wrap boundary at the end of the row above, but its
-            // glyph starts the next row.
-            (Some(next_pos), Some(row_left)) if c != '\n' && next_pos.y > pos.y => {
-                pos = point(row_left, next_pos.y);
-                char_width = next_pos.x - row_left;
-            }
-            _ => {}
-        }
-        let selection_pos = selection_bounds.map_or(pos, |bounds| point(pos.x, bounds.top()));
-        let selection_height = selection_bounds.map_or(line_height, |bounds| bounds.size.height);
-        if point_in_text_selection(
-            selection_pos,
-            char_width,
-            selection_start,
-            selection_end,
-            selection_height,
-        ) {
-            selection
-                .get_or_insert_with(|| Selection::new(offset, offset))
-                .end = next_offset;
-        }
-    }
-    selection
+    text_layout
+        .with_lines(|lines| {
+            project_selection_lines(
+                text,
+                SelectionLayout {
+                    lines,
+                    len: text_layout.len(),
+                    origin: text_layout.origin(),
+                    line_height: text_layout.line_height(),
+                    selection_bounds,
+                },
+                selection_start,
+                selection_end,
+            )
+        })
+        .map(Selection::from)
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.
@@ -2409,6 +2366,185 @@ mod row_selection_tests {
             }
         });
     }
+
+    /// The character walk `project_selection` replaced, kept as the oracle.
+    fn project_selection_by_character(
+        text: &str,
+        text_layout: &TextLayout,
+        selection_bounds: Option<Bounds<Pixels>>,
+        selection_start: Point<Pixels>,
+        selection_end: Point<Pixels>,
+    ) -> Option<Selection> {
+        if text.is_empty() {
+            return None;
+        }
+        let line_height = text_layout.line_height();
+        let (rows_top, rows_bottom) = match selection_bounds {
+            Some(bounds) => (bounds.top(), bounds.bottom()),
+            None => crate::text_selection::text_rows_extent(text_layout, line_height),
+        };
+        let band_top = selection_start.y.min(selection_end.y);
+        let band_bottom = selection_start.y.max(selection_end.y);
+        if rows_bottom <= band_top || rows_top > band_bottom {
+            return None;
+        }
+        if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= text.len() {
+            return Some((0..text.len()).into());
+        }
+
+        let row_left = text_layout.position_for_index(0).map(|origin| origin.x);
+        let mut selection: Option<Selection> = None;
+        for (offset, c) in text.char_indices() {
+            let Some(mut pos) = text_layout.position_for_index(offset) else {
+                continue;
+            };
+            let next_offset = offset + c.len_utf8();
+            let mut char_width = line_height.half();
+            match (text_layout.position_for_index(next_offset), row_left) {
+                (Some(next_pos), _) if next_pos.y == pos.y => char_width = next_pos.x - pos.x,
+                (Some(next_pos), Some(row_left)) if c != '\n' && next_pos.y > pos.y => {
+                    pos = point(row_left, next_pos.y);
+                    char_width = next_pos.x - row_left;
+                }
+                _ => {}
+            }
+            let selection_pos = selection_bounds.map_or(pos, |bounds| point(pos.x, bounds.top()));
+            let selection_height =
+                selection_bounds.map_or(line_height, |bounds| bounds.size.height);
+            if point_in_text_selection(
+                selection_pos,
+                char_width,
+                selection_start,
+                selection_end,
+                selection_height,
+            ) {
+                selection
+                    .get_or_insert_with(|| Selection::new(offset, offset))
+                    .end = next_offset;
+            }
+        }
+        selection
+    }
+
+    #[test]
+    fn row_projection_matches_the_character_walk() {
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        in_prepaint(&mut app, |window, cx| {
+            let style = TextStyle {
+                font_family: BODY.into(),
+                font_size: px(16.).into(),
+                ..Default::default()
+            };
+            let origin = point(px(7.), px(11.3));
+            let bold = InlineHighlight::from(HighlightStyle {
+                font_weight: Some(gpui::FontWeight::BOLD),
+                ..Default::default()
+            });
+
+            let cases: &[(&str, Vec<(Range<usize>, InlineHighlight)>)] = &[
+                ("", vec![]),
+                ("one row", vec![]),
+                (
+                    "a long paragraph that wraps onto several rows of eight pixel glyphs",
+                    vec![(7..26, bold.clone()), (40..55, bold.clone())],
+                ),
+                (
+                    "first line\nsecond line that also wraps around\n\nfourth",
+                    vec![(11..28, bold)],
+                ),
+                ("中文与 English 混排的一段文字也会换行", vec![]),
+                ("aé🙂z family 👨‍👩‍👧‍👦 e\u{0301} end", vec![]),
+                ("trailing newline\n", vec![]),
+                ("\n\n", vec![]),
+                ("crlf line\r\nsecond wrapped line here\r\n", vec![]),
+                ("aaaa b\nc", vec![]),
+            ];
+
+            for (text, highlights) in cases {
+                for wrap_width in [40., 100., 1000.] {
+                    let runs = text_runs(text.len(), &style, highlights);
+                    let styled =
+                        StyledText::new(SharedString::from((*text).to_string())).with_runs(runs);
+                    let layout = styled.layout().clone();
+                    let mut element = gpui::IntoElement::into_any_element(styled);
+                    element.layout_as_root(
+                        size(
+                            AvailableSpace::Definite(px(wrap_width)),
+                            AvailableSpace::MinContent,
+                        ),
+                        window,
+                        cx,
+                    );
+                    element.prepaint_at(origin, window, cx);
+                    let painted = PaintedSelectionLayout::new(&layout);
+                    let line_height = layout.line_height();
+                    let row_count = rows(&layout).len().max(1);
+                    let fixed_bounds = Bounds::new(
+                        point(origin.x, origin.y + px(3.)),
+                        size(px(wrap_width), line_height + px(4.)),
+                    );
+
+                    // Sample y positions above, inside (mid & exact edges), and below the layout.
+                    let mut ys = vec![origin.y - line_height, origin.y - px(0.5)];
+                    for row in 0..row_count {
+                        ys.push(origin.y + line_height * row as f32);
+                        ys.push(origin.y + line_height * (row as f32 + 0.5));
+                    }
+                    ys.push(origin.y + line_height * row_count as f32);
+                    ys.push(origin.y + line_height * (row_count as f32 + 1.));
+
+                    let xs = [
+                        origin.x - px(5.),
+                        origin.x,
+                        origin.x + px(12.),
+                        origin.x + px(wrap_width * 0.5),
+                        origin.x + px(wrap_width + 20.),
+                    ];
+
+                    for selection_bounds in [None, Some(fixed_bounds)] {
+                        // Test single-row, exact-edge, multi-row, reversed, and enclosing drags.
+                        let mut drags = Vec::new();
+                        for &y in &ys {
+                            drags.push((point(xs[0], y), point(xs[4], y)));
+                            drags.push((point(xs[1], y), point(xs[3], y)));
+                            drags.push((point(xs[3], y), point(xs[2], y)));
+                            drags.push((point(xs[2], y), point(xs[2], y)));
+                        }
+                        for (i, &y0) in ys.iter().enumerate() {
+                            for &y1 in ys.iter().skip(i + 1).step_by(2) {
+                                drags.push((point(xs[1], y0), point(xs[3], y1)));
+                                drags.push((point(xs[3], y1), point(xs[1], y0)));
+                                drags.push((point(xs[4], y0), point(xs[0], y1)));
+                                drags.push((point(xs[0], y0), point(xs[4], y1)));
+                            }
+                        }
+
+                        for (start, end) in drags {
+                            let expected = project_selection_by_character(
+                                text,
+                                &layout,
+                                selection_bounds,
+                                start,
+                                end,
+                            );
+                            let actual_layout =
+                                project_selection(text, &layout, selection_bounds, start, end);
+                            let actual_painted =
+                                project_selection(text, &painted, selection_bounds, start, end);
+                            assert_eq!(
+                                actual_layout, expected,
+                                "TextLayout mismatch for {text:?} wrap={wrap_width} bounds={selection_bounds:?} start={start:?} end={end:?}"
+                            );
+                            assert_eq!(
+                                actual_painted, expected,
+                                "PaintedSelectionLayout mismatch for {text:?} wrap={wrap_width} bounds={selection_bounds:?} start={start:?} end={end:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2418,6 +2554,7 @@ mod range_highlight_tests {
         test_draw::in_prepaint,
         test_fonts::{BODY, WideMonoTextSystem},
     };
+    use crate::text_selection::text_rows_extent;
     use gpui::{AvailableSpace, TestApp, size};
 
     /// Lays `text` out at `wrap_width` and returns the highlight boxes of

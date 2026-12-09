@@ -162,7 +162,16 @@ pub fn icon_named(input: TokenStream) -> TokenStream {
 
     let variants: Vec<proc_macro2::Ident> = entries
         .iter()
-        .map(|(name, _)| proc_macro2::Ident::new(name, proc_macro2::Span::call_site()))
+        .map(|(name, _)| {
+            let name = if name.chars().next().is_some_and(|ch| ch.is_numeric())
+                && syn::parse_str::<syn::Ident>(name).is_err()
+            {
+                format!("Icon{name}")
+            } else {
+                name.clone()
+            };
+            proc_macro2::Ident::new(&name, proc_macro2::Span::call_site())
+        })
         .collect();
     let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
 

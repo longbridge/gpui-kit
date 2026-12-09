@@ -633,6 +633,53 @@ mod rendering {
             .count()
     }
 
+    /// A 64x64 red PNG.
+    const RED_64: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC";
+
+    struct LoneImage;
+    impl Render for LoneImage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let source = format!(
+                "<img src=\"{RED_64}\" height=\"40\">\n\nThe paragraph above has only a picture in it.\n\n<q>quotation</q>\n"
+            );
+            div()
+                .size_full()
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
+                .p(px(8.))
+                .child(TextView::markdown("lone-image", source))
+        }
+    }
+
+    /// A picture alone in its paragraph takes the `height` it is given, as it
+    /// does among words (#4426).
+    fn a_lone_image_takes_its_height() {
+        let mut cx = context(Arc::new(Assets));
+        let handle = open_window(&mut cx, (320., 200.), |_, _| LoneImage);
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let image = cx.capture_screenshot(handle).unwrap();
+        if let Ok(path) = std::env::var("RENDERING_SAVE_LONE_IMAGE") {
+            image.save(path).unwrap();
+        }
+        let (w, h) = image.dimensions();
+        let scale = w as f32 / 320.;
+        let red_rows = (0..h)
+            .filter(|&y| {
+                (0..w).any(|x| {
+                    let p = image.get_pixel(x, y);
+                    p[0] > 200 && p[1] < 60 && p[2] < 60
+                })
+            })
+            .count() as f32;
+        assert!(
+            (red_rows / scale - 40.).abs() <= 1.,
+            "the picture is {}px high, not the 40px its height asks for",
+            red_rows / scale
+        );
+    }
+
     fn wrapped_cjk_with_inline_code_stays_within_the_wrap_width() {
         for width in [300., 330., 360., 390., 420., 450., 480.] {
             let columns = ink_past_wrap_width(width);
@@ -1493,6 +1540,9 @@ mod rendering {
             hovering_a_link_takes_the_link_hover_color(mode);
             println!("passed hovering_a_link_takes_the_link_hover_color ({mode:?})");
         }
+        println!("running a_lone_image_takes_its_height");
+        a_lone_image_takes_its_height();
+        println!("passed a_lone_image_takes_its_height");
         println!("running wrapped_cjk_with_inline_code_stays_within_the_wrap_width");
         wrapped_cjk_with_inline_code_stays_within_the_wrap_width();
         println!("passed wrapped_cjk_with_inline_code_stays_within_the_wrap_width");

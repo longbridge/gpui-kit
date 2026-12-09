@@ -373,7 +373,7 @@ impl Render for TooltipOverlay {
                 )),
         )
         .with_priority(TOOLTIP_PRIORITY)
-        .extend_beyond_window()
+        .extend_beyond_window(cx)
         .into_any_element()
     }
 }

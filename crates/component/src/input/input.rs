@@ -881,6 +881,10 @@ impl RenderOnce for Input {
             .id
             .unwrap_or_else(|| ("input", state.entity_id()).into());
         BaseInput::new(id)
+            // The editor owns text semantics. Delegating `semantic_owner` keeps
+            // this frame presentational while scoping addon controls, custom
+            // IDs and focus styling without registering the editor's
+            // FocusHandle a second time.
             .semantic_owner(state.entity_id())
             .focused(focused)
             .disabled(disabled)
@@ -919,10 +923,6 @@ impl RenderOnce for Input {
                     )
                 })
             })
-            // The editor owns text semantics. The frame still scopes addon
-            // controls, custom IDs and focus styling without registering the
-            // editor's FocusHandle a second time.
-            .role(RoleOverride::Presentational)
             .flex_row_dir(cx)
             .size_full()
             .line_height(LINE_HEIGHT)

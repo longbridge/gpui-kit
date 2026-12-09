@@ -1,4 +1,5 @@
-use instant::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::auto_close::AutoClosedPairs;
 use crate::input::change::Change;

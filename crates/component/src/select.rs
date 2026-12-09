@@ -685,7 +685,7 @@ where
                             cx,
                         ))
                         .with_priority(gpui_base::POPUP_PRIORITY)
-                        .extend_beyond_window(),
+                        .extend_beyond_window(cx),
                     )
                 }),
         )
@@ -1001,9 +1001,22 @@ mod tests {
     /// 100px down it).
     #[gpui::test]
     fn a_list_without_room_on_either_side_is_shortened_beside_its_trigger(cx: &mut TestAppContext) {
+        assert_list_is_shortened_beside_its_trigger(true, cx);
+    }
+
+    /// With popups kept in their windows, the room beyond the window is not
+    /// the list's even where the platform could show it there.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_list_kept_in_its_window_is_shortened_to_the_window(cx: &mut TestAppContext) {
+        assert_list_is_shortened_beside_its_trigger(false, cx);
+    }
+
+    fn assert_list_is_shortened_beside_its_trigger(beyond_window: bool, cx: &mut TestAppContext) {
         use gpui::{Bounds, WindowBounds, WindowOptions, point, px, size};
 
         cx.update(crate::init);
+        cx.update(|cx| gpui_base::set_popups_beyond_window(beyond_window, cx));
         let select_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
             cx.open_window(
@@ -1043,7 +1056,7 @@ mod tests {
                     size(px(1200.), px(500.)),
                 )))
             });
-            px(400. - 8.)
+            px(if beyond_window { 400. - 8. } else { 300. - 8. })
         } else {
             px(300. - 8.)
         };

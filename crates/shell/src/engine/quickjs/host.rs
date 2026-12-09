@@ -839,12 +839,7 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
         "__storage_remove",
         Func::from(|ctx: Ctx<'_>, session: bool, key: String| -> JsResult<()> {
             with_storage(&ctx, session, |store| {
-                store
-                    .values()
-                    .map_err(|error| fail(&ctx, &error))?
-                    .remove(&key);
-                store.touch();
-                Ok(())
+                store.remove(&key).map_err(|error| fail(&ctx, &error))
             })?;
             schedule_persist(&ctx);
             Ok(())
@@ -854,16 +849,12 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
     globals.set(
         "__storage_clear",
         Func::from(|ctx: Ctx<'_>, session: bool| -> JsResult<()> {
-            with_storage(&ctx, session, |store| {
-                let values = store.values().map_err(|error| fail(&ctx, &error))?;
-                if values.is_empty() {
-                    return Ok(());
-                }
-                values.clear();
-                store.touch();
-                Ok(())
+            let cleared = with_storage(&ctx, session, |store| {
+                store.clear().map_err(|error| fail(&ctx, &error))
             })?;
-            schedule_persist(&ctx);
+            if cleared {
+                schedule_persist(&ctx);
+            }
             Ok(())
         }),
     )?;

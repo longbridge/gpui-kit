@@ -3,17 +3,21 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
-    InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, Style, Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window,
-    point, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId,
+    EventEmitter, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
+    InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextLayout,
+    TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout, point, px,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
@@ -220,6 +224,9 @@ pub struct TextSelectionRegistration {
     bounds: Bounds<Pixels>,
     scroll_offset: Point<Pixels>,
     scope: TextSelectionScopeId,
+    /// The innermost element marked with
+    /// [`crate::ElementExt::contain_text_selection`] around the participant.
+    containment: Containment,
     document_order: u64,
     paint_order: bool,
     text_bounds: Vec<Bounds<Pixels>>,
@@ -236,6 +243,7 @@ impl TextSelectionRegistration {
             bounds,
             scroll_offset: Point::default(),
             scope: TextSelectionScopeId::default(),
+            containment: None,
             document_order: 0,
             paint_order: false,
             text_bounds: Vec::new(),
@@ -492,53 +500,587 @@ fn selection_range_for_run(
     selection_start: Point<Pixels>,
     selection_end: Point<Pixels>,
 ) -> Option<Range<usize>> {
-    if run.text.len() != run.layout.len() {
+    if run.text.len() != run.layout.len() || run.text.is_empty() {
         return None;
     }
 
-    if run.text.is_empty() {
+    let lines = run.layout.line_layouts();
+    project_selection_lines(
+        &run.text,
+        SelectionLayout {
+            lines: &lines,
+            len: run.layout.len(),
+            origin: run.layout.bounds().origin,
+            line_height: run.layout.line_height(),
+            selection_bounds: None,
+        },
+        selection_start,
+        selection_end,
+    )
+}
+
+/// Borrowed layout geometry for projecting a drag selection without repeating
+/// per-character `position_for_index` scans.
+pub(crate) struct SelectionLayout<'a> {
+    pub(crate) lines: &'a [Arc<WrappedLineLayout>],
+    pub(crate) len: usize,
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) line_height: Pixels,
+    pub(crate) selection_bounds: Option<Bounds<Pixels>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowSelection {
+    None,
+    All,
+    Range {
+        min_x: Option<Pixels>,
+        max_x: Option<Pixels>,
+    },
+}
+
+fn classify_row(
+    row_y: Pixels,
+    row_height: Pixels,
+    selection_start: Point<Pixels>,
+    selection_end: Point<Pixels>,
+) -> RowSelection {
+    let top = selection_start.y.min(selection_end.y);
+    let bottom = selection_start.y.max(selection_end.y);
+    if row_y + row_height <= top || row_y > bottom {
+        return RowSelection::None;
+    }
+
+    let point_in_line = |point: Point<Pixels>| point.y >= row_y && point.y < row_y + row_height;
+    if point_in_line(selection_start) && point_in_line(selection_end) {
+        return RowSelection::Range {
+            min_x: Some(selection_start.x.min(selection_end.x)),
+            max_x: Some(selection_start.x.max(selection_end.x)),
+        };
+    }
+
+    let (top_point, bottom_point) = if selection_start.y < selection_end.y {
+        (selection_start, selection_end)
+    } else {
+        (selection_end, selection_start)
+    };
+    if point_in_line(top_point) {
+        RowSelection::Range {
+            min_x: Some(top_point.x),
+            max_x: None,
+        }
+    } else if point_in_line(bottom_point) {
+        RowSelection::Range {
+            min_x: None,
+            max_x: Some(bottom_point.x),
+        }
+    } else {
+        RowSelection::All
+    }
+}
+
+fn x_in_row_selection(x: Pixels, min_x: Option<Pixels>, max_x: Option<Pixels>) -> bool {
+    min_x.is_none_or(|min| x >= min) && max_x.is_none_or(|max| x <= max)
+}
+
+fn extend_selection(selection: &mut Option<Range<usize>>, start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+    match selection {
+        Some(range) => {
+            range.start = range.start.min(start);
+            range.end = range.end.max(end);
+        }
+        None => *selection = Some(start..end),
+    }
+}
+
+fn intersecting_row_range(
+    line_origin_y: Pixels,
+    line_height: Pixels,
+    row_count: usize,
+    band_top: Pixels,
+    band_bottom: Pixels,
+) -> (usize, usize) {
+    let mut first = (((band_top - line_origin_y) / line_height).floor() as isize)
+        .clamp(0, row_count as isize) as usize;
+    while first > 0 && line_origin_y + (first - 1) as f32 * line_height + line_height > band_top {
+        first -= 1;
+    }
+    while first < row_count && line_origin_y + first as f32 * line_height + line_height <= band_top
+    {
+        first += 1;
+    }
+
+    let mut last_excl = (((band_bottom - line_origin_y) / line_height).floor() as isize + 1)
+        .clamp(0, row_count as isize) as usize;
+    while last_excl < row_count && line_origin_y + last_excl as f32 * line_height <= band_bottom {
+        last_excl += 1;
+    }
+    while last_excl > first && line_origin_y + (last_excl - 1) as f32 * line_height > band_bottom {
+        last_excl -= 1;
+    }
+
+    (first, last_excl)
+}
+
+fn boundary_glyph(unwrapped: &LineLayout, boundary: WrapBoundary) -> Option<&ShapedGlyph> {
+    unwrapped
+        .runs
+        .get(boundary.run_ix)?
+        .glyphs
+        .get(boundary.glyph_ix)
+}
+
+fn first_glyph_x(unwrapped: &LineLayout) -> Pixels {
+    unwrapped
+        .runs
+        .iter()
+        .find_map(|run| run.glyphs.first())
+        .map_or(unwrapped.width, |glyph| glyph.position.x)
+}
+
+fn last_glyph_in_row(
+    unwrapped: &LineLayout,
+    start: Option<WrapBoundary>,
+    end: Option<WrapBoundary>,
+) -> Option<&ShapedGlyph> {
+    let (start_run_ix, start_glyph_ix) = start.map_or((0, 0), |b| (b.run_ix, b.glyph_ix));
+    let (mut run_ix, glyph_ix) = end.map_or((unwrapped.runs.len(), 0), |b| (b.run_ix, b.glyph_ix));
+
+    if glyph_ix > 0 {
+        let prev_glyph_ix = glyph_ix - 1;
+        if (run_ix, prev_glyph_ix) < (start_run_ix, start_glyph_ix) {
+            return None;
+        }
+        return unwrapped.runs.get(run_ix)?.glyphs.get(prev_glyph_ix);
+    }
+
+    while run_ix > start_run_ix {
+        run_ix -= 1;
+        let run = unwrapped.runs.get(run_ix)?;
+        if let Some(last_glyph_ix) = run.glyphs.len().checked_sub(1) {
+            if (run_ix, last_glyph_ix) < (start_run_ix, start_glyph_ix) {
+                return None;
+            }
+            return run.glyphs.get(last_glyph_ix);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct RowGlyphCursor<'a> {
+    runs: &'a [ShapedRun],
+    run_ix: usize,
+    glyph_ix: usize,
+    end_run_ix: usize,
+    end_glyph_ix: usize,
+    row_end_x: Pixels,
+}
+
+impl<'a> RowGlyphCursor<'a> {
+    fn new(
+        unwrapped: &'a LineLayout,
+        start: Option<WrapBoundary>,
+        end: Option<WrapBoundary>,
+        row_end_x: Pixels,
+    ) -> Self {
+        let (run_ix, glyph_ix) = start.map_or((0, 0), |b| (b.run_ix, b.glyph_ix));
+        let (end_run_ix, end_glyph_ix) =
+            end.map_or((unwrapped.runs.len(), 0), |b| (b.run_ix, b.glyph_ix));
+        let mut cursor = Self {
+            runs: &unwrapped.runs,
+            run_ix,
+            glyph_ix,
+            end_run_ix,
+            end_glyph_ix,
+            row_end_x,
+        };
+        cursor.skip_empty_runs();
+        cursor
+    }
+
+    fn skip_empty_runs(&mut self) {
+        while self.run_ix < self.end_run_ix {
+            let Some(run) = self.runs.get(self.run_ix) else {
+                self.run_ix = self.end_run_ix;
+                self.glyph_ix = self.end_glyph_ix;
+                return;
+            };
+            if self.glyph_ix < run.glyphs.len() {
+                return;
+            }
+            self.run_ix += 1;
+            self.glyph_ix = 0;
+        }
+    }
+
+    fn peek(&self) -> Option<&'a ShapedGlyph> {
+        if self.run_ix > self.end_run_ix
+            || (self.run_ix == self.end_run_ix && self.glyph_ix >= self.end_glyph_ix)
+        {
+            return None;
+        }
+        self.runs.get(self.run_ix)?.glyphs.get(self.glyph_ix)
+    }
+
+    fn bump(&mut self) {
+        self.glyph_ix += 1;
+        if self.run_ix < self.end_run_ix && self.glyph_ix >= self.runs[self.run_ix].glyphs.len() {
+            self.run_ix += 1;
+            self.glyph_ix = 0;
+            self.skip_empty_runs();
+        }
+    }
+
+    fn x_for_index(&mut self, target: usize) -> Pixels {
+        while let Some(glyph) = self.peek() {
+            if glyph.index >= target {
+                return glyph.position.x;
+            }
+            self.bump();
+        }
+        self.row_end_x
+    }
+}
+
+fn cursor_is_monotonic(
+    mut cursor: RowGlyphCursor<'_>,
+    row_start_local: usize,
+    row_end_local: usize,
+) -> bool {
+    let mut prev = row_start_local;
+    while let Some(glyph) = cursor.peek() {
+        if glyph.index < prev || glyph.index > row_end_local {
+            return false;
+        }
+        prev = glyph.index;
+        cursor.bump();
+    }
+    true
+}
+
+struct RowGeometry<'a> {
+    text: &'a str,
+    line_start: usize,
+    line_len: usize,
+    clamped_line_end: usize,
+    unwrapped: &'a LineLayout,
+    start: Option<WrapBoundary>,
+    end: Option<WrapBoundary>,
+    is_last_row: bool,
+    has_newline: bool,
+    origin_x: Pixels,
+    line_height: Pixels,
+}
+
+impl<'a> RowGeometry<'a> {
+    fn start_local(&self) -> usize {
+        self.start
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(0, |g| g.index)
+    }
+
+    fn end_local(&self) -> usize {
+        self.end
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(self.line_len, |g| g.index)
+    }
+
+    fn start_x(&self) -> Pixels {
+        match self.start {
+            Some(b) => boundary_glyph(self.unwrapped, b).map_or(Pixels::ZERO, |g| g.position.x),
+            None => first_glyph_x(self.unwrapped),
+        }
+    }
+
+    fn end_x(&self) -> Pixels {
+        self.end
+            .and_then(|b| boundary_glyph(self.unwrapped, b))
+            .map_or(self.unwrapped.width, |g| g.position.x)
+    }
+
+    fn cursor(&self, row_end_x: Pixels) -> RowGlyphCursor<'a> {
+        RowGlyphCursor::new(self.unwrapped, self.start, self.end, row_end_x)
+    }
+
+    fn extend_visual_glyph(&self, glyph: &ShapedGlyph, selection: &mut Option<Range<usize>>) {
+        let byte_start = self.line_start + glyph.index;
+        if byte_start < self.clamped_line_end && self.text.is_char_boundary(byte_start) {
+            let cluster_len = self.text[byte_start..self.clamped_line_end]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len);
+            extend_selection(selection, byte_start, byte_start + cluster_len);
+        }
+    }
+
+    fn project_all(&self, selection: &mut Option<Range<usize>>) {
+        let row_start_local = self.start_local();
+        let row_end_local = self.end_local();
+        let row_end_x = self.end_x();
+        let cursor = self.cursor(row_end_x);
+        let first_glyph = cursor.peek();
+        let last_glyph = last_glyph_in_row(self.unwrapped, self.start, self.end);
+
+        let monotonic_bounds = row_start_local <= row_end_local
+            && first_glyph.is_none_or(|g| g.index >= row_start_local && g.index <= row_end_local)
+            && last_glyph.is_none_or(|g| g.index >= row_start_local && g.index <= row_end_local);
+
+        if monotonic_bounds {
+            let start_byte = (self.line_start + row_start_local).min(self.clamped_line_end);
+            let end_byte = if self.is_last_row && self.has_newline {
+                self.line_start + self.line_len + 1
+            } else {
+                (self.line_start + row_end_local).min(self.clamped_line_end)
+            };
+            extend_selection(selection, start_byte, end_byte);
+        } else {
+            let mut cursor = cursor;
+            while let Some(glyph) = cursor.peek() {
+                cursor.bump();
+                self.extend_visual_glyph(glyph, selection);
+            }
+            if self.is_last_row && self.has_newline {
+                extend_selection(
+                    selection,
+                    self.line_start + self.line_len,
+                    self.line_start + self.line_len + 1,
+                );
+            }
+        }
+    }
+
+    fn project_range(
+        &self,
+        min_x: Option<Pixels>,
+        max_x: Option<Pixels>,
+        selection: &mut Option<Range<usize>>,
+    ) {
+        let row_start_local = self.start_local();
+        let row_end_local = self.end_local();
+        let row_start_x = self.start_x();
+        let row_end_x = self.end_x();
+        let mut cursor = self.cursor(row_end_x);
+
+        let row_start_byte = self.line_start + row_start_local;
+        let row_end_byte = self.line_start + row_end_local;
+        let is_monotonic = row_start_local <= row_end_local
+            && row_end_byte <= self.clamped_line_end
+            && self.text.is_char_boundary(row_start_byte)
+            && self.text.is_char_boundary(row_end_byte)
+            && cursor_is_monotonic(cursor, row_start_local, row_end_local);
+
+        if is_monotonic {
+            let row_text = &self.text[row_start_byte..row_end_byte];
+            let mut cur_x = cursor.x_for_index(row_start_local);
+            for (rel_offset, ch) in row_text.char_indices() {
+                let local_offset = row_start_local + rel_offset;
+                let local_next = local_offset + ch.len_utf8();
+                let x0 = cur_x;
+                let x1 = cursor.x_for_index(local_next);
+                cur_x = x1;
+
+                let pos_x = self.origin_x + (x0 - row_start_x);
+                let next_x = self.origin_x + (x1 - row_start_x);
+                let center_x = pos_x + (next_x - pos_x).half();
+                if x_in_row_selection(center_x, min_x, max_x) {
+                    extend_selection(
+                        selection,
+                        self.line_start + local_offset,
+                        self.line_start + local_next,
+                    );
+                }
+            }
+        } else {
+            while let Some(glyph) = cursor.peek() {
+                cursor.bump();
+                let next_x = cursor.peek().map_or(row_end_x, |next| next.position.x);
+                let pos_x = self.origin_x + (glyph.position.x - row_start_x);
+                let end_x = self.origin_x + (next_x - row_start_x);
+                let center_x = pos_x + (end_x - pos_x).half();
+                if x_in_row_selection(center_x, min_x, max_x) {
+                    self.extend_visual_glyph(glyph, selection);
+                }
+            }
+        }
+
+        if self.is_last_row && self.has_newline {
+            let newline_x = self.origin_x + (row_end_x - row_start_x);
+            let center_x = newline_x + self.line_height.half().half();
+            if x_in_row_selection(center_x, min_x, max_x) {
+                extend_selection(
+                    selection,
+                    self.line_start + self.line_len,
+                    self.line_start + self.line_len + 1,
+                );
+            }
+        }
+    }
+}
+
+/// Project a drag selection onto laid-out wrapped lines.
+///
+/// Walks `WrappedLineLayout` rows instead of calling `position_for_index` for
+/// every character: lines and rows outside the vertical selection band are
+/// skipped, rows strictly inside the band are absorbed in O(1), and only the
+/// one or two rows holding the drag endpoints sweep their own glyphs.
+pub(crate) fn project_selection_lines(
+    text: &str,
+    layout: SelectionLayout<'_>,
+    selection_start: Point<Pixels>,
+    selection_end: Point<Pixels>,
+) -> Option<Range<usize>> {
+    if text.is_empty() || layout.lines.is_empty() {
         return None;
     }
 
-    let line_height = run.layout.line_height();
-    // Each character is tested with its row's top and height, so a run whose
-    // rows all miss the band, or all lie strictly inside it with no endpoint
-    // on any row, has the same answer for every character. Decide those
-    // without the walk below, which scans the layout twice per character.
-    let (rows_top, rows_bottom) = text_rows_extent(&run.layout, line_height);
+    let (rows_top, rows_bottom) = match layout.selection_bounds {
+        Some(bounds) => (bounds.top(), bounds.bottom()),
+        None => rows_extent_for_lines(
+            layout.lines,
+            layout.origin.y,
+            layout.line_height,
+            layout.line_height,
+        ),
+    };
     let band_top = selection_start.y.min(selection_end.y);
     let band_bottom = selection_start.y.max(selection_end.y);
     if rows_bottom <= band_top || rows_top > band_bottom {
         return None;
     }
-    if band_top < rows_top && band_bottom >= rows_bottom {
-        return Some(0..run.text.len());
+    if band_top < rows_top && band_bottom >= rows_bottom && layout.len >= text.len() {
+        return Some(0..text.len());
     }
 
-    let mut range = None;
-    for (offset, character) in run.text.char_indices() {
-        let next_offset = offset + character.len_utf8();
-        let Some(position) = run.layout.position_for_index(offset) else {
-            continue;
-        };
-
-        let char_width = run
-            .layout
-            .position_for_index(next_offset)
-            .filter(|next| next.y == position.y)
-            .map_or_else(|| line_height.half(), |next| next.x - position.x);
-
-        if point_in_selection_band(
-            position,
-            char_width,
+    let fixed_row_selection = layout.selection_bounds.map(|bounds| {
+        classify_row(
+            bounds.top(),
+            bounds.size.height,
             selection_start,
             selection_end,
-            line_height,
-        ) {
-            range.get_or_insert(offset..offset).end = next_offset;
-        }
+        )
+    });
+    if fixed_row_selection == Some(RowSelection::None) {
+        return None;
     }
-    range
+
+    let mut selection: Option<Range<usize>> = None;
+    let mut line_origin_y = layout.origin.y;
+    let mut line_start = 0usize;
+
+    for (line_ix, line) in layout.lines.iter().enumerate() {
+        if line_start >= text.len() {
+            break;
+        }
+        let line_len = line.len();
+        let line_end = line_start + line_len;
+        let clamped_line_end = line_end.min(text.len());
+        let has_newline = line_ix + 1 < layout.lines.len()
+            && line_end < text.len()
+            && text.as_bytes()[line_end] == b'\n';
+        let line_end_with_newline = if has_newline {
+            line_end + 1
+        } else {
+            clamped_line_end
+        };
+        let row_count = line.wrap_boundaries.len() + 1;
+        let line_total_height = line.size(layout.line_height).height;
+        let make_row = |row_ix: usize| RowGeometry {
+            text,
+            line_start,
+            line_len,
+            clamped_line_end,
+            unwrapped: &line.unwrapped_layout,
+            start: row_ix.checked_sub(1).map(|prev| line.wrap_boundaries[prev]),
+            end: line.wrap_boundaries.get(row_ix).copied(),
+            is_last_row: row_ix + 1 == row_count,
+            has_newline,
+            origin_x: layout.origin.x,
+            line_height: layout.line_height,
+        };
+
+        if let Some(fixed) = fixed_row_selection {
+            match fixed {
+                RowSelection::None => break,
+                RowSelection::All => {
+                    extend_selection(&mut selection, line_start, line_end_with_newline);
+                }
+                RowSelection::Range { min_x, max_x } => {
+                    for row_ix in 0..row_count {
+                        make_row(row_ix).project_range(min_x, max_x, &mut selection);
+                    }
+                }
+            }
+            line_origin_y += line_total_height;
+            line_start = line_end + 1;
+            continue;
+        }
+
+        let (first_row, last_row_excl) = if layout.line_height > Pixels::ZERO {
+            let last_row_y = line_origin_y + line.wrap_boundaries.len() as f32 * layout.line_height;
+            let last_row_bottom = last_row_y + layout.line_height;
+            if last_row_bottom <= band_top {
+                line_origin_y += line_total_height;
+                line_start = line_end + 1;
+                continue;
+            }
+            if line_origin_y > band_bottom {
+                break;
+            }
+            if band_top < line_origin_y && band_bottom >= last_row_bottom {
+                extend_selection(&mut selection, line_start, line_end_with_newline);
+                line_origin_y += line_total_height;
+                line_start = line_end + 1;
+                continue;
+            }
+            intersecting_row_range(
+                line_origin_y,
+                layout.line_height,
+                row_count,
+                band_top,
+                band_bottom,
+            )
+        } else {
+            (0, row_count)
+        };
+
+        for row_ix in first_row..last_row_excl {
+            let row_y = line_origin_y + row_ix as f32 * layout.line_height;
+            match classify_row(row_y, layout.line_height, selection_start, selection_end) {
+                RowSelection::None => {}
+                RowSelection::All => make_row(row_ix).project_all(&mut selection),
+                RowSelection::Range { min_x, max_x } => {
+                    make_row(row_ix).project_range(min_x, max_x, &mut selection);
+                }
+            }
+        }
+
+        line_origin_y += line_total_height;
+        line_start = line_end + 1;
+    }
+
+    selection
+}
+
+/// The top of the first laid-out row of `lines` and the bottom of its last one,
+/// each row `row_height` tall while rows advance by `layout_line_height`.
+pub(crate) fn rows_extent_for_lines(
+    lines: &[Arc<WrappedLineLayout>],
+    top: Pixels,
+    layout_line_height: Pixels,
+    row_height: Pixels,
+) -> (Pixels, Pixels) {
+    let mut last_line_top = top;
+    for line in lines.iter().take(lines.len().saturating_sub(1)) {
+        last_line_top += line.size(layout_line_height).height;
+    }
+    let last_row_top = lines.last().map_or(top, |line| {
+        last_line_top + line.wrap_boundaries.len() as f32 * layout_line_height
+    });
+    (top, last_row_top + row_height)
 }
 
 /// The top of the first laid-out row of `text_layout` and the bottom of its
@@ -549,18 +1091,15 @@ fn selection_range_for_run(
 /// bit. The last laid-out row may hold no character such a walk tests (a
 /// trailing empty line, or a row whose only character is placed at the end of
 /// the row before it); callers treat the extent as covering, never as exact.
+#[cfg(test)]
 pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) -> (Pixels, Pixels) {
-    let top = text_layout.bounds().top();
-    let layout_line_height = text_layout.line_height();
     let lines = text_layout.line_layouts();
-    let mut last_line_top = top;
-    for line in lines.iter().take(lines.len().saturating_sub(1)) {
-        last_line_top += line.size(layout_line_height).height;
-    }
-    let last_row_top = lines.last().map_or(top, |line| {
-        last_line_top + line.wrap_boundaries.len() as f32 * layout_line_height
-    });
-    (top, last_row_top + line_height)
+    rows_extent_for_lines(
+        &lines,
+        text_layout.bounds().top(),
+        text_layout.line_height(),
+        line_height,
+    )
 }
 
 /// The carets at the two ends of what `click_count` clicks at `position`
@@ -612,43 +1151,6 @@ fn unit_carets(
         caret_line_box(run.layout.position_for_index(range.start)?, line_height),
         caret_line_box(run.layout.position_for_index(range.end)?, line_height),
     ))
-}
-
-fn point_in_selection_band(
-    position: Point<Pixels>,
-    char_width: Pixels,
-    selection_start: Point<Pixels>,
-    selection_end: Point<Pixels>,
-    line_height: Pixels,
-) -> bool {
-    let point_in_line =
-        |point: Point<Pixels>| point.y >= position.y && point.y < position.y + line_height;
-    let top = selection_start.y.min(selection_end.y);
-    let bottom = selection_start.y.max(selection_end.y);
-    let x = position.x + char_width.half();
-
-    if position.y + line_height <= top || position.y > bottom {
-        return false;
-    }
-
-    if point_in_line(selection_start) && point_in_line(selection_end) {
-        let left = selection_start.x.min(selection_end.x);
-        let right = selection_start.x.max(selection_end.x);
-        return x >= left && x <= right;
-    }
-
-    let (top_point, bottom_point) = if selection_start.y < selection_end.y {
-        (selection_start, selection_end)
-    } else {
-        (selection_end, selection_start)
-    };
-    if point_in_line(top_point) {
-        x >= top_point.x
-    } else if point_in_line(bottom_point) {
-        x <= bottom_point.x
-    } else {
-        true
-    }
 }
 
 type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -977,9 +1479,11 @@ impl TextSelectionHandle {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(scope) = current_text_selection_scope(window.window_handle().window_id(), cx) {
+        let window_id = window.window_handle().window_id();
+        if let Some(scope) = current_text_selection_scope(window_id, cx) {
             registration.scope = scope;
         }
+        registration.containment = current_text_selection_containment(window_id, cx);
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
         };
@@ -1391,6 +1895,17 @@ struct WindowSelectionState {
     /// hits again. GPUI cannot tell the two apart, so an entry stays for the
     /// window's lifetime: one per element id.
     keep_regions: HashMap<GlobalElementId, Hitbox>,
+    /// Where each element marked with
+    /// [`crate::ElementExt::contain_text_selection`] was drawn, with how many
+    /// such elements enclose it and when it was drawn. Kept like
+    /// `keep_regions`.
+    containment_regions: HashMap<GlobalElementId, ContainmentRegion>,
+    /// Counts the containment regions drawn, to order overlapping ones.
+    containment_draws: u64,
+    /// The containment the current drag stays in, taken from where it was
+    /// pressed. `None` when the gesture started on a participant's text, and
+    /// the anchor's containment applies.
+    drag_containment: Option<Containment>,
     /// This entity, so that touch changes can notify observers from paths that
     /// only hold an [`App`].
     entity_id: Option<EntityId>,
@@ -1777,6 +2292,7 @@ impl WindowSelectionState {
         self.cursor = None;
         self.pending_extension_anchor = None;
         self.unit = None;
+        self.drag_containment = None;
         self.is_selecting = false;
         self.did_hit_text = false;
         if self.touch.reset() {
@@ -2166,12 +2682,19 @@ impl WindowSelectionState {
             SelectionEdge::Start => point(held.left() - nudge, held.center().y),
             SelectionEdge::End => point(held.left() + nudge, held.center().y),
         };
-        let anchor = self.endpoint(anchor_point, None, cx);
+        let anchor = self.endpoint(anchor_point, None, None, cx);
         let drag = EdgeDrag::begin(edge, snapshot.edge(edge), finger);
-        let cursor = self.endpoint(drag.text_position(finger), Some(window), cx);
+        let containment = self.containment_of(&anchor);
+        let cursor = self.endpoint(
+            drag.text_position(finger),
+            Some(window),
+            containment.as_ref(),
+            cx,
+        );
         self.did_hit_text = anchor.inside_text || cursor.inside_text;
         self.anchor = Some(anchor);
         self.cursor = Some(cursor);
+        self.drag_containment = None;
         self.is_selecting = true;
         self.touch.active = true;
         self.touch.menu_open = false;
@@ -2255,7 +2778,7 @@ impl WindowSelectionState {
         if GlobalState::is_text_selection_suppressed(cx) {
             return None;
         }
-        let hit = self.endpoint(position, Some(window), cx);
+        let hit = self.endpoint(position, Some(window), None, cx);
         if !hit.inside_text {
             return None;
         }
@@ -2265,6 +2788,7 @@ impl WindowSelectionState {
         let unit = self.unit_of(&participant, start, end, click_count, cx)?;
         self.anchor = Some(unit.start.clone());
         self.cursor = Some(unit.end.clone());
+        self.drag_containment = None;
         self.did_hit_text = true;
         self.is_selecting = false;
         participant.update(cx, |state, cx| state.focus(window, cx));
@@ -2434,14 +2958,25 @@ impl WindowSelectionState {
         if !extend && !already_prepared {
             self.clear(cx);
         }
-        let endpoint = self.endpoint(position, window.as_deref(), cx);
+        let (endpoint, containment) = self.press_endpoint(position, window.as_deref(), cx);
         let focus_participant = endpoint
             .inside
             .then(|| endpoint.participant.clone())
             .flatten();
+        // A shift-click extends only within the containment it lands in.
+        let previous_anchor = previous_anchor
+            .filter(|anchor| self.containment_of(anchor).as_ref() == Some(&containment));
+        // Nor by the unit of a double or triple click there.
+        if self.unit.as_ref().is_some_and(|unit| {
+            self.containment_of(&unit.start)
+                .is_some_and(|unit_containment| unit_containment != containment)
+        }) {
+            self.unit = None;
+        }
         let anchor = previous_anchor.unwrap_or_else(|| endpoint.clone());
         self.anchor = Some(anchor.clone());
         self.cursor = Some(endpoint.clone());
+        self.drag_containment = Some(containment);
         self.did_hit_text = anchor.inside_text || endpoint.inside_text;
         self.is_selecting = true;
         // A shift-click after a double or triple click extends by its unit.
@@ -2460,7 +2995,12 @@ impl WindowSelectionState {
         if !self.is_selecting {
             return;
         }
-        let endpoint = self.endpoint(position, window, cx);
+        let containment = self.drag_containment.clone().or_else(|| {
+            self.anchor
+                .as_ref()
+                .and_then(|anchor| self.containment_of(anchor))
+        });
+        let endpoint = self.endpoint(position, window, containment.as_ref(), cx);
         match self.unit.clone() {
             Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
             None => {
@@ -2474,10 +3014,13 @@ impl WindowSelectionState {
         self.publish_snapshots(cx);
     }
 
+    /// The participant under `position`, or the nearest one before it. With
+    /// `within`, only participants in that containment count.
     fn endpoint(
         &mut self,
         position: Point<Pixels>,
         window: Option<&Window>,
+        within: Option<&Containment>,
         cx: &App,
     ) -> SelectionEndpoint {
         self.prune_dead_participants();
@@ -2487,6 +3030,7 @@ impl WindowSelectionState {
 
         for registration in self.participants.borrow().values() {
             if registration.registration.scope != self.active_scope
+                || within.is_some_and(|within| registration.registration.containment != *within)
                 || registration.participant.upgrade().is_none()
             {
                 continue;
@@ -2645,6 +3189,9 @@ impl WindowSelectionState {
         let Some(cursor_registration) = self.participants.borrow().get(&cursor).cloned() else {
             return false;
         };
+        if registration.registration.containment != anchor_registration.registration.containment {
+            return false;
+        }
         let start = anchor_registration
             .document_order
             .min(cursor_registration.document_order);
@@ -2753,7 +3300,9 @@ impl WindowSelectionState {
         let mut bottom = None::<Pixels>;
         for participant in self.participants.borrow().values() {
             let registration = &participant.registration;
-            if registration.scope != self.active_scope {
+            if registration.scope != self.active_scope
+                || registration.containment != anchor.containment
+            {
                 continue;
             }
             let mask = registration.hitbox.content_mask.bounds;
@@ -2822,6 +3371,56 @@ impl WindowSelectionState {
         Some((participant, registration.registration))
     }
 
+    /// The containment of the participant `endpoint` lies in, `None` when no
+    /// participant registered this frame holds it.
+    fn containment_of(&self, endpoint: &SelectionEndpoint) -> Option<Containment> {
+        let id = endpoint.entity_id()?;
+        let participants = self.participants.borrow();
+        Some(participants.get(&id)?.registration.containment.clone())
+    }
+
+    /// Where a press at `position` anchors, and the containment its drag
+    /// stays in. A press on a participant takes that participant's
+    /// containment, even where its text overflows the marked element. One
+    /// on blank space takes the innermost marked element under it, so the
+    /// fallback to a nearby participant never crosses into another region.
+    fn press_endpoint(
+        &mut self,
+        position: Point<Pixels>,
+        window: Option<&Window>,
+        cx: &App,
+    ) -> (SelectionEndpoint, Containment) {
+        let hit = self.endpoint(position, window, None, cx);
+        if self.containment_regions.is_empty() {
+            return (hit, None);
+        }
+        if hit.inside
+            && let Some(containment) = self.containment_of(&hit)
+        {
+            return (hit, containment);
+        }
+        let containment = self.containment_at(position, window);
+        let endpoint = self.endpoint(position, window, Some(&containment), cx);
+        (endpoint, containment)
+    }
+
+    /// The innermost element marked with
+    /// [`crate::ElementExt::contain_text_selection`] at `position`, `None`
+    /// outside every one. Without a window, by bounds alone (tests).
+    fn containment_at(&self, position: Point<Pixels>, window: Option<&Window>) -> Containment {
+        if self.containment_regions.is_empty() {
+            return None;
+        }
+        self.containment_regions
+            .iter()
+            .filter(|(_, region)| {
+                region.hitbox.bounds.contains(&position)
+                    && window.is_none_or(|window| region.hitbox.is_hovered_at(position, window))
+            })
+            .max_by_key(|(_, region)| (region.depth, region.drawn))
+            .map(|(id, _)| id.clone())
+    }
+
     fn prune_dead_participants(&mut self) {
         self.participants
             .get_mut()
@@ -2841,12 +3440,34 @@ struct PendingTextSelectionScopes(HashMap<gpui::WindowId, TextSelectionScopeId>)
 
 impl Global for PendingTextSelectionScopes {}
 
+/// The element marked with [`crate::ElementExt::contain_text_selection`] that
+/// a participant was painted in, `None` outside any.
+type Containment = Option<GlobalElementId>;
+
+/// Where an element marked with [`crate::ElementExt::contain_text_selection`]
+/// was last drawn.
+struct ContainmentRegion {
+    hitbox: Hitbox,
+    /// How many such elements enclose it.
+    depth: usize,
+    /// When it was drawn: of two overlapping regions at the same depth, the
+    /// later is on top.
+    drawn: u64,
+}
+
+/// What an element marks the participants painted inside it with.
+#[derive(Clone)]
+enum TextSelectionMark {
+    Scope(TextSelectionScopeId),
+    Containment(GlobalElementId),
+}
+
 #[derive(Default)]
-struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionScopeId>>);
+struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionMark>>);
 
 impl Global for TextSelectionScopeStacks {}
 
-fn push_text_selection_scope(window_id: gpui::WindowId, scope: TextSelectionScopeId, cx: &mut App) {
+fn push_text_selection_mark(window_id: gpui::WindowId, mark: TextSelectionMark, cx: &mut App) {
     if !cx.has_global::<TextSelectionScopeStacks>() {
         cx.set_global(TextSelectionScopeStacks::default());
     }
@@ -2854,10 +3475,10 @@ fn push_text_selection_scope(window_id: gpui::WindowId, scope: TextSelectionScop
         .0
         .entry(window_id)
         .or_default()
-        .push(scope);
+        .push(mark);
 }
 
-fn pop_text_selection_scope(window_id: gpui::WindowId, cx: &mut App) {
+fn pop_text_selection_mark(window_id: gpui::WindowId, cx: &mut App) {
     let stacks = &mut cx.global_mut::<TextSelectionScopeStacks>().0;
     let remove_stack = stacks.get_mut(&window_id).is_some_and(|stack| {
         stack.pop();
@@ -2877,7 +3498,44 @@ fn current_text_selection_scope(
             cx.global::<TextSelectionScopeStacks>()
                 .0
                 .get(&window_id)
-                .and_then(|stack| stack.last().copied())
+                .and_then(|stack| {
+                    stack.iter().rev().find_map(|mark| match mark {
+                        TextSelectionMark::Scope(scope) => Some(*scope),
+                        TextSelectionMark::Containment(_) => None,
+                    })
+                })
+        })
+        .flatten()
+}
+
+/// How many elements marked with [`crate::ElementExt::contain_text_selection`]
+/// enclose the element being drawn.
+fn text_selection_containment_depth(window_id: gpui::WindowId, cx: &App) -> usize {
+    cx.try_global::<TextSelectionScopeStacks>()
+        .and_then(|stacks| stacks.0.get(&window_id))
+        .map_or(0, |stack| {
+            stack
+                .iter()
+                .filter(|mark| matches!(mark, TextSelectionMark::Containment(_)))
+                .count()
+        })
+}
+
+fn current_text_selection_containment(
+    window_id: gpui::WindowId,
+    cx: &App,
+) -> Option<GlobalElementId> {
+    cx.has_global::<TextSelectionScopeStacks>()
+        .then(|| {
+            cx.global::<TextSelectionScopeStacks>()
+                .0
+                .get(&window_id)
+                .and_then(|stack| {
+                    stack.iter().rev().find_map(|mark| match mark {
+                        TextSelectionMark::Containment(id) => Some(id.clone()),
+                        TextSelectionMark::Scope(_) => None,
+                    })
+                })
         })
         .flatten()
 }
@@ -2888,9 +3546,18 @@ fn with_text_selection_scope<T>(
     cx: &mut App,
     callback: impl FnOnce(&mut App) -> T,
 ) -> T {
-    push_text_selection_scope(window_id, scope, cx);
+    with_text_selection_mark(window_id, TextSelectionMark::Scope(scope), cx, callback)
+}
+
+fn with_text_selection_mark<T>(
+    window_id: gpui::WindowId,
+    mark: TextSelectionMark,
+    cx: &mut App,
+    callback: impl FnOnce(&mut App) -> T,
+) -> T {
+    push_text_selection_mark(window_id, mark, cx);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(cx)));
-    pop_text_selection_scope(window_id, cx);
+    pop_text_selection_mark(window_id, cx);
     match result {
         Ok(result) => result,
         Err(payload) => std::panic::resume_unwind(payload),
@@ -2915,7 +3582,7 @@ impl TextSelection {
         live_text_selection_state(window, cx).is_some_and(|state| {
             state.update(cx, |state, cx| {
                 !state.keeps_selection_at(position, window)
-                    && state.endpoint(position, Some(window), cx).inside_text
+                    && state.endpoint(position, Some(window), None, cx).inside_text
             })
         })
     }
@@ -3134,6 +3801,112 @@ pub(crate) fn text_selection_scope(
     TextSelectionScopeMarker {
         scope,
         element: element.into_element(),
+    }
+}
+
+pub(crate) fn contain_text_selection(id: ElementId, element: impl IntoElement) -> impl IntoElement {
+    TextSelectionContainment {
+        id,
+        element: element.into_any_element(),
+    }
+}
+
+/// Keeps a selection that starts in its subtree inside it, and one that starts
+/// outside out of it. Its global id tells the subtrees apart from frame to
+/// frame; its hitbox tells which one a press on blank space is in.
+struct TextSelectionContainment {
+    id: ElementId,
+    element: AnyElement,
+}
+
+impl Element for TextSelectionContainment {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let layout_id = self.with_mark(id, window, cx, |element, window, cx| {
+            element.request_layout(window, cx)
+        });
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let window_id = window.window_handle().window_id();
+        let depth = text_selection_containment_depth(window_id, cx);
+        self.with_mark(id, window, cx, |element, window, cx| {
+            element.prepaint(window, cx)
+        });
+        // Above its children, so that one which occludes the content under
+        // it does not hide the region; `Normal`, so that they are still
+        // hovered and clicked. An overlay drawn later still covers it.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        if let (Some(id), Some(state)) = (id, WindowSelectionState::existing(window, cx)) {
+            state.update(cx, |state, _| {
+                state.containment_draws += 1;
+                let region = ContainmentRegion {
+                    hitbox,
+                    depth,
+                    drawn: state.containment_draws,
+                };
+                state.containment_regions.insert(id.clone(), region);
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with_mark(id, window, cx, |element, window, cx| {
+            element.paint(window, cx)
+        });
+    }
+}
+
+impl TextSelectionContainment {
+    fn with_mark<T>(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        window: &mut Window,
+        cx: &mut App,
+        callback: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> T,
+    ) -> T {
+        let id = id
+            .expect("contain_text_selection has an element id")
+            .clone();
+        let window_id = window.window_handle().window_id();
+        let element = &mut self.element;
+        with_text_selection_mark(window_id, TextSelectionMark::Containment(id), cx, |cx| {
+            callback(element, window, cx)
+        })
     }
 }
 
@@ -3485,7 +4258,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                     .keeps_selection_at(event.start_position, window)
                 || !state.update(cx, |state, cx| {
                     state
-                        .endpoint(event.start_position, Some(window), cx)
+                        .endpoint(event.start_position, Some(window), None, cx)
                         .inside_text
                 })
             {
@@ -3605,7 +4378,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
 
     let mouse_up_state = state.downgrade();
     window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-        if phase.bubble()
+        // Capture, not bubble: a control under the pointer (a button, a
+        // terminal) may stop the release from propagating, and the selection
+        // must still end.
+        if phase.capture()
             && let Some(state) = mouse_up_state.upgrade()
         {
             state.update(cx, |state, cx| state.end(cx));
@@ -3760,6 +4536,33 @@ mod tests {
                 .size_full()
                 .child(TextSelectionLayer)
                 .child(TextSelectionLayer)
+                .on_prepaint(move |bounds, window, cx| {
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    selection.register(
+                        TextSelectionRegistration::new(hitbox, bounds)
+                            .with_text_bounds(vec![bounds]),
+                        window,
+                        cx,
+                    );
+                })
+        }
+    }
+
+    struct MouseUpConsumingView {
+        selection: TextSelectionHandle,
+    }
+
+    impl Render for MouseUpConsumingView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selection = self.selection.clone();
+            div()
+                .size_full()
+                .child(TextSelectionLayer)
+                .child(
+                    div()
+                        .size_full()
+                        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
                 .on_prepaint(move |bounds, window, cx| {
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                     selection.register(
@@ -4354,6 +5157,154 @@ mod tests {
 
         assert_eq!(states.ranges(), &[None]);
         assert!(states.is_active());
+    }
+
+    #[test]
+    fn project_selection_lines_handles_non_monotonic_rtl_glyphs() {
+        // Visually left-to-right glyphs with descending byte indices, wrapped onto two rows:
+        // "א"(0..2) "ב"(2..4) "ג"(4..6) " "(6..7) "ד"(7..9) "ה"(9..11) "ו"(11..13)
+        // Row 0: 'ו'(11), 'ה'(9), 'ד'(7), ' '(6)
+        // Row 1: 'ג'(4),  'ב'(2), 'א'(0)
+        let text = "אבג דהו";
+        let glyphs: gpui::ShapedGlyphs = [
+            (11usize, 0.0_f32),
+            (9, 8.0),
+            (7, 16.0),
+            (6, 24.0),
+            (4, 32.0),
+            (2, 40.0),
+            (0, 48.0),
+        ]
+        .into_iter()
+        .map(|(index, x)| ShapedGlyph {
+            id: gpui::GlyphId(0),
+            position: point(px(x), px(0.)),
+            index,
+            is_emoji: false,
+        })
+        .collect();
+        let wrapped = Arc::new(WrappedLineLayout {
+            unwrapped_layout: Arc::new(LineLayout {
+                font_size: px(16.),
+                width: px(56.),
+                ascent: px(12.),
+                descent: px(4.),
+                runs: vec![ShapedRun {
+                    font_id: gpui::FontId(0),
+                    glyphs,
+                }],
+                len: text.len(),
+            }),
+            wrap_boundaries: smallvec::smallvec![WrapBoundary {
+                run_ix: 0,
+                glyph_ix: 4,
+            }],
+            wrap_width: Some(px(32.)),
+        });
+        let lines = [wrapped];
+        let layout = SelectionLayout {
+            lines: &lines,
+            len: text.len(),
+            origin: point(px(10.), px(20.)),
+            line_height: px(20.),
+            selection_bounds: None,
+        };
+
+        // Drag across the first two visual glyphs on row 0 ('ו' at 11..13 and 'ה' at 9..11).
+        let row0_partial = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(10.), px(25.)),
+            point(px(26.), px(25.)),
+        );
+        assert_eq!(row0_partial, Some(9..13));
+
+        // Drag across all of row 1 ('ג' 4..6, 'ב' 2..4, 'א' 0..2).
+        let row1_all = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(8.), px(45.)),
+            point(px(50.), px(45.)),
+        );
+        assert_eq!(row1_all, Some(0..6));
+
+        // Row 0 strictly inside band (RowSelection::All) while row 1 stops before all glyphs.
+        let row0_all = project_selection_lines(
+            text,
+            SelectionLayout {
+                lines: layout.lines,
+                ..layout
+            },
+            point(px(10.), px(5.)),
+            point(px(8.), px(45.)),
+        );
+        assert_eq!(row0_all, Some(6..13));
+    }
+
+    #[gpui::test]
+    fn plain_projection_selects_wrapped_row_boundaries_accurately(cx: &mut TestAppContext) {
+        struct NarrowWrappedView {
+            text: SharedString,
+            layout: Option<TextLayout>,
+        }
+
+        impl Render for NarrowWrappedView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let styled = StyledText::new(self.text.clone());
+                self.layout = Some(styled.layout().clone());
+                div().w(px(110.)).child(styled)
+            }
+        }
+
+        let text = SharedString::from("Approve the draft first. Sending still requires approval.");
+        let view = cx.add_window({
+            let text = text.clone();
+            move |_, _| NarrowWrappedView { text, layout: None }
+        });
+        cx.update_window(*view, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let layout = cx.update(|cx| view.read(cx).unwrap().layout.clone().unwrap());
+        let lines = layout.line_layouts();
+        assert!(
+            !lines[0].wrap_boundaries.is_empty(),
+            "text must wrap onto multiple visual rows"
+        );
+
+        let run = text_run(0, text, layout.clone());
+        let origin = layout.bounds().origin;
+        let line_height = layout.line_height();
+        let shaped = &lines[0].unwrapped_layout;
+        let mut row_start = 0;
+        let mut row_ranges = Vec::new();
+        for boundary in &lines[0].wrap_boundaries {
+            let row_end = shaped.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            row_ranges.push(row_start..row_end);
+            row_start = row_end;
+        }
+        row_ranges.push(row_start..lines[0].len());
+
+        for (row_ix, expected) in row_ranges.into_iter().enumerate() {
+            let y = origin.y + line_height * (row_ix as f32 + 0.5);
+            let before = point(origin.x - px(4.), y);
+            let after = point(origin.x + px(400.), y);
+            for (start, end) in [(before, after), (after, before)] {
+                let states =
+                    project_ranges(Some(plain_snapshot(start, end)), std::slice::from_ref(&run));
+                assert_eq!(
+                    states.ranges(),
+                    &[Some(expected.clone())],
+                    "row {row_ix} mismatch for {start:?}..{end:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
@@ -5896,6 +6847,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selection_layer_ends_when_a_control_consumes_the_release(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
+            .pop()
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| MouseUpConsumingView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        let start = layout.position_for_index(1).unwrap();
+        let selected_to = layout.position_for_index(7).unwrap();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(selected_to, MouseButton::Left, gpui::Modifiers::default());
+        let before = cx.update(|_, cx| {
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(snapshot.is_selecting());
+            (snapshot.anchor(), snapshot.cursor())
+        });
+        // The control under the pointer stops the release from bubbling.
+        cx.simulate_mouse_up(selected_to, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(!snapshot.is_selecting());
+            assert_eq!((snapshot.anchor(), snapshot.cursor()), before);
+        });
+    }
+
+    #[gpui::test]
     fn selection_layer_ignores_presses_on_the_native_window_frame(cx: &mut TestAppContext) {
         let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
             .pop()
@@ -6011,6 +6993,246 @@ mod tests {
                         })),
                 )
         }
+    }
+
+    /// Two texts contained together, then one contained on its own.
+    struct ContainedTextsView;
+
+    impl Render for ContainedTextsView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(
+                        div()
+                            .child(text(0, "alpha"))
+                            .child(text(1, "beta"))
+                            .contain_text_selection("first"),
+                    )
+                    .child(
+                        div()
+                            .child(text(2, "gamma"))
+                            .contain_text_selection("second"),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_stays_in_the_element_containing_its_start(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| ContainedTextsView);
+        painted_selection(cx);
+
+        press_at("alpha", 0, 1, false, cx);
+        assert_eq!(drag_to("beta", 2, cx), "alpha\nbe");
+        assert_eq!(drag_to("gamma", 3, cx), "alpha\nbeta");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "alpha\nbeta");
+
+        press_at("gamma", 3, 1, false, cx);
+        assert_eq!(drag_to("alpha", 0, cx), "gam");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "gam");
+    }
+
+    /// Two contained panes side by side, the left text lower than the right,
+    /// the right one's content occluding what is under it.
+    struct SideBySidePanesView;
+
+    impl Render for SideBySidePanesView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .h(px(200.))
+                            .pt(px(40.))
+                            .child(text(0, "left pane"))
+                            .contain_text_selection("left"),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .h(px(200.))
+                            .child(div().size_full().occlude().child(text(1, "right pane")))
+                            .contain_text_selection("right"),
+                    ),
+            )
+        }
+    }
+
+    fn press_at_point(position: Point<Pixels>, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+    }
+
+    #[gpui::test]
+    fn a_blank_press_in_a_contained_element_stays_in_it(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SideBySidePanesView);
+        painted_selection(cx);
+
+        // Below the right pane's text: anchored at its end, not at the
+        // left pane's text, whose top is the nearest above the press.
+        press_at_point(point(px(300.), px(150.)), cx);
+        assert_eq!(drag_to("right pane", 3, cx), "ht pane");
+        assert_eq!(drag_to("left pane", 3, cx), "");
+        release(1, cx);
+
+        // Beside the left pane's text, above it.
+        press_at_point(point(px(150.), px(10.)), cx);
+        assert_eq!(drag_to("left pane", 4, cx), "left");
+        assert_eq!(drag_to("right pane", 3, cx), "");
+        release(1, cx);
+    }
+
+    #[gpui::test]
+    fn a_shift_click_after_a_double_click_stays_out_of_other_panes(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SideBySidePanesView);
+        painted_selection(cx);
+
+        press_at("left pane", 1, 2, false, cx);
+        release(2, cx);
+        assert_eq!(painted_selection(cx), "left");
+
+        press_at("right pane", 7, 1, true, cx);
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "");
+    }
+
+    /// Uncontained text around a contained element.
+    struct TextAroundContainedView;
+
+    impl Render for TextAroundContainedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(text(0, "before"))
+                    .child(
+                        div()
+                            .pb(px(40.))
+                            .child(text(1, "inside"))
+                            .contain_text_selection("contained"),
+                    )
+                    .child(div().h(px(40.)))
+                    .child(text(2, "after")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_from_outside_never_reaches_contained_text(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TextAroundContainedView);
+        painted_selection(cx);
+
+        press_at("before", 0, 1, false, cx);
+        assert_eq!(drag_to("inside", 3, cx), "before");
+        assert_eq!(drag_to("after", 3, cx), "before\naft");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "before\naft");
+
+        // On the uncontained blank space between the contained element and
+        // `after`: anchored at the end of `before`, the uncontained text
+        // above, not in the contained text right above the press.
+        let gap = cx.update(|window, cx| {
+            let after = painted_position("after", 0, window, cx);
+            point(after.x, after.y - px(20.))
+        });
+        press_at_point(gap, cx);
+        assert_eq!(drag_to("inside", 3, cx), "");
+        assert_eq!(drag_to("after", 3, cx), "aft");
+        release(1, cx);
+
+        // From the contained text, a drag never leaves it.
+        press_at("inside", 0, 1, false, cx);
+        assert_eq!(drag_to("after", 3, cx), "inside");
+        // Above it, the cursor goes to its start.
+        assert_eq!(drag_to("before", 2, cx), "");
+        release(1, cx);
+    }
+
+    #[gpui::test]
+    fn a_shift_click_in_another_contained_element_starts_over(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| ContainedTextsView);
+        painted_selection(cx);
+
+        press_at("alpha", 0, 1, false, cx);
+        release(1, cx);
+        press_at("beta", 2, 1, true, cx);
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "alpha\nbe");
+
+        press_at("gamma", 3, 1, true, cx);
+        assert_eq!(painted_selection(cx), "");
+        assert_eq!(drag_to("gamma", 1, cx), "am");
+        release(1, cx);
+        assert_eq!(painted_selection(cx), "am");
+    }
+
+    /// A contained element inside another.
+    struct NestedContainedView;
+
+    impl Render for NestedContainedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |ix: usize, text: &'static str| {
+                crate::SelectableText::new(("text", ix), text).document_order(ix as u64)
+            };
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(400.))
+                    .child(text(0, "outer one"))
+                    .child(
+                        div()
+                            .pb(px(40.))
+                            .child(text(1, "inner"))
+                            .contain_text_selection("inner"),
+                    )
+                    .child(text(2, "outer two"))
+                    .contain_text_selection("outer"),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn nested_contained_elements_keep_their_own_text(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| NestedContainedView);
+        painted_selection(cx);
+
+        // The inner element's text is left out of a selection across it.
+        press_at("outer one", 0, 1, false, cx);
+        assert_eq!(drag_to("outer two", 3, cx), "outer one\nout");
+        release(1, cx);
+
+        press_at("inner", 0, 1, false, cx);
+        assert_eq!(drag_to("outer two", 3, cx), "inner");
+        release(1, cx);
+
+        // Blank space in the inner element, below its text.
+        let blank = cx.update(|window, cx| {
+            let inner = painted_position("inner", 2, window, cx);
+            point(inner.x, inner.y + px(25.))
+        });
+        press_at_point(blank, cx);
+        assert_eq!(drag_to("inner", 2, cx), "ner");
+        assert_eq!(drag_to("outer one", 0, cx), "inner");
+        release(1, cx);
     }
 
     /// The middle of the character at `index` of `text`, as it was painted.

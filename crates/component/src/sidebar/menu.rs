@@ -289,6 +289,7 @@ pub struct SidebarMenuItem {
     handler: ItemClick,
     active: bool,
     default_open: bool,
+    open_request: bool,
     click_to_open: bool,
     collapsed: bool,
     click_to_toggle: bool,
@@ -312,6 +313,7 @@ impl SidebarMenuItem {
             active: false,
             collapsed: false,
             default_open: false,
+            open_request: false,
             click_to_open: false,
             click_to_toggle: false,
             children: Vec::new(),
@@ -378,6 +380,13 @@ impl SidebarMenuItem {
     /// This only used on initial render, the internal state will be used afterwards.
     pub fn default_open(mut self, open: bool) -> Self {
         self.default_open = open;
+        self
+    }
+
+    /// Open the submenu on this render, as clicking the item would. Later
+    /// renders keep whatever the user makes of it.
+    pub(crate) fn request_open(mut self, request: bool) -> Self {
+        self.open_request = request;
         self
     }
 
@@ -499,9 +508,14 @@ impl SidebarMenuItem {
         cx: &mut App,
     ) -> PreparedItem {
         let default_open = self.default_open;
-        let open_state = self
-            .is_submenu()
-            .then(|| window.use_keyed_state(id.clone(), cx, |_, _| default_open));
+        let open_state = self.is_submenu().then(|| {
+            let state = window.use_keyed_state(id.clone(), cx, |_, _| default_open);
+            if self.open_request {
+                // Read below in this same render, so nothing to notify.
+                state.update(cx, |open, _| *open = true);
+            }
+            state
+        });
         let expanded = !self.collapsed && open_state.as_ref().is_some_and(|state| *state.read(cx));
         let row = Rc::new(MenuRow {
             id,

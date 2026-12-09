@@ -216,7 +216,6 @@ impl CodeActionMenu {
             return false;
         }
 
-        cx.propagate();
         if input::Enter::is_primary(&*action) {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
@@ -226,6 +225,7 @@ impl CodeActionMenu {
         } else if action.partial_eq(&input::MoveDown) {
             self.on_action_down(window, cx);
         } else {
+            cx.propagate();
             return false;
         }
 
@@ -331,7 +331,7 @@ impl Render for CodeActionMenu {
             },
         ))
         .with_priority(gpui_base::POPUP_PRIORITY)
-        .extend_beyond_window()
+        .extend_beyond_window(cx)
         .into_any_element()
     }
 }

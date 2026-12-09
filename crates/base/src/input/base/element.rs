@@ -1222,12 +1222,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let state = self.state.clone();
             let hitbox = hitbox.id;
             move |event: &gpui::ScrollEvent, phase, window, cx| {
-                if phase.capture()
-                    && hitbox.should_handle_scroll(window)
-                    && state
-                        .read(cx)
-                        .takes_scroll(event.delta.pixel_delta(window.line_height()))
-                {
+                if !phase.capture() || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let line_height = state
+                    .read(cx)
+                    .last_layout
+                    .as_ref()
+                    .map_or(window.line_height(), |layout| layout.line_height);
+                let delta = event.delta.pixel_delta(line_height);
+                let now = cx.background_executor().now();
+                let claimed_around = crate::scroll_bounce::claimed_around(hitbox, window, cx);
+                let takes = state.update(cx, |state, cx| {
+                    state.begin_scroll(event);
+                    let takes = state.takes_scroll(event, delta, claimed_around, now, cx);
+                    state.wheel_taken = Some(takes);
+                    takes
+                });
+                if takes {
                     crate::scroll_bounce::claim_scroll(hitbox, None, cx);
                 }
             }
@@ -7379,6 +7391,159 @@ mod tests {
         assert_eq!(outer.offset().y, px(0.), "the area around it does not");
         swipe(&mut cx, 40.);
         assert_eq!(outer.offset().y, px(-40.), "outside the textarea it does");
+    }
+
+    /// A textarea 100 px down a taller plain scroll area.
+    struct PlainNestedTextarea(Entity<crate::input::TextareaState>, gpui::ScrollHandle);
+
+    impl Render for PlainNestedTextarea {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("outer-viewport")
+                .w(px(240.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.1)
+                .child(div().h(px(100.)))
+                .child(div().h(px(120.)).child(self.0.clone()))
+                .child(div().h(px(600.)))
+        }
+    }
+
+    fn nested_textarea<R: Render>(
+        cx: &mut TestAppContext,
+        bounce: bool,
+        root: impl FnOnce(Entity<crate::input::TextareaState>, gpui::ScrollHandle) -> R,
+    ) -> (
+        Entity<crate::input::TextareaState>,
+        gpui::ScrollHandle,
+        VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let text = (1..=40)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let outer = gpui::ScrollHandle::new();
+        let mut textarea = None;
+        let window = cx.open_window(size(px(240.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .scroll_bounce(bounce)
+                    .default_value(text)
+            });
+            textarea = Some(state.clone());
+            root(state, outer.clone())
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (textarea.unwrap(), outer, cx)
+    }
+
+    fn swipe_at_textarea(cx: &mut VisualTestContext, dy: f32, touch_phase: gpui::TouchPhase) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(100.), px(160.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            touch_phase,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn a_textarea_at_its_end_lets_the_wheel_scroll_the_area_around_it(cx: &mut TestAppContext) {
+        let (textarea, outer, mut cx) = nested_textarea(cx, false, PlainNestedTextarea);
+        swipe_at_textarea(&mut cx, -40., gpui::TouchPhase::Moved);
+        let scrolled = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        assert!(scrolled < px(0.), "the textarea scrolls first");
+        assert_eq!(outer.offset().y, px(0.), "the area around it does not");
+        // Until the area around it moves, so the textarea stays under the
+        // pointer.
+        for _ in 0..40 {
+            swipe_at_textarea(&mut cx, -40., gpui::TouchPhase::Moved);
+            if outer.offset().y < px(0.) {
+                break;
+            }
+        }
+        assert!(
+            outer.offset().y < px(0.),
+            "at its end the area around it scrolls: {:?}",
+            outer.offset().y
+        );
+        let end = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        let outer_end = outer.offset().y;
+        swipe_at_textarea(&mut cx, 40., gpui::TouchPhase::Moved);
+        let back = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        assert!(back > end, "scrolling back moves the textarea again");
+        assert_eq!(outer.offset().y, outer_end, "and not the area around it");
+    }
+
+    #[gpui::test]
+    fn a_textarea_at_its_end_lets_the_wheel_scroll_a_bouncing_area_around_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let text = (1..=40)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let outer = gpui::ScrollHandle::new();
+        let window = cx.open_window(size(px(240.), px(400.)), |window, cx| {
+            let state =
+                cx.new(|cx| crate::input::TextareaState::new(window, cx).default_value(text));
+            NestedTextarea(state, outer.clone())
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..40 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(100.), px(160.)),
+                delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(
+            outer.offset().y < px(0.),
+            "at its end the area around it scrolls: {:?}",
+            outer.offset().y
+        );
+    }
+
+    #[gpui::test]
+    fn a_bouncing_textarea_keeps_its_gesture_and_hands_on_the_next(cx: &mut TestAppContext) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        let (textarea, outer, mut cx) = nested_textarea(cx, true, NestedTextarea);
+        swipe_at_textarea(&mut cx, -40., Started);
+        for _ in 0..40 {
+            swipe_at_textarea(&mut cx, -40., Moved);
+        }
+        let (end, stretch) = cx.update(|_, cx| {
+            let state = textarea.read(cx);
+            (state.scroll_handle.offset().y, state.overscroll.offset())
+        });
+        assert!(end < px(0.), "the textarea scrolled to its end");
+        assert!(stretch < 0., "the rest of the gesture stretched its edge");
+        assert_eq!(outer.offset().y, px(0.), "the area around it kept still");
+
+        swipe_at_textarea(&mut cx, 0., Ended);
+        for _ in 0..120 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let stretch = cx.update(|_, cx| textarea.read(cx).overscroll.offset());
+        assert_eq!(stretch, 0., "the edge sprang back");
+
+        swipe_at_textarea(&mut cx, -40., Started);
+        swipe_at_textarea(&mut cx, -40., Moved);
+        assert!(
+            outer.offset().y < px(0.),
+            "a new gesture from the end scrolls the area around it: {:?}",
+            outer.offset().y
+        );
+        let stretch = cx.update(|_, cx| textarea.read(cx).overscroll.offset());
+        assert_eq!(stretch, 0., "and does not stretch the textarea");
     }
 
     #[gpui::test]

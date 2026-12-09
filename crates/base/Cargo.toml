@@ -45,7 +45,6 @@ gpui-fast = { workspace = true, optional = true }
 # default formats would add an AV1 encoder (rav1e) to every test-support build.
 image = { version = "0.25", default-features = false, optional = true }
 gpui_macros.workspace = true
-instant.workspace = true
 itertools = "0.14.0"
 jiff = "1.0"
 lsp-types.workspace = true
@@ -66,7 +65,7 @@ sys-locale = "0.3"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12.0"
-web-time = "1"
+web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 smol.workspace = true

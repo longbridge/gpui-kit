@@ -35,9 +35,16 @@ function snapshotDependencies(manifestPath: string): Dependency[] {
   };
   const dependencies: Dependency[] = [];
   for (const [alias, spec] of Object.entries(manifest.workspace?.dependencies ?? {})) {
-    if (typeof spec !== "object" || spec === null) continue;
-    const { package: pkg, version } = spec as { package?: unknown; version?: unknown };
-    if (typeof pkg !== "string" || !pkg.startsWith(SNAPSHOT_PREFIX)) continue;
+    const objectSpec = typeof spec === "object" && spec !== null
+      ? spec as { package?: unknown; version?: unknown }
+      : undefined;
+    const pkg = typeof spec === "string"
+      ? alias
+      : typeof objectSpec?.package === "string"
+        ? objectSpec.package
+        : alias;
+    const version = typeof spec === "string" ? spec : objectSpec?.version;
+    if (!pkg.startsWith(SNAPSHOT_PREFIX)) continue;
     dependencies.push({ alias, package: pkg, version: typeof version === "string" ? version : undefined });
   }
   return dependencies;
