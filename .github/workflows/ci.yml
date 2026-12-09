@@ -59,11 +59,19 @@ jobs:
       # Lints every member and, as a side effect, type-checks the example
       # crates that the `test` job leaves out. The WebView example enables
       # `gpui-kit/gpui-fast`, which feature unification would spread to every
-      # member, so it is linted on its own.
+      # member, so it is linted on its own. `gpui-component-story/driver`
+      # brings `gpui_kit::driver` into the same build.
       - name: Lint
-        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --locked -- --deny warnings
+        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --features gpui-component-story/driver --locked -- --deny warnings
       - name: Lint WebView (GPUI Fast)
         run: cargo clippy -p gpui-webview -p webview --features gpui-kit/gpui-fast,gpui-webview/gpui-fast --locked -- --deny warnings
+      # The `driver` feature's dependencies must not reach applications that
+      # leave it off.
+      - name: Driver adds no dependencies when off
+        run: |
+          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol) v'; then
+            exit 1
+          fi
 
   no-default-features:
     name: No default features
@@ -130,21 +138,21 @@ jobs:
           echo "TEST_EXCLUDES=$excludes" >> "$GITHUB_ENV"
       # `gpui-component-story/test-support` turns on `gpui-kit/test-support`, so
       # this single run also covers the headless UI integration tests in
-      # `crates/kit/tests`.
+      # `crates/kit/tests`; `gpui-component-story/driver` adds the driver's.
       - name: Test
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
           $TEST_EXCLUDES
       - name: Doc tests
         if: ${{ matrix.run_on == 'macos-latest' }}
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
           $TEST_EXCLUDES --doc
-      # `crates/kit/tests/rendering.rs` needs a real renderer and is opted
-      # out of the default test set; select it with the same feature set so it
-      # reuses the build above.
+      # `crates/kit/tests/rendering.rs` and `driver_rendering.rs` need a real
+      # renderer and are opted out of the default test set; select them with
+      # the same feature set so they reuse the build above.
       - name: Install Linux offscreen renderer
         if: ${{ matrix.run_on == 'ubuntu-latest' }}
         run: sudo apt-get install -y mesa-vulkan-drivers
@@ -152,8 +160,20 @@ jobs:
         if: ${{ matrix.run_on != 'windows-latest' }}
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
-          $TEST_EXCLUDES --test rendering
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
+          $TEST_EXCLUDES --test rendering --test driver_rendering
+      # Outside debug builds the driver must ignore `GPUI_KIT_DRIVER`: no
+      # socket, and the application runs and quits normally. Turning debug
+      # assertions off for `gpui-kit` alone is the condition a release build
+      # sets, without a release build of every dependency.
+      - name: Driver stays off without debug assertions
+        if: ${{ matrix.run_on == 'macos-latest' }}
+        run: |
+          socket="$RUNNER_TEMP/driver.sock"
+          GPUI_KIT_DRIVER="socket:$socket" cargo run -p gpui-kit --example driver_smoke \
+            --features driver --locked \
+            --config 'profile.dev.package.gpui-kit.debug-assertions=false'
+          test ! -e "$socket"
 
   gpui-fast:
     name: GPUI Fast (${{ matrix.run_on }})
@@ -176,7 +196,7 @@ jobs:
         if: ${{ matrix.run_on != 'windows-latest' }}
         run: script/bootstrap
       - name: Test GPUI Fast facade and UI integration
-        run: cargo test -p gpui-kit --features gpui-fast,test-support --locked
+        run: cargo test -p gpui-kit --features gpui-fast,test-support,driver --locked
       - name: Test Component with GPUI Fast
         run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
       - name: Test WebView
