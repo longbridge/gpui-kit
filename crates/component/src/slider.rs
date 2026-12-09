@@ -435,6 +435,9 @@ mod tests {
         )
     }
 
+    // The observation helpers come from gpui-base's `test_support` module,
+    // which exists only with the `test-support` feature.
+    #[cfg(feature = "test-support")]
     #[gpui::test]
     fn disabled_slider_keeps_its_thumb_on_the_value(cx: &mut TestAppContext) {
         let enabled = {
