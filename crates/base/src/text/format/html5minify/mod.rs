@@ -101,14 +101,6 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn next_element(&self) -> Option<&Rc<Node>> {
-        self.right.and_then(|siblings| {
-            siblings
-                .iter()
-                .find(|node| matches!(node.data, NodeData::Element { .. }))
-        })
-    }
-
     fn is_block_element(node: &Rc<Node>) -> Option<bool> {
         if let NodeData::Element { name, .. } = &node.data {
             Some(is_block_element_name(name.local.as_ref()))
@@ -335,6 +327,58 @@ where
             .unwrap_or(false)
     }
 
+    /// Whether the end tag of a `<p>` may be omitted: the HTML spec allows it
+    /// when the paragraph is followed by one of its block elements, or by
+    /// nothing. Text or a preserved comment in between is content that an
+    /// omitted tag would move inside the paragraph, so it keeps the end tag;
+    /// whitespace text and comments the minifier drops do not.
+    fn p_end_tag_may_be_omitted(&self, right: Option<&[Rc<Node>]>) -> bool {
+        right.is_none_or(|siblings| {
+            siblings
+                .iter()
+                .find_map(|node| match &node.data {
+                    NodeData::Text { contents } => {
+                        if is_whitespace(contents) {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    }
+                    NodeData::Comment { .. } if !self.preserve_comments => None,
+                    NodeData::Element { name, .. } => Some(matches!(
+                        name.local.as_ref().to_ascii_lowercase().as_str(),
+                        "address"
+                            | "article"
+                            | "aside"
+                            | "blockquote"
+                            | "div"
+                            | "dl"
+                            | "fieldset"
+                            | "footer"
+                            | "form"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "header"
+                            | "hr"
+                            | "menu"
+                            | "nav"
+                            | "ol"
+                            | "p"
+                            | "pre"
+                            | "section"
+                            | "table"
+                            | "ul"
+                    )),
+                    _ => Some(false),
+                })
+                .unwrap_or(true)
+        })
+    }
+
     fn is_whitespace(&self, s: &RefCell<Tendril<UTF8>>) -> Option<bool> {
         if self.collapse_whitespace && is_whitespace(s) {
             None
@@ -437,44 +481,7 @@ where
 
                 (omit_start && omit_end, omit_end)
             }
-            "p" => {
-                let omit_end = ctx.next_element().map_or(true, |node| {
-                    if let NodeData::Element { name, .. } = &node.data {
-                        matches!(
-                            name.local.as_ref().to_ascii_lowercase().as_str(),
-                            "address"
-                                | "article"
-                                | "aside"
-                                | "blockquote"
-                                | "div"
-                                | "dl"
-                                | "fieldset"
-                                | "footer"
-                                | "form"
-                                | "h1"
-                                | "h2"
-                                | "h3"
-                                | "h4"
-                                | "h5"
-                                | "h6"
-                                | "header"
-                                | "hr"
-                                | "menu"
-                                | "nav"
-                                | "ol"
-                                | "p"
-                                | "pre"
-                                | "section"
-                                | "table"
-                                | "ul"
-                        )
-                    } else {
-                        false
-                    }
-                });
-
-                (false, omit_end)
-            }
+            "p" => (false, self.p_end_tag_may_be_omitted(ctx.right)),
             // TODO: comprehensive handling of optional end element rules
             _ => (false, optional_end_tag(name)),
         })
@@ -911,6 +918,30 @@ mod tests {
                 "<p>Some text</p><button></button>",
                 "<p>Some text</p><button></button>",
                 false,
+                false,
+            ),
+            // The <p> end tag stays when text follows it, since omitting it
+            // would move that text inside the paragraph.
+            ("<p>A</p>B", "<p>A</p>B", true, false),
+            (
+                "<p>A</p>B<div>C</div>",
+                "<p>A</p>B<div>C</div>",
+                true,
+                false,
+            ),
+            // Whitespace the minifier drops is not content, so it still omits.
+            ("<p>A</p> <div>C</div>", "<p>A<div>C</div>", true, false),
+            // A preserved comment is content; a dropped one is not.
+            (
+                "<p>A</p><!--x--><div>C</div>",
+                "<p>A</p><!--x--><div>C</div>",
+                true,
+                true,
+            ),
+            (
+                "<p>A</p><!--x--><div>C</div>",
+                "<p>A<div>C</div>",
+                true,
                 false,
             ),
         ] {
