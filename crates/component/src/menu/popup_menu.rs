@@ -837,6 +837,7 @@ impl PopupMenu {
         let mut menu = std::mem::replace(self, Self::new(cx));
         menu.menu_items.clear();
         menu.selected_index = None;
+        menu.checkable.clear();
         *self = f(menu, window, cx);
         cx.notify();
     }
@@ -1827,6 +1828,9 @@ fn item_icon(icon: Icon) -> Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::actions;
+
+    actions!(popup_menu_test, [CheckItem]);
 
     #[test]
     fn an_item_icon_keeps_the_size_it_was_given() {
@@ -2217,6 +2221,63 @@ mod tests {
             menu_bounds.size.height < px(48.),
             "a long submenu label should truncate to a single line instead of wrapping (height: {:?})",
             menu_bounds.size.height
+        );
+    }
+
+    /// `rebuild` replaces the menu's items in place. `checkable` holds the
+    /// indexes of the items added as options, so it has to go with them:
+    /// kept, an index that was an option in the old menu marked whatever new
+    /// item took that place as one, and assistive technology announced a
+    /// plain command as "not checked" instead of not a toggle.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn rebuilding_a_menu_forgets_which_items_were_options(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, ElementId, Render};
+        use gpui_base::test_support::find;
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let menu = cx
+                .new(|cx| PopupMenu::new(cx).menu_with_check("Option", true, Box::new(CheckItem)));
+            MenuHost { menu }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        let checked = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                find(window, &[], &ElementId::from(0usize))
+                    .expect("the first item is drawn")
+                    .checked()
+            })
+        };
+        assert_eq!(
+            checked(cx),
+            Some(true),
+            "a checked option reports its check"
+        );
+
+        menu.update_in(cx, |menu, window, cx| {
+            menu.rebuild(window, cx, |menu, _, _| {
+                menu.menu("Plain", Box::new(CheckItem))
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            checked(cx),
+            None,
+            "an item that took an option's place is not an option"
         );
     }
 }
