@@ -358,11 +358,16 @@ impl CompletionMenu {
         .detach();
     }
 
-    /// Sets the trigger start offset if it is not already set.
+    /// Records the query and the offset its replacement starts at.
+    ///
+    /// The state is the source of truth for the trigger offset: it moves when
+    /// a menu is opened for another word, and keeping the first offset would
+    /// make accepting the new item replace from the previous word. The
+    /// overlay may never see the menu in between close and reopen, because a
+    /// fast provider answers within the same update as the keystroke that
+    /// closed it, so the offset is assigned rather than latched.
     pub(crate) fn update_query(&mut self, start_offset: usize, query: impl Into<SharedString>) {
-        if self.trigger_start_offset.is_none() {
-            self.trigger_start_offset = Some(start_offset);
-        }
+        self.trigger_start_offset = Some(start_offset);
         self.query = query.into();
     }
 
