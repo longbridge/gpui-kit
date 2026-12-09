@@ -1361,6 +1361,32 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn the_test_support_snapshot_reads_the_numeric_value(cx: &mut gpui::TestAppContext) {
+        struct Volume {
+            state: Entity<SliderState>,
+        }
+
+        impl Render for Volume {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Slider::new(&self.state)
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, cx| Volume {
+            state: cx.new(|_| SliderState::new().min(-50.).default_value(-20.)),
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let slider = crate::test_support::snapshots(window)
+                .into_iter()
+                .find(|node| node.role() == Some(Role::Slider))
+                .expect("a slider node");
+            assert_eq!(slider.numeric_value(), Some(-20.));
+            assert_eq!(slider.value(), None);
+        });
+    }
+
     #[test]
     fn keys_map_to_steps() {
         let key = |key: &'static str, axis, rtl| {
