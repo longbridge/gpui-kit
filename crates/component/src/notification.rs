@@ -9,7 +9,7 @@ use std::{
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent,
     Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, SystemNotification,
     SystemNotificationResponse, WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px,
     relative, rems,
@@ -399,6 +399,13 @@ impl Styled for Notification {
     }
 }
 
+/// Line height of the title and message. The icon sits in a box of the same height so it
+/// stays centred on the first line at any `Theme::font_size`. Set on the title and message
+/// only, so custom `content` keeps the line height it inherits.
+fn first_line_height() -> Rems {
+    rems(1.25)
+}
+
 impl Render for Notification {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self
@@ -416,7 +423,6 @@ impl Render for Notification {
             None => self.icon.clone(),
             Some(type_) => Some(type_.icon(cx)),
         };
-        let has_icon = icon.is_some();
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
 
         BaseToast::new("notification")
@@ -439,9 +445,11 @@ impl Render for Notification {
             .when_some(icon, |this, icon| {
                 this.child(
                     div()
-                        .absolute()
-                        .top(px(18.))
-                        .inset_s(rems(1.), cx)
+                        .flex_none()
+                        .self_start()
+                        .h(first_line_height())
+                        .flex()
+                        .items_center()
                         .child(icon),
                 )
             })
@@ -449,12 +457,22 @@ impl Render for Notification {
                 v_flex()
                     .flex_1()
                     .overflow_hidden()
-                    .when(has_icon, |this| this.ps(rems(1.5), cx))
                     .when_some(self.title.clone(), |this, title| {
-                        this.child(div().text_sm().font_semibold().child(title))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .font_semibold()
+                                .child(title),
+                        )
                     })
                     .when_some(self.message.clone(), |this, message| {
-                        this.child(div().text_sm().child(message))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .child(message),
+                        )
                     })
                     .when_some(content, |this, content| this.child(content)),
             )
