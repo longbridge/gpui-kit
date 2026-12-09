@@ -78,7 +78,7 @@ jiff = { version = "1.0", features = ["js"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle.workspace = true
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSEvent", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

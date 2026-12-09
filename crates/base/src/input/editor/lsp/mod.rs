@@ -12,6 +12,7 @@ mod document_colors;
 mod hover;
 mod inlay_hints;
 mod overlay;
+mod pointer_modifiers;
 mod semantic_tokens;
 
 pub use code_actions::*;
@@ -21,6 +22,9 @@ pub use document_colors::*;
 pub use hover::*;
 pub use inlay_hints::*;
 pub use overlay::*;
+pub(crate) use pointer_modifiers::pointer_modifiers;
+#[cfg(test)]
+pub(crate) use pointer_modifiers::set_test_current_modifiers;
 pub use semantic_tokens::*;
 
 /// Host hook to show a document when following an LSP location

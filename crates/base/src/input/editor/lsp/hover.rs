@@ -171,11 +171,13 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.modifiers.alt {
+        // An inactive window's mouse moves carry stale modifiers.
+        let modifiers = super::pointer_modifiers(event.modifiers, window);
+        if modifiers.alt {
             self.clear_hover_state(cx);
             return;
         }
-        if event.modifiers.secondary(cx) {
+        if modifiers.secondary(cx) {
             self.handle_hover_definition(offset, window, cx);
         } else {
             // Repaint only when the definition underline goes away; the hover
