@@ -182,8 +182,9 @@ impl RenderOnce for Sheet {
             paddings.bottom = pb.to_pixels(base_size, rem_size);
         }
 
+        // Only a shown overlay is modal: without one, presses on the app
+        // beneath the sheet must reach it.
         let overlay = div()
-            .occlude()
             .w(size.width)
             .h(size.height)
             .bg(overlay_color(self.overlay, cx))
@@ -192,7 +193,8 @@ impl RenderOnce for Sheet {
             // strip that swallows the press.
             .when(self.overlay, |this| {
                 this.window_control_area(WindowControlArea::Drag)
-            });
+            })
+            .when(self.overlay, |this| this.occlude());
 
         let surface = v_flex()
             .id("sheet-content")
@@ -310,8 +312,10 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let clicks = self.clicks.clone();
             div().size_full().child(
+                // A target beneath the sheet, so the test can observe whether a
+                // press reaches the application while the sheet is open.
                 div()
-                    .id("under-sheet")
+                    .id("background-target")
                     .absolute()
                     .top_0()
                     .left_0()
@@ -322,8 +326,13 @@ mod tests {
         }
     }
 
-    fn sheet_window(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
-        cx.update(crate::init);
+    /// A window whose root renders the sheet layer, with motion reduced so
+    /// the entrance animation settles on its first frame.
+    fn window(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let clicks = Rc::new(Cell::new(0));
         let counter = clicks.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -335,11 +344,13 @@ mod tests {
         (cx, clicks)
     }
 
-    fn open_sheet(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| {
-            window.open_sheet(cx, |sheet, _, _| sheet.title("Inspector").child("Details"))
-        });
+    fn open(
+        cx: &mut VisualTestContext,
+        build: impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
+    ) {
+        cx.update(|window, cx| window.open_sheet(cx, build));
         cx.run_until_parked();
+        // Mount the layer and paint the current animation sample.
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
@@ -349,8 +360,8 @@ mod tests {
     /// below it, while the overlay below still dismisses.
     #[gpui::test]
     fn a_press_on_the_title_bar_does_not_dismiss_the_sheet(cx: &mut TestAppContext) {
-        let (cx, clicks) = sheet_window(cx);
-        open_sheet(cx);
+        let (cx, clicks) = window(cx);
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
 
         cx.simulate_click(point(px(100.), px(10.)), Modifiers::default());
         cx.update(|window, cx| {
@@ -368,6 +379,37 @@ mod tests {
                 "the overlay below the title bar no longer dismisses the sheet"
             );
         });
+    }
+
+    /// `overlay(false)` means the sheet is not modal, so a press on the
+    /// application beneath it must reach the application.
+    #[gpui::test]
+    fn an_overlay_less_sheet_leaves_the_application_interactive(cx: &mut TestAppContext) {
+        let (cx, clicks) = window(cx);
+        let backdrop = point(px(100.), px(60.));
+
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        cx.simulate_click(backdrop, Modifiers::default());
+        assert_eq!(clicks.get(), 0, "the default overlay keeps the sheet modal");
+
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        open(cx, |sheet, _, _| {
+            sheet
+                .overlay(false)
+                .title("Inspector")
+                .child(div().h(px(20.)).debug_selector(|| "sheet-probe".into()))
+        });
+        assert!(
+            cx.debug_bounds("sheet-probe").is_some(),
+            "the sheet without an overlay did not open"
+        );
+        cx.simulate_click(backdrop, Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "a sheet without an overlay blocked the application beneath it"
+        );
     }
 
     #[test]

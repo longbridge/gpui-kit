@@ -346,9 +346,16 @@ fn extract_fold_ranges_in_rows(
 /// The fold of a multi-row node. The node's last row goes with the fold (hidden), unless it
 /// closes a bracket that the first row opens (`FROM (` … `) t;`: the closer stays visible, as
 /// VS Code and Zed do) or more code follows the node on that row (`) t; SELECT 1`).
+///
+/// A node that ends at column 0, such as a Markdown section ending where the next heading
+/// starts, has no text on its end row, so its last row is the one before and that end row
+/// stays visible.
 fn fold_range_for_node(node: tree_sitter::Node, text: &Rope) -> Option<FoldRange> {
     let start = node.start_position().row;
     let end = node.end_position().row;
+    if node.end_position().column == 0 {
+        return (end - start >= 2).then(|| FoldRange::new(start, end));
+    }
     let start_line = text.get_line(start, LineType::LF)?.to_string();
     let end_line = text.get_line(end, LineType::LF)?.to_string();
     let line_start = text.line_to_byte_idx(end, LineType::LF);
@@ -453,6 +460,19 @@ mod tests {
     #[test]
     fn one_line_node_is_not_a_fold() {
         assert!(fold_spans("sql", "SELECT 1;\n").is_empty());
+    }
+
+    #[cfg(feature = "tree-sitter-markdown")]
+    #[test]
+    fn section_fold_keeps_the_next_heading_visible() {
+        // The `## Test` section ends at column 0 of `## Next Week` (row 4).
+        assert_eq!(
+            fold_spans(
+                "markdown",
+                "## Test\n\n### Level 3\n\n## Next Week\n\n### Thursday\n"
+            ),
+            [(0, 4), (2, 4), (4, 7)]
+        );
     }
 
     // The first-parse timings, through the real editor: a harness rendering
