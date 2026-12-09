@@ -157,7 +157,8 @@ impl InputBaseState<EditorMode> {
     /// Unlike [`Self::clear_hover_state`], this leaves the go-to-definition
     /// underline and its pending lookup alone, so a caret move made by the same
     /// click does not cancel them.
-    pub(crate) fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
+    #[doc(hidden)]
+    pub fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
         self.extras.lsp._show_hover_task = Task::ready(Ok(()));
         if self.extras.hover_popover.take().is_some() {
             cx.notify();
