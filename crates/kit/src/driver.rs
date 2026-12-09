@@ -1,6 +1,6 @@
 //! Drive the application's real windows in-process: pointer and keyboard
-//! input, screenshots and recordings, without moving the system pointer or
-//! taking the foreground.
+//! input, screenshots and recordings, without moving the system pointer and,
+//! on macOS, without taking the foreground.
 //!
 //! The driver is for verifying UI, by a person or a coding agent, in the
 //! running application. It starts only when all three hold:

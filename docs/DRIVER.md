@@ -57,8 +57,9 @@ first window, then serves requests.
 
 `stdin` quits when input ends and exits with status 1 if any reply was an
 error. The socket transport is Unix-only: an existing socket at the path is
-replaced, any other file is an error, the socket is made `0600`, and it is
-removed on quit.
+replaced, any other file is an error, and it is removed on quit. The socket is
+bound inside a new `0700` directory beside the path, made `0600`, then renamed
+into place, so it is never reachable with looser permissions.
 
 ## Activation
 
@@ -92,6 +93,12 @@ synchronous draw) when the window reports itself not visible, or when no
 frame arrives within 100 ms. `wait`, `frame` and recording pump hidden windows
 the same way. `render_to_image` renders the current scene offscreen and works
 regardless of occlusion.
+
+`type delay=` and `drag duration=` are paced: the session resolves targets up
+front and returns the remaining work as plain commands (one `type` per
+character; `down`, the `move`s and `up`), which the runtime runs one at a time
+with a `wait` between them and a settle after each. `Session::execute` runs
+the same steps without the pauses, so headless tests cover them.
 
 In the default background mode, windows were never on screen in testing on
 macOS: `windows` reports every window as `visible: false`, and frames always

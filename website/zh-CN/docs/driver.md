@@ -9,7 +9,7 @@ example: false
 
 `gpui_kit::driver` 在应用自己的进程内控制运行中的应用：向真实窗口发送指针和键盘输入，按 label、role 或 [`ElementId`](./element_id) 查找元素，并保存截图和录像。开发者或编程 Agent 可以用它在真实应用里检查界面改动，看到的尺寸和主题与用户一致。
 
-driver 不会移动系统指针，也不会把应用切到前台。脚本运行时，你可以继续在其他应用里工作。
+driver 不会移动系统指针。在 macOS 上，它还会让应用留在后台，脚本运行时你可以继续在其他应用里工作。
 
 元素查找沿用 [UI 集成测试](./test)的观测机制，driver 的 `click` 与 `TestWindowExt::click` 发送相同的事件。需要长期保证的行为请写 UI 集成测试；driver 用来查看运行中的应用。
 
@@ -39,7 +39,7 @@ cat > check.txt <<'EOF'
 # 以 # 开头的行是注释。
 click label:Name
 type Ada Lovelace
-key cmd-s
+key secondary-s
 find role:status
 screenshot /tmp/saved.png
 EOF
@@ -79,10 +79,10 @@ socket 文件权限为 `0600`。路径上已有 socket 时会被替换；若是�
 | `move <目标>` | 移动指针，用于悬停。 |
 | `click <目标> [left\|right\|middle] [count=N] [mods=cmd,shift]` | 点击目标中心。 |
 | `down <目标> [按键] [mods=…]`、`up <目标> [按键] [mods=…]` | 按下或松开鼠标按键。 |
-| `drag <起点> [to] <终点> [steps=N] [mods=…]` | 按住左键经过 `N` 次移动拖动，默认 8 次。 |
+| `drag <起点> [to] <终点> [steps=N] [duration=毫秒] [mods=…]` | 按住左键经过 `N` 次移动拖动，默认 8 次。`duration=` 把拖动分摊到这么多毫秒内，未指定 `steps=` 时大约每帧移动一次，录像里能看到拖动过程。 |
 | `scroll <目标> <dx> <dy> [pixel\|line]` | 发送滚轮事件，默认单位为像素。 |
-| `key <按键>…` | 按下 `cmd-shift-p`、`enter`、`escape` 等按键。 |
-| `type <文本>` | 输入该行余下的文本。要保留首尾空格就加引号；双引号内的 `\n` 表示回车。 |
+| `key <按键>…` | 按下 `secondary-shift-p`、`enter`、`escape` 等按键。`secondary-` 在 macOS 上是 `cmd`，在其他平台上是 `ctrl`。 |
+| `type [delay=毫秒] <文本>` | 输入该行余下的文本。要保留首尾空格就加引号；双引号内的 `\n` 表示回车。`delay=` 在字符之间停顿，便于观看输入过程。 |
 | `wait <毫秒>` | 等待一段时间，期间继续绘制帧。 |
 | `frame [n]` | 等待 `n` 帧，默认 1 帧。 |
 | `screenshot <file.png>` | 保存窗口当前帧。 |
@@ -152,4 +152,5 @@ gpui_kit::open_window(options, cx, |window, cx| {
 - 事件在系统自身的事件处理之后直接送入 GPUI。driver 不覆盖平台对键盘和鼠标事件的转换、输入法组字、原生菜单和 WebView 内容。
 - 真实指针划过被驱动的窗口时仍会产生悬停事件。
 - 窗口始终不会成为活动窗口，因此呈现非活动外观，例如依赖 `window.is_window_active()` 的焦点环。
+- 只有 macOS 能让应用留在后台。在 Linux 和 Windows 上，`cx.activate(true)` 仍会把窗口切到前台。
 - `appearance` 需要 Kit 的 `component` feature，主题由它提供。

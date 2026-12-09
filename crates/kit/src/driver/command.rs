@@ -3,6 +3,7 @@ use crate::{Modifiers, MouseButton, Pixels, Point, Size, point, px, size};
 use std::{fmt, path::PathBuf, time::Duration};
 
 const MAX_CLICK_COUNT: usize = 8;
+const DEFAULT_DRAG_STEPS: usize = 8;
 const MAX_DRAG_STEPS: usize = 500;
 const MAX_FRAMES: usize = 600;
 const MAX_WAIT: Duration = Duration::from_secs(600);
@@ -101,6 +102,8 @@ pub(crate) enum Command {
         to: Target,
         steps: usize,
         modifiers: Option<Modifiers>,
+        /// Spreads the moves over this long instead of sending them at once.
+        duration: Option<Duration>,
     },
     Scroll {
         target: Target,
@@ -108,7 +111,11 @@ pub(crate) enum Command {
         unit: ScrollUnit,
     },
     Key(Vec<String>),
-    Type(String),
+    Type {
+        text: String,
+        /// Pause between characters, so typing can be watched.
+        delay: Option<Duration>,
+    },
     Wait(Duration),
     Frame(usize),
     Screenshot(PathBuf),
@@ -136,7 +143,7 @@ impl Command {
                 | Command::Drag { .. }
                 | Command::Scroll { .. }
                 | Command::Key(_)
-                | Command::Type(_)
+                | Command::Type { .. }
         )
     }
 }
@@ -157,9 +164,26 @@ pub(crate) fn parse_line(line: &str) -> Option<Result<Command, String>> {
         .split_once(char::is_whitespace)
         .map_or((line, ""), |(name, rest)| (name, rest.trim_start()));
     if name == "type" {
-        return Some(parse_text(rest).map(Command::Type));
+        return Some(parse_type(rest));
     }
     Some(tokenize(rest).and_then(|tokens| parse_command(name, &tokens)))
+}
+
+/// `type [delay=<ms>] <text>`: an optional delay, then the rest of the line.
+fn parse_type(rest: &str) -> Result<Command, String> {
+    let (delay, rest) = match rest.strip_prefix("delay=") {
+        Some(after) => {
+            let (ms, text) = after
+                .split_once(char::is_whitespace)
+                .map_or((after, ""), |(ms, text)| (ms, text.trim_start()));
+            (Some(parse_duration(ms, "delay")?), text)
+        }
+        None => (None, rest),
+    };
+    Ok(Command::Type {
+        text: parse_text(rest)?,
+        delay,
+    })
 }
 
 fn parse_text(rest: &str) -> Result<String, String> {
@@ -303,11 +327,18 @@ fn parse_command(name: &str, tokens: &[String]) -> Result<Command, String> {
             }
             let to = parse_target(&mut tokens)?;
             let options = parse_pointer_options(&mut tokens, false, true)?;
+            // A paced drag moves about once per frame unless told otherwise.
+            let steps = options.steps.unwrap_or_else(|| {
+                options.duration.map_or(DEFAULT_DRAG_STEPS, |duration| {
+                    ((duration.as_millis() / 16) as usize).clamp(DEFAULT_DRAG_STEPS, MAX_DRAG_STEPS)
+                })
+            });
             Command::Drag {
                 from,
                 to,
-                steps: options.steps,
+                steps,
                 modifiers: options.modifiers,
+                duration: options.duration,
             }
         }
         "scroll" => {
@@ -337,21 +368,11 @@ fn parse_command(name: &str, tokens: &[String]) -> Result<Command, String> {
                 keys.push(key.to_string());
             }
             if keys.is_empty() {
-                return Err("key needs a keystroke such as cmd-a or enter".into());
+                return Err("key needs a keystroke such as secondary-a or enter".into());
             }
             Command::Key(keys)
         }
-        "wait" => {
-            let ms = tokens.expect("milliseconds")?;
-            let ms: u64 = ms
-                .parse()
-                .map_err(|_| format!("invalid milliseconds {ms:?}"))?;
-            let duration = Duration::from_millis(ms);
-            if duration > MAX_WAIT {
-                return Err(format!("wait is limited to {}s", MAX_WAIT.as_secs()));
-            }
-            Command::Wait(duration)
-        }
+        "wait" => Command::Wait(parse_duration(tokens.expect("milliseconds")?, "wait")?),
         "frame" => {
             let count = match tokens.next() {
                 Some(count) => parse_count(count, MAX_FRAMES, "frame count")?,
@@ -429,6 +450,18 @@ fn parse_number(token: &str) -> Result<f32, String> {
         .ok_or_else(|| format!("invalid number {token:?}"))
 }
 
+/// Milliseconds, up to [`MAX_WAIT`].
+fn parse_duration(ms: &str, what: &str) -> Result<Duration, String> {
+    let ms: u64 = ms
+        .parse()
+        .map_err(|_| format!("invalid milliseconds {ms:?}"))?;
+    let duration = Duration::from_millis(ms);
+    if duration > MAX_WAIT {
+        return Err(format!("{what} is limited to {}s", MAX_WAIT.as_secs()));
+    }
+    Ok(duration)
+}
+
 fn is_number(token: Option<&str>) -> bool {
     token.is_some_and(|t| t.parse::<f32>().is_ok_and(f32::is_finite))
 }
@@ -504,7 +537,8 @@ fn parse_selector(tokens: &mut Tokens) -> Result<Option<Selector>, String> {
 struct PointerOptions {
     button: MouseButton,
     count: usize,
-    steps: usize,
+    steps: Option<usize>,
+    duration: Option<Duration>,
     modifiers: Option<Modifiers>,
 }
 
@@ -516,7 +550,8 @@ fn parse_pointer_options(
     let mut options = PointerOptions {
         button: MouseButton::Left,
         count: 1,
-        steps: 8,
+        steps: None,
+        duration: None,
         modifiers: None,
     };
     while let Some(token) = tokens.next() {
@@ -533,7 +568,10 @@ fn parse_pointer_options(
                 options.count = parse_count(value, MAX_CLICK_COUNT, "count")?
             }
             Some(("steps", value)) if allow_steps => {
-                options.steps = parse_count(value, MAX_DRAG_STEPS, "steps")?
+                options.steps = Some(parse_count(value, MAX_DRAG_STEPS, "steps")?)
+            }
+            Some(("duration", value)) if allow_steps => {
+                options.duration = Some(parse_duration(value, "duration")?)
             }
             Some(("mods", value)) => options.modifiers = Some(parse_modifiers(value)?),
             _ => return Err(format!("unknown option {token:?}")),
@@ -660,6 +698,7 @@ mod tests {
                 to: element(|s| s.id = Some("b".into())),
                 steps: 3,
                 modifiers: None,
+                duration: None,
             }
         );
         assert_eq!(
@@ -675,6 +714,7 @@ mod tests {
                     alt: true,
                     ..Default::default()
                 }),
+                duration: None,
             }
         );
         assert_eq!(
@@ -684,8 +724,30 @@ mod tests {
                 to: element(|s| s.id = Some("b".into())),
                 steps: 8,
                 modifiers: None,
+                duration: None,
             }
         );
+        assert_eq!(
+            parse("drag id:a id:b duration=800"),
+            Command::Drag {
+                from: element(|s| s.id = Some("a".into())),
+                to: element(|s| s.id = Some("b".into())),
+                steps: 50,
+                modifiers: None,
+                duration: Some(Duration::from_millis(800)),
+            }
+        );
+        assert_eq!(
+            parse("drag id:a id:b steps=4 duration=800"),
+            Command::Drag {
+                from: element(|s| s.id = Some("a".into())),
+                to: element(|s| s.id = Some("b".into())),
+                steps: 4,
+                modifiers: None,
+                duration: Some(Duration::from_millis(800)),
+            }
+        );
+        assert!(error("drag id:a id:b duration=soon").contains("invalid milliseconds"));
         assert!(error("drag id:a").contains("expected a target"));
         assert!(error("drag id:a id:b right").contains("unknown option"));
     }
@@ -713,20 +775,26 @@ mod tests {
 
     #[test]
     fn type_keeps_the_rest_of_the_line() {
+        let typed = |text: &str, delay: Option<u64>| Command::Type {
+            text: text.into(),
+            delay: delay.map(Duration::from_millis),
+        };
         assert_eq!(
             parse("type 你好, world: 😀"),
-            Command::Type("你好, world: 😀".into())
+            typed("你好, world: 😀", None)
         );
-        assert_eq!(
-            parse(r#"type "  padded\n""#),
-            Command::Type("  padded\n".into())
-        );
-        assert_eq!(parse(r#"type "a" b"#), Command::Type(r#""a" b"#.into()));
+        assert_eq!(parse(r#"type "  padded\n""#), typed("  padded\n", None));
+        assert_eq!(parse(r#"type "a" b"#), typed(r#""a" b"#, None));
         assert_eq!(
             parse("type # not a comment"),
-            Command::Type("# not a comment".into())
+            typed("# not a comment", None)
         );
+        assert_eq!(parse("type delay=80 你好 👋"), typed("你好 👋", Some(80)));
+        assert_eq!(parse(r#"type delay=0 " x""#), typed(" x", Some(0)));
+        assert_eq!(parse(r#"type "delay=80""#), typed("delay=80", None));
         assert!(error("type").contains("needs text"));
+        assert!(error("type delay=80").contains("needs text"));
+        assert!(error("type delay=fast hi").contains("invalid milliseconds"));
     }
 
     #[test]
@@ -738,8 +806,8 @@ mod tests {
             Command::Target("设置 窗口".into())
         );
         assert_eq!(
-            parse("key cmd-shift-p enter"),
-            Command::Key(vec!["cmd-shift-p".into(), "enter".into()])
+            parse("key secondary-shift-p enter"),
+            Command::Key(vec!["secondary-shift-p".into(), "enter".into()])
         );
         assert_eq!(parse("wait 250"), Command::Wait(Duration::from_millis(250)));
         assert_eq!(parse("frame"), Command::Frame(1));

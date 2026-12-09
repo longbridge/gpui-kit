@@ -13,9 +13,9 @@ elements by label, role or [`ElementId`](./element_id), and saves screenshots
 and recordings. A person or a coding agent can use it to check a UI change in
 the real application, at the size and theme the user sees.
 
-The driver does not move the system pointer and does not bring the
-application forward. You can keep working in another application while a
-script runs.
+The driver does not move the system pointer. On macOS it also keeps the
+application in the background, so you can keep working in another application
+while a script runs.
 
 Elements are found through the same observation as
 [UI integration tests](./test), and a driver `click` sends the same events as
@@ -54,7 +54,7 @@ cat > check.txt <<'EOF'
 # Lines starting with # are comments.
 click label:Name
 type Ada Lovelace
-key cmd-s
+key secondary-s
 find role:status
 screenshot /tmp/saved.png
 EOF
@@ -102,10 +102,10 @@ either `x y` or a selector.
 | `move <target>` | Moves the pointer, for hover. |
 | `click <target> [left\|right\|middle] [count=N] [mods=cmd,shift]` | Clicks the target's center. |
 | `down <target> [button] [mods=…]`, `up <target> [button] [mods=…]` | Presses or releases a button. |
-| `drag <from> [to] <to> [steps=N] [mods=…]` | Drags with the left button through `N` moves; 8 by default. |
+| `drag <from> [to] <to> [steps=N] [duration=ms] [mods=…]` | Drags with the left button through `N` moves; 8 by default. `duration=` spreads the drag over that many milliseconds, with a move about every frame unless `steps=` is given, so a recording shows it. |
 | `scroll <target> <dx> <dy> [pixel\|line]` | Sends a wheel event; pixels by default. |
-| `key <keystroke>…` | Presses keys such as `cmd-shift-p`, `enter` or `escape`. |
-| `type <text>` | Types the rest of the line. Quote it to keep leading or trailing spaces; inside double quotes `\n` is Enter. |
+| `key <keystroke>…` | Presses keys such as `secondary-shift-p`, `enter` or `escape`. `secondary-` is `cmd` on macOS and `ctrl` elsewhere. |
+| `type [delay=ms] <text>` | Types the rest of the line. Quote it to keep leading or trailing spaces; inside double quotes `\n` is Enter. `delay=` pauses between characters, so typing can be watched. |
 | `wait <ms>` | Lets time pass while frames continue. |
 | `frame [n]` | Waits for `n` frames; 1 by default. |
 | `screenshot <file.png>` | Saves the window's current frame. |
@@ -212,4 +212,6 @@ driver, even with the feature and the variable set.
 - Moving the real pointer over a driven window still produces hover events.
 - A window that never becomes active shows its inactive appearance, for
   example in focus rings that depend on `window.is_window_active()`.
+- Keeping the application in the background works only on macOS. On Linux
+  and Windows, `cx.activate(true)` still brings the window forward.
 - `appearance` needs Kit's `component` feature, which owns the theme.

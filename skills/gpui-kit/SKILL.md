@@ -265,7 +265,7 @@ GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1200x800 cargo run --features driver 
 
 Each line gets a one-line JSON reply; `find role:button` lists what selectors
 can reach, and failures list the visible labels. The driver needs a debug
-build, does not move the user's pointer or take the foreground, and saves
+build, does not move the user's pointer (nor take the foreground on macOS), and saves
 screenshots on macOS and Linux only. Use it to see the result; keep behavior
 that must stay correct in a UI integration test. The full protocol is at
 `https://gpui-kit.com/docs/driver.md`.

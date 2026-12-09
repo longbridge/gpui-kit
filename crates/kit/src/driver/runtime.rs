@@ -155,10 +155,7 @@ fn spawn_stdin(requests: Sender<Request>) {
 
 #[cfg(unix)]
 fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(), String> {
-    use std::os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
-        net::UnixListener,
-    };
+    use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => std::fs::remove_file(path)
             .map_err(|error| format!("cannot replace {}: {error}", path.display()))?,
@@ -166,10 +163,8 @@ fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
     }
-    let listener = UnixListener::bind(path)
+    let listener = bind_private(path)
         .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("cannot restrict {}: {error}", path.display()))?;
     thread::Builder::new()
         .name("gpui-kit-driver".into())
         .spawn(move || {
@@ -195,6 +190,29 @@ fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(),
         })
         .expect("spawn the driver thread");
     Ok(())
+}
+
+/// Binds in a fresh `0700` directory beside `path`, restricts the socket to
+/// `0600`, then moves it into place, so it is never reachable with looser
+/// permissions.
+#[cfg(unix)]
+fn bind_private(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let private = parent.join(format!(".gpui-kit-driver-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&private)?;
+    let staged = private.join("socket");
+    let result = std::os::unix::net::UnixListener::bind(&staged).and_then(|listener| {
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&staged, path)?;
+        Ok(listener)
+    });
+    std::fs::remove_file(&staged).ok();
+    std::fs::remove_dir(&private).ok();
+    result
 }
 
 #[cfg(not(unix))]
@@ -261,6 +279,29 @@ impl Runtime {
             }
             After::RecordStop => return (self.stop_recording(cx).await, false),
             After::Foreground(on) => activation::set_background(!on),
+            After::Paced {
+                window,
+                interval,
+                steps,
+            } => {
+                // Steps keep to a fixed schedule; each one already drew its
+                // frame, and the pauses between them let it reach the screen.
+                let started = Instant::now();
+                let count = steps.len();
+                for (ix, step) in steps.into_iter().enumerate() {
+                    let due = interval * ix as u32;
+                    if let Some(remaining) = due.checked_sub(started.elapsed()) {
+                        self.wait(window, remaining, cx).await;
+                    }
+                    match cx.update(|cx| self.session.borrow_mut().run(step, cx)) {
+                        Ok((_, After::Settle(window))) if ix + 1 == count => {
+                            self.settle(window, cx).await
+                        }
+                        Ok(_) => {}
+                        Err(error) => return (error_line(&error), false),
+                    }
+                }
+            }
             After::Quit => return (reply.to_line(), true),
         }
         (reply.to_line(), false)

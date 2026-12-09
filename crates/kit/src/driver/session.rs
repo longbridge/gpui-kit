@@ -49,6 +49,12 @@ pub(crate) enum After {
     RecordStop,
     Foreground(bool),
     Quit,
+    /// Run `steps` one at a time, `interval` apart, then reply.
+    Paced {
+        window: AnyWindowHandle,
+        interval: Duration,
+        steps: Vec<Command>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +117,15 @@ impl Session {
                     cx.quit();
                     reply.to_line()
                 }
+                After::Paced { window, steps, .. } => {
+                    for step in steps {
+                        if let Err(error) = self.run(step, cx) {
+                            return Some(error_line(&error));
+                        }
+                        pump(window, 1, cx);
+                    }
+                    reply.to_line()
+                }
                 After::Record { .. } | After::RecordStop | After::Foreground(_) => {
                     error_line("this command needs the running driver")
                 }
@@ -147,14 +162,79 @@ impl Session {
             Command::RecordStop => Ok((Reply::ok(), After::RecordStop)),
             Command::Foreground(on) => Ok((Reply::ok(), After::Foreground(on))),
             Command::Quit => Ok((Reply::ok(), After::Quit)),
+            Command::Type {
+                text,
+                delay: Some(interval),
+            } => {
+                let window = self.input_window(cx)?;
+                let reply = Reply::ok().with("characters", text.chars().count());
+                let steps = text
+                    .chars()
+                    .map(|character| Command::Type {
+                        text: character.to_string(),
+                        delay: None,
+                    })
+                    .collect();
+                Ok((
+                    reply,
+                    After::Paced {
+                        window,
+                        interval,
+                        steps,
+                    },
+                ))
+            }
+            Command::Drag {
+                from,
+                to,
+                steps,
+                modifiers,
+                duration: Some(duration),
+            } => {
+                let window = self.input_window(cx)?;
+                let (from, to) = cx
+                    .update_window(window, |_, window, cx| {
+                        window.render_frame(cx);
+                        Ok::<_, String>((
+                            locate(window, &from, Purpose::Activate)?,
+                            locate(window, &to, Purpose::Point)?,
+                        ))
+                    })
+                    .map_err(|_| closed_error())??;
+                let button = MouseButton::Left;
+                let paced = std::iter::once(Command::Down {
+                    target: Target::Position(from),
+                    button,
+                    modifiers,
+                })
+                .chain(
+                    drag_path(from, to, steps)
+                        .into_iter()
+                        .map(|position| Command::Move(Target::Position(position))),
+                )
+                .chain(std::iter::once(Command::Up {
+                    target: Target::Position(to),
+                    button,
+                    modifiers,
+                }))
+                .collect();
+                Ok((
+                    Reply::ok()
+                        .with("from", point_json(from))
+                        .with("to", point_json(to)),
+                    After::Paced {
+                        window,
+                        interval: duration / (steps as u32 + 1),
+                        steps: paced,
+                    },
+                ))
+            }
             command => {
-                let window = self.target_window(cx)?;
-                if command.is_input() && is_denied(window.window_id()) {
-                    return Err(format!(
-                        "window {} denies driver input",
-                        window.window_id().as_u64()
-                    ));
-                }
+                let window = if command.is_input() {
+                    self.input_window(cx)?
+                } else {
+                    self.target_window(cx)?
+                };
                 let settle = !matches!(command, Command::Find(_) | Command::Screenshot(_));
                 let reply = cx
                     .update_window(window, |_, window, cx| self.apply(command, window, cx))
@@ -176,6 +256,18 @@ impl Session {
         self.windows
             .retain(|window| open.contains(&window.window_id()));
         self.windows.clone()
+    }
+
+    /// The target window, when it accepts driver input.
+    fn input_window(&mut self, cx: &App) -> Result<AnyWindowHandle, String> {
+        let window = self.target_window(cx)?;
+        if is_denied(window.window_id()) {
+            return Err(format!(
+                "window {} denies driver input",
+                window.window_id().as_u64()
+            ));
+        }
+        Ok(window)
     }
 
     pub(crate) fn target_window(&mut self, cx: &App) -> Result<AnyWindowHandle, String> {
@@ -344,6 +436,7 @@ impl Session {
                 to,
                 steps,
                 modifiers,
+                duration: _,
             } => {
                 window.render_frame(cx);
                 let from = locate(window, &from, Purpose::Activate)?;
@@ -408,7 +501,7 @@ impl Session {
                 }
                 Ok(Reply::ok())
             }
-            Command::Type(text) => {
+            Command::Type { text, delay: _ } => {
                 window.render_frame(cx);
                 let os = cx.platform_info().os;
                 for character in text.chars() {

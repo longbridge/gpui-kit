@@ -234,6 +234,16 @@ fn slider_follows_a_drag(cx: &mut TestAppContext) {
     );
     let value = cx.read_entity(&form, |form, cx| form.slider.read(cx).value());
     assert_eq!(value, SliderValue::Single(80.));
+
+    // A paced drag is the same press, moves and release, spread over time.
+    let reply = ok(
+        &mut session(window),
+        &format!("drag {to} {y} {from} {y} duration=200"),
+        cx,
+    );
+    assert_eq!(reply["to"]["x"], from);
+    let value = cx.read_entity(&form, |form, cx| form.slider.read(cx).value());
+    assert_eq!(value, SliderValue::Single(10.));
 }
 
 #[gpui_kit::test]
@@ -250,6 +260,10 @@ fn input_takes_typed_text_and_keystrokes(cx: &mut TestAppContext) {
     ok(&mut session, r#"type "Grace""#, cx);
     let value = cx.read_entity(&form, |form, cx| form.name.read(cx).value());
     assert_eq!(value, "Grace");
+    let reply = ok(&mut session, r#"type delay=40 " Hopper 👋""#, cx);
+    assert_eq!(reply["characters"], 9);
+    let value = cx.read_entity(&form, |form, cx| form.name.read(cx).value());
+    assert_eq!(value, "Grace Hopper 👋");
     let error = fails(&mut session, "key cmd-nonsense-key", cx);
     assert!(error.contains("invalid keystroke"), "{error}");
 }
@@ -388,6 +402,8 @@ fn a_window_can_deny_input(cx: &mut TestAppContext) {
     let error = fails(&mut session, "click id:agree", cx);
     assert!(error.contains("denies driver input"), "{error}");
     fails(&mut session, "type hello", cx);
+    fails(&mut session, "type delay=10 hello", cx);
+    fails(&mut session, "drag id:agree 1 1 duration=100", cx);
     fails(&mut session, "key enter", cx);
     assert_eq!(ok(&mut session, "find id:agree", cx)["count"], 1);
     assert_eq!(
