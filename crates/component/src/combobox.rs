@@ -1561,6 +1561,40 @@ mod tests {
         });
     }
 
+    /// Adding a visible item must not be refused because a *different*
+    /// selected value used to occupy the same row index before the search.
+    #[gpui::test]
+    fn test_add_selected_index_uses_value_identity_after_filtering(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["React", "Vue"]);
+            let state = cx.new(|cx| ComboboxState::new(items, vec![], window, cx).multiple(true));
+
+            state.update(cx, |s, cx| {
+                assert!(s.add_selected_index(IndexPath::new(0), cx));
+            });
+            assert_eq!(state.read(cx).selected_values(), &["React"]);
+
+            state.update(cx, |s, cx| {
+                s.state.list.update(cx, |list, cx| {
+                    let _ = list
+                        .delegate_mut()
+                        .delegate
+                        .perform_search("Vue", window, cx);
+                });
+            });
+
+            state.update(cx, |s, cx| {
+                assert!(
+                    s.add_selected_index(IndexPath::new(0), cx),
+                    "row 0 is Vue now, and Vue is not selected",
+                );
+            });
+            assert_eq!(state.read(cx).selected_values(), &["React", "Vue"]);
+        });
+    }
+
     #[gpui::test]
     fn test_multi_combo_box_search_deselects_by_value(cx: &mut TestAppContext) {
         cx.update(crate::init);
