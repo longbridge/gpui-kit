@@ -151,6 +151,7 @@ impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let placement = self.placement;
         let selection_scope = self.selection_scope;
+        let close_focus = self.focus_handle.clone();
         let frame_insets = crate::window_border::window_content_insets(window);
         let safe_insets = crate::window_border::window_safe_insets(window);
         let frame_insets = Edges {
@@ -227,8 +228,14 @@ impl RenderOnce for Sheet {
                             .ghost()
                             .icon(IconName::Close)
                             .accessibility_label("Close")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Cancel), cx);
+                            .debug_selector(|| "sheet-close".into())
+                            .on_click(move |_, window, cx| {
+                                // Dispatch from the sheet's own focus node, not
+                                // from whatever holds focus: a surface that
+                                // keeps taking focus back (a web view, another
+                                // window) would otherwise leave this control
+                                // inert.
+                                close_focus.dispatch_action(&Cancel, window, cx);
                             }),
                     ),
             )
@@ -287,6 +294,60 @@ impl RenderOnce for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The close button dispatches from the sheet's own focus node, so it
+    /// still reaches the sheet when something outside it holds focus, such as
+    /// a native web view or another window.
+    #[gpui::test]
+    fn close_button_reaches_the_sheet_when_focus_is_outside_it(cx: &mut gpui::TestAppContext) {
+        use crate::root::WindowState;
+        use gpui::{AppContext as _, Context, FocusHandle, Modifiers, Render, size};
+
+        struct Host {
+            outside: FocusHandle,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(div().id("outside").track_focus(&self.outside).size(px(10.)))
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let outside = cx.update(|cx| cx.focus_handle());
+        let (_, cx) = cx.add_window_view({
+            let outside = outside.clone();
+            move |window, cx| {
+                let view = cx.new(|_| Host { outside });
+                crate::Root::new(view, window, cx)
+            }
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, _| window.activate_window());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, |sheet, _, _| sheet.title("Sheet").child("body"));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| outside.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let close = cx
+            .debug_bounds("sheet-close")
+            .expect("the close button painted");
+        cx.simulate_click(close.center(), Modifiers::default());
+
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_none(),
+                "the close button must close the sheet whatever holds focus"
+            );
+        });
+    }
 
     #[test]
     fn rtl_mirrors_left_and_right_sheets() {
