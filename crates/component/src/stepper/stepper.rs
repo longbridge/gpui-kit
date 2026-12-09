@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+    App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use gpui_base::LogicalStyledExt as _;
@@ -113,6 +114,8 @@ impl RenderOnce for Stepper {
         let total_items = self.items.len();
         div()
             .id(self.id)
+            .role(Role::List)
+            .aria_size_of_set(total_items)
             .w_full()
             .when(self.layout.is_horizontal(), |this| {
                 this.h_flex().flex_row_dir(cx)
@@ -135,5 +138,51 @@ impl RenderOnce for Stepper {
                         }
                     })
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Element as _;
+
+    struct Probe {
+        facts: std::rc::Rc<std::cell::RefCell<Option<(Option<Role>, Option<usize>)>>>,
+    }
+
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let facts = self.facts.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let element = Stepper::new("steps")
+                        .items([StepperItem::new(), StepperItem::new(), StepperItem::new()])
+                        .render(window, cx)
+                        .into_element();
+                    let role = element.a11y_role();
+                    let mut node = gpui::accesskit::Node::new(role.unwrap_or(Role::Unknown));
+                    element.write_a11y_info(&mut node);
+                    *facts.borrow_mut() = Some((role, node.size_of_set()));
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_stepper_is_a_list_that_reports_its_step_count(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let facts = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let facts = facts.clone();
+            move |_, _| Probe { facts }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (role, size_of_set) = facts
+            .borrow()
+            .expect("the stepper exposes accessibility facts");
+        assert_eq!(role, Some(Role::List));
+        assert_eq!(size_of_set, Some(3));
     }
 }
