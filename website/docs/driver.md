@@ -91,6 +91,9 @@ removed when the application quits.
 
 ## Commands
 
+The command set is unstable: commands and replies may change in any release
+while the driver matures.
+
 Coordinates are logical pixels from the window's top-left corner. A target is
 either `x y` or a selector.
 
@@ -154,9 +157,8 @@ using. Input still reaches the driven window. Set
 `GPUI_KIT_DRIVER_FOREGROUND=1`, or send `foreground on`, to restore normal
 activation.
 
-New windows open on a secondary display when there is one.
-`GPUI_KIT_DRIVER_SIZE=1200x800` fixes their size, so screenshots are
-comparable between runs.
+`GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows, so screenshots
+are comparable between runs.
 
 A window that is hidden or covered receives no frames from the system. The
 driver then completes frames itself, so input, `wait`, screenshots and
@@ -214,4 +216,6 @@ driver, even with the feature and the variable set.
   example in focus rings that depend on `window.is_window_active()`.
 - Keeping the application in the background works only on macOS. On Linux
   and Windows, `cx.activate(true)` still brings the window forward.
+- Only windows opened with `gpui_kit::open_window` are driven. A window opened
+  with `cx.open_window` directly is not listed by `windows`.
 - `appearance` needs Kit's `component` feature, which owns the theme.
