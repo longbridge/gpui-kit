@@ -1,7 +1,23 @@
 use gpui::{
-    App, ClickEvent, InteractiveElement, OngoingScroll, Pixels, Point, Stateful,
+    App, ClickEvent, InteractiveElement, OngoingScroll, Pixels, Point, ScrollDelta, Size, Stateful,
     StatefulInteractiveElement, TouchPhase, Window,
 };
+
+pub(crate) fn wheel_pixels(
+    delta: ScrollDelta,
+    line_height: Pixels,
+    viewport: Size<Pixels>,
+) -> Point<Pixels> {
+    #[cfg(feature = "gpui-fast")]
+    {
+        delta.pixel_delta_for_viewport(line_height, viewport)
+    }
+    #[cfg(not(feature = "gpui-fast"))]
+    {
+        let _ = viewport;
+        delta.pixel_delta(line_height)
+    }
+}
 
 /// gpui delimits scroll gestures with `std::time::Instant`, which is
 /// unimplemented on wasm32: the first wheel event over an axis-locked scroll
