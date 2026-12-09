@@ -1138,6 +1138,7 @@ pub struct InlineNode {
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
     /// Rendered UTF-8 byte spans paired with their exact Markdown source spans.
     pub(crate) source_segments: Vec<SourceSegment>,
+    pub(crate) soft_break_ranges: Vec<Range<usize>>,
 
     pub(super) state: Arc<Mutex<InlineState>>,
 }
@@ -1149,6 +1150,7 @@ impl PartialEq for InlineNode {
             && self.custom == other.custom
             && self.marks == other.marks
             && self.source_segments == other.source_segments
+            && self.soft_break_ranges == other.soft_break_ranges
     }
 }
 
@@ -1638,6 +1640,7 @@ impl InlineNode {
             custom_selection: Arc::default(),
             marks: vec![],
             source_segments: vec![],
+            soft_break_ranges: vec![],
             state: Arc::new(Mutex::new(InlineState::default())),
         }
     }
@@ -1665,6 +1668,14 @@ impl InlineNode {
     /// The text of the run (the fallback text of a custom node, empty for an image).
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The Markdown soft breaks as UTF-8 byte ranges in [Self::text].
+    ///
+    /// Each range covers the space displayed for the break, or is empty at
+    /// the join when the break displays no space. Hard breaks are excluded.
+    pub fn soft_break_ranges(&self) -> &[Range<usize>] {
+        &self.soft_break_ranges
     }
 
     /// The image, when this run is an image.
