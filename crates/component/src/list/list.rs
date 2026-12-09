@@ -603,6 +603,7 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        let position_in_set = self.rows_cache.item_position_of(&ix).unwrap_or(ix.row + 1);
         let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
@@ -610,7 +611,7 @@ where
             .test_support()
             .role(Role::ListItem)
             .when_some(accessibility_label, |this, label| this.aria_label(label))
-            .aria_position_in_set(ix.row + 1)
+            .aria_position_in_set(position_in_set)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
             .w_full()
@@ -1167,6 +1168,39 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     let element = list.render(window, cx).into_element();
                     assert_eq!(element.a11y_role(), Some(Role::List));
+                });
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn list_rows_are_numbered_across_sections(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![2, 3] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    for (index, position) in [
+                        (IndexPath::new(0), 1),
+                        (IndexPath::new(1), 2),
+                        (IndexPath::new(0).section(1), 3),
+                        (IndexPath::new(2).section(1), 5),
+                    ] {
+                        let element = list.render_list_item(index, window, cx).into_element();
+                        let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
+                        element.write_a11y_info(&mut node);
+                        assert_eq!(
+                            node.position_in_set(),
+                            Some(position),
+                            "position of {index}"
+                        );
+                        assert_eq!(node.size_of_set(), Some(5), "set size for {index}");
+                    }
                 });
                 div()
             },
