@@ -522,6 +522,11 @@ impl TabGroupSkin {
         let has_leading = left_button.is_some() || bottom_button.is_some();
         let is_bottom_dock = bottom_button.is_some();
         let collapsed = group.is_collapsed();
+        // `ScrollHandle` indexes the strip's children in layout order, not
+        // in tab order: a right-to-left bar reverses its tabs and lays the
+        // trailing space out before them. `TabReveal::item` in `TabBar` maps
+        // between the two the same way.
+        let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
 
         let droppable = group.is_droppable();
         let tabs_count = group.panels().len();
@@ -545,7 +550,14 @@ impl TabGroupSkin {
         // so the skin notices the change rather than being told about it.
         if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
             if let Some(visible_ix) = visible.iter().position(|ix| *ix == active_ix) {
-                self.scroll_handle.scroll_to_item(visible_ix);
+                let item_ix = if rtl {
+                    // The trailing space (the bar's suffix) is laid out
+                    // before the reversed tabs, so both shift the child index.
+                    usize::from(!collapsed) + visible.len() - 1 - visible_ix
+                } else {
+                    visible_ix
+                };
+                self.scroll_handle.scroll_to_item(item_ix);
             }
         }
 
@@ -2480,6 +2492,59 @@ mod tests {
             group_of(cx, left),
             group_of(cx, right),
             "the dragged panel joins the group whose empty strip it was dropped on"
+        );
+    }
+
+    /// Selecting a tab reveals it, whatever direction the strip runs.
+    ///
+    /// `ScrollHandle` indexes the strip's children in layout order. A
+    /// right-to-left bar reverses its tabs and lays the trailing space out
+    /// before them, so tab `ix` is not child `ix`; asking for `ix` scrolls to
+    /// some other tab and leaves the selected one off screen.
+    #[gpui::test]
+    fn selecting_a_tab_reveals_it_in_a_right_to_left_strip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("rtl-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+
+        let last = cx.update(|window, cx| {
+            let mut layout = DockLayout::tabs();
+            let mut last = None;
+            for _ in 0..8 {
+                let panel = panel_handle(Probe::new(cx));
+                last = Some(panel.panel_id(cx));
+                layout = layout.panel_view(panel, cx);
+            }
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            last.expect("eight panels")
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        // Selecting it without a click: the tab bar's own reveal only runs for
+        // clicks, so the group's skin is what has to bring it into view.
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.select_panel(last, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-7").leak())
+            .expect("the selected tab is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(
+            tab.left() >= px(0.),
+            "the selected tab starts off screen: {tab:?} in a {width:?} bar"
+        );
+        assert!(
+            tab.right() <= width,
+            "the selected tab runs past the bar: {tab:?} in a {width:?} bar"
         );
     }
 }

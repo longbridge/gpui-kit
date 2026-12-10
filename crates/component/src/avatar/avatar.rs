@@ -209,7 +209,7 @@ fn extract_text_initials(text: &str) -> String {
         .collect::<Vec<String>>()
         .join("");
 
-    if result.len() == 1 {
+    if result.chars().count() == 1 {
         result = text.chars().take(2).collect::<String>();
     }
 
@@ -283,6 +283,9 @@ mod tests {
         assert_eq!(extract_text_initials(&"Jason Lee"), "JL".to_string());
         assert_eq!(extract_text_initials(&"Foo Bar Dar"), "FB".to_string());
         assert_eq!(extract_text_initials(&"huacnlee"), "HU".to_string());
+        // A multi-byte initial is still one character: a one-word name
+        // takes its first two characters like an ASCII one.
+        assert_eq!(extract_text_initials(&"Élodie"), "ÉL".to_string());
     }
 
     /// A portrait and a landscape picture each fill the avatar, cropped to

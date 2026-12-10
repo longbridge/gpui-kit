@@ -1,5 +1,6 @@
 //! Column filters, collapsible groups, and inline editing for application-owned data.
 
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},

@@ -84,6 +84,7 @@ impl Presence {
             let reversing_factor = if reversing {
                 (self.transition.sample(progress) * snapshot.reversing_factor
                     + (1.0 - snapshot.reversing_factor))
+                    .abs()
                     .clamp(0.0, 1.0)
             } else {
                 1.0
