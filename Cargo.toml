@@ -8,6 +8,7 @@ members = [
     "crates/component-macros",
     "crates/story",
     "crates/story-web",
+    "crates/native-http",
     "crates/component",
     "crates/assets",
     "crates/fps",
@@ -56,13 +57,9 @@ gpui-kit-assets = { path = "crates/assets", version = "0.13.0", default-features
 gpui-fps = { path = "crates/fps", version = "0.13.0", default-features = false }
 gpui-webview = { path = "crates/webview", version = "0.13.0", default-features = false }
 
-# GPUI comes from the `gpui-pre-*` snapshots of Zed's crates, and any snapshot
-# may change GPUI's API. These requirements are what the published gpui-kit
-# crates carry to crates.io, so they pin the exact snapshot the release was
-# built against: a caret requirement let the weekly release move applications
-# onto a newer snapshot that gpui-component did not compile with (#3156). Bump
-# every snapshot crate together with its Cargo.lock entry; `script/check-gpui-pin.ts`
-# fails CI when a pin is not exact.
+# Pin the official family together so Kit and direct GPUI users share one
+# runtime. Keep the snapshot macro facade and native demo transport exact
+# as independent compatibility dependencies until official releases cover them.
 gpui = { version = "=0.3.0" }
 gpui_platform = { package = "gpui_platform", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0" }
@@ -73,8 +70,10 @@ gpui_web = { package = "gpui_platform_web", version = "=0.3.0", default-features
 gpui-fast = { package = "gpui-fast", version = "0.1.22", features = ["windows-manifest-provided-by-host"] }
 gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.22", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui-fast-web = { package = "gpui-fast-web", version = "0.1.22", default-features = false }
-gpui_macros = { package = "gpui-macros", version = "=0.3.0" }
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
 reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.16" }
+http_client_official = { package = "gpui_http_client", version = "=0.3.0" }
+http_client_snapshot = { package = "gpui-pre-http-client", version = "=0.3.16" }
 sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }
 reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = [
     "charset",

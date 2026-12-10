@@ -1,0 +1,18 @@
+[package]
+name = "gpui-kit-native-http"
+version = "0.13.0"
+edition.workspace = true
+publish = false
+
+[features]
+gpui-fast = []
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+anyhow.workspace = true
+futures = "0.3"
+http_client_official.workspace = true
+http_client_snapshot.workspace = true
+reqwest_client.workspace = true
+
+[lints]
+workspace = true

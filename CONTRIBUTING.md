@@ -16,15 +16,11 @@ Changes to GPUI's core APIs or platform behavior should be contributed upstream.
 
 Extensions that can be implemented on top of GPUI without modifying it are welcome in GPUI Kit.
 
-The gpui-pre crates provide version-aligned releases of upstream GPUI. They must remain compatible with upstream and must not carry behavioral patches, so that we can continue updating directly from upstream and use the official GPUI crates when appropriate.
+The default runtime uses exact, matching releases from [standalone GPUI](https://github.com/zed-industries/gpui). Keep the existing `gpui-pre` feature name for compatibility; it now selects the official runtime. Use Rust 1.100 or newer for this dependency generation.
 
-The `gpui-pre` crates publish version-aligned snapshots of upstream GPUI, not a separately developed version.
+The snapshot proc macros remain a compatibility layer so Kit-only consumers do not need new imports or crate aliases. A separate unpublished adapter connects the native examples to the existing HTTP transport. Neither compatibility layer uses the old GPUI runtime. Keep their snapshot versions aligned as a separate family.
 
-Our automated process checks Zed's crates/gpui* weekly and publishes a new snapshot when upstream changes are detected. Before publishing, the snapshot is built and tested against GPUI Kit; the result is reported on the release, and the snapshot is published either way.
-
-GPUI Kit pins the `gpui-pre` crates to an exact version (`=x.y.z`) in the workspace `Cargo.toml`, and the published `gpui-kit` crates carry that requirement to crates.io. A gpui-kit release therefore keeps building against the snapshot it was tested with, and a new snapshot only reaches applications through a gpui-kit release that bumps the pin. CI rejects a requirement that is not exact (`bun script/check-gpui-pin.ts`).
-
-To move GPUI Kit to a new snapshot, change the `=x.y.z` requirement of every `gpui-pre-*` crate in the workspace `Cargo.toml`, run `cargo update` for those crates, and adapt GPUI Kit to any upstream API change in the same pull request. We adapt GPUI Kit to upstream rather than patching GPUI or maintaining downstream behavior.
+When updating, upgrade the official pins together, update Cargo.lock, run both backend lanes, and check the isolated consumer under `tests/fixtures/kit-only`. The exact-pin guard checks both families. Adapt Kit to official GPUI rather than forking the runtime.
 
 This process allows the community to follow GPUI development with tested releases while keeping GPUI Kit aligned with upstream and compatible with official GPUI crates.
 
@@ -175,14 +171,7 @@ Use `samply record` command to start rust development, and do some operations in
 
 When we are ready to release a new version, please follow the steps below:
 
-Before every release, query crates.io for the latest non-yanked stable
-`gpui-pre` and `gpui-fast` versions and update both families together in the
-workspace manifest and Cargo.lock. Keep the `gpui-pre-*` snapshot requirements
-exact, including the matching platform, Web, macros and sum-tree packages;
-check independently versioned crates such as `gpui-pre-reqwest` separately.
-Verify both the default and GPUI Fast builds after updating. If the dependencies
-are already current, record the versions checked. Do not publish a release
-with either backend left on an older published version.
+Before a release, verify the exact official GPUI family and Fast against the versions tested in CI. Separately verify the exact snapshot compatibility dependencies (the reqwest fork has its own version line). Update Cargo.lock along with the pins and repeat the Kit-only consumer check. Do not bump the compatibility libraries in isolation without checking the supported official runtime.
 
 A patch release may change behavior, but must preserve source compatibility
 with the previous release, including public struct literals and associated
