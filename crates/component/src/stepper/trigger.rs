@@ -5,7 +5,10 @@ use gpui::{
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 
-use crate::{ActiveTheme as _, AxisExt, Icon, Size, StyleSized, StyledExt as _, ThemeStyled as _};
+use crate::{
+    ActiveTheme as _, AxisExt, Icon, Size, StyleSized, StyledExt as _, ThemeStyled as _,
+    styled::is_focus_visible,
+};
 
 /// The trigger part of a stepper item.
 #[derive(IntoElement)]
@@ -102,12 +105,21 @@ impl ParentElement for StepperTrigger {
 }
 
 impl RenderOnce for StepperTrigger {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_checked = self.step <= self.checked_step;
+        let disabled = self.disabled;
+        let focus_handle = window
+            .use_keyed_state(("trigger", self.step), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_visible = is_focus_visible(&focus_handle, window);
 
         div()
             .id(("trigger", self.step))
             .test_support()
+            .when(!disabled || focus_handle.is_focused(window), |this| {
+                this.track_focus(&focus_handle.tab_index(0).tab_stop(!disabled))
+            })
             .role(Role::Button)
             .when(self.layout.is_horizontal(), |this| this.v_flex().gap_1())
             .when(self.layout.is_vertical(), |this| {
@@ -152,6 +164,7 @@ impl RenderOnce for StepperTrigger {
                     (self.on_click)(event, window, cx);
                 })
             })
+            .when(focus_visible, |this| this.focus_ring_style(window, cx))
             .a11y_disabled(self.disabled)
     }
 }
