@@ -304,7 +304,7 @@ DropdownButton:
     ja: "その他のオプション"
     pt-BR: "Mais opções"
     ru: "Другие действия"
-    uk: "Інші дії"
+    uk: "Більше параметрів"
     zh-CN: 更多选项
     zh-HK: 更多選項
     zh-TW: 更多選項
@@ -437,7 +437,7 @@ ColorPicker:
     ja: "明度"
     pt-BR: "Luminosidade"
     ru: "Светлота"
-    uk: "Світлота"
+    uk: "Світлість"
     zh-CN: 亮度
     zh-HK: 亮度
     zh-TW: 亮度
@@ -448,7 +448,7 @@ ColorPicker:
     ja: "アルファ"
     pt-BR: "Opacidade"
     ru: "Непрозрачность"
-    uk: "Непрозорість"
+    uk: "Альфа"
     zh-CN: 透明度
     zh-HK: 透明度
     zh-TW: 透明度
@@ -483,7 +483,7 @@ Command:
     ja: "コマンドを入力、または検索..."
     pt-BR: "Digite um comando ou busque…"
     ru: "Введите команду или запрос…"
-    uk: "Введіть команду або запит…"
+    uk: "Введіть команду або пошуковий запит…"
     zh-CN: 输入命令或搜索...
     zh-HK: 輸入命令或搜尋...
     zh-TW: 輸入命令或搜尋...
@@ -609,7 +609,7 @@ Input:
     ja: "すべて選択"
     pt-BR: "Selecionar tudo"
     ru: "Выбрать все"
-    uk: "Вибрати все"
+    uk: "Виділити все"
     zh-CN: 全选
     zh-HK: 全選
     zh-TW: 全選
@@ -619,7 +619,7 @@ Input:
     ja: "候補が見つかりません"
     pt-BR: "Nenhuma sugestão encontrada"
     ru: "Нет вариантов"
-    uk: "Немає варіантів"
+    uk: "Варіантів не знайдено"
     zh-CN: 未找到建议
     zh-HK: 找不到建議
     zh-TW: 找不到建議
@@ -725,7 +725,7 @@ Pagination:
     ja: "前へ"
     pt-BR: "Anterior"
     ru: "Назад"
-    uk: "Назад"
+    uk: "Попередня"
     zh-CN: 上一页
     zh-HK: 上一頁
     zh-TW: 上一頁
@@ -735,7 +735,7 @@ Pagination:
     ja: "次へ"
     pt-BR: "Próxima"
     ru: "Вперёд"
-    uk: "Далі"
+    uk: "Наступна"
     zh-CN: 下一页
     zh-HK: 下一頁
     zh-TW: 下一頁
@@ -746,7 +746,7 @@ Rating:
     ja: "{max} 段階中 {value} を評価"
     pt-BR: "Avaliar {value} de {max}"
     ru: "Оценить {value} из {max}"
-    uk: "Оцінити {value} з {max}"
+    uk: "Оцінити на {value} з {max}"
     zh-CN: 评分 {value}（满分 {max}）
     zh-HK: 評分 {value}（滿分 {max}）
     zh-TW: 評分 {value}（滿分 {max}）
@@ -797,7 +797,7 @@ Carousel:
     ja: "カルーセルのページネーション"
     pt-BR: "Páginas do carrossel"
     ru: "Страницы карусели"
-    uk: "Сторінки каруселі"
+    uk: "Пагінація каруселі"
     zh-CN: 轮播分页
     zh-HK: 輪播分頁
     zh-TW: 輪播分頁
@@ -1095,7 +1095,7 @@ Diff:
     ja: "%{line} 行目に注釈を追加"
     pt-BR: "Anotar a linha %{line}"
     ru: "Добавить примечание к строке %{line}"
-    uk: "Додати примітку до рядка %{line}"
+    uk: "Додати анотацію до рядка %{line}"
     zh-CN: 为第 %{line} 行添加批注
     zh-HK: 為第 %{line} 行新增批註
   ConflictedFile:
@@ -1203,7 +1203,7 @@ Diff:
     ja: "オリジナル"
     pt-BR: "Original"
     ru: "Исходная"
-    uk: "Початкова"
+    uk: "Початковий"
     zh-CN: 原版
     zh-HK: 原版
   Modified:
@@ -1212,7 +1212,7 @@ Diff:
     ja: "変更済み"
     pt-BR: "Alterado"
     ru: "Изменённая"
-    uk: "Змінена"
+    uk: "Змінений"
     zh-CN: 新版
     zh-HK: 新版
   ExpandLines:
@@ -1266,7 +1266,7 @@ Diff:
     ja: "%{side} %{line} 行目を選択"
     pt-BR: "Selecionar %{side} linha %{line}"
     ru: "Выбрать: %{side} строка %{line}"
-    uk: "Вибрати: %{side} рядок %{line}"
+    uk: "Вибрати %{side} рядок %{line}"
     zh-CN: 选择%{side}第 %{line} 行
     zh-HK: 選擇%{side}第 %{line} 行
   NoNewline:
@@ -1275,7 +1275,7 @@ Diff:
     ja: "ファイル末尾に改行がありません"
     pt-BR: "Sem quebra de linha no fim do arquivo"
     ru: "Нет перевода строки в конце файла"
-    uk: "Немає переведення рядка в кінці файлу"
+    uk: "Немає символу нового рядка в кінці файлу"
     zh-CN: 文件末尾没有换行
     zh-HK: 檔案末尾沒有換行
   Viewer:
@@ -1284,7 +1284,7 @@ Diff:
     ja: "%{name} の差分"
     pt-BR: "Diff de %{name}"
     ru: "Изменения в %{name}"
-    uk: "Зміни в %{name}"
+    uk: "Різниця в %{name}"
     zh-CN: "%{name} 的差异"
     zh-HK: "%{name} 的差異"
   ViewerFiles:
@@ -1293,6 +1293,6 @@ Diff:
     ja: "%{count} 個のファイルの差分"
     pt-BR: "Diff de %{count} arquivos"
     ru: "Изменения в файлах: %{count}"
-    uk: "Зміни у файлах: %{count}"
+    uk: "Різниця у файлах: %{count}"
     zh-CN: "%{count} 个文件的差异"
     zh-HK: "%{count} 個檔案的差異"
