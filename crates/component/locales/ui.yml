@@ -465,6 +465,16 @@ List:
     zh-HK: 搜索...
     zh-TW: 搜尋...
     it: Ricerca...
+Copy:
+  en: Copy
+  es: "Copiar"
+  it: Copia
+  ja: "コピー"
+  pt-BR: "Copiar"
+  ru: "Скопировать"
+  zh-CN: 复制
+  zh-HK: 複製
+  zh-TW: 複製
 Input:
   Decrement:
     en: Decrement
