@@ -671,6 +671,15 @@ Pagination:
     zh-CN: 下一页
     zh-HK: 下一頁
     zh-TW: 下一頁
+  more_pages:
+    en: More pages
+    es: "Más páginas"
+    ja: "その他のページ"
+    pt-BR: "Mais páginas"
+    ru: "Больше страниц"
+    zh-CN: 更多页码
+    zh-HK: 更多頁碼
+    zh-TW: 更多頁碼
 Rating:
   Star:
     en: "Rate {value} out of {max}"

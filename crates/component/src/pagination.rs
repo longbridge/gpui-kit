@@ -243,6 +243,7 @@ impl RenderOnce for Pagination {
                     .with_size(self.size)
                     .compact()
                     .disabled(self.disabled)
+                    .accessibility_label(t!("Pagination.more_pages"))
                     .icon(IconName::Ellipsis)
                     .dropdown_menu({
                         let state = item_state.clone();
@@ -273,6 +274,43 @@ impl RenderOnce for Pagination {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_ellipsis_button_is_named_for_assistive_technology(cx: &mut gpui::TestAppContext) {
+        use gpui::{ElementId, Render};
+        use gpui_base::test_support::find;
+
+        struct Pager;
+
+        impl Render for Pager {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                // Page 3 of 10 collapses the run after page 4.
+                Pagination::new("pages").current_page(3).total_pages(10)
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Pager);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let ellipsis = ElementId::from("ellipsis-5-10".to_string());
+            let label = find(window, &[], &ellipsis)
+                .unwrap_or_else(|| panic!("the ellipsis button is drawn"))
+                .label()
+                .map(str::to_owned);
+            assert_eq!(
+                label,
+                Some(t!("Pagination.more_pages").to_string()),
+                "the ellipsis button must announce the pages it opens"
+            );
+        });
+    }
 
     #[test]
     fn test_ellipsis_menu_pages() {
