@@ -1,9 +1,11 @@
 use gpui::{
     AnyElement, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, div,
+    prelude::FluentBuilder as _,
 };
 
 use crate::{ActiveTheme as _, StyledExt};
+use gpui_base::A11yDisabledExt as _;
 
 /// A Link element like a `<a>` tag in HTML.
 #[derive(IntoElement)]
@@ -48,6 +50,9 @@ impl Link {
     }
 
     /// Set the disabled state, default false.
+    ///
+    /// A disabled link ignores pointer activation and is reported as disabled
+    /// to assistive technology.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -70,38 +75,43 @@ impl RenderOnce for Link {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let href = self.href.clone();
         let on_click = self.on_click;
+        let disabled = self.disabled;
 
         div()
             .id(self.id)
             .text_color(cx.theme().link)
             .text_decoration_1()
             .text_decoration_color(cx.theme().link.opacity(0.5))
-            .hover(|this| {
-                this.text_color(cx.theme().link.opacity(0.8))
-                    .text_decoration_1()
-                    .text_decoration_color(cx.theme().link)
+            .when(disabled, |this| this.opacity(0.5).cursor_not_allowed())
+            .when(!disabled, |this| {
+                this.hover(|this| {
+                    this.text_color(cx.theme().link.opacity(0.8))
+                        .text_decoration_1()
+                        .text_decoration_color(cx.theme().link)
+                })
+                .active(|this| {
+                    this.text_color(cx.theme().link.opacity(0.6))
+                        .text_decoration_1()
+                        .text_decoration_color(cx.theme().link)
+                })
+                .cursor_pointer()
             })
-            .active(|this| {
-                this.text_color(cx.theme().link.opacity(0.6))
-                    .text_decoration_1()
-                    .text_decoration_color(cx.theme().link)
-            })
-            .cursor_pointer()
             .refine_style(&self.style)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click({
-                move |e, window, cx| {
+            .when(!disabled, |this| {
+                this.on_click(move |e, window, cx| {
                     if let Some(href) = &href {
                         cx.open_url(&href.clone());
                     }
                     if let Some(on_click) = &on_click {
                         on_click(e, window, cx);
                     }
-                }
+                })
             })
             .children(self.children)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -109,7 +119,7 @@ impl RenderOnce for Link {
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{Context, Modifiers, Render, TestAppContext, div, point, px};
+    use gpui::{Context, Element as _, Modifiers, Render, TestAppContext, div, point, px};
 
     use super::*;
 
@@ -168,14 +178,15 @@ mod tests {
         assert_eq!(clicks.get(), 1);
     }
 
+    /// `disabled` is a public builder that has to disable the link: no href is
+    /// opened and no click handler runs.
     #[gpui::test]
-    fn legacy_link_preserves_disabled_behavior(cx: &mut TestAppContext) {
+    fn legacy_link_ignores_activation_when_disabled(cx: &mut TestAppContext) {
         let (cx, clicks) = harness(cx, true);
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
-        // `disabled` was historically a stored but behaviorally inert field.
-        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
-        assert_eq!(clicks.get(), 1);
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(clicks.get(), 0);
     }
 
     #[gpui::test]
@@ -185,5 +196,22 @@ mod tests {
 
         assert_eq!(cx.opened_url(), None);
         assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_disabled_link_is_marked_disabled_for_assistive_technology(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            for disabled in [false, true] {
+                let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
+                Link::new("link")
+                    .disabled(disabled)
+                    .render(window, cx)
+                    .into_element()
+                    .write_a11y_info(&mut node);
+                assert_eq!(node.is_disabled(), disabled, "disabled {disabled}");
+            }
+        });
     }
 }
