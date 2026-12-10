@@ -2162,9 +2162,17 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let mut current_indent = String::new();
         let mut next_indent = String::new();
-        let line_end_affinity = self.line_end_affinity_at(offset);
-        let current_line_start_pos = self.start_of_line_at(offset, line_end_affinity);
-        let next_line_start_pos = self.end_of_line_at(offset, line_end_affinity);
+        let row = self.text.offset_to_point(offset).row;
+        let current_line_start_pos = self.text.line_start_offset(row);
+        let line_end_pos = self.text.line_end_offset(row);
+        // The next line starts after this line's ending.
+        let mut next_line_start_pos = line_end_pos;
+        if self.text.char_at(next_line_start_pos) == Some('\r') {
+            next_line_start_pos += 1;
+        }
+        if self.text.char_at(next_line_start_pos) == Some('\n') {
+            next_line_start_pos += 1;
+        }
         for c in self.text.slice(current_line_start_pos..).chars() {
             if !c.is_whitespace() {
                 break;
@@ -2185,7 +2193,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             next_indent.push(c);
         }
 
-        if next_indent.len() > current_indent.len() {
+        // Compare by width: a tab is one byte but reaches the next tab stop.
+        let tab = self.mode.tab_size();
+        let indent_width = |start: usize, indent: &str| {
+            if indent.is_empty() {
+                return 0;
+            }
+            tab.indent_count(&self.text.slice(start..start + indent.len()))
+        };
+        if indent_width(next_line_start_pos, &next_indent)
+            > indent_width(current_line_start_pos, &current_indent)
+        {
             return next_indent;
         }
 
@@ -2210,7 +2228,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                         }
                     }
                 } else {
-                    let line_after = self.text.slice(offset..next_line_start_pos).to_string();
+                    let line_after = self.text.slice(offset..line_end_pos).to_string();
                     if rules.closes_indent(&line_after) {
                         let tab = self.mode.tab_size();
                         if current_indent.ends_with('\t') {
@@ -2473,7 +2491,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             |s, offset| {
                 let mut start = s.start_of_line_at(offset, s.line_end_affinity_at(offset));
                 if start == offset {
-                    start = start.saturating_sub(1);
+                    // Keep a CRLF line break whole: take both of its bytes.
+                    start = s.cursor_boundary(start.saturating_sub(1), Bias::Left);
                 }
                 start..offset
             },
@@ -2493,8 +2512,22 @@ impl<M: InputModeKind> InputBaseState<M> {
             EditIntent::Atomic,
             |s, offset| {
                 let mut end = s.end_of_line_at(offset, s.line_end_affinity_at(offset));
+                // A CRLF line ends after its `\r`. Stop before the pair so a
+                // delete at the line edge takes the whole break, not half.
+                if end > offset
+                    && s.text.char_at(end) == Some('\n')
+                    && s.text.char_at(end - 1) == Some('\r')
+                {
+                    end -= 1;
+                }
                 if end == offset {
-                    end = (end + 1).clamp(0, s.text.len());
+                    end = if s.text.char_at(offset) == Some('\r')
+                        && s.text.char_at(offset + 1) == Some('\n')
+                    {
+                        offset + 2
+                    } else {
+                        (offset + 1).min(s.text.len())
+                    };
                 }
                 offset..end
             },
@@ -3723,7 +3756,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.selections.is_single() {
             self.selections.merge_overlapping();
         }
-        let lines: Vec<String> = new_text.split('\n').map(|s| s.to_string()).collect();
+        // A CRLF clipboard puts a `\r` before every `\n`. The `\n` separates
+        // the lines, so the `\r` belongs to the separator: a line handed to one
+        // cursor is inserted inline and must not carry half a line break.
+        let lines: Vec<String> = new_text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+            .collect();
         let count = self.selections.len();
         if count > 1 && lines.len() == count {
             let mut selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -9736,6 +9775,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_line_deletes_do_not_split_crlf(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // Delete at the end of a CRLF line joins the next line, as it
+                // does for LF, instead of removing only the `\r`.
+                state.set_value("one\r\ntwo", window, cx);
+                state.set_selected_range(3..3, cx);
+                state.delete_to_end_of_line(&DeleteToEndOfLine, window, cx);
+                assert_eq!(state.value(), "onetwo");
+
+                // Backspace at the start of a line removes the whole break,
+                // not only the `\n`.
+                state.set_value("one\r\ntwo", window, cx);
+                state.set_selected_range(5..5, cx);
+                state.delete_to_beginning_of_line(&DeleteToBeginningOfLine, window, cx);
+                assert_eq!(state.value(), "onetwo");
+
+                // In the middle of a line only its content goes, and the
+                // line ending stays a CRLF pair.
+                state.set_value("one\r\ntwo", window, cx);
+                state.set_selected_range(1..1, cx);
+                state.delete_to_end_of_line(&DeleteToEndOfLine, window, cx);
+                assert_eq!(state.value(), "o\r\ntwo");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_masked_input_disables_the_copy_context_menu_items(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -14191,6 +14262,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_literal_tab_inserts_at_every_cursor(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|1\n|2");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_indent_with_tab(false, cx);
+                state.indent_inline(&IndentInline, window, cx);
+            });
+        });
+        // As when indenting, no cursor is dropped and each gets the tab.
+        assert_cursors(&mut cx, &input, "\t|1\n\t|2");
+    }
+
+    #[gpui::test]
+    fn test_literal_tab_leaves_a_readonly_input_alone(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|1\n|2");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_indent_with_tab(false, cx);
+                state.set_readonly(true, cx);
+                state.indent_inline(&IndentInline, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "|1\n|2");
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_indent_then_outdent_roundtrips(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -14583,6 +14688,29 @@ mod tests {
         assert_cursors(&mut cx, &input, "x|1\ny|2\nz|3");
     }
 
+    /// A CRLF clipboard still pastes one line per cursor: the `\r` before each
+    /// `\n` belongs to the separator, not to the line inserted at a cursor.
+    #[gpui::test]
+    fn test_multi_cursor_paste_distributes_crlf_lines(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|1\n|2");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("x\r\ny".to_string()));
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.paste(&Paste, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "x|1\ny|2");
+        input.read_with(&cx, |state, _| {
+            assert!(!state.value().contains('\r'), "{:?}", state.value());
+        });
+    }
+
     #[gpui::test]
     fn test_paste_without_text_leaves_the_selection_alone(cx: &mut TestAppContext) {
         use gpui::{ClipboardEntry, Image, ImageFormat};
@@ -14774,6 +14902,44 @@ mod tests {
                 assert_eq!(sub_line, 0);
                 assert!(pos.is_some());
                 assert!(pos.unwrap().x > line_number_width);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn enter_keeps_a_deeper_next_line_indent(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "  foo|\n      bar");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.enter(
+                    &Enter {
+                        secondary: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "  foo\n      |\n      bar");
+    }
+
+    #[gpui::test]
+    fn indent_of_next_line_compares_indentation_by_width(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::build_editor(cx, |state| {
+            state.tab_size(TabSize {
+                tab_size: 4,
+                hard_tabs: false,
+            })
+        });
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "  foo|\n\tbar");
+        cx.update(|_, cx| {
+            view.input.update(cx, |state, _| {
+                let offset = state.cursor();
+                assert_eq!(state.indent_of_next_line_at(offset), "\t");
             });
         });
     }

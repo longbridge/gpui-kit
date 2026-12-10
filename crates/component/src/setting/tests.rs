@@ -1051,6 +1051,10 @@ fn a_reveal_is_announced(cx: &mut TestAppContext) {
         ])),
     ];
     let (_, state, cx) = open_state_host(pages, None, cx);
+    // The announcement is drawn for assistive technology, so connect one:
+    // without it the element is skipped and there is nothing to read.
+    cx.simulate_accessibility_activation();
+    draw(cx);
     let announcement = |cx: &mut VisualTestContext| {
         cx.debug_bounds("settings-reveal-announcement").map(|_| {
             cx.update(|_, cx| {

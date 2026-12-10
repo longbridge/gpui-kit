@@ -248,7 +248,9 @@ impl RenderOnce for Field {
         } else {
             self.props.label_width
         };
-        let has_label = self.label_indent;
+        // `label_indent` only reserves the label column for a field without a
+        // label; a field that has one always shows it.
+        let has_label = self.label.is_some() || self.label_indent;
 
         #[inline]
         fn wrap_div(layout: Axis, cx: &App) -> Div {

@@ -17,6 +17,7 @@ use gpui::{
 use gpui_base::{
     ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
+use unicode_bidi::{BidiClass, bidi_class};
 
 use super::{
     DiffFile, DiffLinePosition, DiffSide, DiffTextPosition, TextHoverHandler,
@@ -188,30 +189,89 @@ pub(super) fn clip_highlight(range: Range<usize>, chunk: &Range<usize>) -> Optio
     (start < end).then(|| start - chunk.start..end - chunk.start)
 }
 
+/// One character's role in a native word selection, as
+/// `gpui_base::text_boundary` classifies it: word and whitespace runs
+/// connect, a newline or punctuation never does.
+#[derive(Clone, Copy)]
+enum WordKind {
+    Word,
+    Whitespace,
+    Break,
+}
+
+fn word_kind(character: char) -> WordKind {
+    if is_word_character(character) {
+        WordKind::Word
+    } else if character.is_whitespace() && !matches!(character, '\n' | '\r') {
+        WordKind::Whitespace
+    } else {
+        WordKind::Break
+    }
+}
+
+/// The characters Base joins into one word.
+///
+/// Scripts are listed one by one rather than taken from
+/// `char::is_alphanumeric`, which would also join runs of CJK ideographs that
+/// have no spaces to break on. Hebrew, Arabic and Korean do separate words
+/// with spaces, so their letters, digits and combining marks are words.
+fn is_word_character(character: char) -> bool {
+    let hebrew_or_arabic = matches!(
+        character,
+        '\u{0590}'..='\u{05FF}'
+            | '\u{0600}'..='\u{06FF}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{0870}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FB4F}'
+            | '\u{FB50}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10EC0}'..='\u{10EFF}'
+    ) && (character.is_alphanumeric()
+        || bidi_class(character) == BidiClass::NSM);
+
+    character == '_'
+        || character.is_ascii_alphanumeric()
+        || matches!(
+            character,
+            '\u{00C0}'..='\u{024F}'
+                | '\u{0400}'..='\u{04FF}'
+                | '\u{1E00}'..='\u{1EFF}'
+                | '\u{0300}'..='\u{036F}'
+        )
+        || hebrew_or_arabic
+        || matches!(
+            character,
+            '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}'
+        )
+}
+
 /// Match Base's bounded native word selection across rendering chunks.
-/// Classification and the 128-character flank bound follow text_boundary.rs.
+///
+/// Classification and the 128-character flank bound follow
+/// `gpui_base::text_boundary`, so a double-click selects the same text in a
+/// diff as it does in an input or a text view.
 pub(super) fn word_range(text: &str, mut offset: usize) -> Option<Range<usize>> {
     offset = offset.min(text.len());
     while !text.is_char_boundary(offset) {
         offset -= 1;
     }
+    if offset == text.len() {
+        // A click past the last character selects the word ending there, as
+        // Base does for a word or number that ends a right-to-left paragraph.
+        let last = text
+            .chars()
+            .next_back()
+            .filter(|character| !matches!(character, '\n' | '\r'))?;
+        offset -= last.len_utf8();
+    }
     let character = text[offset..].chars().next()?;
-    let class = |character: char| {
-        if character == '_'
-            || character.is_ascii_alphanumeric()
-            || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
-        {
-            1
-        } else if matches!(character, '\n' | '\r') {
-            0
-        } else if character.is_whitespace() {
-            2
-        } else {
-            0
-        }
+    let kind = word_kind(character);
+    let connects = |character: &char| {
+        matches!(
+            (kind, word_kind(*character)),
+            (WordKind::Word, WordKind::Word) | (WordKind::Whitespace, WordKind::Whitespace)
+        )
     };
-    let kind = class(character);
-    let connects = |character: &char| kind != 0 && class(*character) == kind;
     let start = text[..offset]
         .chars()
         .rev()

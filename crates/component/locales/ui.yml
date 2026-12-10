@@ -465,6 +465,16 @@ List:
     zh-HK: 搜索...
     zh-TW: 搜尋...
     it: Ricerca...
+Copy:
+  en: Copy
+  es: "Copiar"
+  it: Copia
+  ja: "コピー"
+  pt-BR: "Copiar"
+  ru: "Скопировать"
+  zh-CN: 复制
+  zh-HK: 複製
+  zh-TW: 複製
 Input:
   Decrement:
     en: Decrement
@@ -661,6 +671,16 @@ Pagination:
     zh-CN: 下一页
     zh-HK: 下一頁
     zh-TW: 下一頁
+Rating:
+  Star:
+    en: "Rate {value} out of {max}"
+    es: "Calificar {value} de {max}"
+    ja: "{max} 段階中 {value} を評価"
+    pt-BR: "Avaliar {value} de {max}"
+    ru: "Оценить {value} из {max}"
+    zh-CN: 评分 {value}（满分 {max}）
+    zh-HK: 評分 {value}（滿分 {max}）
+    zh-TW: 評分 {value}（滿分 {max}）
 Carousel:
   label:
     en: Carousel

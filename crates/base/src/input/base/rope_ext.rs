@@ -371,7 +371,7 @@ impl RopeExt for Rope {
         let mut left = String::new();
         let offset = self.clip_offset(offset, Bias::Left);
         for c in self.chars_at(offset).reversed() {
-            if c.is_alphanumeric() || c == '_' {
+            if is_word_char(c) {
                 left.insert(0, c);
             } else {
                 break;
@@ -381,7 +381,7 @@ impl RopeExt for Rope {
 
         let right = self
             .chars_at(offset)
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .take_while(|c| is_word_char(*c))
             .collect::<String>();
 
         let end = offset + right.len();
@@ -446,6 +446,14 @@ impl RopeExt for Rope {
         let offset = self.clip_offset(offset, Bias::Right);
         self.slice(..offset).chars().count()
     }
+}
+
+/// Whether `c` continues a word: a letter, digit, `_`, or a combining mark.
+///
+/// A combining mark belongs to the character it modifies, so a word read for
+/// hover or go-to-definition keeps it instead of stopping at the base letter.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
 }
 
 /// The start of the grapheme cluster before `offset`, or of the cluster `offset` is inside.
@@ -667,6 +675,23 @@ mod tests {
         assert_eq!(rope.word_at(44), "Rope");
         assert_eq!(rope.word_range(44), Some(42..46));
         assert_eq!(rope.word_at(45), "Rope");
+    }
+
+    #[test]
+    fn test_word_at_keeps_combining_marks() {
+        // A decomposed accent is part of the word it modifies.
+        let rope = Rope::from("cafe\u{301} time");
+        assert_eq!(rope.word_range(4), Some(0..6));
+        assert_eq!(rope.word_at(4), "cafe\u{301}");
+        assert_eq!(rope.word_at(0), "cafe\u{301}");
+        // Standing right after the word, before the space, still reads it.
+        assert_eq!(rope.word_range(6), Some(0..6));
+
+        // Hebrew niqqud and Arabic harakat are combining marks too.
+        let rope = Rope::from("שָׁלוֹם world");
+        assert_eq!(rope.word_at(2), "שָׁלוֹם");
+        let rope = Rope::from("مَرْحَبًا!");
+        assert_eq!(rope.word_at(1), "مَرْحَبًا");
     }
 
     #[test]

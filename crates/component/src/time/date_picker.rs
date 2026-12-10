@@ -719,7 +719,11 @@ impl RenderOnce for DatePicker {
                 picker_state.update(cx, |state, cx| state.set_open(open, window, cx));
             })
             .key_context(CONTEXT)
-            .on_action(window.listener_for(&self.state, DatePickerState::on_delete))
+            // A disabled picker takes no editing keys, like its Enter and
+            // Escape above; a press can still focus it.
+            .when(!self.disabled, |this| {
+                this.on_action(window.listener_for(&self.state, DatePickerState::on_delete))
+            })
             .flex_none()
             .w_full()
             .relative()
@@ -989,5 +993,69 @@ mod tests {
             cx.update(|_, cx| state.read(cx).calendar.read(cx).number_of_months()),
             2
         );
+    }
+
+    struct DisabledHarness {
+        state: Entity<DatePickerState>,
+        disabled: bool,
+    }
+
+    impl Render for DisabledHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .w(px(200.))
+                    .child(DatePicker::new(&self.state).disabled(self.disabled)),
+            )
+        }
+    }
+
+    /// A disabled picker takes no editing keys: a press may focus it, but
+    /// Delete and Backspace leave its value alone.
+    #[gpui::test]
+    fn a_disabled_picker_ignores_editing_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| DisabledHarness {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+            disabled: true,
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let date = civil::date(2025, 3, 4);
+        cx.update(|window, cx| state.update(cx, |s, cx| s.set_date(date, window, cx)));
+        draw(cx);
+        let field = cx.update(|_, cx| state.read(cx).bounds.center());
+        cx.simulate_click(field, Default::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| state.read(cx).focus_handle(cx).is_focused(window)));
+
+        for keys in ["delete", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+            assert_eq!(
+                cx.update(|_, cx| state.read(cx).date()),
+                Date::Single(Some(date)),
+                "{keys} must not edit a disabled picker"
+            );
+        }
+
+        // The same press on an enabled picker clears it.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.disabled = false;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        cx.simulate_keystrokes("delete");
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| state.read(cx).date()), Date::Single(None));
     }
 }

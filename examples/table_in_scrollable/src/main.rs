@@ -5,6 +5,7 @@
 //! rows; once the table reaches its top/bottom edge (or when the cursor is
 //! outside the table), the outer page scrolls instead.
 
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     scroll::ScrollableElement as _,
     table::{Column, DataTable, TableDelegate, TableState},
