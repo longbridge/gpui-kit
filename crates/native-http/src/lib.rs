@@ -1,100 +1,20 @@
 //! HTTP wiring shared by the native gallery and the Base examples.
 //!
-//! Official GPUI and GPUI Fast use different HTTP trait identities. Reuse the
-//! native transport in both lanes without linking a second GPUI runtime.
+//! A reqwest transport implementing the selected GPUI backend's `HttpClient`
+//! trait, so the native examples fetch images on official GPUI and GPUI Fast
+//! without depending on any snapshot crate.
 #![cfg(not(target_family = "wasm"))]
 
+#[cfg(not(feature = "gpui-fast"))]
+use gpui::http_client;
 #[cfg(feature = "gpui-fast")]
+use gpui_fast::http_client;
+
+mod reqwest_client;
+
 pub use reqwest_client::ReqwestClient;
 
-#[cfg(not(feature = "gpui-fast"))]
-mod official {
-    use futures::{FutureExt as _, future::BoxFuture};
-    use http_client_official as gpui_http;
-    use http_client_snapshot::{self as snapshot_http, HttpClient as _};
-
-    pub struct ReqwestClient {
-        transport: reqwest_client::ReqwestClient,
-        user_agent: gpui_http::http::HeaderValue,
-    }
-
-    impl ReqwestClient {
-        pub fn user_agent(agent: &str) -> anyhow::Result<Self> {
-            Ok(Self {
-                transport: reqwest_client::ReqwestClient::user_agent(agent)?,
-                user_agent: gpui_http::http::HeaderValue::from_str(agent)?,
-            })
-        }
-    }
-
-    impl gpui_http::HttpClient for ReqwestClient {
-        fn proxy(&self) -> Option<&gpui_http::Url> {
-            self.transport.proxy()
-        }
-
-        fn user_agent(&self) -> Option<&gpui_http::http::HeaderValue> {
-            Some(&self.user_agent)
-        }
-
-        fn send(
-            &self,
-            request: gpui_http::Request<gpui_http::AsyncBody>,
-        ) -> BoxFuture<'static, anyhow::Result<gpui_http::Response<gpui_http::AsyncBody>>> {
-            let (mut parts, body) = request.into_parts();
-            if let Some(policy) = parts.extensions.remove::<gpui_http::RedirectPolicy>() {
-                parts.extensions.insert(match policy {
-                    gpui_http::RedirectPolicy::NoFollow => snapshot_http::RedirectPolicy::NoFollow,
-                    gpui_http::RedirectPolicy::FollowLimit(limit) => {
-                        snapshot_http::RedirectPolicy::FollowLimit(limit)
-                    }
-                    gpui_http::RedirectPolicy::FollowAll => {
-                        snapshot_http::RedirectPolicy::FollowAll
-                    }
-                });
-            }
-            if let Some(timeout) = parts.extensions.remove::<gpui_http::RequestTimeout>() {
-                parts
-                    .extensions
-                    .insert(snapshot_http::RequestTimeout(timeout.0));
-            }
-            // Both crates expose the same AsyncRead wire representation. Preserve
-            // streaming and cursor position rather than buffering the request.
-            let body = snapshot_http::AsyncBody(match body.0 {
-                gpui_http::Inner::Empty => snapshot_http::Inner::Empty,
-                gpui_http::Inner::Bytes(bytes) if bytes.position() == 0 => {
-                    snapshot_http::Inner::Bytes(bytes)
-                }
-                gpui_http::Inner::Bytes(bytes) => {
-                    let offset = (bytes.position() as usize).min(bytes.get_ref().len());
-                    snapshot_http::Inner::Bytes(std::io::Cursor::new(
-                        bytes.into_inner().slice(offset..),
-                    ))
-                }
-                gpui_http::Inner::AsyncReader(reader) => snapshot_http::Inner::AsyncReader(reader),
-            });
-            let response = self
-                .transport
-                .send(snapshot_http::Request::from_parts(parts, body));
-            async move {
-                let (parts, body) = response.await?.into_parts();
-                let body = gpui_http::AsyncBody(match body.0 {
-                    snapshot_http::Inner::Empty => gpui_http::Inner::Empty,
-                    snapshot_http::Inner::Bytes(bytes) => gpui_http::Inner::Bytes(bytes),
-                    snapshot_http::Inner::AsyncReader(reader) => {
-                        gpui_http::Inner::AsyncReader(reader)
-                    }
-                });
-                Ok(gpui_http::Response::from_parts(parts, body))
-            }
-            .boxed()
-        }
-    }
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-pub use official::ReqwestClient;
-
-#[cfg(all(test, not(feature = "gpui-fast")))]
+#[cfg(test)]
 mod tests {
     use std::{
         io::{BufRead as _, BufReader, Write as _},
@@ -103,10 +23,10 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use futures::{AsyncReadExt as _, executor::block_on};
-    use http_client_official::{
+    use crate::http_client::{
         AsyncBody, HttpClient as _, HttpRequestExt as _, Request, StatusCode,
     };
+    use futures::{AsyncReadExt as _, executor::block_on};
 
     use super::ReqwestClient;
 

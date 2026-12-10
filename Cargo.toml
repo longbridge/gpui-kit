@@ -58,8 +58,7 @@ gpui-fps = { path = "crates/fps", version = "0.13.0", default-features = false }
 gpui-webview = { path = "crates/webview", version = "0.13.0", default-features = false }
 
 # Pin the official family together so Kit and direct GPUI users share one
-# runtime. Keep the snapshot macro facade and native demo transport exact
-# as independent compatibility dependencies until official releases cover them.
+# runtime.
 gpui = { version = "=0.3.0" }
 gpui_platform = { package = "gpui_platform", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0" }
@@ -71,11 +70,8 @@ gpui-fast = { package = "gpui-fast", version = "0.1.22", features = ["windows-ma
 gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.22", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui-fast-web = { package = "gpui-fast-web", version = "0.1.22", default-features = false }
 gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.16" }
-http_client_official = { package = "gpui_http_client", version = "=0.3.0" }
-http_client_snapshot = { package = "gpui-pre-http-client", version = "=0.3.16" }
 sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }
-reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = [
+reqwest = { version = "0.12.15", default-features = false, features = [
     "charset",
     "http2",
     "macos-system-configuration",
@@ -171,7 +167,6 @@ tree-sitter = { opt-level = 3 }
 gpui_sum_tree = { opt-level = 3 }
 ropey = { opt-level = 3 }
 lsp-types = { opt-level = 3 }
-gpui-pre-reqwest-client = { opt-level = 3 }
 markdown = { opt-level = 3 }
 xml5ever = { opt-level = 3 }
 # `quickjs-jit` is a facade that re-exports `quickjs-jit-core`, so naming it alone
