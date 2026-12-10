@@ -341,6 +341,7 @@ impl UndoManager {
         self.ignoring || !self.enabled
     }
 
+    /// Disabling history discards both stacks and any open transaction.
     pub(super) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {

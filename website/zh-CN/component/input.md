@@ -514,7 +514,9 @@ let draft = InputContent::new("Ask @alice")
 
 提交时重新读取 `content()`：`text()` 是消息文本，`tokens()` 是其中仍然存在的引用。根据 token ID 查找资源，并在发送前处理资源已不存在的情况。
 
-`set_value` 清空撤销历史，不触发 `InputEvent::Change`。传入纯文本会移除全部 token，即使文字未变；传入 content 则恢复其中的 token（无法显示 token 的模式除外）。需要可撤销的纯文本替换时使用 `replace_all`。token 编辑会触发 `InputEvent::Change`，包括为已有文本添加引用。程序化 setter 可以修改只读或禁用的输入，因此不应对用户开放的应用命令需要自行检查这些状态。
+`set_value` 清空撤销历史，不触发 `InputEvent::Change`。传入纯文本会移除全部 token，即使文字未变。传入 content 则恢复其中的 token（无法显示 token 的模式除外）。输入框可编辑时，使用 `replace_all` 可进行可撤销的纯文本替换。编辑 token 会触发 `InputEvent::Change`，包括为已有文本添加引用。
+
+输入框进入只读或禁用状态时会清空撤销和重做历史。这两种状态下仍可通过代码更新输入内容，更新不会记录到历史中。应用中需要禁止用户执行的命令应自行检查这些状态。
 
 ### 由文本派生 token
 
