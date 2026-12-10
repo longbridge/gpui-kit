@@ -927,6 +927,31 @@ mod css_timing_tests {
         assert_eq!(finished.directed_progress, 0.0);
         assert!(finished.finished);
     }
+
+    #[test]
+    fn zero_iterations_hold_the_start_of_the_first_iteration() {
+        // Web Animations only holds the simple iteration progress at the end
+        // of an iteration when the iteration count is not zero, so an effect
+        // that never played stays at the start of its first one. The playback
+        // direction still applies to that first iteration.
+        for (direction, expected) in [
+            (PlaybackDirection::Normal, 0.0),
+            (PlaybackDirection::Reverse, 1.0),
+            (PlaybackDirection::Alternate, 0.0),
+            (PlaybackDirection::AlternateReverse, 1.0),
+        ] {
+            let timing = Timing::new(Duration::from_millis(100))
+                .iterations(IterationCount::Finite(0))
+                .direction(direction)
+                .ease(Easing::Linear);
+            let sample = timing.sample(Duration::from_millis(50));
+            assert_eq!(sample.phase, MotionPhase::After, "{direction:?}");
+            assert_eq!(sample.iteration, 0, "{direction:?}");
+            assert_eq!(sample.directed_progress, expected, "{direction:?}");
+            assert!(sample.finished, "{direction:?}");
+            assert!(!sample.active, "{direction:?}");
+        }
+    }
 }
 
 #[cfg(test)]
