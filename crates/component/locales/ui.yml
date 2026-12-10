@@ -673,14 +673,14 @@ Pagination:
     zh-TW: 下一頁
 Rating:
   Star:
-    en: "Rate {value} out of {max}"
-    es: "Calificar {value} de {max}"
-    ja: "{max} 段階中 {value} を評価"
-    pt-BR: "Avaliar {value} de {max}"
-    ru: "Оценить {value} из {max}"
-    zh-CN: 评分 {value}（满分 {max}）
-    zh-HK: 評分 {value}（滿分 {max}）
-    zh-TW: 評分 {value}（滿分 {max}）
+    en: "Rate %{value} out of %{max}"
+    es: "Calificar %{value} de %{max}"
+    ja: "%{max} 段階中 %{value} を評価"
+    pt-BR: "Avaliar %{value} de %{max}"
+    ru: "Оценить %{value} из %{max}"
+    zh-CN: 评分 %{value}（满分 %{max}）
+    zh-HK: 評分 %{value}（滿分 %{max}）
+    zh-TW: 評分 %{value}（滿分 %{max}）
 Carousel:
   label:
     en: Carousel
