@@ -154,16 +154,14 @@ impl<T> Area<T> {
                 }
             }
             Curve::StepAfter => {
-                area_builder.move_to(points[0]);
-                line_builder.move_to(points[0]);
-                for (i, p) in points.windows(2).enumerate() {
-                    area_builder.line_to(Point::new(p[1].x, p[0].y));
-                    line_builder.line_to(Point::new(p[1].x, p[0].y));
-                    // Don't draw the vertical line for the last point
-                    if i < points.len() - 2 {
-                        area_builder.line_to(p[1]);
-                        line_builder.line_to(p[1]);
-                    }
+                // The same stepped vertices as a line: the final turn closes
+                // the area at the last datum instead of the one before it.
+                let vertices = super::step_after_vertices(&points);
+                area_builder.move_to(vertices[0]);
+                line_builder.move_to(vertices[0]);
+                for p in &vertices[1..] {
+                    area_builder.line_to(*p);
+                    line_builder.line_to(*p);
                 }
             }
         }
