@@ -376,12 +376,26 @@ impl TreeState {
     }
 
     fn rebuild_entries(&mut self) {
+        // Rebuilding can insert or remove entries before the selected and
+        // right-clicked ones, so keep those by id instead of by index.
+        let selected_id = self
+            .selected_ix
+            .and_then(|ix| self.entries.get(ix))
+            .map(|entry| entry.item.id.clone());
+        let right_clicked_id = self
+            .right_clicked_ix
+            .and_then(|ix| self.entries.get(ix))
+            .map(|entry| entry.item.id.clone());
+
         let roots = std::mem::take(&mut self.entries)
             .into_iter()
             .filter(TreeEntry::is_root)
             .map(|entry| entry.item)
             .collect::<Vec<_>>();
         self.replace_items(roots);
+
+        self.selected_ix = selected_id.and_then(|id| self.index_of(&id));
+        self.right_clicked_ix = right_clicked_id.and_then(|id| self.index_of(&id));
     }
 
     fn on_action_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -700,6 +714,33 @@ mod tests {
 
             state.toggle_expand(1, cx);
             assert_eq!(state.index_of(&"docs/guide/a".into()), Some(2));
+        });
+    }
+
+    #[gpui::test]
+    fn revealing_an_item_keeps_the_selected_entry(cx: &mut gpui::TestAppContext) {
+        let docs = TreeItem::new("docs", "docs")
+            .child(TreeItem::new("docs/guide", "guide").child(TreeItem::new("docs/guide/a", "a")));
+        let src = TreeItem::new("src", "src");
+        let state = cx.new(|cx| TreeState::new(cx).items(vec![docs, src]));
+
+        state.update(cx, |state, cx| {
+            state.set_selected_index(Some(1), cx);
+            assert_eq!(
+                state.selected_item().map(|item| item.id.as_str()),
+                Some("src")
+            );
+
+            // Expanding the earlier root inserts entries before the selected
+            // one; the selection must keep pointing at the same item.
+            state.reveal_item(&"docs/guide/a".into(), gpui::ScrollStrategy::Top, cx);
+
+            assert_eq!(state.entries.len(), 4);
+            assert_eq!(
+                state.selected_item().map(|item| item.id.as_str()),
+                Some("src"),
+                "revealing another item must not move the selection"
+            );
         });
     }
 
