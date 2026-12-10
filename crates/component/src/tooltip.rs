@@ -831,10 +831,7 @@ mod tests {
 
         let notifies = Rc::new(Cell::new(0));
         cx.update(|window, cx| {
-            let state = window
-                .root::<gpui_base::Root>()
-                .flatten()
-                .and_then(|root| root.read(cx).plugin::<crate::root::WindowState>())
+            let state = crate::root::WindowState::entity(window, cx)
                 .expect("the window has a window state");
             let notifies = notifies.clone();
             cx.observe(&state, move |_, _| notifies.set(notifies.get() + 1))
