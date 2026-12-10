@@ -1303,6 +1303,63 @@ where
         self.selection() != TableSelection::None
     }
 
+    /// Whether column `col_ix` participates in selection, see
+    /// [`Column::selectable`].
+    fn is_col_selectable(&self, col_ix: usize) -> bool {
+        self.col_groups
+            .get(col_ix)
+            .is_some_and(|group| group.column.selectable)
+    }
+
+    /// The first column that participates in selection.
+    fn first_selectable_col(&self) -> Option<usize> {
+        (0..self.col_groups.len()).find(|ix| self.is_col_selectable(*ix))
+    }
+
+    /// The last column that participates in selection.
+    fn last_selectable_col(&self) -> Option<usize> {
+        (0..self.col_groups.len())
+            .rev()
+            .find(|ix| self.is_col_selectable(*ix))
+    }
+
+    /// The column to move to from `current` in direction `next`, skipping the
+    /// columns that opt out of selection. Wraps around once when
+    /// `loop_selection` is on, and returns `None` when no column can be
+    /// selected.
+    fn adjacent_selectable_col(&self, current: usize, next: bool) -> Option<usize> {
+        let count = self.col_groups.len();
+        if count == 0 {
+            return None;
+        }
+        let current = current.min(count - 1);
+        let found = if next {
+            ((current + 1)..count).find(|ix| self.is_col_selectable(*ix))
+        } else {
+            (0..current).rev().find(|ix| self.is_col_selectable(*ix))
+        };
+        found.or_else(|| {
+            if !self.loop_selection {
+                return None;
+            }
+            if next {
+                (0..=current).find(|ix| self.is_col_selectable(*ix))
+            } else {
+                (current..count)
+                    .rev()
+                    .find(|ix| self.is_col_selectable(*ix))
+            }
+        })
+    }
+
+    /// Select the first cell whose column participates in selection, for a
+    /// keyboard action with nothing selected.
+    fn select_first_cell(&mut self, cx: &mut Context<Self>) {
+        if let Some(col_ix) = self.first_selectable_col() {
+            self.select_cell(0, col_ix, true, cx);
+        }
+    }
+
     pub(super) fn action_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_selection() {
             self.clear_selection(cx);
@@ -1334,8 +1391,8 @@ where
                 };
                 self.select_cell(new_row, col_ix, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
@@ -1379,8 +1436,8 @@ where
                 };
                 self.select_cell(new_row, col_ix, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
@@ -1410,13 +1467,15 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Cell selection mode: move to first cell in current row
+        // Cell selection mode: move to the first selectable cell in the row
         if self.selection_mode.is_cell() {
             if let Some((row_ix, _)) = self.selected_cell {
-                self.select_cell(row_ix, 0, true, cx);
+                if let Some(col_ix) = self.first_selectable_col() {
+                    self.select_cell(row_ix, col_ix, true, cx);
+                }
             } else {
                 // No cell selected, select first cell of first row
-                self.select_cell(0, 0, true, cx);
+                self.select_first_cell(cx);
             }
             return;
         }
@@ -1430,7 +1489,9 @@ where
         }
 
         // Column selection mode
-        self.select_col(0, true, cx);
+        if let Some(col_ix) = self.first_selectable_col() {
+            self.select_col(col_ix, true, cx);
+        }
     }
 
     pub(super) fn action_select_last_column(
@@ -1441,13 +1502,16 @@ where
     ) {
         let columns_count = self.delegate.columns_count(cx);
 
-        // Cell selection mode: move to last cell in current row
+        // Cell selection mode: move to the last selectable cell in the row
         if self.selection_mode.is_cell() {
+            let last = self
+                .last_selectable_col()
+                .unwrap_or_else(|| columns_count.saturating_sub(1));
             if let Some((row_ix, _)) = self.selected_cell {
-                self.select_cell(row_ix, columns_count.saturating_sub(1), true, cx);
+                self.select_cell(row_ix, last, true, cx);
             } else {
                 // No cell selected, select last cell of first row
-                self.select_cell(0, columns_count.saturating_sub(1), true, cx);
+                self.select_cell(0, last, true, cx);
             }
             return;
         }
@@ -1462,7 +1526,10 @@ where
         }
 
         // Column selection mode
-        self.select_col(columns_count.saturating_sub(1), true, cx);
+        let last = self
+            .last_selectable_col()
+            .unwrap_or_else(|| columns_count.saturating_sub(1));
+        self.select_col(last, true, cx);
     }
 
     pub(super) fn action_select_page_up(
@@ -1484,8 +1551,8 @@ where
                 let target = row_ix.saturating_sub(step);
                 self.select_cell(target, col_ix, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
@@ -1519,8 +1586,8 @@ where
                 let target = (row_ix + step).min(max_row);
                 self.select_cell(target, col_ix, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
@@ -1541,36 +1608,26 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let columns_count = self.delegate.columns_count(cx);
-
         // Cell selection mode: move left within the same row
         if self.selection_mode.is_cell() {
             if let Some((row_ix, col_ix)) = self.selected_cell {
-                let new_col = if col_ix > 0 {
-                    col_ix.saturating_sub(1)
-                } else if self.loop_selection {
-                    columns_count.saturating_sub(1)
-                } else {
-                    col_ix
-                };
+                let new_col = self
+                    .adjacent_selectable_col(col_ix, false)
+                    .unwrap_or(col_ix);
                 self.select_cell(row_ix, new_col, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
 
         // Column selection mode
-        let mut selected_col = self.selected_col.unwrap_or(0);
-        if selected_col > 0 {
-            selected_col = selected_col.saturating_sub(1);
-        } else {
-            if self.loop_selection {
-                selected_col = columns_count.saturating_sub(1);
-            }
-        }
-        self.select_col(selected_col, true, cx);
+        let selected_col = self.selected_col.unwrap_or(0);
+        let new_col = self
+            .adjacent_selectable_col(selected_col, false)
+            .unwrap_or(selected_col);
+        self.select_col(new_col, true, cx);
     }
 
     pub(super) fn action_select_next_col(
@@ -1579,37 +1636,24 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let columns_count = self.delegate.columns_count(cx);
-
         // Cell selection mode: move right within the same row
         if self.selection_mode.is_cell() {
             if let Some((row_ix, col_ix)) = self.selected_cell {
-                let new_col = if col_ix < columns_count.saturating_sub(1) {
-                    col_ix + 1
-                } else if self.loop_selection {
-                    0
-                } else {
-                    col_ix
-                };
+                let new_col = self.adjacent_selectable_col(col_ix, true).unwrap_or(col_ix);
                 self.select_cell(row_ix, new_col, true, cx);
             } else {
-                // No cell selected, select first cell
-                self.select_cell(0, 0, true, cx);
+                // No cell selected, select the first selectable cell
+                self.select_first_cell(cx);
             }
             return;
         }
 
         // Column selection mode
-        let mut selected_col = self.selected_col.unwrap_or(0);
-        if selected_col < columns_count.saturating_sub(1) {
-            selected_col += 1;
-        } else {
-            if self.loop_selection {
-                selected_col = 0;
-            }
-        }
-
-        self.select_col(selected_col, true, cx);
+        let selected_col = self.selected_col.unwrap_or(0);
+        let new_col = self
+            .adjacent_selectable_col(selected_col, true)
+            .unwrap_or(selected_col);
+        self.select_col(new_col, true, cx);
     }
 
     /// Scroll table when mouse position is near the edge of the table bounds.
@@ -4478,6 +4522,101 @@ mod tests {
                     table.selection(),
                     TableSelection::Cell(0, 0),
                     "a selectable column still selects its cells"
+                );
+            })
+            .unwrap();
+    }
+
+    struct MixedSelectableColumnsDelegate;
+
+    impl TableDelegate for MixedSelectableColumnsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            3
+        }
+        fn rows_count(&self, _: &App) -> usize {
+            2
+        }
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            Column::new(format!("col-{col_ix}"), format!("Col {col_ix}"))
+                .width(px(120.))
+                .selectable(col_ix != 1)
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    /// Keyboard navigation holds the same contract as clicks: the selected
+    /// cell never lands on a `Column::selectable(false)` column, it skips over
+    /// one to the next selectable column, and it wraps when loop selection is
+    /// on.
+    #[gpui::test]
+    fn keyboard_navigation_skips_non_selectable_columns(cx: &mut TestAppContext) {
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| {
+            TableState::new(MixedSelectableColumnsDelegate, window, cx)
+                .cell_selectable(true)
+                .loop_selection(true)
+        });
+
+        window
+            .update(cx, |table, window, cx| {
+                table.set_selected_cell(0, 0, cx);
+
+                table.action_select_next_col(&SelectNextColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 2),
+                    "Right skips the non-selectable column"
+                );
+
+                table.action_select_next_col(&SelectNextColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 0),
+                    "Right wraps around the end"
+                );
+
+                table.action_select_prev_col(&SelectPrevColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 2),
+                    "Left wraps around the start"
+                );
+
+                table.action_select_prev_col(&SelectPrevColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 0),
+                    "Left skips the non-selectable column"
+                );
+
+                table.action_select_last_column(&SelectLast, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 2),
+                    "End lands on a selectable column"
+                );
+
+                table.action_select_first_column(&SelectFirst, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Cell(0, 0),
+                    "Home lands on a selectable column"
+                );
+
+                table.set_selected_col(0, cx);
+                table.action_select_next_col(&SelectNextColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::Column(2),
+                    "column selection skips the non-selectable column"
                 );
             })
             .unwrap();
