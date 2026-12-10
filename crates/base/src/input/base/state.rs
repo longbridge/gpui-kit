@@ -11290,6 +11290,76 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn initial_folds_apply_once_as_candidates_arrive(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a\nb\nc\nd\ne\nf\ng\nh\ni\nj", window, cx);
+                let outer = FoldRange::new(0, 5);
+                let nested = FoldRange::new(2, 4);
+                let sibling = FoldRange::new(6, 9);
+                state.apply_highlighter_fold_candidates(vec![outer, nested], cx);
+                assert!(state.set_folded(0, true, cx));
+                state.set_initial_folded_lines([2, 2, 6, usize::MAX], cx);
+                assert_eq!(state.display_map.folded_ranges(), &[outer, nested]);
+
+                assert!(state.set_folded(2, false, cx));
+                state.apply_highlighter_fold_candidates(vec![outer, nested, sibling], cx);
+                assert_eq!(state.display_map.folded_ranges(), &[outer, sibling]);
+                assert!(state.display_map.is_buffer_line_hidden(7));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn initial_folds_can_be_replaced_or_cancelled_before_parsing(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                let first = FoldRange::new(0, 3);
+                let second = FoldRange::new(4, 7);
+                state.set_value("a\nb\nc\nd\ne\nf\ng\nh", window, cx);
+                state.set_initial_folded_lines([0], cx);
+                state.set_initial_folded_lines([4], cx);
+                state.apply_highlighter_fold_candidates(vec![first, second], cx);
+                assert_eq!(state.display_map.folded_ranges(), &[second]);
+
+                state.apply_highlighter_fold_candidates(vec![], cx);
+                state.set_initial_folded_lines([0], cx);
+                state.unfold_all(cx);
+                state.apply_highlighter_fold_candidates(vec![first], cx);
+                assert!(state.display_map.folded_ranges().is_empty());
+
+                state.apply_highlighter_fold_candidates(vec![], cx);
+                state.set_initial_folded_lines([0], cx);
+                state.set_value("w\nx\ny\nz", window, cx);
+                state.apply_highlighter_fold_candidates(vec![first], cx);
+                assert!(state.display_map.folded_ranges().is_empty());
+
+                state.apply_highlighter_fold_candidates(vec![], cx);
+                state.set_initial_folded_lines([0], cx);
+                state.insert("new\n", window, cx);
+                state.apply_highlighter_fold_candidates(vec![first], cx);
+                assert!(state.display_map.folded_ranges().is_empty());
+
+                state.apply_highlighter_fold_candidates(vec![], cx);
+                state.set_initial_folded_lines([0], cx);
+                state.set_folding(false, window, cx);
+                state.set_initial_folded_lines([0], cx);
+                state.set_folding(true, window, cx);
+                state.apply_highlighter_fold_candidates(vec![first], cx);
+                assert!(state.display_map.folded_ranges().is_empty());
+            });
+        });
+    }
+
     /// fold_all, fold_at_level and unfold_all change only the folded set; the
     /// candidates stay. A level counts the candidates that contain a range.
     #[gpui::test]
@@ -15381,6 +15451,27 @@ impl InputBaseState<crate::input::EditorMode> {
             self.display_map.clear_folds();
         }
         cx.notify();
+    }
+
+    /// Fold the candidates starting on these zero-based buffer lines once they are available.
+    ///
+    /// Call after loading the document with [`Self::set_value`]. Known candidates
+    /// fold immediately. Each remaining request is consumed when its candidate
+    /// arrives, so a later parse respects manual unfolding. Calling again replaces
+    /// the outstanding requests and preserves existing folds. Out-of-bounds lines
+    /// are ignored. Editing or replacing the text, disabling folding, or issuing
+    /// a bulk folding command cancels outstanding requests.
+    pub fn set_initial_folded_lines(
+        &mut self,
+        lines: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.is_folding() {
+            let line_count = self.text.lines_len();
+            self.display_map
+                .set_initial_folded_lines(lines.into_iter().filter(|line| *line < line_count));
+            cx.notify();
+        }
     }
 
     /// Fold or unfold the fold candidate that starts at `start_line`

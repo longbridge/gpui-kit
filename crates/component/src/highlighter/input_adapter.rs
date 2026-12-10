@@ -530,6 +530,27 @@ mod tests {
                 .collect()
         }
 
+        #[gpui::test]
+        fn initial_folds_apply_to_small_and_background_parsed_files(cx: &mut TestAppContext) {
+            // The larger file exceeds the synchronous parse size cap.
+            for count in [3, 10_000] {
+                let (editor, cx) = editor(cx, String::new());
+                cx.update(|window, cx| {
+                    editor.update(cx, |state, cx| {
+                        state.set_value(functions(count), window, cx);
+                        state.set_initial_folded_lines([3], cx);
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                cx.cx.run_until_parked();
+                cx.update(|_, cx| {
+                    let map = editor.read(cx).display_map();
+                    assert!(map.is_folded_at(3));
+                    assert!(!map.is_folded_at(0));
+                });
+            }
+        }
+
         /// A file within the first-parse budget is parsed in the first drawn
         /// frame: its folds are known without any background work, so the
         /// first frame is highlighted and shows no flash of plain text.

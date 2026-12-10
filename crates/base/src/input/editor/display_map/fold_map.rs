@@ -207,6 +207,26 @@ impl FoldMap {
         self.candidates = new_candidates;
     }
 
+    /// Consume matching requests while preserving any folds the user has already made.
+    pub(super) fn apply_initial_folds(&mut self, pending: &mut Vec<usize>) {
+        let previous_len = self.folded.len();
+        pending.retain(|line| {
+            let Ok(index) = self.candidates.binary_search_by_key(line, |c| c.start_line) else {
+                return true;
+            };
+            self.folded.push(self.candidates[index]);
+            false
+        });
+        if self.folded.len() != previous_len {
+            self.folded.sort_by_key(|fold| fold.start_line);
+            self.folded.dedup_by_key(|fold| fold.start_line);
+            if self.folded.len() != previous_len {
+                self.needs_rebuild = true;
+                self.version = self.version.wrapping_add(1);
+            }
+        }
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub(super) fn set_folded(&mut self, start_line: usize, folded: bool) {
         if folded {
