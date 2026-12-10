@@ -6,8 +6,8 @@ use gpui::Corners;
 use gpui::Half;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Edges, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Edges, Element, ElementId,
+    ElementInputHandler, Entity, GlobalElementId,
 };
 use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
@@ -2064,6 +2064,39 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .map_or(px(0.), |width| width + GUTTER_DECORATION_GAP)
     }
 
+    /// Where the text and the gutter start, and the width the gutter and a
+    /// left scrollbar's clearance take from a field `width` wide:
+    /// `(text_origin_x, gutter_origin_x, reserved_width)`.
+    fn text_columns(
+        state: &InputBaseState<M>,
+        line_number_width: Pixels,
+        width: Pixels,
+        cx: &App,
+    ) -> (Pixels, Pixels, Pixels) {
+        let (mut text_origin_x, gutter_origin_x) = if state.gutter_side.is_left() {
+            (line_number_width, px(0.))
+        } else {
+            (px(0.), width - line_number_width)
+        };
+        let mut reserved_width = line_number_width;
+        if state.scrollbar_placement.is_left() {
+            let clearance = (Scrollbar::vertical(&state.scroll_handle).full_width(cx)
+                - state.editor_paddings.left)
+                .max(RIGHT_MARGIN);
+            if text_origin_x < clearance {
+                reserved_width += clearance - text_origin_x;
+                text_origin_x = clearance;
+            }
+        }
+        (text_origin_x, gutter_origin_x, reserved_width)
+    }
+
+    /// The width the text wraps at in a text column `text_width` wide; `None`
+    /// when it doesn't wrap.
+    fn wrap_width(state: &InputBaseState<M>, text_width: Pixels) -> Option<Pixels> {
+        (state.is_multi_line() && state.soft_wrap).then(|| text_width - RIGHT_MARGIN)
+    }
+
     /// Layout shaped lines for whitespace indicators (space and tab).
     ///
     /// Returns `WhitespaceIndicators` with shaped lines for space and tab characters.
@@ -4039,7 +4072,42 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        (window.request_layout(style, [], cx), ())
+        if !(state.mode.is_auto_grow() && state.soft_wrap) {
+            return (window.request_layout(style, [], cx), ());
+        }
+        // Auto grow: the rows are only known once the text is wrapped at the
+        // width layout gives the field, which a plain node would first learn
+        // in prepaint, a frame late. Measured, the field wraps at the offered
+        // width and takes its rows in the same layout pass, so it is drawn at
+        // its full height in the first frame it is drawn.
+        let field = self.state.clone();
+        let scale_factor = window.scale_factor();
+        let layout_id = window.request_measured_layout(
+            style,
+            move |known_dimensions, available_space, _, cx| {
+                let width = known_dimensions.width.or(match available_space.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    _ => None,
+                });
+                let rows = field.update(cx, |state, cx| {
+                    if let Some(width) = width {
+                        state.display_map.ensure_text_prepared(&state.text, cx);
+                        // No gutter in auto grow; only a left scrollbar's
+                        // clearance comes off the width, as in prepaint.
+                        let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
+                        let wrap_width = Self::wrap_width(state, width - reserved);
+                        state.display_map.on_layout_changed(wrap_width, cx);
+                        state.mode.update_auto_grow(&state.display_map);
+                    }
+                    state.mode.max_rows().min(state.mode.rows())
+                });
+                size(
+                    width.unwrap_or_default(),
+                    ceil_to_device_pixel(rows * line_height, scale_factor),
+                )
+            },
+        );
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -4081,7 +4149,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         });
 
         let state = self.state.read(cx);
-        let multi_line = state.is_multi_line();
         let text = state.text.clone();
         let is_empty = text.len() == 0;
         let placeholder = self.placeholder.clone();
@@ -4115,29 +4182,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         };
 
         let gutter_side = state.gutter_side;
-        let (mut text_origin_x, gutter_origin_x) = if gutter_side.is_left() {
-            (line_number_width, px(0.))
-        } else {
-            (px(0.), bounds.size.width - line_number_width)
-        };
-        let mut reserved_width = line_number_width;
-        if state.scrollbar_placement.is_left() {
-            let clearance = (Scrollbar::vertical(&state.scroll_handle).full_width(cx)
-                - state.editor_paddings.left)
-                .max(RIGHT_MARGIN);
-            if text_origin_x < clearance {
-                reserved_width += clearance - text_origin_x;
-                text_origin_x = clearance;
-            }
-        }
+        let (text_origin_x, gutter_origin_x, reserved_width) =
+            Self::text_columns(&state, line_number_width, bounds.size.width, cx);
         let text_width = bounds.size.width - reserved_width;
 
         let mut bounds = bounds;
-        let wrap_width = if multi_line && state.soft_wrap {
-            Some(text_width - RIGHT_MARGIN)
-        } else {
-            None
-        };
+        let wrap_width = Self::wrap_width(&state, text_width);
 
         let wrapping_indent = state.wrapping_indent;
         let wrap_width_changed = state
@@ -5612,6 +5662,65 @@ mod tests {
         assert!(
             height >= line * wrapped as f32 - px(0.01),
             "{height:?} for {wrapped} rows of {line:?}"
+        );
+    }
+
+    struct FirstFrameHarness(Option<Entity<crate::input::TextareaState>>);
+
+    impl Render for FirstFrameHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                div().w(px(240.)).children(
+                    self.0
+                        .clone()
+                        .map(|field| crate::input::Textarea::new(&field)),
+                ),
+            )
+        }
+    }
+
+    /// A field added to a window already on screen (a new row, a screen that
+    /// opens) is laid out at its wrapped height in its first frame, so what
+    /// sits below it doesn't move in the next one.
+    #[gpui::test]
+    fn auto_grow_textarea_has_its_wrapped_height_in_the_first_frame(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "5277e49f-ad10-4d1c-9ce1-0123456789ab-5277e49f-ad10-4d1c-9ce1-0123456789ab";
+        let (view, cx) = cx.add_window_view(|_, _| FirstFrameHarness(None));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        // The field arrives in a window already on screen, as a new row does.
+        let field = cx.update(|window, cx| {
+            let field = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(1, 20)
+                    .default_value(long)
+            });
+            view.update(cx, |view, _| view.0 = Some(field.clone()));
+            field
+        });
+        let mut heights = Vec::new();
+        for _ in 0..2 {
+            draw(cx);
+            heights.push(field.read_with(cx, |f, _| f.text_bounds().unwrap().size.height));
+        }
+        let (line, wrapped) = field.read_with(cx, |f, _| {
+            (f.line_height().unwrap(), f.display_map().wrap_row_count())
+        });
+        assert!(wrapped > 1, "{wrapped} rows");
+        assert!(
+            heights[0] >= line * wrapped as f32 - px(0.01),
+            "first frame {:?} for {wrapped} rows of {line:?}",
+            heights[0]
+        );
+        assert_eq!(
+            heights[0], heights[1],
+            "the height moved after the first frame"
         );
     }
 
