@@ -1597,6 +1597,7 @@ mod tests {
 
     struct PresenceView {
         present: Rc<Cell<bool>>,
+        policy: Transition,
         samples: Rc<RefCell<Vec<PresenceSample>>>,
     }
 
@@ -1608,7 +1609,7 @@ mod tests {
         ) -> impl IntoElement {
             self.samples.borrow_mut().push(
                 Presence::new("presence-test", self.present.get())
-                    .transition(Transition::new(Duration::from_millis(100)).ease(|t| t))
+                    .transition(self.policy.clone())
                     .sample(window, cx),
             );
             Empty
@@ -1623,12 +1624,24 @@ mod tests {
 
     impl PresenceFixture {
         fn open(cx: &mut TestAppContext, initially_present: bool) -> Self {
+            Self::open_with(
+                cx,
+                initially_present,
+                Transition::new(Duration::from_millis(100)).ease(|t| t),
+            )
+        }
+
+        fn open_with(cx: &mut TestAppContext, initially_present: bool, policy: Transition) -> Self {
             let present = Rc::new(Cell::new(initially_present));
             let samples = Rc::new(RefCell::new(Vec::new()));
             let window = cx.open_window(size(px(100.), px(100.)), {
                 let present = present.clone();
                 let samples = samples.clone();
-                move |_, _| PresenceView { present, samples }
+                move |_, _| PresenceView {
+                    present,
+                    policy,
+                    samples,
+                }
             });
             cx.run_until_parked();
             Self {
@@ -1684,6 +1697,33 @@ mod tests {
 
         assert_eq!(reentering.phase, PresencePhase::Entering);
         assert_eq!(reentering.progress, 0.6);
+    }
+
+    #[gpui::test]
+    fn presence_reversal_keeps_an_anticipating_easing_continuous(cx: &mut TestAppContext) {
+        // An easing that dips below zero before it starts, like the
+        // anticipating cubic Bézier `Easing` deliberately keeps.
+        let fixture = PresenceFixture::open_with(
+            cx,
+            true,
+            Transition::new(Duration::from_millis(100)).ease(|t| if t < 0.5 { -t } else { t }),
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(25));
+        assert_eq!(fixture.render(cx, true).progress, -0.25);
+
+        // Reversing from a negative sample retraces the quarter it travelled
+        // instead of clamping the shortening factor to zero and finishing in
+        // one frame.
+        let exiting = fixture.render(cx, false);
+        assert_eq!(exiting.phase, PresencePhase::Exiting);
+        assert_eq!(exiting.progress, -0.25);
+
+        cx.executor().advance_clock(Duration::from_millis(12));
+        assert_eq!(fixture.render(cx, false).phase, PresencePhase::Exiting);
+
+        cx.executor().advance_clock(Duration::from_millis(13));
+        assert_eq!(fixture.render(cx, false).phase, PresencePhase::Absent);
     }
 
     #[gpui::test]
