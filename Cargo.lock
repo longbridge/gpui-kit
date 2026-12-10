@@ -3978,6 +3978,7 @@ dependencies = [
  "tree-sitter-yaml",
  "tree-sitter-zig",
  "two-face",
+ "unicode-bidi",
  "unicode-segmentation",
  "unicode-width",
  "uuid",

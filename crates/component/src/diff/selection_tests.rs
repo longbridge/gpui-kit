@@ -178,5 +178,40 @@ fn native_word_selection_crosses_render_chunks_and_respects_unicode_and_flank_bo
     let text = "éяa\u{0301}界";
     assert_eq!(word_range(text, 2), Some(0..7));
     assert_eq!(word_range(text, 7), Some(7..10));
-    assert_eq!(word_range(text, text.len()), None);
+    // Base selects the last character's run when a click lands past the line.
+    assert_eq!(word_range(text, text.len()), Some(7..10));
+}
+
+#[test]
+fn native_word_selection_matches_base_for_rtl_and_korean_text() {
+    // The cases gpui_base::text_boundary pins for its own selector: a
+    // double-click selects the same text in a diff as in an input.
+    for (text, clicked, expected) in [
+        ("مرحبا بالعالم", Some("حبا"), Some("مرحبا")),
+        ("مرحبا بالعالم", Some("بالعالم"), Some("بالعالم")),
+        ("قَالَ مُحَمَّدٌ", Some("حَمَّدٌ"), Some("مُحَمَّدٌ")),
+        ("قَالَ مُحَمَّدٌ", Some("\u{064F}"), Some("مُحَمَّدٌ")),
+        ("שלום עולם", Some("לום"), Some("שלום")),
+        ("שָׁלוֹם עוֹלָם", Some("וֹלָם"), Some("עוֹלָם")),
+        ("مرحبا، كيف حالك؟", Some("،"), Some("،")),
+        ("العام ٢٠٢٦", Some("٢٠"), Some("٢٠٢٦")),
+        ("Hello مرحبا world", Some("مرحبا"), Some("مرحبا")),
+        ("Hello שלום, world", Some("שלום"), Some("שלום")),
+        ("안녕하세요, ㅋㅋㅋ", Some("녕"), Some("안녕하세요")),
+        ("안녕하세요, ㅋㅋㅋ", Some("ㅋ"), Some("ㅋㅋㅋ")),
+        // A click past the end selects the word ending there.
+        ("hello world", None, Some("world")),
+        ("مرحبا GPUI", None, Some("GPUI")),
+        ("שלום עולם", None, Some("עולם")),
+        ("hello ", None, Some(" ")),
+        ("", None, None),
+        ("مرحبا\n", None, None),
+    ] {
+        let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
+        assert_eq!(
+            word_range(text, offset).map(|range| &text[range]),
+            expected,
+            "{text:?} at {offset}"
+        );
+    }
 }
