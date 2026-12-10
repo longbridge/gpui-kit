@@ -218,6 +218,7 @@ pub struct Button {
     open: bool,
     toggled: Option<bool>,
     expanded: Option<bool>,
+    aria_selected: Option<bool>,
     role: RoleOverride,
     variant: ButtonVariant,
     rounded: ButtonRounded,
@@ -271,6 +272,7 @@ impl Button {
             open: false,
             toggled: None,
             expanded: None,
+            aria_selected: None,
             role: RoleOverride::default(),
             variant: ButtonVariant::default(),
             rounded: ButtonRounded::Medium,
@@ -512,6 +514,17 @@ impl Button {
     /// open state.
     pub fn aria_expanded(mut self, expanded: bool) -> Self {
         self.expanded = Some(expanded);
+        self
+    }
+
+    /// Expose whether this button is the selected item of a set, such as the
+    /// current page of a pagination control.
+    ///
+    /// When unset, the button does not expose a selected state. This is
+    /// separate from [`Selectable::selected`], which controls the button's
+    /// visual selected style.
+    pub fn aria_selected(mut self, selected: bool) -> Self {
+        self.aria_selected = Some(selected);
         self
     }
 
@@ -888,6 +901,9 @@ impl RenderOnce for Button {
             })
         })
         .when_some(self.expanded, |this, expanded| this.aria_expanded(expanded))
+        .when_some(self.aria_selected, |this, selected| {
+            this.aria_selected(selected)
+        })
         .track_focus(&focus_handle)
         .tab_index(self.tab_index)
         .tab_stop(self.tab_stop)

@@ -227,6 +227,7 @@ impl RenderOnce for Pagination {
                             .label(page.to_string())
                             .compact()
                             .disabled(is_disabled)
+                            .aria_selected(is_selected)
                             .when(!is_selected && item_state.has_on_change(), |this| {
                                 let state = item_state.clone();
                                 this.on_click(move |_, window, cx| {
@@ -273,6 +274,44 @@ impl RenderOnce for Pagination {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_current_page_is_selected_for_assistive_technology(cx: &mut gpui::TestAppContext) {
+        use gpui::Render;
+        use gpui_base::test_support::find;
+
+        struct PageHarness;
+
+        impl Render for PageHarness {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                Pagination::new("pages")
+                    .current_page(3)
+                    .total_pages(10)
+                    .on_click(|_, _, _| {})
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| PageHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let selected = |page: usize| {
+                find(window, &[], &ElementId::from(page))
+                    .unwrap_or_else(|| panic!("page {page} is drawn"))
+                    .selected()
+            };
+            assert_eq!(selected(3), Some(true), "the current page is selected");
+            assert_eq!(selected(1), Some(false), "other pages are not selected");
+            assert_eq!(selected(2), Some(false), "other pages are not selected");
+            assert_eq!(selected(4), Some(false), "other pages are not selected");
+        });
+    }
 
     #[test]
     fn test_ellipsis_menu_pages() {
