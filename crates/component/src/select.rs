@@ -369,33 +369,7 @@ where
     where
         D: SearchableListDelegate + 'static,
     {
-        let mut selection = self.state.selection.clone();
-        self.state.list.update(cx, |list, cx| {
-            let cursor = list
-                .selected_index()
-                .and_then(|ix| list.delegate().delegate.item(ix))
-                .and_then(|item| items.position(item.value()));
-            // A value the new items no longer have is dropped, as
-            // `set_selected_value` does, rather than kept at an index that
-            // now points at another item.
-            selection.retain_mut(|(ix, item)| {
-                let Some(position) = items.position(item.value()) else {
-                    return false;
-                };
-                let Some(replacement) = items.item(position) else {
-                    return false;
-                };
-                *ix = position;
-                *item = replacement.clone();
-                true
-            });
-            list.delegate_mut().delegate = items;
-            list.set_selected_index(cursor, window, cx);
-            list.delegate_mut()
-                .update_selection_snapshot(selection.clone());
-            cx.notify();
-        });
-        self.state.selection = selection;
+        self.state.replace_items(items, window, cx);
         cx.notify();
     }
 
