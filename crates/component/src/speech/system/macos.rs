@@ -30,11 +30,12 @@ const USAGE_DESCRIPTION_KEY: &str = "NSSpeechRecognitionUsageDescription";
 const NO_SPEECH_DOMAIN: &str = "kAFAssistantErrorDomain";
 const NO_SPEECH_CODE: isize = 1110;
 
-/// How long `is_available` trusts the authorization status it last read.
-/// Reading it asks tccd over XPC, about 4 ms on an M1 Max, and the speech
-/// button asks on every render; re-reading now and then still notices access
+/// How long `is_available` trusts its last answer. The speech button asks on
+/// every render, and answering asks tccd over XPC for the authorization
+/// status (about 4 ms on an M1 Max) and the recognizer whether it is
+/// available on the device; asking again now and then still notices access
 /// the user grants in System Settings while the application runs.
-const AUTHORIZATION_TTL: Duration = Duration::from_secs(2);
+const AVAILABILITY_TTL: Duration = Duration::from_secs(2);
 
 pub(super) struct PlatformRecognizer {
     /// `None` when the locale has no recognizer or the application cannot ask
@@ -42,8 +43,8 @@ pub(super) struct PlatformRecognizer {
     recognizer: Option<Retained<SFSpeechRecognizer>>,
     /// Each request's `contextualStrings`.
     expected_phrases: Retained<NSArray<NSString>>,
-    /// The authorization status last read and when.
-    authorization: Cell<Option<(SFSpeechRecognizerAuthorizationStatus, Instant)>>,
+    /// `is_available`'s last answer and when it was read.
+    available: Cell<Option<(bool, Instant)>>,
 }
 
 impl PlatformRecognizer {
@@ -62,7 +63,7 @@ impl PlatformRecognizer {
             return Self {
                 recognizer: None,
                 expected_phrases,
-                authorization: Cell::new(None),
+                available: Cell::new(None),
             };
         }
 
@@ -90,22 +91,8 @@ impl PlatformRecognizer {
         Self {
             recognizer,
             expected_phrases,
-            authorization: Cell::new(None),
+            available: Cell::new(None),
         }
-    }
-
-    /// The authorization status, read again once `AUTHORIZATION_TTL` passed.
-    fn cached_authorization(&self) -> SFSpeechRecognizerAuthorizationStatus {
-        match self.authorization.get() {
-            Some((status, read)) if read.elapsed() < AUTHORIZATION_TTL => status,
-            _ => self.read_authorization(),
-        }
-    }
-
-    fn read_authorization(&self) -> SFSpeechRecognizerAuthorizationStatus {
-        let status = speech_authorization();
-        self.authorization.set(Some((status, Instant::now())));
-        status
     }
 
     /// The recognizer, if it can recognize on the device.
@@ -125,7 +112,14 @@ impl SpeechRecognizer for PlatformRecognizer {
     }
 
     fn is_available(&self, _: &App) -> bool {
-        self.on_device().is_some() && !is_speech_denied(self.cached_authorization())
+        if let Some((available, read)) = self.available.get()
+            && read.elapsed() < AVAILABILITY_TTL
+        {
+            return available;
+        }
+        let available = self.on_device().is_some() && !is_speech_denied(speech_authorization());
+        self.available.set(Some((available, Instant::now())));
+        available
     }
 
     fn start(
@@ -134,8 +128,7 @@ impl SpeechRecognizer for PlatformRecognizer {
         cx: &mut App,
     ) -> Result<Box<dyn RecognitionSession>, SpeechError> {
         let recognizer = self.on_device().ok_or(SpeechError::Unsupported)?.clone();
-        // A press reads the status fresh: it is about to prompt or record.
-        let authorization = self.read_authorization();
+        let authorization = speech_authorization();
         if is_speech_denied(authorization) {
             return Err(SpeechError::PermissionDenied);
         }
