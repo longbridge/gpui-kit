@@ -115,7 +115,6 @@ impl RenderOnce for Stepper {
         div()
             .id(self.id)
             .role(Role::List)
-            .aria_size_of_set(total_items)
             .w_full()
             .when(self.layout.is_horizontal(), |this| {
                 this.h_flex().flex_row_dir(cx)
@@ -125,6 +124,7 @@ impl RenderOnce for Stepper {
             .children(self.items.into_iter().enumerate().map(|(step, item)| {
                 let is_last = step + 1 == total_items;
                 item.step(step)
+                    .total_items(total_items)
                     .with_size(self.size)
                     .checked_step(self.step)
                     .layout(self.layout)
@@ -147,7 +147,7 @@ mod tests {
     use gpui::Element as _;
 
     struct Probe {
-        facts: std::rc::Rc<std::cell::RefCell<Option<(Option<Role>, Option<usize>)>>>,
+        facts: Rc<std::cell::RefCell<Option<(Option<Role>, Option<usize>)>>>,
     }
 
     impl gpui::Render for Probe {
@@ -170,9 +170,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_stepper_is_a_list_that_reports_its_step_count(cx: &mut gpui::TestAppContext) {
+    fn a_stepper_is_a_list(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let facts = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let facts = Rc::new(std::cell::RefCell::new(None));
         let (_, cx) = cx.add_window_view({
             let facts = facts.clone();
             move |_, _| Probe { facts }
@@ -183,6 +183,9 @@ mod tests {
             .borrow()
             .expect("the stepper exposes accessibility facts");
         assert_eq!(role, Some(Role::List));
-        assert_eq!(size_of_set, Some(3));
+        assert_eq!(
+            size_of_set, None,
+            "the step count belongs on each item, not the list"
+        );
     }
 }
