@@ -237,6 +237,15 @@ pub(crate) struct TabGroupSkin {
     /// into view. The old dock recorded this at the moment of selection; the
     /// group now owns selection, so the skin notices instead of being told.
     last_active_ix: Rc<Cell<Option<usize>>>,
+    /// A reveal asked for but not placed yet, as a visible-tab index.
+    ///
+    /// `ScrollHandle::scroll_to_item` aligns a tab wider than the strip at its
+    /// left edge, which is the tab's end in a right-to-left strip. Correcting
+    /// that needs the strip's bounds, which only exist once it has been laid
+    /// out, so the request waits a frame rather than guessing.
+    pending_reveal: Cell<Option<usize>>,
+    /// Whether the frame that would place `pending_reveal` was asked for.
+    reveal_frame_asked: Cell<bool>,
 }
 
 impl TabGroupSkin {
@@ -245,6 +254,8 @@ impl TabGroupSkin {
             shared,
             scroll_handle: ScrollHandle::default(),
             last_active_ix: Rc::new(Cell::new(None)),
+            pending_reveal: Cell::new(None),
+            reveal_frame_asked: Cell::new(false),
         }
     }
 
@@ -550,14 +561,51 @@ impl TabGroupSkin {
         // so the skin notices the change rather than being told about it.
         if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
             if let Some(visible_ix) = visible.iter().position(|ix| *ix == active_ix) {
-                let item_ix = if rtl {
-                    // The trailing space (the bar's suffix) is laid out
-                    // before the reversed tabs, so both shift the child index.
-                    usize::from(!collapsed) + visible.len() - 1 - visible_ix
-                } else {
-                    visible_ix
-                };
-                self.scroll_handle.scroll_to_item(item_ix);
+                self.pending_reveal.set(Some(visible_ix));
+                self.reveal_frame_asked.set(false);
+            }
+        }
+        if let Some(visible_ix) = self.pending_reveal.get() {
+            let item_ix = if rtl {
+                // The trailing space (the bar's suffix) is laid out
+                // before the reversed tabs, so both shift the child index.
+                usize::from(!collapsed) + visible.len() - 1 - visible_ix
+            } else {
+                visible_ix
+            };
+            let viewport = self.scroll_handle.bounds();
+            let done = match (rtl, self.scroll_handle.bounds_for_item(item_ix)) {
+                // A tab wider than the strip cannot show both edges.
+                // `ScrollHandle::scroll_to_item` aligns it at its left edge:
+                // the start edge left to right, but the end edge right to
+                // left, where the tab starts at its right edge. Show the
+                // start edge instead, as a clicked tab does.
+                (true, Some(tab)) if tab.size.width > viewport.size.width => {
+                    let offset = (viewport.right() - tab.right())
+                        .min(px(0.))
+                        .max(-self.scroll_handle.max_offset().x);
+                    self.scroll_handle
+                        .set_offset(gpui::point(offset, self.scroll_handle.offset().y));
+                    true
+                }
+                (true, None) if viewport.size.width == px(0.) => {
+                    // Nothing has been laid out yet, so there is no edge to
+                    // place. Ask for the frame that lays the strip out, once,
+                    // and place it then.
+                    if !self.reveal_frame_asked.replace(true) {
+                        let view = window.current_view();
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
+                    false
+                }
+                _ => {
+                    self.scroll_handle.scroll_to_item(item_ix);
+                    true
+                }
+            };
+            if done {
+                self.pending_reveal.set(None);
+                self.reveal_frame_asked.set(false);
             }
         }
 
@@ -2545,6 +2593,151 @@ mod tests {
         assert!(
             tab.right() <= width,
             "the selected tab runs past the bar: {tab:?} in a {width:?} bar"
+        );
+    }
+
+    struct WideProbe {
+        focus_handle: FocusHandle,
+        title: &'static str,
+    }
+
+    impl WideProbe {
+        fn new(title: &'static str, cx: &mut App) -> Entity<Self> {
+            cx.new(|cx| Self {
+                focus_handle: cx.focus_handle(),
+                title,
+            })
+        }
+    }
+
+    impl gpui_base::dock::Panel for WideProbe {
+        fn panel_name(&self) -> &'static str {
+            "WideProbe"
+        }
+    }
+
+    impl Panel for WideProbe {
+        fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.title
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for WideProbe {}
+
+    impl Focusable for WideProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for WideProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    #[gpui::test]
+    fn selecting_a_wide_tab_in_a_right_to_left_strip_shows_its_start_edge(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("rtl-wide-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+
+        let wide = cx.update(|window, cx| {
+            let wide = panel_handle(WideProbe::new(
+                "A dock tab title that is much wider than the whole strip",
+                cx,
+            ));
+            let short = panel_handle(Probe::new(cx));
+            let wide_id = wide.panel_id(cx);
+            let layout = DockLayout::tabs()
+                .panel_view(short, cx)
+                .panel_view(wide, cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            wide_id
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        // The right-to-left strip starts at its first tab, so the first
+        // tab's right edge is the strip's right edge.
+        let start_right = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-0").leak())
+            .expect("the first tab is drawn")
+            .right();
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.select_panel(wide, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
+            .expect("the selected tab is drawn");
+        assert!(
+            tab.size.width > px(300.),
+            "the tab must be wider than the strip: {tab:?}"
+        );
+        assert_eq!(
+            tab.right(),
+            start_right,
+            "a wide tab is revealed from its start edge: {tab:?}"
+        );
+    }
+
+    /// The same edge, when the wide tab is already the active one before the
+    /// strip has ever been laid out: the correction waits for the bounds
+    /// rather than revealing from the wrong edge on the only frame there is.
+    #[gpui::test]
+    fn a_wide_active_tab_is_revealed_from_its_start_edge_on_the_first_layout(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("rtl-wide-first", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+
+        cx.update(|window, cx| {
+            let wide = panel_handle(WideProbe::new(
+                "A dock tab title that is much wider than the whole strip",
+                cx,
+            ));
+            let short = panel_handle(Probe::new(cx));
+            let wide_id = wide.panel_id(cx);
+            let layout = DockLayout::tabs()
+                .panel_view(short, cx)
+                .panel_view(wide, cx);
+            area.update(cx, |area, cx| {
+                area.set_center(layout, window, cx);
+                area.select_panel(wide_id, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
+            .expect("the selected tab is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(
+            tab.size.width > width,
+            "the tab must be wider than the strip: {tab:?}"
+        );
+        assert_eq!(
+            tab.right(),
+            width,
+            "a wide tab is revealed from its start edge: {tab:?}"
         );
     }
 }
