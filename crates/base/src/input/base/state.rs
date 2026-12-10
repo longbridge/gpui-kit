@@ -3723,7 +3723,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.selections.is_single() {
             self.selections.merge_overlapping();
         }
-        let lines: Vec<String> = new_text.split('\n').map(|s| s.to_string()).collect();
+        // A CRLF clipboard puts a `\r` before every `\n`. The `\n` separates
+        // the lines, so the `\r` belongs to the separator: a line handed to one
+        // cursor is inserted inline and must not carry half a line break.
+        let lines: Vec<String> = new_text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+            .collect();
         let count = self.selections.len();
         if count > 1 && lines.len() == count {
             let mut selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -14581,6 +14587,29 @@ mod tests {
         });
         // One clipboard line per cursor.
         assert_cursors(&mut cx, &input, "x|1\ny|2\nz|3");
+    }
+
+    /// A CRLF clipboard still pastes one line per cursor: the `\r` before each
+    /// `\n` belongs to the separator, not to the line inserted at a cursor.
+    #[gpui::test]
+    fn test_multi_cursor_paste_distributes_crlf_lines(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|1\n|2");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("x\r\ny".to_string()));
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.paste(&Paste, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "x|1\ny|2");
+        input.read_with(&cx, |state, _| {
+            assert!(!state.value().contains('\r'), "{:?}", state.value());
+        });
     }
 
     #[gpui::test]
