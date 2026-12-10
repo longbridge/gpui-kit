@@ -4,7 +4,8 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DefiniteLength, DismissEvent, Edges,
     EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    RenderOnce, StyleRefinement, Styled, Window, WindowControlArea, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     ElementExt as _, LayoutDirection, LogicalStyledExt as _, Sheet as BaseSheet,
@@ -187,6 +188,12 @@ impl RenderOnce for Sheet {
             .w(size.width)
             .h(size.height)
             .bg(overlay_color(self.overlay, cx))
+            // The overlay covers the window title bar. Keep that strip a
+            // window drag area, as the dialog backdrop is, instead of a dead
+            // strip that swallows the press.
+            .when(self.overlay, |this| {
+                this.window_control_area(WindowControlArea::Drag)
+            })
             .when(self.overlay, |this| this.occlude());
 
         let surface = v_flex()
@@ -276,6 +283,7 @@ impl RenderOnce for Sheet {
             .left(frame_insets.left)
             .w(size.width)
             .h(size.height)
+            .dismiss_before_y(frame_insets.top + top)
             .focus_handle(self.focus_handle)
             .overlay_interactive(self.overlay)
             .overlay_closable(self.overlay && self.overlay_closable)
@@ -289,6 +297,7 @@ impl RenderOnce for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::WindowState;
     use gpui::{
         AppContext as _, Context, Modifiers, Render, StatefulInteractiveElement as _,
         TestAppContext, VisualTestContext, point, size,
@@ -344,6 +353,32 @@ mod tests {
         // Mount the layer and paint the current animation sample.
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The overlay covers the window title bar, which is window chrome. A
+    /// press there must neither dismiss the sheet nor reach the application
+    /// below it, while the overlay below still dismisses.
+    #[gpui::test]
+    fn a_press_on_the_title_bar_does_not_dismiss_the_sheet(cx: &mut TestAppContext) {
+        let (cx, clicks) = window(cx);
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+
+        cx.simulate_click(point(px(100.), px(10.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_some(),
+                "a press on the title bar dismissed the sheet"
+            );
+        });
+        assert_eq!(clicks.get(), 0, "the press reached the application");
+
+        cx.simulate_click(point(px(100.), px(100.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_none(),
+                "the overlay below the title bar no longer dismisses the sheet"
+            );
+        });
     }
 
     /// `overlay(false)` means the sheet is not modal, so a press on the
