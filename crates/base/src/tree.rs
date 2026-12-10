@@ -424,35 +424,49 @@ impl TreeState {
     }
 
     fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let len = self.entries.len();
-        if len == 0 {
-            return;
-        }
-        let ix = match self.selected_ix {
-            Some(ix) if ix > 0 => ix - 1,
-            // With nothing selected, or from the first entry, Up wraps to the end.
-            _ => len - 1,
-        };
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
-        cx.notify();
+        self.select_adjacent_entry(false, cx);
     }
 
     fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_adjacent_entry(true, cx);
+    }
+
+    /// Select the next enabled entry in the asked direction, wrapping at the
+    /// ends.
+    ///
+    /// A disabled entry is skipped, as the pointer path and the other roving
+    /// widgets (`Tabs`, `RadioGroup`, the menu) already skip theirs: the
+    /// selection must not rest on an entry nothing can activate. When every
+    /// entry is disabled the selection stays where it is.
+    fn select_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
         let len = self.entries.len();
         if len == 0 {
             return;
         }
-        let ix = match self.selected_ix {
-            Some(ix) if ix + 1 < len => ix + 1,
-            // With nothing selected, or from the last entry, Down wraps to the start.
-            _ => 0,
+        let step = if forward { 1 } else { len - 1 };
+        let mut ix = match self.selected_ix {
+            Some(ix) if ix < len => (ix + step) % len,
+            // Nothing is selected, or the selection is past a rebuilt list:
+            // start from the matching end.
+            _ if forward => 0,
+            _ => len - 1,
         };
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Bottom);
-        cx.notify();
+        for _ in 0..len {
+            if !self.entries[ix].is_disabled() {
+                self.selected_ix = Some(ix);
+                self.scroll_handle.scroll_to_item(
+                    ix,
+                    if forward {
+                        gpui::ScrollStrategy::Bottom
+                    } else {
+                        gpui::ScrollStrategy::Top
+                    },
+                );
+                cx.notify();
+                return;
+            }
+            ix = (ix + step) % len;
+        }
     }
 
     fn on_entry_click(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -774,6 +788,44 @@ mod tests {
         cx.update(|_, cx| state.update(cx, |state, cx| state.set_items(Vec::new(), cx)));
         assert_eq!(press("down", cx), None);
         assert_eq!(press("up", cx), None);
+    }
+
+    /// The arrow keys skip a disabled entry, as the pointer path and the
+    /// other roving widgets (`Tabs`, `RadioGroup`, the menu) already do, so
+    /// the selection never rests on an entry no input can activate.
+    #[gpui::test]
+    fn arrow_keys_skip_disabled_entries(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("a", "a"),
+                        TreeItem::new("b", "b").disabled(true),
+                        TreeItem::new("c", "c"),
+                    ],
+                    cx,
+                );
+            });
+        });
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| match key {
+                    "up" => state.on_action_up(&SelectUp, window, cx),
+                    _ => state.on_action_down(&SelectDown, window, cx),
+                })
+            });
+            state.read_with(cx, |state, _| state.selected_index())
+        };
+
+        // Nothing is selected yet: Down starts at the first entry.
+        assert_eq!(press("down", cx), Some(0));
+        // The disabled middle entry is passed over in both directions, and
+        // each end wraps onto the other.
+        assert_eq!(press("down", cx), Some(2), "Down skips the disabled entry");
+        assert_eq!(press("down", cx), Some(0), "Down wraps");
+        assert_eq!(press("up", cx), Some(2), "Up wraps");
+        assert_eq!(press("up", cx), Some(0), "Up skips the disabled entry");
     }
 
     /// A disabled entry is inert for the keyboard as it is for the pointer:
