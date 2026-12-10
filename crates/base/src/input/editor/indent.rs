@@ -10,6 +10,7 @@ use gpui::{
 use ropey::RopeSlice;
 
 use crate::input::indent_guides::{CONTEXT_SCAN_LINES, row_guides};
+use crate::input::undo_manager::EditIntent;
 
 #[derive(Debug, Copy, Clone)]
 pub struct TabSize {
@@ -245,7 +246,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
         if !self.indent_with_tab {
-            self.insert("\t", window, cx);
+            if !self.is_editable() {
+                cx.propagate();
+                return;
+            }
+            // A literal tab goes in at every cursor, as indenting does,
+            // instead of only at the active one.
+            self.undo_manager.set_pending_intent(EditIntent::Atomic);
+            self.replace_text_in_range_silent(None, "\t", window, cx);
             return;
         }
         self.indent(false, window, cx);
