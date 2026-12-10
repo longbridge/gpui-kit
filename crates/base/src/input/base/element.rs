@@ -1382,8 +1382,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let line_height_f64 = f64::from(f32::from(line_height));
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let display_rows = state.display_map.display_row_count();
         let empty_bottom = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -1391,7 +1390,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_height,
         );
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
+            display_rows as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
             f64::from(f32::from(bounds_size.height)),
             window.scale_factor(),
         );
@@ -4463,8 +4462,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let display_rows = state.display_map.display_row_count();
         let empty_bottom_height = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -4476,7 +4474,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         // last content row, so take the max rather than summing — summing
         // left a band of empty space the cursor could never reach.
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * f64::from(f32::from(line_height))
+            display_rows as f64 * f64::from(f32::from(line_height))
                 + f64::from(f32::from(empty_bottom_height.max(ghost_lines_height))),
             f64::from(f32::from(bounds.size.height)),
             window.scale_factor(),
@@ -7635,6 +7633,32 @@ mod tests {
             let furthest = state.input_bounds.size.height - state.scroll_size.height;
             assert!(-furthest > state.input_bounds.size.height);
             assert_eq!(painted.y, furthest);
+        });
+    }
+
+    #[gpui::test]
+    fn scrolling_to_the_end_after_folding_keeps_the_last_line_in_view(cx: &mut TestAppContext) {
+        let text = (0..80)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (editor, window) = decoration_editor(cx, &text, false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.set_scroll_beyond_last_line(Some(0), window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 61)], cx);
+                assert!(state.set_folded(0, true, cx));
+                state.set_scroll_offset(point(px(0.), px(-10_000.)), cx);
+            });
+            window.draw(cx).clear(cx);
+
+            let state = editor.read(cx);
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            assert_eq!(state.scroll_size.height, line_height * 20);
+            let last_row = state.row_bounds(79).expect("last line is laid out");
+            assert!(state.input_bounds.contains(&last_row.center()));
         });
     }
 
