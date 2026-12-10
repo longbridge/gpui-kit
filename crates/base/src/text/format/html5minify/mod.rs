@@ -328,15 +328,16 @@ where
     }
 
     /// Whether the end tag of a `<p>` may be omitted: the HTML spec allows it
-    /// when the paragraph is followed by one of its block elements, or by
-    /// nothing. Text or a preserved comment in between is content that an
-    /// omitted tag would move inside the paragraph, so it keeps the end tag;
-    /// whitespace text and comments the minifier drops do not.
-    fn p_end_tag_may_be_omitted(&self, right: Option<&[Rc<Node>]>) -> bool {
-        right.is_none_or(|siblings| {
-            siblings
-                .iter()
-                .find_map(|node| match &node.data {
+    /// when the paragraph is followed by one of its block elements, or when
+    /// nothing is left in the parent element and the parent is not one of the
+    /// elements the parser closes the paragraph out of. Text or a preserved
+    /// comment in between is content that an omitted tag would move inside
+    /// the paragraph, so it keeps the end tag; whitespace text and comments
+    /// the minifier drops do not.
+    fn p_end_tag_may_be_omitted(&self, ctx: &Context) -> bool {
+        ctx.right
+            .and_then(|siblings| {
+                siblings.iter().find_map(|node| match &node.data {
                     NodeData::Text { contents } => {
                         if is_whitespace(contents) {
                             None
@@ -375,8 +376,8 @@ where
                     )),
                     _ => Some(false),
                 })
-                .unwrap_or(true)
-        })
+            })
+            .unwrap_or_else(|| p_parent_allows_end_tag_omission(ctx.parent))
     }
 
     fn is_whitespace(&self, s: &RefCell<Tendril<UTF8>>) -> Option<bool> {
@@ -481,7 +482,7 @@ where
 
                 (omit_start && omit_end, omit_end)
             }
-            "p" => (false, self.p_end_tag_may_be_omitted(ctx.right)),
+            "p" => (false, self.p_end_tag_may_be_omitted(ctx)),
             // TODO: comprehensive handling of optional end element rules
             _ => (false, optional_end_tag(name)),
         })
@@ -747,6 +748,26 @@ fn is_ascii_whitespace(c: char) -> bool {
     c.is_ascii_whitespace()
 }
 
+/// Whether a `<p>` that ends `parent` may omit its end tag there.
+///
+/// The HTML spec allows the omission only when the parent is not one of the
+/// elements the parser closes the paragraph out of, such as `<a>`, where
+/// `<a><p>A</a>` moves the paragraph out of the link, and not an autonomous
+/// custom element.
+fn p_parent_allows_end_tag_omission(parent: &Node) -> bool {
+    let NodeData::Element { name, .. } = &parent.data else {
+        return true;
+    };
+
+    let name = name.local.as_ref().to_ascii_lowercase();
+
+    !name.contains('-')
+        && !matches!(
+            name.as_str(),
+            "a" | "audio" | "del" | "ins" | "map" | "noscript" | "video"
+        )
+}
+
 fn preserve_whitespace(name: &str) -> bool {
     matches!(name, "pre" | "textarea")
 }
@@ -922,6 +943,18 @@ mod tests {
                 false,
                 false,
             ),
+            // The end tag is kept when the paragraph ends a parent the
+            // parser closes it out of, such as <a>.
+            ("<a><p>A</p></a>", "<a><p>A</p></a>", true, false),
+            ("<a><p>A</p> </a>", "<a><p>A</p></a>", true, false),
+            (
+                "<my-widget><p>A</p></my-widget>B",
+                "<my-widget><p>A</p></my-widget>B",
+                true,
+                false,
+            ),
+            // Elsewhere at the end of a parent it is still omitted.
+            ("<div><p>A</p></div>", "<div><p>A</div>", true, false),
             // The <p> end tag stays when text follows it, since omitting it
             // would move that text inside the paragraph.
             ("<p>A</p>B", "<p>A</p>B", true, false),
