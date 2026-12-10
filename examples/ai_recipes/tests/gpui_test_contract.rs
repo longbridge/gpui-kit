@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 // Preserve the published #[gpui_kit::test] API.
 // This package depends only on gpui-kit, without a direct GPUI dependency.
 // Running the same contract here prevents Kit's own GPUI dependency from hiding

@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use std::rc::Rc;
 
 use gpui_kit::assets::Assets;
