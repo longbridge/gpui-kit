@@ -574,7 +574,7 @@ fn from_hsl_channel<'de, D>(deserializer: D) -> Result<Hsla, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s: String = Deserialize::deserialize(deserializer).unwrap();
+    let s: String = Deserialize::deserialize(deserializer)?;
 
     let mut parts = s.split_whitespace();
     if parts.clone().count() != 3 {
@@ -583,19 +583,23 @@ where
         ));
     }
 
-    fn parse_number(s: &str) -> f32 {
+    fn parse_number(s: &str) -> Option<f32> {
         s.trim_end_matches('%')
-            .parse()
-            .expect("failed to parse number")
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
     }
 
-    let (h, s, l) = (
+    match (
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
-    );
-
-    Ok(hsl(h, s, l))
+    ) {
+        (Some(h), Some(s), Some(l)) => Ok(hsl(h, s, l)),
+        _ => Err(D::Error::custom(
+            "expected numeric hslChannel values, e.g: '210 40% 98%'",
+        )),
+    }
 }
 
 macro_rules! color_method {
@@ -1183,5 +1187,25 @@ mod tests {
                 gpui::linear_color_stop(crate::blue_600(), 0.75)
             )
         );
+    }
+
+    #[test]
+    fn test_hsl_channel_deserialization_rejects_malformed_values() {
+        // A malformed channel used to panic inside the deserializer, or to
+        // produce a NaN color. Deserializing must report an error instead.
+        for value in [
+            r#"{"hsla": "not-a-number 40% 98%"}"#,
+            r#"{"hsla": "210 40%"}"#,
+            r#"{"hsla": "NaN 40% 98%"}"#,
+            r#"{"hsla": 210}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ShadcnColor>(value).is_err(),
+                "{value} should not deserialize"
+            );
+        }
+
+        let color: ShadcnColor = serde_json::from_str(r#"{"hsla": "210 40% 98%"}"#).unwrap();
+        assert_eq!(color.hsla, hsl(210., 40., 98.));
     }
 }
