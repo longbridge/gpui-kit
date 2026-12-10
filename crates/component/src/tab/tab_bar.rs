@@ -490,6 +490,33 @@ impl RenderOnce for TabBar {
                 .read(cx)
                 .clone()
         });
+        // The strip lays its tabs out left to right even in a right-to-left
+        // bar, where the rendered order is reversed so the first tab sits at
+        // the right end. Show that end on the first laid-out frame, as a
+        // left-to-right bar shows its left end.
+        if rtl {
+            let start = window.use_keyed_state(format!("{}-rtl-start", self.id), cx, |_, _| {
+                RtlStart::Pending
+            });
+            let phase = *start.read(cx);
+            if phase != RtlStart::Started {
+                if scroll_handle.bounds().size.width > px(0.) {
+                    let max = scroll_handle.max_offset().x;
+                    let offset = scroll_handle.offset();
+                    if max > px(0.) && offset.x == px(0.) {
+                        scroll_handle.set_offset(point(-max, offset.y));
+                    }
+                    start.update(cx, |start, _| *start = RtlStart::Started);
+                } else if phase == RtlStart::Pending {
+                    // Nothing is laid out yet, so there is no end to show.
+                    // A view nothing changed may not render again on its
+                    // own, so ask for the frame that lays the strip out.
+                    start.update(cx, |start, _| *start = RtlStart::Asked);
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            }
+        }
         let reveal = TabReveal {
             spring_id: format!("{}-reveal", self.id).into(),
             target: window.use_keyed_state(format!("{}-reveal", self.id), cx, |_, _| None),
@@ -828,6 +855,18 @@ struct TabReveal {
     rtl: bool,
     /// Strip children before the tabs: the trailing space in RTL.
     leading: usize,
+}
+
+/// How far showing the first tab of a right-to-left strip has got.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RtlStart {
+    /// No frame has laid the strip out yet.
+    #[default]
+    Pending,
+    /// The frame that lays the strip out was asked for.
+    Asked,
+    /// The strip was laid out, and its end shown.
+    Started,
 }
 
 #[derive(Clone, Copy)]
@@ -2321,6 +2360,41 @@ mod tests {
         cx.simulate_click(item, Default::default());
         cx.run_until_parked();
         assert_eq!(*closed.borrow(), [1]);
+    }
+
+    /// In a right-to-left bar the tabs are laid out left to right with their
+    /// order reversed, so the first tab sits at the right end. The bar must
+    /// start showing that end, not the left one, once the tabs overflow.
+    #[gpui::test]
+    fn a_right_to_left_bar_starts_at_the_first_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let scroll_handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| DynamicScrollHarness {
+                scroll_handle,
+                menu: false,
+                size: Size::default(),
+                tabs: 6,
+                selected_index: 0,
+            }
+        });
+        // The first frame lays the strip out; the bar asks for the next one
+        // to show the end its first tab sits at.
+        draw(cx);
+        next_frame(cx);
+
+        assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
+        let viewport = scroll_handle.bounds();
+        let first = cx.debug_bounds("dynamic-tab-0").unwrap();
+        assert!(
+            first.left() >= viewport.left() && first.right() <= viewport.right(),
+            "first tab {first:?} is outside viewport {viewport:?} at offset {:?}",
+            scroll_handle.offset()
+        );
     }
 
     struct WideRevealHarness {
