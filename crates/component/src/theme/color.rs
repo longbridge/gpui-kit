@@ -218,9 +218,9 @@ impl Colorize for Hsla {
 
         Hsla {
             h: lerp_hue(self.h * 360., other.h * 360., factor) / 360.,
-            s: self.s * factor + other.s * inv,
-            l: self.l * factor + other.l * inv,
-            a: self.a * factor + other.a * inv,
+            s: self.s * inv + other.s * factor,
+            l: self.l * inv + other.l * factor,
+            a: self.a * inv + other.a * factor,
         }
     }
 
@@ -1039,6 +1039,24 @@ mod tests {
         assert_eq!(red.mix(blue, 0.5).to_hex(), "#FF00FF");
         assert_eq!(green.mix(red, 0.5).to_hex(), "#FFFF00");
         assert_eq!(blue.mix(yellow, 0.2).to_hex(), "#0099FF");
+    }
+
+    #[test]
+    fn test_mix_uses_the_same_weight_for_every_channel() {
+        let green = Hsla::parse_hex("#00FF00").unwrap();
+        let gray = Hsla::parse_hex("#808080").unwrap();
+
+        // The factor is the weight of `other` for the hue and the other
+        // channels alike, so 0 is `self` and 1 is `other` for all of them.
+        // Weighting only some channels the other way returns a color that is
+        // neither endpoint: green mixed with gray used to give gray at 0 and
+        // red at 1.
+        assert_eq!(green.mix(gray, 0.0).to_hex(), green.to_hex());
+        assert_eq!(green.mix(gray, 1.0).to_hex(), gray.to_hex());
+
+        let transparent_gray = Hsla { a: 0.0, ..gray };
+        assert_eq!(green.mix(transparent_gray, 0.0).a, green.a);
+        assert_eq!(green.mix(transparent_gray, 1.0).a, transparent_gray.a);
     }
 
     #[test]
