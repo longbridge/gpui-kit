@@ -3,7 +3,6 @@ use std::{rc::Rc, time::Duration};
 use crate::{
     ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt,
     checkbox::{checkbox_check_icon, unchecked_border_color},
-    h_flex,
     styled::is_focus_visible,
     text::Text,
     tooltip::ComponentTooltip,
@@ -408,32 +407,30 @@ impl RenderOnce for RadioGroup {
         let disabled = self.disabled;
         let selected_ix = self.selected_index;
 
-        let base = if self.layout.is_vertical() {
-            v_flex()
+        let group = BaseRadioGroup::new(self.id).axis(self.layout);
+        let group = if self.layout.is_vertical() {
+            group.flex().flex_col()
         } else {
-            h_flex().flex_row_dir(cx).w_full().flex_wrap()
+            group.flex_row_dir(cx).items_center().flex_wrap()
         };
 
         let total = self.radios.len();
-        BaseRadioGroup::new(self.id)
-            .axis(self.layout)
+        group
+            .gap_3()
             .refine_style(&self.style)
-            .child(
-                base.gap_3()
-                    .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
-                        let checked = selected_ix == Some(ix);
+            .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
+                let checked = selected_ix == Some(ix);
 
-                        radio.position_in_set = Some(ix + 1);
-                        radio.size_of_set = Some(total);
-                        let item_disabled = radio.disabled;
-                        radio
-                            .disabled(disabled || item_disabled)
-                            .checked(checked)
-                            .when_some(on_click.clone(), |this, on_click| {
-                                this.on_click(move |_, window, cx| on_click(&ix, window, cx))
-                            })
-                    })),
-            )
+                radio.position_in_set = Some(ix + 1);
+                radio.size_of_set = Some(total);
+                let item_disabled = radio.disabled;
+                radio
+                    .disabled(disabled || item_disabled)
+                    .checked(checked)
+                    .when_some(on_click.clone(), |this, on_click| {
+                        this.on_click(move |_, window, cx| on_click(&ix, window, cx))
+                    })
+            }))
     }
 }
 
@@ -494,6 +491,38 @@ mod tests {
             };
             assert_eq!(find("standard").checked(), Some(false));
             assert_eq!(find("express").checked(), Some(true));
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_horizontal_group_lays_out_its_radios_with_its_own_styles(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, px};
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::horizontal("billing")
+                    .w(px(300.))
+                    .justify_between()
+                    .child(Radio::new("monthly").label("Monthly"))
+                    .child(Radio::new("yearly").label("Yearly"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let last = gpui_base::test_support::find(window, &[], &ElementId::from("yearly"))
+                .expect("the last radio renders");
+            assert!(
+                last.bounds().right() >= px(299.),
+                "justify_between must spread the radios to the group end edge, got {:?}",
+                last.bounds()
+            );
         });
     }
 }

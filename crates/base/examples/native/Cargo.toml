@@ -12,7 +12,7 @@ gpui-base = { path = "../.." }
 gpui_platform = { workspace = true, features = ["multithreaded", "x11"] }
 gpui-fast-platform = { workspace = true, optional = true, features = ["multithreaded", "x11"] }
 jiff = "1.0"
-reqwest_client.workspace = true
+gpui-kit-native-http = { path = "../../../native-http" }
 syntect.workspace = true
 
 [dev-dependencies]
@@ -28,4 +28,4 @@ workspace = true
 ignored = ["jiff", "gpui", "gpui-base", "syntect"]
 
 [features]
-gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform"]
+gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform", "gpui-kit-native-http/gpui-fast"]

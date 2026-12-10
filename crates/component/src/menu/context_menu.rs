@@ -43,7 +43,15 @@ pub(crate) fn open_from_keyboard(
         return false;
     };
     let bounds = trigger.hitbox.bounds;
-    let at = point(bounds.left(), (bounds.bottom() - px(1.)).max(bounds.top()));
+    // The menu's anchor corner is logical (`TopLeft` in LTR, `TopRight` in
+    // RTL), so open it from the trigger's start corner and the menu grows in
+    // the reading direction. The right edge is exclusive: stay a pixel inside.
+    let x = if gpui_base::LayoutDirection::global(cx).is_rtl() {
+        (bounds.right() - px(1.)).max(bounds.left())
+    } else {
+        bounds.left()
+    };
+    let at = point(x, (bounds.bottom() - px(1.)).max(bounds.top()));
     open_menu(&trigger, at, window, cx);
     true
 }
@@ -1246,5 +1254,66 @@ mod tests {
             !tooltip_painted(cx),
             "and it stays hidden while the menu is open"
         );
+    }
+
+    /// A keyboard-opened context menu hangs from the trigger's start corner.
+    /// The anchor corner is logical, so in RTL the menu must open from the
+    /// trigger's right edge; from the left edge it opens outside the trigger.
+    #[gpui::test]
+    fn shift_f10_opens_the_menu_from_the_triggers_start_corner_in_rtl(cx: &mut TestAppContext) {
+        use gpui_base::{LayoutDirection, TestSupportExt as _, test_support::find};
+
+        struct StartCornerRoot {
+            field: FocusHandle,
+        }
+
+        impl Render for StartCornerRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().p(px(200.)).child(
+                    div()
+                        .id("tab")
+                        .test_support()
+                        .w(px(100.))
+                        .h(px(30.))
+                        .context_menu(|menu, _, _| menu.menu("Close", Box::new(RemoveTab)))
+                        .child(div().id("field").size_full().track_focus(&self.field)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            cx.update(|cx| direction.set_global(cx));
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let field = cx.focus_handle();
+                field.focus(window, cx);
+                StartCornerRoot { field }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            cx.simulate_keystrokes("shift-f10");
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            cx.update(|window, _| {
+                let trigger = find(window, &[], &"tab".into())
+                    .expect("the trigger")
+                    .bounds();
+                let menu = find(window, &[], &"popup-menu".into())
+                    .expect("Shift+F10 must open the menu")
+                    .bounds();
+                // The menu's anchor corner is its top start corner: the left
+                // edge in LTR, the right edge (one pixel inside) in RTL.
+                let (menu_start, trigger_start) = if direction.is_rtl() {
+                    (menu.right(), trigger.right() - px(1.))
+                } else {
+                    (menu.left(), trigger.left())
+                };
+                assert_eq!(
+                    menu_start, trigger_start,
+                    "{direction:?}: the menu {menu:?} must open at the trigger's start edge {trigger:?}"
+                );
+            });
+        }
     }
 }

@@ -571,7 +571,9 @@ impl RenderOnce for TitleBar {
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(is_linux && window.is_fullscreen(), |this| {
-                                    this.ps(rems(0.75), cx)
+                                    // Linux lays the bar out physically, so the
+                                    // inset stays on the left in right-to-left.
+                                    this.pl(rems(0.75))
                                 })
                                 .when(is_linux && is_client_decorated, |this| {
                                     this.child(
@@ -800,6 +802,19 @@ mod tests {
 
     #[gpui::test]
     fn fullscreen_adds_an_inset_to_the_default_padding(cx: &mut TestAppContext) {
+        let mut cx = open_bar(true, None, cx);
+        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
+        enter_fullscreen(&mut cx);
+        let inset = cx.update(|window, _| rems(0.75).to_pixels(window.rem_size()));
+        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING + inset);
+    }
+
+    /// Linux lays the title bar out physically: the start controls stay on the
+    /// left in right-to-left too, so the fullscreen inset belongs on that side.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn fullscreen_adds_the_inset_after_the_start_controls_in_rtl(cx: &mut TestAppContext) {
+        cx.update(|cx| LayoutDirection::Rtl.set_global(cx));
         let mut cx = open_bar(true, None, cx);
         assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
         enter_fullscreen(&mut cx);

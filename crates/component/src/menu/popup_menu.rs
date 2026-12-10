@@ -292,6 +292,13 @@ impl PopupMenuItem {
         matches!(self, PopupMenuItem::Separator)
     }
 
+    /// Whether the row is a menu item for accessibility. Separators and group
+    /// labels are presentational, so they are not counted in the item set.
+    #[inline]
+    fn is_menu_item(&self) -> bool {
+        !matches!(self, PopupMenuItem::Separator | PopupMenuItem::Label(_))
+    }
+
     fn has_left_icon(&self, check_side: Side) -> bool {
         match self {
             PopupMenuItem::Item { icon, checked, .. } => {
@@ -1359,6 +1366,7 @@ impl PopupMenu {
         const INNER_PADDING: Rems = rems(0.5);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
+        let clickable = item.is_clickable();
 
         let (item_height, radius) = match self.size {
             Size::Small => (rems(1.25), options.radius.half()),
@@ -1374,7 +1382,9 @@ impl PopupMenu {
             .items_center()
             .selected(selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if *hovered {
+                // A disabled row is not an interaction target: selecting it
+                // would open its submenu and let the arrow keys enter it.
+                if *hovered && clickable {
                     // Pointing elsewhere closes the open submenu; take back
                     // the focus the keyboard may have moved into it.
                     if this.selected_index != Some(ix)
@@ -1412,15 +1422,17 @@ impl PopupMenu {
                 .border_b(px(2.))
                 .border_color(cx.theme().border)
                 .disabled(true),
-            PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
-                h_flex()
-                    .flex_row_dir(cx)
-                    .cursor_default()
-                    .items_center()
-                    .gap_x_1()
-                    .children(Self::render_icon(has_left_icon, false, None, window, cx))
-                    .child(div().flex_1().child(label.clone())),
-            ),
+            PopupMenuItem::Label(label) => {
+                this.presentational().disabled(true).cursor_default().child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .cursor_default()
+                        .items_center()
+                        .gap_x_1()
+                        .children(Self::render_icon(has_left_icon, false, None, window, cx))
+                        .child(div().flex_1().child(label.clone())),
+                )
+            }
             PopupMenuItem::ElementItem {
                 render,
                 icon,
@@ -1690,12 +1702,12 @@ impl Render for PopupMenu {
 
         let view = cx.entity();
         let items_count = self.menu_items.len();
-        // Separators stay out of the accessibility tree, so the items are
-        // numbered without them.
+        // Separators and group labels stay out of the accessibility tree, so
+        // the items are numbered without them.
         let set_size = self
             .menu_items
             .iter()
-            .filter(|item| !item.is_separator())
+            .filter(|item| item.is_menu_item())
             .count();
         let mut position = 0;
 
@@ -1758,12 +1770,12 @@ impl Render for PopupMenu {
                             // Ignore last separator
                             .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
                             .map(|(ix, item)| {
-                                let is_separator = item.is_separator();
-                                if !is_separator {
+                                let is_menu_item = item.is_menu_item();
+                                if is_menu_item {
                                     position += 1;
                                 }
                                 self.render_item(ix, item, options, window, cx)
-                                    .when(!is_separator, |this| {
+                                    .when(is_menu_item, |this| {
                                         this.position_in_set(position, set_size)
                                     })
                             }),
@@ -1915,6 +1927,18 @@ mod tests {
                 .a11y_label(),
             Some("Custom".into())
         );
+    }
+
+    #[gpui::test]
+    fn only_actionable_rows_are_menu_items(cx: &mut gpui::TestAppContext) {
+        let submenu = cx.update(|cx| cx.new(|cx| PopupMenu::new(cx)));
+
+        assert!(PopupMenuItem::new("Fast").is_menu_item());
+        assert!(PopupMenuItem::new("Off").disabled(true).is_menu_item());
+        assert!(PopupMenuItem::submenu("More", submenu).is_menu_item());
+        assert!(PopupMenuItem::element(|_, _| div()).is_menu_item());
+        assert!(!PopupMenuItem::label("Recommended").is_menu_item());
+        assert!(!PopupMenuItem::separator().is_menu_item());
     }
 
     #[gpui::test]
@@ -2222,6 +2246,77 @@ mod tests {
             "a long submenu label should truncate to a single line instead of wrapping (height: {:?})",
             menu_bounds.size.height
         );
+    }
+
+    /// Hovering a disabled submenu row must not select it: a selected row
+    /// draws its submenu and lets the arrow keys enter it, so a disabled one
+    /// would open and take focus like an enabled one.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_disabled_submenu_does_not_open_on_hover(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, ElementId, Render};
+        use gpui_base::test_support::find;
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                let submenu = PopupMenu::build(window, cx, |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Child"))
+                });
+                menu.item(PopupMenuItem::new("One"))
+                    .item(PopupMenuItem::submenu("Disabled", submenu).disabled(true))
+                    .item(PopupMenuItem::new("Two"))
+            });
+            MenuHost { menu }
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (disabled_row, enabled_row) = cx.update(|window, _| {
+            let bounds = |ix: usize| {
+                find(window, &[], &ElementId::from(ix))
+                    .unwrap_or_else(|| panic!("missing menu row {ix}"))
+                    .bounds()
+            };
+            (bounds(1), bounds(0))
+        });
+
+        cx.simulate_mouse_move(disabled_row.center(), None, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(
+                menu.selected_index, None,
+                "hover must not select a disabled row"
+            );
+            assert!(menu.active_submenu().is_none());
+        });
+        cx.update(|window, _| {
+            assert!(
+                find(window, &[], &"submenu".into()).is_none(),
+                "a disabled submenu row must not open its submenu"
+            );
+        });
+
+        // The same hover on an enabled row selects it, so the check above is
+        // not passing because hover never reached the menu at all.
+        cx.simulate_mouse_move(enabled_row.center(), None, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.selected_index, Some(0), "hover selects an enabled row");
+        });
     }
 
     /// `rebuild` replaces the menu's items in place. `checkable` holds the

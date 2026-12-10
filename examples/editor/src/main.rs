@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use std::{
     ops::Range,
     path::PathBuf,

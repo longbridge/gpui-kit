@@ -1,9 +1,9 @@
 use gpui::{
     AnyElement, App, Axis, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::{LogicalStyledExt as _, TestSupportExt as _};
+use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 
 use crate::{ActiveTheme as _, AxisExt, Icon, Size, StyleSized, StyledExt as _, ThemeStyled as _};
 
@@ -108,6 +108,7 @@ impl RenderOnce for StepperTrigger {
         div()
             .id(("trigger", self.step))
             .test_support()
+            .role(Role::Button)
             .when(self.layout.is_horizontal(), |this| this.v_flex().gap_1())
             .when(self.layout.is_vertical(), |this| {
                 this.h_flex().flex_row_dir(cx).gap_2()
@@ -151,5 +152,64 @@ impl RenderOnce for StepperTrigger {
                     (self.on_click)(event, window, cx);
                 })
             })
+            .a11y_disabled(self.disabled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Element as _;
+
+    struct Probe {
+        nodes: std::rc::Rc<std::cell::RefCell<Vec<(bool, gpui::accesskit::Node)>>>,
+    }
+
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let nodes = self.nodes.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let mut nodes = nodes.borrow_mut();
+                    nodes.clear();
+                    for disabled in [false, true] {
+                        let element = StepperTrigger::new()
+                            .step(0)
+                            .disabled(disabled)
+                            .on_click(|_, _, _| {})
+                            .render(window, cx)
+                            .into_element();
+                        let role = element.a11y_role();
+                        let mut node =
+                            gpui::accesskit::Node::new(role.unwrap_or(gpui::Role::Unknown));
+                        element.write_a11y_info(&mut node);
+                        nodes.push((disabled, node));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_step_trigger_is_a_button_that_reports_its_disabled_state(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let nodes = std::rc::Rc::default();
+        let (_, cx) = cx.add_window_view({
+            let nodes = std::rc::Rc::clone(&nodes);
+            move |_, _| Probe { nodes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        assert_eq!(nodes.len(), 2);
+        for (disabled, node) in nodes.iter() {
+            assert_eq!(node.role(), gpui::Role::Button);
+            assert_eq!(node.is_disabled(), *disabled);
+            assert_eq!(
+                node.supports_action(gpui::accesskit::Action::Click),
+                !*disabled
+            );
+        }
     }
 }

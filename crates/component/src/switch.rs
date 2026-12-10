@@ -232,7 +232,10 @@ impl RenderOnce for Switch {
             } else {
                 px(0.)
             },
-            cx.theme().motion_tokens().spring_move,
+            cx.theme()
+                .motion_tokens()
+                .spring_move
+                .with_travel(!self.disabled),
             window,
             cx,
         );
@@ -306,7 +309,12 @@ impl RenderOnce for Switch {
                                 .rounded(radius)
                                 .size(bar_width)
                                 .inset_s(thumb_x, cx)
-                                .bg(toggle_bg),
+                                .bg(toggle_bg)
+                                .when(cfg!(test), |this| {
+                                    this.child(
+                                        div().size_full().debug_selector(|| "switch-thumb".into()),
+                                    )
+                                }),
                         ),
                 )
                 .when_some(self.label, |this, label| {
@@ -678,5 +686,54 @@ mod tests {
             label_left.right() <= bar_left.left(),
             "Side::Left must place the label to the left of the track in LTR"
         );
+    }
+
+    struct DisabledMotionHarness {
+        disabled: bool,
+        checked: bool,
+    }
+
+    impl Render for DisabledMotionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                Switch::new("switch")
+                    .disabled(self.disabled)
+                    .checked(self.checked),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_disabled_switch_adopts_the_new_thumb_position_without_animating(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for disabled in [false, true] {
+            let (entity, cx) = cx.add_window_view(|_, _| DisabledMotionHarness {
+                disabled,
+                checked: false,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.checked = true;
+                    cx.notify();
+                });
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let thumb = cx
+                .debug_bounds("switch-thumb")
+                .expect("the thumb must participate in prepaint");
+            if disabled {
+                assert_eq!(
+                    thumb.left(),
+                    px(18.),
+                    "a disabled switch must adopt the new position on the first frame"
+                );
+            } else {
+                assert!(
+                    thumb.left() < px(18.),
+                    "an enabled switch must still animate toward the new position"
+                );
+            }
+        }
     }
 }

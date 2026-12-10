@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{button::*, h_flex, v_flex, *};
 use gpui_kit::*;
 

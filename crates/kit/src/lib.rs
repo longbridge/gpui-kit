@@ -105,10 +105,9 @@ pub use ::gpui::*;
 #[cfg(feature = "gpui-fast")]
 pub use ::gpui_fast::*;
 
-// Preserve Kit-aware macro paths when the engine is Fast.
-#[cfg(all(feature = "gpui-fast", any(feature = "inspector", debug_assertions)))]
+// Kit-only consumers must keep facade-aware macro paths on either backend.
+#[cfg(any(feature = "inspector", debug_assertions))]
 pub use gpui_macros::derive_inspector_reflection;
-#[cfg(feature = "gpui-fast")]
 pub use gpui_macros::{
     Action, AppContext, IntoElement, Render, VisualContext, bench, border_style_methods,
     box_shadow_style_methods, cursor_style_methods, margin_style_methods, overflow_style_methods,
