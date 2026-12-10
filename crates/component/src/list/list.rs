@@ -404,8 +404,15 @@ where
         self.set_searching(true, window, cx);
         let search = self.delegate.perform_search(&query, window, cx);
 
-        if highlight_first && self.rows_cache.len() > 0 {
-            self._set_selected_index(Some(IndexPath::default()), window, cx);
+        if highlight_first {
+            // The row cache is a frame behind the delegate: a search may have
+            // emptied or refilled the list since the last render. Ask the
+            // delegate which row exists now, rather than the cache, so that
+            // Enter confirms the first match instead of a row that is gone.
+            let first = (0..self.delegate.sections_count(cx).max(1))
+                .find(|section| self.delegate.items_count(*section, cx) > 0)
+                .map(|section| IndexPath::default().section(section));
+            self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -1097,6 +1104,53 @@ mod measurement_tests {
                 assert_eq!(height.get(), px(36.), "reset releases the held height");
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_search_selects_the_first_row_of_its_results(cx: &mut TestAppContext) {
+        use crate::searchable_list::{SearchableVec, adapter::SearchableListAdapter};
+
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| {
+                    let adapter = SearchableListAdapter::new(
+                        SearchableVec::new(vec!["Rust", "Go", "Ruby"]),
+                        |_, _, _, _| {},
+                        |_, _, _| {},
+                        |_, _| div().into_any_element(),
+                    );
+                    ListState::new(adapter, window, cx).searchable(true)
+                });
+
+                list.update(cx, |list, cx| {
+                    // Seed the row cache as a first render would.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 5);
+
+                    // A search with no results leaves nothing selected, even
+                    // though the previous rows are still in the cache.
+                    list.set_query("zzz", window, cx);
+                    assert_eq!(list.selected_index(), None, "no row is left to select");
+
+                    // The empty result renders, then the next search selects
+                    // the first row of its results so Enter can confirm it.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 0);
+                    list.set_query("ru", window, cx);
+                    assert_eq!(
+                        list.selected_index(),
+                        Some(IndexPath::default()),
+                        "the first match is selected"
+                    );
+                });
+
+                div()
+            },
+        );
     }
 
     #[gpui::test]
