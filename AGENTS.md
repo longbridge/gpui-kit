@@ -26,7 +26,7 @@ natural Chinese rather than word-for-word translation.
 
 ## Project Overview
 
-GPUI Kit is a Rust desktop application framework built on GPUI, published at <https://gpui-kit.com>. It ships as three crates: `gpui-base` (unstyled behavior and infrastructure), `gpui-shell` (JavaScript extensions for a Rust host), and `gpui-component` (GPUI Component, the styled component library with 60+ cross-platform desktop UI components, inspired by macOS/Windows controls and combined with shadcn/ui design). Applications depend on the umbrella crate `gpui-kit` (`crates/kit`), which pins the matching `gpui-pre-*` snapshot of GPUI and puts GPUI at its root (`use gpui_kit::*;`) with `gpui_kit::platform`, `gpui_kit::base`, `gpui_kit::component` and `gpui_kit::assets` reachable by name, so they never list GPUI itself. `gpui-shell` is published separately and is not part of `gpui-kit`.
+GPUI Kit is a Rust desktop application framework built on GPUI, published at <https://gpui-kit.com>. It ships as three crates: `gpui-base` (unstyled behavior and infrastructure), `gpui-shell` (JavaScript extensions for a Rust host), and `gpui-component` (GPUI Component, the styled component library with 60+ cross-platform desktop UI components, inspired by macOS/Windows controls and combined with shadcn/ui design). Applications depend on the umbrella crate `gpui-kit` (`crates/kit`), which pins matching official standalone GPUI releases and puts GPUI at its root (`use gpui_kit::*;`) with `gpui_kit::platform`, `gpui_kit::base`, `gpui_kit::component` and `gpui_kit::assets` reachable by name, so they never list GPUI itself. `gpui-shell` is published separately and is not part of `gpui-kit`.
 
 Its QuickJS bindings, JIT runtime and standard modules use matching crates.io
 releases.
@@ -51,8 +51,8 @@ This is a Rust workspace project with the following main crates:
 cargo run
 
 # Run individual examples
-cargo run --example hello_world
-cargo run --example table
+cargo run -p hello_world
+cargo run -p table_in_scrollable
 
 # Build the project
 cargo build
@@ -139,7 +139,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| MyView)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -301,7 +301,7 @@ The `Icon` element does not include SVG files by default. You need to:
 
 ## Dependencies
 
-- GPUI: Exact version-aligned `gpui-pre-*` snapshots of Zed, with optional GPUI Fast
+- GPUI: Exact version-aligned official GPUI crates, with optional GPUI Fast
 - Tree-sitter: For syntax highlighting
 - Ropey: Rope data structure for text, and `RopeExt` trait with more features.
 - Markdown rendering: `markdown` crate
@@ -311,14 +311,10 @@ The `Icon` element does not include SVG files by default. You need to:
 
 ## Release Requirements
 
-- Before every release, check crates.io for the latest non-yanked stable
-  `gpui-pre` and `gpui-fast` releases. Update each family together: GPUI,
-  platform, Web, macros, collections and other directly named snapshot crates.
-  Keep `gpui-pre-*` requirements exact. Independently versioned packages such
-  as `gpui-pre-reqwest` must be checked separately.
-- Refresh Cargo.lock after updating both backends, and verify the resolved
-  versions. Do not tag or publish while either backend remains on an older
-  published release. If already current, record that verification.
+- Pin the official GPUI core, platform, web, sum tree and HTTP packages to
+  matching exact versions, and refresh Cargo.lock. Check Fast and the exact
+  snapshot macro/transport compatibility pins separately, including the
+  separately versioned reqwest fork.
 - Compile the default and `gpui-fast` configurations, and check public API
   compatibility against the previous release. Patch releases may include
   behavior changes, but must not require existing Rust consumers to change

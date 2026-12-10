@@ -91,12 +91,18 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
 
 `with_assets` 为整个应用安装一个资源源。`gpui_kit::init(cx)` 在创建窗口前初始化组件层。`IconName::Inbox` 对应 `icons/inbox.svg`，GPUI 将这个精确路径交给资源源。仅添加 crate 依赖不会注册资源源。完整应用初始化流程见[快速开始](./getting-started.md)。
+
+## 关闭 `assets` feature
+
+`gpui-kit` 设置 `default-features = false, features = ["gpui-pre", "component"]` 后不启用 `assets` feature，但这只去掉 `gpui_kit::assets` 重导出；`gpui-component` 仍依赖 `gpui-kit-assets`（`IconName`、`IconNamed` 定义在其中），该 crate 仍会被编译。目前没有能去掉它的 feature（#4261）。
+
+图标由应用通过 `with_assets` 注册的 `AssetSource` 提供；注册自己的资源源即可只提供应用实际使用的图标，未注册时图标显示为空白。
 
 ## 用 `icon_assets!` 选择更多目录图标
 
@@ -158,7 +164,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -247,7 +253,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

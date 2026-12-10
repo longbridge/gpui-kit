@@ -4,7 +4,8 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DefiniteLength, DismissEvent, Edges,
     EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    RenderOnce, StyleRefinement, Styled, Window, WindowControlArea, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     ElementExt as _, LayoutDirection, LogicalStyledExt as _, Sheet as BaseSheet,
@@ -151,6 +152,7 @@ impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let placement = self.placement;
         let selection_scope = self.selection_scope;
+        let close_focus = self.focus_handle.clone();
         let frame_insets = crate::window_border::window_content_insets(window);
         let safe_insets = crate::window_border::window_safe_insets(window);
         let frame_insets = Edges {
@@ -181,11 +183,19 @@ impl RenderOnce for Sheet {
             paddings.bottom = pb.to_pixels(base_size, rem_size);
         }
 
+        // Only a shown overlay is modal: without one, presses on the app
+        // beneath the sheet must reach it.
         let overlay = div()
-            .occlude()
             .w(size.width)
             .h(size.height)
-            .bg(overlay_color(self.overlay, cx));
+            .bg(overlay_color(self.overlay, cx))
+            // The overlay covers the window title bar. Keep that strip a
+            // window drag area, as the dialog backdrop is, instead of a dead
+            // strip that swallows the press.
+            .when(self.overlay, |this| {
+                this.window_control_area(WindowControlArea::Drag)
+            })
+            .when(self.overlay, |this| this.occlude());
 
         let surface = v_flex()
             .id("sheet-content")
@@ -227,8 +237,14 @@ impl RenderOnce for Sheet {
                             .ghost()
                             .icon(IconName::Close)
                             .accessibility_label("Close")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Cancel), cx);
+                            .debug_selector(|| "sheet-close".into())
+                            .on_click(move |_, window, cx| {
+                                // Dispatch from the sheet's own focus node, not
+                                // from whatever holds focus: a surface that
+                                // keeps taking focus back (a web view, another
+                                // window) would otherwise leave this control
+                                // inert.
+                                close_focus.dispatch_action(&Cancel, window, cx);
                             }),
                     ),
             )
@@ -274,6 +290,7 @@ impl RenderOnce for Sheet {
             .left(frame_insets.left)
             .w(size.width)
             .h(size.height)
+            .dismiss_before_y(frame_insets.top + top)
             .focus_handle(self.focus_handle)
             .overlay_interactive(self.overlay)
             .overlay_closable(self.overlay && self.overlay_closable)
@@ -287,6 +304,174 @@ impl RenderOnce for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::WindowState;
+    use gpui::{
+        AppContext as _, Context, Modifiers, Render, StatefulInteractiveElement as _,
+        TestAppContext, VisualTestContext, point, size,
+    };
+    use std::cell::Cell;
+
+    struct SheetHost {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for SheetHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().size_full().child(
+                // A target beneath the sheet, so the test can observe whether a
+                // press reaches the application while the sheet is open.
+                div()
+                    .id("background-target")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(200.))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+        }
+    }
+
+    /// A window whose root renders the sheet layer, with motion reduced so
+    /// the entrance animation settles on its first frame.
+    fn window(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let clicks = Rc::new(Cell::new(0));
+        let counter = clicks.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| SheetHost { clicks: counter });
+            crate::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, clicks)
+    }
+
+    fn open(
+        cx: &mut VisualTestContext,
+        build: impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
+    ) {
+        cx.update(|window, cx| window.open_sheet(cx, build));
+        cx.run_until_parked();
+        // Mount the layer and paint the current animation sample.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The overlay covers the window title bar, which is window chrome. A
+    /// press there must neither dismiss the sheet nor reach the application
+    /// below it, while the overlay below still dismisses.
+    #[gpui::test]
+    fn a_press_on_the_title_bar_does_not_dismiss_the_sheet(cx: &mut TestAppContext) {
+        let (cx, clicks) = window(cx);
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+
+        cx.simulate_click(point(px(100.), px(10.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_some(),
+                "a press on the title bar dismissed the sheet"
+            );
+        });
+        assert_eq!(clicks.get(), 0, "the press reached the application");
+
+        cx.simulate_click(point(px(100.), px(100.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_none(),
+                "the overlay below the title bar no longer dismisses the sheet"
+            );
+        });
+    }
+
+    /// `overlay(false)` means the sheet is not modal, so a press on the
+    /// application beneath it must reach the application.
+    #[gpui::test]
+    fn an_overlay_less_sheet_leaves_the_application_interactive(cx: &mut TestAppContext) {
+        let (cx, clicks) = window(cx);
+        let backdrop = point(px(100.), px(60.));
+
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        cx.simulate_click(backdrop, Modifiers::default());
+        assert_eq!(clicks.get(), 0, "the default overlay keeps the sheet modal");
+
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        open(cx, |sheet, _, _| {
+            sheet
+                .overlay(false)
+                .title("Inspector")
+                .child(div().h(px(20.)).debug_selector(|| "sheet-probe".into()))
+        });
+        assert!(
+            cx.debug_bounds("sheet-probe").is_some(),
+            "the sheet without an overlay did not open"
+        );
+        cx.simulate_click(backdrop, Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "a sheet without an overlay blocked the application beneath it"
+        );
+    }
+
+    /// The close button dispatches from the sheet's own focus node, so it
+    /// still reaches the sheet when something outside it holds focus, such as
+    /// a native web view or another window.
+    #[gpui::test]
+    fn close_button_reaches_the_sheet_when_focus_is_outside_it(cx: &mut gpui::TestAppContext) {
+        use crate::root::WindowState;
+        use gpui::{AppContext as _, Context, FocusHandle, Modifiers, Render, size};
+
+        struct Host {
+            outside: FocusHandle,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(div().id("outside").track_focus(&self.outside).size(px(10.)))
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let outside = cx.update(|cx| cx.focus_handle());
+        let (_, cx) = cx.add_window_view({
+            let outside = outside.clone();
+            move |window, cx| {
+                let view = cx.new(|_| Host { outside });
+                crate::Root::new(view, window, cx)
+            }
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, _| window.activate_window());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, |sheet, _, _| sheet.title("Sheet").child("body"));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| outside.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let close = cx
+            .debug_bounds("sheet-close")
+            .expect("the close button painted");
+        cx.simulate_click(close.center(), Modifiers::default());
+
+        cx.update(|window, cx| {
+            assert!(
+                WindowState::read(window, cx).active_sheet.is_none(),
+                "the close button must close the sheet whatever holds focus"
+            );
+        });
+    }
 
     #[test]
     fn rtl_mirrors_left_and_right_sheets() {

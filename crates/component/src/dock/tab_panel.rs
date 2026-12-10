@@ -47,6 +47,9 @@ const ZOOM_CONTROL_SELECTOR: &str = "dock-tab-bar-zoom-control";
 /// Debug-bounds selector for the toolbar's ellipsis menu button, for tests.
 const MENU_BUTTON_SELECTOR: &str = "dock-tab-bar-menu-button";
 
+/// Debug-bounds selector for the tab bar's trailing controls, for tests.
+const TAB_BAR_SUFFIX_SELECTOR: &str = "dock-tab-bar-suffix";
+
 /// Debug-bounds selector for a tab's close (X) button, for tests.
 const CLOSE_BUTTON_SELECTOR: &str = "dock-tab-close-button";
 
@@ -323,9 +326,9 @@ impl TabGroupSkin {
         group: &TabGroupContext,
         window: &mut Window,
         cx: &mut App,
-    ) -> impl IntoElement {
+    ) -> Option<Div> {
         if group.is_collapsed() {
-            return div();
+            return None;
         }
 
         let zoomed = group.is_zoomed();
@@ -334,7 +337,9 @@ impl TabGroupSkin {
         let toolbar_zoom = control.is_some_and(|control| control.toolbar_visible());
         let menu_zoom = control.is_some_and(|control| control.menu_visible());
         let closable = group.is_closable();
-        let buttons = handle.and_then(|handle| handle.toolbar_buttons(window, cx));
+        let buttons = handle
+            .and_then(|handle| handle.toolbar_buttons(window, cx))
+            .filter(|buttons| !buttons.is_empty());
         let panel = handle.map(|handle| handle.panel());
         // Only a panel's own entries can still fill the menu, and only asking
         // the panel tells; the common configurations never reach the probe.
@@ -345,24 +350,27 @@ impl TabGroupSkin {
                     .dropdown_menu(PopupMenu::new(cx), window, cx)
                     .has_enabled_items()
             });
+        let zoom = match (zoomed, toolbar_zoom) {
+            (true, _) => Some(("zoom-out", IconName::Minimize, t!("Dock.Zoom Out"))),
+            (false, true) => Some(("zoom-in", IconName::Maximize, t!("Dock.Zoom In"))),
+            (false, false) => None,
+        };
+        if buttons.is_none() && zoom.is_none() && !has_menu {
+            return None;
+        }
 
-        h_flex()
-            .gap_1()
-            .occlude()
-            .when_some(buttons, |this, buttons| {
-                this.children(
-                    buttons
-                        .into_iter()
-                        .map(|button| button.xsmall().ghost().tab_stop(false)),
-                )
-            })
-            .when_some(
-                match (zoomed, toolbar_zoom) {
-                    (true, _) => Some(("zoom-out", IconName::Minimize, t!("Dock.Zoom Out"))),
-                    (false, true) => Some(("zoom-in", IconName::Maximize, t!("Dock.Zoom In"))),
-                    (false, false) => None,
-                },
-                |this, (id, icon, tooltip)| {
+        Some(
+            h_flex()
+                .gap_1()
+                .occlude()
+                .when_some(buttons, |this, buttons| {
+                    this.children(
+                        buttons
+                            .into_iter()
+                            .map(|button| button.xsmall().ghost().tab_stop(false)),
+                    )
+                })
+                .when_some(zoom, |this, (id, icon, tooltip)| {
                     this.child(
                         Button::new(id)
                             .icon(icon)
@@ -381,30 +389,30 @@ impl TabGroupSkin {
                                 move |_, window, cx| group.toggle_zoom(window, cx)
                             }),
                     )
-                },
-            )
-            .when(has_menu, |this| {
-                this.child(
-                    Button::new("menu")
-                        .icon(IconName::Ellipsis)
-                        .xsmall()
-                        .ghost()
-                        .tab_stop(false)
-                        .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
-                        .dropdown_menu(move |menu, window, cx| {
-                            panel_menu(
-                                menu,
-                                panel.as_ref(),
-                                zoomed,
-                                menu_zoom,
-                                closable,
-                                window,
-                                cx,
-                            )
-                        })
-                        .anchor(Anchor::TopRight),
-                )
-            })
+                })
+                .when(has_menu, |this| {
+                    this.child(
+                        Button::new("menu")
+                            .icon(IconName::Ellipsis)
+                            .xsmall()
+                            .ghost()
+                            .tab_stop(false)
+                            .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
+                            .dropdown_menu(move |menu, window, cx| {
+                                panel_menu(
+                                    menu,
+                                    panel.as_ref(),
+                                    zoomed,
+                                    menu_zoom,
+                                    closable,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .anchor(Anchor::TopRight),
+                    )
+                }),
+        )
     }
 
     /// The one-panel title bar: no tabs, just the title and the controls.
@@ -476,7 +484,7 @@ impl TabGroupSkin {
                     .flex_shrink_0()
                     .ms(rems(0.25), cx)
                     .gap_1()
-                    .child(self.render_toolbar(group, window, cx))
+                    .children(self.render_toolbar(group, window, cx))
                     .children(right_button),
             )
             // The title row stands in for the tab strip, so a tab dropped on
@@ -514,6 +522,11 @@ impl TabGroupSkin {
         let has_leading = left_button.is_some() || bottom_button.is_some();
         let is_bottom_dock = bottom_button.is_some();
         let collapsed = group.is_collapsed();
+        // `ScrollHandle` indexes the strip's children in layout order, not
+        // in tab order: a right-to-left bar reverses its tabs and lays the
+        // trailing space out before them. `TabReveal::item` in `TabBar` maps
+        // between the two the same way.
+        let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
 
         let droppable = group.is_droppable();
         let tabs_count = group.panels().len();
@@ -537,7 +550,14 @@ impl TabGroupSkin {
         // so the skin notices the change rather than being told about it.
         if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
             if let Some(visible_ix) = visible.iter().position(|ix| *ix == active_ix) {
-                self.scroll_handle.scroll_to_item(visible_ix);
+                let item_ix = if rtl {
+                    // The trailing space (the bar's suffix) is laid out
+                    // before the reversed tabs, so both shift the child index.
+                    usize::from(!collapsed) + visible.len() - 1 - visible_ix
+                } else {
+                    visible_ix
+                };
+                self.scroll_handle.scroll_to_item(item_ix);
             }
         }
 
@@ -706,9 +726,12 @@ impl TabGroupSkin {
             )
             .last_empty_space(
                 // Empty space so a panel can be moved past the last tab.
+                // Stretch rather than `h_full`: the tab row's height comes
+                // from its tabs, and a percentage of that indefinite height
+                // resolves to zero, which leaves no strip to drop on.
                 div()
                     .id("tab-bar-empty-space")
-                    .h_full()
+                    .self_stretch()
                     .flex_grow_1()
                     .min_w_16()
                     .when(droppable, |this| {
@@ -738,26 +761,31 @@ impl TabGroupSkin {
                     }),
             )
             .when(!collapsed, |this| {
+                let title_suffix = group
+                    .active_panel()
+                    .and_then(PanelHandle::of)
+                    .and_then(|handle| handle.title_suffix(window, cx));
+                let toolbar = self.render_toolbar(group, window, cx);
+                // The suffix stays even when empty: its presence keeps the
+                // drop target past the last tab. Without controls it draws
+                // no divider and takes no room.
+                let has_controls =
+                    title_suffix.is_some() || toolbar.is_some() || right_button.is_some();
                 this.suffix(
                     h_flex()
                         .items_center()
                         .top_0()
                         .inset_e(px(0.), cx)
-                        .border_s(px(1.), cx)
                         .border_b_1()
                         .h_full()
                         .border_color(cx.theme().border)
                         .bg(cx.theme().tokens.tab_bar)
-                        .px_2()
+                        .when(has_controls, |this| this.border_s(px(1.), cx).px_2())
                         .gap_1()
-                        .children(
-                            group
-                                .active_panel()
-                                .and_then(PanelHandle::of)
-                                .and_then(|handle| handle.title_suffix(window, cx)),
-                        )
-                        .child(self.render_toolbar(group, window, cx))
-                        .children(right_button),
+                        .children(title_suffix)
+                        .children(toolbar)
+                        .children(right_button)
+                        .debug_selector(|| TAB_BAR_SUFFIX_SELECTOR.to_string()),
                 )
             })
             .into_any_element()
@@ -1414,6 +1442,57 @@ mod tests {
         assert!(
             drew,
             "a group beside another can close its panel from the menu"
+        );
+    }
+
+    /// The width of the tab bar's trailing controls for two plain panels in
+    /// one group, with the layout locked or not.
+    fn tab_bar_suffix_width(cx: &mut TestAppContext, locked: bool) -> Pixels {
+        cx.update(|cx| {
+            crate::init(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let skin = DockSkin::new(cx);
+            DockArea::new("skin", None, window, cx).with_renderer(skin)
+        });
+
+        cx.update(|window, cx| {
+            let layout = DockLayout::tabs()
+                .panel_view(
+                    panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
+                    cx,
+                )
+                .panel_view(
+                    panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
+                    cx,
+                );
+            area.update(cx, |area, cx| {
+                area.set_center(layout, window, cx);
+                area.set_locked(locked, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.debug_bounds(TAB_BAR_SUFFIX_SELECTOR)
+            .expect("a tab bar keeps its suffix")
+            .size
+            .width
+    }
+
+    #[gpui::test]
+    fn a_tab_bar_without_controls_draws_no_divider(cx: &mut TestAppContext) {
+        assert_eq!(
+            tab_bar_suffix_width(cx, true),
+            px(0.),
+            "locked, no zoom, no entries: nothing to separate"
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_bar_with_controls_keeps_its_divider(cx: &mut TestAppContext) {
+        assert!(
+            tab_bar_suffix_width(cx, false) > px(0.),
+            "unlocked, the group can close its panel from the menu"
         );
     }
 
@@ -2413,6 +2492,59 @@ mod tests {
             group_of(cx, left),
             group_of(cx, right),
             "the dragged panel joins the group whose empty strip it was dropped on"
+        );
+    }
+
+    /// Selecting a tab reveals it, whatever direction the strip runs.
+    ///
+    /// `ScrollHandle` indexes the strip's children in layout order. A
+    /// right-to-left bar reverses its tabs and lays the trailing space out
+    /// before them, so tab `ix` is not child `ix`; asking for `ix` scrolls to
+    /// some other tab and leaves the selected one off screen.
+    #[gpui::test]
+    fn selecting_a_tab_reveals_it_in_a_right_to_left_strip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("rtl-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+
+        let last = cx.update(|window, cx| {
+            let mut layout = DockLayout::tabs();
+            let mut last = None;
+            for _ in 0..8 {
+                let panel = panel_handle(Probe::new(cx));
+                last = Some(panel.panel_id(cx));
+                layout = layout.panel_view(panel, cx);
+            }
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            last.expect("eight panels")
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        // Selecting it without a click: the tab bar's own reveal only runs for
+        // clicks, so the group's skin is what has to bring it into view.
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.select_panel(last, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-7").leak())
+            .expect("the selected tab is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(
+            tab.left() >= px(0.),
+            "the selected tab starts off screen: {tab:?} in a {width:?} bar"
+        );
+        assert!(
+            tab.right() <= width,
+            "the selected tab runs past the bar: {tab:?} in a {width:?} bar"
         );
     }
 }

@@ -1,11 +1,15 @@
 ---
 import DocsLayout from '../layouts/DocsLayout.astro';
-import { getShowcaseReadme } from '../lib/showcases.ts';
+import { getShowcaseApps, getShowcaseReadme } from '../lib/showcases.ts';
 const { app, lang = 'en' } = Astro.props;
 const isZh = lang === 'zh-CN';
-const html = await getShowcaseReadme(app);
+const html = app.hasReadme ? await getShowcaseReadme(app) : '';
+// Different apps can share a name (two are called "Scope"); add the author so
+// each detail page keeps a unique title.
+const sharedName = (await getShowcaseApps()).some(other => other.id !== app.id && other.name === app.name);
+const title = sharedName ? `${app.name} by ${app.author} — GPUI Kit` : `${app.name} — GPUI Kit`;
 ---
-<DocsLayout title={`${app.name} — GPUI Kit`} description={app.description} lang={lang}>
+<DocsLayout title={title} description={app.description} lang={lang}>
   <div class="showcase-detail">
     <a class="showcase-detail__back" href={isZh ? '/zh-CN/apps' : '/apps'}>← {isZh ? '全部应用' : 'All apps'}</a>
     <header>
@@ -22,7 +26,7 @@ const html = await getShowcaseReadme(app);
     <div class="showcase-detail__previews">
       {app.previews.map((src, index) => <img src={src} alt={`${app.name} — ${index + 1}`} loading={index ? 'lazy' : 'eager'} decoding="async" />)}
     </div>
-    <div class="showcase-detail__readme" set:html={html} />
+    {html && <div class="showcase-detail__readme" set:html={html} />}
   </div>
 </DocsLayout>
 <style>

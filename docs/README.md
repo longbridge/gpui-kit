@@ -11,6 +11,9 @@ rather than project-progress logs.
 - [GPUI Shell](gpui-shell.md) explains the scriptable application runtime built
   on `gpui-base`: the engine seam, the render protocol, call scopes, the object
   model, capabilities and the sandbox, and the measured performance model.
+- [Driver](DRIVER.md) explains how `gpui_kit::driver` drives an application's
+  real windows: start conditions, transports, activation, frame settling,
+  element lookup and recording.
 
 For component-level APIs and runnable examples, see the
 [gpui-base documentation](../website/base/index.md).

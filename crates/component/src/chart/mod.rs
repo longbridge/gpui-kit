@@ -257,6 +257,7 @@ pub(crate) fn format_tick(value: f64) -> SharedString {
 
 /// Which of `len` items carry a category label: `label_count` of them evenly
 /// spread from the first to the last when set, otherwise every `tick_margin`-th.
+/// A `tick_margin` below one labels every item rather than dividing by zero.
 pub(crate) fn labeled_items(
     len: usize,
     label_count: Option<usize>,
@@ -279,7 +280,9 @@ pub(crate) fn labeled_items(
             }
             labeled
         }
-        None => (0..len).map(|i| (i + 1) % tick_margin == 0).collect(),
+        None => (0..len)
+            .map(|i| (i + 1) % tick_margin.max(1) == 0)
+            .collect(),
     }
 }
 
@@ -660,6 +663,11 @@ mod tests {
 
     fn chart() -> PieChart<f32> {
         PieChart::new([1., 2.])
+    }
+
+    #[test]
+    fn a_zero_tick_margin_labels_every_item_instead_of_panicking() {
+        assert_eq!(super::labeled_items(3, None, 0), vec![true, true, true]);
     }
 
     #[test]

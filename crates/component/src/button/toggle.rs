@@ -1,5 +1,5 @@
 use gpui_base::LogicalStyledExt as _;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Axis, Corners, Edges, ElementId, InteractiveElement, IntoElement,
@@ -11,7 +11,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt,
-    styled::{FocusLine, focus_style, is_focus_visible},
+    styled::{FocusLine, FocusRingLayer, focus_style_in, is_focus_visible},
     tooltip::ComponentTooltip,
 };
 
@@ -50,6 +50,8 @@ pub struct Toggle {
     tooltip: ComponentTooltip,
     /// The text of the first [`label`](Self::label), used as the accessible name.
     label: Option<SharedString>,
+    /// Set by a segmented group, which paints the focus ring above the items.
+    focus_ring_layer: Option<FocusRingLayer>,
 }
 
 impl Toggle {
@@ -73,6 +75,7 @@ impl Toggle {
             on_click: None,
             tooltip: ComponentTooltip::default(),
             label: None,
+            focus_ring_layer: None,
         }
     }
 
@@ -251,7 +254,13 @@ impl RenderOnce for Toggle {
             // Keyboard focus must be visible on its own: in a segmented group
             // the focused item is otherwise indistinguishable from the rest.
             .when(focus_visible, |this| {
-                focus_style(this, FocusLine::Edge, window, cx)
+                focus_style_in(
+                    this,
+                    FocusLine::Edge,
+                    self.focus_ring_layer.as_ref(),
+                    window,
+                    cx,
+                )
             })
             .map(|this| self.tooltip.apply(this))
     }
@@ -365,15 +374,23 @@ impl RenderOnce for ToggleGroup {
         let disabled = self.disabled;
         let single = self.single;
         let items_len = self.items.len();
-        let checks = self
-            .items
-            .iter()
-            .map(|item| item.checked)
-            .collect::<Vec<bool>>();
-        let clicked_index = Rc::new(Cell::new(None));
+        // One shared snapshot: every item computes its own next state,
+        // because a keyboard click runs only the focused item's listener,
+        // never the group's.
+        let checks = Rc::new(
+            self.items
+                .iter()
+                .map(|item| item.checked)
+                .collect::<Vec<bool>>(),
+        );
+        let on_click = self.on_click;
+        // Adjacent segments touch, so the focused one's ring is painted above
+        // the rest rather than under its right-hand neighbour.
+        let focus_ring_layer = (self.segmented && items_len > 1).then(FocusRingLayer::default);
 
         BaseToggleGroup::new(self.id)
             .axis(Axis::Horizontal)
+            // Each item owns its click, so the group itself listens for none.
             .child(
                 crate::h_flex()
                     .flex_row_dir(cx)
@@ -382,8 +399,9 @@ impl RenderOnce for ToggleGroup {
                     .refine_style(&self.style)
                     .children(self.items.into_iter().enumerate().map({
                         {
-                            let clicked_index = clicked_index.clone();
-                            move |(ix, item)| {
+                            let focus_ring_layer = focus_ring_layer.clone();
+                            move |(ix, mut item)| {
+                                item.focus_ring_layer = focus_ring_layer.clone();
                                 let item = if !self.segmented || items_len == 1 {
                                     item
                                 } else if ix == 0 {
@@ -428,36 +446,32 @@ impl RenderOnce for ToggleGroup {
                                 };
 
                                 let effective_disabled = disabled || item.disabled;
-                                let clicked_index = clicked_index.clone();
+                                let checks = checks.clone();
+                                let on_click = on_click.clone();
                                 item.disabled(effective_disabled)
                                     .with_size(self.size)
                                     .with_variant(self.variant)
-                                    .on_click(move |_, _, cx| {
-                                        clicked_index.set(Some(ix));
-                                        cx.propagate();
+                                    // Overridden even without a group callback,
+                                    // so an item's own never runs.
+                                    .on_click(move |_, window, cx| {
+                                        let Some(on_click) = on_click.as_ref() else {
+                                            return;
+                                        };
+                                        // A single group clears every other
+                                        // item; activating its checked item
+                                        // still flips that one off.
+                                        let mut next = if single {
+                                            vec![false; checks.len()]
+                                        } else {
+                                            checks.as_ref().clone()
+                                        };
+                                        next[ix] = !checks[ix];
+                                        on_click(&next, window, cx);
                                     })
                             }
                         }
-                    })),
-            )
-            .when_some(
-                (!disabled).then_some(self.on_click).flatten(),
-                |this, on_click| {
-                    this.on_click(move |_, window, cx| {
-                        let Some(ix) = clicked_index.take() else {
-                            return;
-                        };
-                        // A single group clears every other item; clicking its
-                        // checked item still flips that one off.
-                        let mut next = if single {
-                            vec![false; checks.len()]
-                        } else {
-                            checks.clone()
-                        };
-                        next[ix] = !checks[ix];
-                        on_click(&next, window, cx);
-                    })
-                },
+                    }))
+                    .when_some(focus_ring_layer, |this, layer| this.child(layer.overlay())),
             )
     }
 }
@@ -627,14 +641,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback(
-        cx: &mut TestAppContext,
-    ) {
+    fn toggle_group_keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
         let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(child_clicks.get(), 0);
-        assert!(changes.borrow().is_empty());
+        assert_eq!(changes.borrow().as_slice(), &[vec![false, false]]);
+    }
+
+    #[gpui::test]
+    fn a_keyboard_click_on_a_single_group_clears_the_checked_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |_, _| SelectionHarness {
+                single: true,
+                changes,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The first item is checked; keyboard activation clears it, as a
+        // pointer click on it does.
+        cx.update(|window, cx| window.focus_next(cx));
+        activate_key(cx, "enter");
+        assert_eq!(changes.borrow().as_slice(), &[vec![false, false, false]]);
     }
 
     /// Three 60 px items with no gap, so the pointer reaches each of them at
@@ -850,6 +881,48 @@ mod tests {
         // The ring surrounds the second item only (it may sit just outside it).
         assert!(ring.origin.x > px(50.), "{ring:?}");
         assert!(ring.size.width < px(80.), "{ring:?}");
+    }
+
+    struct FilledFocusHarness;
+
+    impl Render for FilledFocusHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let primary = cx.theme().primary;
+            div().p(px(10.)).child(
+                ToggleGroup::new("filled")
+                    .segmented()
+                    .single()
+                    .outline()
+                    .child(
+                        Toggle::new("one")
+                            .label("One")
+                            .w(px(60.))
+                            .checked(true)
+                            .bg(primary)
+                            .border_color(primary),
+                    )
+                    .child(Toggle::new("two").label("Two").w(px(60.))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_segment_keeps_its_whole_outside_ring(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| FilledFocusHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The usual outside ring, around the checked first item; the group
+        // paints it after the second item, which would otherwise cover its
+        // right-hand side.
+        let ring = cx
+            .debug_bounds("focus-ring")
+            .expect("a keyboard-focused segment must show its ring");
+        assert!(ring.origin.x < px(10.), "{ring:?}");
+        assert!(ring.origin.x + ring.size.width > px(70.), "{ring:?}");
+        assert!(ring.origin.x + ring.size.width < px(80.), "{ring:?}");
     }
 
     #[test]

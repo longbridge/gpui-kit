@@ -7,7 +7,7 @@ documentation = "https://docs.rs/gpui-component"
 homepage = "https://gpui-kit.com"
 repository = "https://github.com/longbridge/gpui-kit"
 readme = "../../README.md"
-version = "0.12.0"
+version = "0.13.0"
 publish = true
 edition.workspace = true
 
@@ -129,6 +129,7 @@ tree-sitter-zig = ["tree-sitter", "dep:tree-sitter-zig"]
 [dependencies]
 unicode-width = "0.2"
 unicode-segmentation = "1"
+unicode-bidi = "0.3.18"
 similar = { version = "2.7", features = ["unicode"] }
 regex = "1"
 anyhow.workspace = true
@@ -170,7 +171,7 @@ syntect = { workspace = true, optional = true }
 two-face = { workspace = true, optional = true }
 
 # Cross-platform time APIs (zero-cost on native, uses web APIs on WASM)
-instant.workspace = true
+web-time.workspace = true
 
 tree-sitter = { version = "0.27.2", optional = true }
 tree-sitter-astro-next = { version="0.1.1", optional = true }
@@ -272,8 +273,8 @@ windows-collections = { version = "0.3", optional = true }
 windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-gpui-fast = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support", "bench-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
 indoc = "2"
 
 # The theme font-probe tests borrow the platform's real text system. macOS

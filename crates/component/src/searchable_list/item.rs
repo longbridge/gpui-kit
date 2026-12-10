@@ -3,6 +3,8 @@ use gpui::{
     StyleRefinement, Styled, Window, prelude::FluentBuilder,
 };
 
+use gpui_base::A11yDisabledExt as _;
+
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, StyleSized, StyledExt,
     h_flex,
@@ -150,5 +152,55 @@ impl RenderOnce for SearchableListItemElement {
                         )
                     }),
             )
+            .a11y_disabled(self.disabled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Element as _, Render};
+
+    struct AccessibilityProbe {
+        nodes: std::rc::Rc<std::cell::RefCell<Vec<(bool, gpui::accesskit::Node)>>>,
+    }
+
+    impl Render for AccessibilityProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let nodes = self.nodes.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let mut nodes = nodes.borrow_mut();
+                    nodes.clear();
+                    for disabled in [false, true] {
+                        let element = SearchableListItemElement::new(0)
+                            .disabled(disabled)
+                            .render(window, cx)
+                            .into_element();
+                        let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
+                        element.write_a11y_info(&mut node);
+                        nodes.push((disabled, node));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_disabled_searchable_list_item_marks_its_node_disabled(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let nodes = std::rc::Rc::default();
+        let (_, cx) = cx.add_window_view({
+            let nodes = std::rc::Rc::clone(&nodes);
+            move |_, _| AccessibilityProbe { nodes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        assert_eq!(nodes.len(), 2);
+        for (disabled, node) in nodes.iter() {
+            assert_eq!(node.is_disabled(), *disabled, "disabled {disabled}");
+        }
     }
 }

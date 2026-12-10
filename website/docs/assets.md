@@ -95,12 +95,18 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
 
 `with_assets` installs one application-wide source. `gpui_kit::init(cx)` initializes the component layer before the window is constructed. `IconName::Inbox` resolves to `icons/inbox.svg`; GPUI passes that exact path to the source. Merely adding the crate dependency does not register a source. See [Getting Started](./getting-started.md) for the full application setup.
+
+## Turning off the `assets` feature
+
+`gpui-kit` with `default-features = false, features = ["gpui-pre", "component"]` builds without its `assets` feature. This only removes the `gpui_kit::assets` re-export; `gpui-component` still depends on `gpui-kit-assets` (it defines `IconName` and `IconNamed`), so the crate is still compiled. No feature flag removes it today (#4261).
+
+Icons come from the `AssetSource` your app registers with `with_assets`. Register your own source to serve only the icons you ship; without a source, icons render blank.
 
 ## Pick additional catalog icons with `icon_assets!`
 
@@ -162,7 +168,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -251,7 +257,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Example)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

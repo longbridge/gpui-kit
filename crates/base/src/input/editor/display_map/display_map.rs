@@ -37,6 +37,8 @@ use crate::input::rope_ext::RopeExt as _;
 pub struct DisplayMap {
     wrap_map: WrapMap,
     fold_map: FoldMap,
+    /// Requested header lines whose fold candidates have not arrived yet.
+    pending_initial_folds: Vec<usize>,
     spacer_map: SpacerMap,
     /// The spacers as they were last set, before projection.
     spacers: Vec<Spacer>,
@@ -53,6 +55,7 @@ impl DisplayMap {
         Self {
             wrap_map: WrapMap::new(font, font_size, wrap_width),
             fold_map: FoldMap::new(),
+            pending_initial_folds: Vec::new(),
             spacer_map: SpacerMap::default(),
             spacers: Vec::new(),
             spacers_projected: None,
@@ -296,6 +299,16 @@ impl DisplayMap {
     /// Set fold candidates (from tree-sitter/LSP)
     pub fn set_fold_candidates(&mut self, candidates: Vec<FoldRange>) {
         self.fold_map.set_candidates(candidates);
+        self.fold_map
+            .apply_initial_folds(&mut self.pending_initial_folds);
+        self.rebuild_fold_projection();
+    }
+
+    pub(crate) fn set_initial_folded_lines(&mut self, lines: impl IntoIterator<Item = usize>) {
+        self.pending_initial_folds.clear();
+        self.pending_initial_folds.extend(lines);
+        self.fold_map
+            .apply_initial_folds(&mut self.pending_initial_folds);
         self.rebuild_fold_projection();
     }
 
@@ -331,6 +344,7 @@ impl DisplayMap {
 
     /// Clear all folds
     pub fn clear_folds(&mut self) {
+        self.pending_initial_folds.clear();
         self.fold_map.clear_folds();
         self.rebuild_fold_projection();
     }
@@ -345,6 +359,7 @@ impl DisplayMap {
     /// `start_lines` and unfold all others. Lines that are not candidates are
     /// ignored. The fold projection is rebuilt once.
     pub(crate) fn set_folded_lines(&mut self, start_lines: impl IntoIterator<Item = usize>) {
+        self.pending_initial_folds.clear();
         self.fold_map.clear_folds();
         for line in start_lines {
             self.fold_map.set_folded(line, true);
@@ -359,6 +374,7 @@ impl DisplayMap {
     /// Must be called with the OLD text (before replacement) and the edit range/new_text
     /// so we can compute which old lines were affected.
     pub fn adjust_folds_for_edit(&mut self, old_text: &Rope, range: &Range<usize>, new_text: &str) {
+        self.pending_initial_folds.clear();
         if self.fold_map.folded_ranges().is_empty() && self.fold_map.fold_candidates().is_empty() {
             return;
         }

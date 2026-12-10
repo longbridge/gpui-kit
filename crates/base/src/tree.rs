@@ -357,7 +357,9 @@ impl TreeState {
         let Some(entry) = self.entries.get(ix) else {
             return;
         };
-        if !entry.is_folder() {
+        // A disabled entry is inert: the pointer path skips it when rendering,
+        // and the keyboard path lands here, so the guard belongs here too.
+        if !entry.is_folder() || entry.is_disabled() {
             return;
         }
 
@@ -422,10 +424,15 @@ impl TreeState {
     }
 
     fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let mut ix = self.selected_ix.unwrap_or(0);
-        ix = ix
-            .checked_sub(1)
-            .unwrap_or_else(|| self.entries.len().saturating_sub(1));
+        let len = self.entries.len();
+        if len == 0 {
+            return;
+        }
+        let ix = match self.selected_ix {
+            Some(ix) if ix > 0 => ix - 1,
+            // With nothing selected, or from the first entry, Up wraps to the end.
+            _ => len - 1,
+        };
         self.selected_ix = Some(ix);
         self.scroll_handle
             .scroll_to_item(ix, gpui::ScrollStrategy::Top);
@@ -433,11 +440,14 @@ impl TreeState {
     }
 
     fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        let mut ix = self.selected_ix.unwrap_or(0);
-        ix = if ix + 1 < self.entries.len() {
-            ix + 1
-        } else {
-            0
+        let len = self.entries.len();
+        if len == 0 {
+            return;
+        }
+        let ix = match self.selected_ix {
+            Some(ix) if ix + 1 < len => ix + 1,
+            // With nothing selected, or from the last entry, Down wraps to the start.
+            _ => 0,
         };
         self.selected_ix = Some(ix);
         self.scroll_handle
@@ -730,6 +740,70 @@ mod tests {
             );
             assert!(!press(collapse, cx), "{direction:?}: {collapse} collapses");
         }
+    }
+
+    #[gpui::test]
+    fn the_first_arrow_key_selects_from_the_matching_end(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| {
+            TreeState::new(cx).items(vec![
+                TreeItem::new("a", "a"),
+                TreeItem::new("b", "b"),
+                TreeItem::new("c", "c"),
+            ])
+        });
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| match key {
+                    "up" => state.on_action_up(&SelectUp, window, cx),
+                    _ => state.on_action_down(&SelectDown, window, cx),
+                })
+            });
+            state.read_with(cx, |state, _| state.selected_index())
+        };
+
+        // Nothing is selected yet: Down starts at the first entry and Up at
+        // the last, instead of stepping off an unselected start.
+        assert_eq!(press("down", cx), Some(0));
+        assert_eq!(press("up", cx), Some(2));
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_index(None, cx)));
+        assert_eq!(press("up", cx), Some(2));
+
+        // An empty tree has nothing to select, so the arrows leave the
+        // selection alone.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_items(Vec::new(), cx)));
+        assert_eq!(press("down", cx), None);
+        assert_eq!(press("up", cx), None);
+    }
+
+    /// A disabled entry is inert for the keyboard as it is for the pointer:
+    /// the arrow keys and Confirm must not expand or collapse it.
+    #[gpui::test]
+    fn a_disabled_entry_ignores_keyboard_expansion(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        let collector = cx.new(|cx| EventCollector::new(&state, cx));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("src", "src")
+                            .disabled(true)
+                            .child(TreeItem::new("src/lib.rs", "lib.rs")),
+                    ],
+                    cx,
+                );
+                state.set_selected_index(Some(0), cx);
+                state.on_action_right(&SelectRight, window, cx);
+                state.on_action_left(&SelectLeft, window, cx);
+                state.on_action_confirm(&Confirm { secondary: false }, window, cx);
+            });
+        });
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.entries.len(), 1, "a disabled entry must not expand");
+        });
+        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
+        assert!(events.is_empty(), "no expansion event: {events:?}");
     }
 
     struct TreeHarness {

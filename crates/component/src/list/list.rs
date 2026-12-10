@@ -1,4 +1,4 @@
-use instant::Duration;
+use std::time::Duration;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
@@ -21,6 +21,7 @@ use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
 
 pub(crate) fn init(cx: &mut App) {
@@ -96,11 +97,22 @@ pub struct ListState<D: ListDelegate> {
     reset_on_cancel: bool,
     /// Items height recorded on the first paint while `hold_items_height` is on.
     held_items_height: Rc<Cell<Option<Pixels>>>,
+    /// The items height as last drawn, while it is recorded.
+    drawn_items_height: Rc<Cell<Option<Pixels>>>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
     _load_more_task: Task<()>,
     _query_input_subscription: Subscription,
+}
+
+/// The items heights a [`ListState`] records for [`List::hold_items_height`].
+#[derive(Clone)]
+pub(crate) struct ItemsHeight {
+    /// As last drawn.
+    pub(crate) drawn: Rc<Cell<Option<Pixels>>>,
+    /// As held: a popup above its trigger keeps its items at least this tall.
+    pub(crate) held: Rc<Cell<Option<Pixels>>>,
 }
 
 impl<D> ListState<D>
@@ -130,6 +142,7 @@ where
             scroll_handle: VirtualListScrollHandle::new(),
             reset_on_cancel: true,
             held_items_height: Rc::default(),
+            drawn_items_height: Rc::default(),
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -140,6 +153,15 @@ where
     /// next paint records it again. Call it when a popup menu is closed.
     pub(crate) fn reset_held_items_height(&self) {
         self.held_items_height.set(None);
+    }
+
+    /// The items heights recorded for [`List::hold_items_height`], shared
+    /// with the popup that shows the list.
+    pub(crate) fn items_height(&self) -> ItemsHeight {
+        ItemsHeight {
+            drawn: self.drawn_items_height.clone(),
+            held: self.held_items_height.clone(),
+        }
     }
 
     /// Sets whether the list is searchable, default is `false`.
@@ -382,8 +404,15 @@ where
         self.set_searching(true, window, cx);
         let search = self.delegate.perform_search(&query, window, cx);
 
-        if highlight_first && self.rows_cache.len() > 0 {
-            self._set_selected_index(Some(IndexPath::default()), window, cx);
+        if highlight_first {
+            // The row cache is a frame behind the delegate: a search may have
+            // emptied or refilled the list since the last render. Ask the
+            // delegate which row exists now, rather than the cache, so that
+            // Enter confirms the first match instead of a row that is gone.
+            let first = (0..self.delegate.sections_count(cx).max(1))
+                .find(|section| self.delegate.items_count(*section, cx) > 0)
+                .map(|section| IndexPath::default().section(section));
+            self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -538,6 +567,9 @@ where
                 .find(|section| self.delegate.items_count(*section, cx) > 0)
                 .map(|section| IndexPath::default().section(section))
         };
+        // Empty sections are skipped, so section 0 may render no header or
+        // footer. Measure the section the sample row comes from instead.
+        let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
         if let Some(index) = item_to_measure {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
@@ -547,14 +579,14 @@ where
 
         if let Some(mut el) = self
             .delegate
-            .render_section_header(0, window, cx)
+            .render_section_header(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_header_size = el.layout_as_root(available_space, window, cx);
         }
         if let Some(mut el) = self
             .delegate
-            .render_section_footer(0, window, cx)
+            .render_section_footer(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
@@ -581,11 +613,15 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        let position_in_set = self.rows_cache.item_position_of(&ix).unwrap_or(ix.row + 1);
+        let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
             .id(id)
+            .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(ix.row + 1)
+            .when_some(accessibility_label, |this, label| this.aria_label(label))
+            .aria_position_in_set(position_in_set)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
             .w_full()
@@ -629,6 +665,7 @@ where
         let scroll_handle = self.scroll_handle.clone();
         let record_items_height = self.options.record_items_height;
         let held_items_height = self.held_items_height.clone();
+        let drawn_items_height = self.drawn_items_height.clone();
         let items_min_height = self
             .options
             .hold_items_height
@@ -647,6 +684,7 @@ where
             .when_some(items_min_height, |this, h| this.min_h(h))
             .when(record_items_height, |this| {
                 this.on_prepaint(move |bounds, _, _| {
+                    drawn_items_height.set(Some(bounds.size.height));
                     if held_items_height.get().is_none() && bounds.size.height > px(0.) {
                         held_items_height.set(Some(bounds.size.height));
                     }
@@ -1072,6 +1110,53 @@ mod measurement_tests {
     }
 
     #[gpui::test]
+    fn a_search_selects_the_first_row_of_its_results(cx: &mut TestAppContext) {
+        use crate::searchable_list::{SearchableVec, adapter::SearchableListAdapter};
+
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| {
+                    let adapter = SearchableListAdapter::new(
+                        SearchableVec::new(vec!["Rust", "Go", "Ruby"]),
+                        |_, _, _, _| {},
+                        |_, _, _| {},
+                        |_, _| div().into_any_element(),
+                    );
+                    ListState::new(adapter, window, cx).searchable(true)
+                });
+
+                list.update(cx, |list, cx| {
+                    // Seed the row cache as a first render would.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 5);
+
+                    // A search with no results leaves nothing selected, even
+                    // though the previous rows are still in the cache.
+                    list.set_query("zzz", window, cx);
+                    assert_eq!(list.selected_index(), None, "no row is left to select");
+
+                    // The empty result renders, then the next search selects
+                    // the first row of its results so Enter can confirm it.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 0);
+                    list.set_query("ru", window, cx);
+                    assert_eq!(
+                        list.selected_index(),
+                        Some(IndexPath::default()),
+                        "the first match is selected"
+                    );
+                });
+
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
     fn measures_an_existing_row_when_the_requested_item_is_absent(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let window = cx.add_empty_window();
@@ -1140,6 +1225,135 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     let element = list.render(window, cx).into_element();
                     assert_eq!(element.a11y_role(), Some(Role::List));
+                });
+                div()
+            },
+        );
+    }
+
+    struct SectionedDelegate {
+        counts: Vec<usize>,
+    }
+
+    impl ListDelegate for SectionedDelegate {
+        type Item = ListItem;
+        fn sections_count(&self, _: &App) -> usize {
+            self.counts.len()
+        }
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.counts[section]
+        }
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+        fn render_item(
+            &mut self,
+            index: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(index.row))
+        }
+        fn render_section_header(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(24.)))
+        }
+        fn render_section_footer(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(16.)))
+        }
+    }
+
+    impl SectionedDelegate {
+        /// Empty sections are not rendered, so this delegate renders no
+        /// header or footer for them.
+        fn has_rows(&self, section: usize) -> bool {
+            self.counts.get(section).copied().unwrap_or(0) > 0
+        }
+    }
+
+    #[gpui::test]
+    fn measures_section_chrome_from_a_section_that_renders(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                for counts in [vec![0, 2], vec![2, 0]] {
+                    let list = cx.new(|cx| {
+                        ListState::new(
+                            SectionedDelegate {
+                                counts: counts.clone(),
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                    list.update(cx, |list, cx| {
+                        list.prepare_items_if_needed(window, cx);
+                        let section = counts.iter().position(|count| *count > 0).unwrap();
+                        for (entry, expected) in [
+                            (RowEntry::SectionHeader(section), px(24.)),
+                            (RowEntry::SectionFooter(section), px(16.)),
+                        ] {
+                            let position = list
+                                .rows_cache
+                                .entities
+                                .iter()
+                                .position(|row| *row == entry)
+                                .unwrap_or_else(|| panic!("{counts:?} renders {entry:?}"));
+                            assert_eq!(
+                                list.rows_cache.entries_sizes[position].height, expected,
+                                "{counts:?} measures {entry:?}"
+                            );
+                        }
+                    });
+                }
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn list_rows_are_numbered_across_sections(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![2, 3] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    for (index, position) in [
+                        (IndexPath::new(0), 1),
+                        (IndexPath::new(1), 2),
+                        (IndexPath::new(0).section(1), 3),
+                        (IndexPath::new(2).section(1), 5),
+                    ] {
+                        let element = list.render_list_item(index, window, cx).into_element();
+                        let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
+                        element.write_a11y_info(&mut node);
+                        assert_eq!(
+                            node.position_in_set(),
+                            Some(position),
+                            "position of {index}"
+                        );
+                        assert_eq!(node.size_of_set(), Some(5), "set size for {index}");
+                    }
                 });
                 div()
             },

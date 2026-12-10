@@ -2,12 +2,13 @@ use super::*;
 use crate::{
     Root,
     group_box::GroupBoxVariant,
-    setting::{SettingGroup, SettingItem, SettingSection},
+    setting::{SettingField, SettingGroup, SettingItem, SettingSection},
 };
 use gpui::{
-    Context, KeyBinding, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    actions, point, size,
+    Context, KeyBinding, Modifiers, MouseButton, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, actions, point, size,
 };
+use std::time::Duration;
 
 actions!(settings_test, [Dismiss]);
 
@@ -696,4 +697,480 @@ fn the_state_observer_follows_the_search_box(cx: &mut TestAppContext) {
     cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("theme", window, cx)));
     assert!(notified.get() > 0);
     assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "theme");
+}
+
+/// Settings sized from their first frame, so a reveal asked for before it
+/// is laid out at the size the test measures.
+fn open_state_host(
+    pages: Vec<SettingPage>,
+    reveal_at_creation: Option<&'static str>,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<StateHost>,
+    Entity<SettingsState>,
+    &'static mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        crate::init(cx);
+        crate::Theme::global_mut(cx).font_size = px(16.);
+    });
+    let mut host = None;
+    let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+        let state = cx.new(|cx| SettingsState::new(window, cx));
+        if let Some(id) = reveal_at_creation {
+            state.update(cx, |state, cx| state.reveal_item(id, cx));
+        }
+        let view = cx.new(|_| StateHost { pages, state });
+        host = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let host = host.unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let state = cx.update(|_, cx| host.read(cx).state.clone());
+    // The hold of a revealed item's tint counts only while it is active.
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    (host, state, cx)
+}
+
+/// Delivers the frame the window asked for, if any, and returns how many
+/// requests it carried.
+fn next_frame(cx: &mut VisualTestContext) -> usize {
+    let requests = cx.update(|window, cx| window.simulate_next_frame(cx));
+    draw(cx);
+    requests
+}
+
+fn reveal(state: &Entity<SettingsState>, id: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| state.update(cx, |state, cx| state.reveal_item(id, cx)));
+    draw(cx);
+    next_frame(cx);
+}
+
+fn is_in_view(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector)
+        .is_some_and(|bounds| bounds.top() >= px(0.) && bounds.bottom() <= px(700.))
+}
+
+fn reveal_pages() -> Vec<SettingPage> {
+    vec![
+        SettingPage::new("General")
+            .group(SettingGroup::new().item(item("language").id("language"))),
+        SettingPage::new("Appearance").groups([
+            SettingGroup::new().item(item("intro")),
+            // Scrolling to the group leaves the font size below the fold.
+            SettingGroup::new().title("Fonts").items([
+                item_with_height("font family", 900.).id("font-family"),
+                item("font size").id("font-size"),
+            ]),
+        ]),
+        SettingPage::new("Editor")
+            .group(SettingGroup::new().item(item("theme editor").id("editor-theme"))),
+    ]
+}
+
+#[gpui::test]
+fn revealing_an_item_shows_its_page_and_scrolls_it_into_view(cx: &mut TestAppContext) {
+    // Asked for before the settings were ever drawn.
+    let (_, state, cx) = open_state_host(reveal_pages(), Some("font-size"), cx);
+    next_frame(cx);
+    let selected = |cx: &mut VisualTestContext| {
+        let selected = cx.update(|_, cx| state.read(cx).selected_index());
+        (selected.page_ix, selected.group_ix)
+    };
+    assert_eq!(selected(cx), (1, Some(1)));
+    assert!(is_in_view("setting-1-1-1", cx));
+
+    // An item in an untitled group marks its page.
+    reveal(&state, "language", cx);
+    assert_eq!(selected(cx), (0, None));
+    assert!(is_in_view("setting-0-0-0", cx));
+
+    // A search that hides the item is cleared.
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("editor", window, cx)));
+    draw(cx);
+    assert_eq!(selected(cx), (2, None));
+    reveal(&state, "font-size", cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "");
+    assert_eq!(selected(cx), (1, Some(1)));
+    assert!(is_in_view("setting-1-1-1", cx));
+
+    // One it leaves shown is kept.
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("editor", window, cx)));
+    draw(cx);
+    reveal(&state, "editor-theme", cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "editor");
+    assert_eq!(selected(cx), (2, None));
+}
+
+#[gpui::test]
+fn revealing_an_unknown_id_changes_nothing(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("font", window, cx)));
+    draw(cx);
+    let before = cx.update(|_, cx| state.read(cx).selected_index());
+
+    cx.update(|_, cx| state.update(cx, |state, cx| state.reveal_item("missing", cx)));
+    draw(cx);
+    assert_eq!(cx.update(|_, cx| state.read(cx).selected_index()), before);
+    assert_eq!(cx.update(|_, cx| state.read(cx).query(cx)), "font");
+    assert!(cx.update(|_, cx| state.read(cx).revealed.is_none()));
+    assert_eq!(next_frame(cx), 0);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+#[should_panic(expected = "more than one setting item has the id")]
+fn a_duplicate_id_is_caught_in_debug_builds(cx: &mut TestAppContext) {
+    let mut pages = reveal_pages();
+    pages.push(
+        SettingPage::new("Advanced").group(SettingGroup::new().item(item("dup").id("language"))),
+    );
+    let (_, state, cx) = open_state_host(pages, None, cx);
+    reveal(&state, "language", cx);
+}
+
+/// Records the identity of the keyed state an item's element holds.
+#[derive(IntoElement)]
+struct IdentityProbe {
+    name: &'static str,
+    seen: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui::EntityId)>>>,
+}
+
+impl RenderOnce for IdentityProbe {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("identity", cx, |_, _| ());
+        self.seen.borrow_mut().push((self.name, state.entity_id()));
+        div()
+            .h(px(80.))
+            .child(self.name)
+            .debug_selector(move || self.name.into())
+    }
+}
+
+#[gpui::test]
+fn an_id_follows_its_item_when_a_sibling_is_added_before_it(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let probe = |name: &'static str| {
+        let seen = seen.clone();
+        SettingItem::render(move |_, _, _| IdentityProbe {
+            name,
+            seen: seen.clone(),
+        })
+    };
+    let pages = |extra: bool| {
+        let items = extra
+            .then(|| probe("added").keywords(["added"]))
+            .into_iter()
+            .chain([
+                probe("plain"),
+                probe("keyed").id("keyed"),
+                // Long enough to push a later item below the fold.
+                item_with_height("tall", 900.),
+                probe("target").id("target"),
+            ]);
+        vec![SettingPage::new("General").group(SettingGroup::new().items(items))]
+    };
+    let identity = |name: &str| {
+        seen.borrow()
+            .iter()
+            .rev()
+            .find(|(seen, _)| *seen == name)
+            .map(|(_, id)| *id)
+            .unwrap()
+    };
+
+    let (host, state, cx) = open_state_host(pages(false), None, cx);
+    let (plain, keyed) = (identity("plain"), identity("keyed"));
+
+    cx.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.pages = pages(true);
+            cx.notify();
+        })
+    });
+    draw(cx);
+    // Without an id, an item is still keyed by its position: the added item
+    // takes the state the first item had.
+    assert_eq!(identity("added"), plain);
+    assert_ne!(identity("plain"), plain);
+    assert_eq!(identity("keyed"), keyed);
+
+    reveal(&state, "target", cx);
+    assert!(is_in_view("target", cx));
+}
+
+/// The tints painted at full strength. A rounded quad is painted in pieces
+/// that share its bounds, so count the bounds.
+fn painted_tints(cx: &mut VisualTestContext) -> usize {
+    cx.update(|window, cx| {
+        let tint: gpui::Background = cx.theme().selection.into();
+        let mut bounds = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == tint)
+            .map(|quad| quad.bounds)
+            .collect::<Vec<_>>();
+        bounds.dedup();
+        bounds.len()
+    })
+}
+
+fn reveal_state(state: &Entity<SettingsState>, cx: &mut VisualTestContext) -> Option<bool> {
+    cx.update(|_, cx| state.read(cx).revealed.as_ref().map(|item| item.fading))
+}
+
+/// Plays the tint's fade-in to its end.
+fn fade_in(cx: &mut VisualTestContext) {
+    let duration = cx.update(|_, cx| cx.theme().motion.duration_normal);
+    cx.executor().advance_clock(duration);
+    draw(cx);
+    next_frame(cx);
+}
+
+#[gpui::test]
+fn the_tint_fades_in_holds_without_frames_and_fades_out(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    // Settles the scrollbar the reveal shows. The fade moves nothing, so it
+    // still plays.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(painted_tints(cx), 0);
+
+    reveal(&state, "font-size", cx);
+    assert_eq!(painted_tints(cx), 0, "the tint fades in");
+    fade_in(cx);
+    assert_eq!(painted_tints(cx), 1);
+    // The tint holds without drawing.
+    assert_eq!(next_frame(cx), 0);
+
+    // Counted from the reveal, which the fade-in follows.
+    let hold = crate::setting::reveal::HIGHLIGHT_MAX_HOLD
+        - cx.update(|_, cx| cx.theme().motion.duration_normal);
+    cx.executor().advance_clock(hold - Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    assert_eq!(next_frame(cx), 0);
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(true));
+    let fade = cx.update(|_, cx| cx.theme().motion.duration_slow);
+    cx.executor().advance_clock(fade / 2);
+    assert!(next_frame(cx) > 0, "the tint fades");
+    assert_eq!(painted_tints(cx), 0);
+
+    // Revealed again while it fades, the tint turns back.
+    reveal(&state, "font-size", cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    fade_in(cx);
+    assert_eq!(painted_tints(cx), 1);
+
+    cx.update(|_, cx| state.update(cx, |state, cx| state.fade_highlight(cx)));
+    cx.executor().advance_clock(fade);
+    draw(cx);
+    next_frame(cx);
+    assert_eq!(reveal_state(&state, cx), None);
+    assert_eq!(next_frame(cx), 0);
+}
+
+#[gpui::test]
+fn the_hold_starts_when_the_window_is_active(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert!(cx.update(|window, _| window.is_window_active()));
+    cx.deactivate_window();
+    assert!(!cx.update(|window, _| window.is_window_active()));
+
+    reveal(&state, "font-size", cx);
+    fade_in(cx);
+    cx.executor()
+        .advance_clock(crate::setting::reveal::HIGHLIGHT_MAX_HOLD * 3);
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    assert_eq!(painted_tints(cx), 1);
+    assert_eq!(next_frame(cx), 0);
+
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    cx.executor()
+        .advance_clock(crate::setting::reveal::HIGHLIGHT_MAX_HOLD - Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(false));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(reveal_state(&state, cx), Some(true));
+}
+
+#[gpui::test]
+fn working_in_the_settings_ends_the_hold(cx: &mut TestAppContext) {
+    let (_, state, cx) = open_state_host(reveal_pages(), None, cx);
+    let at = point(px(600.), px(300.));
+    let interactions: [Box<dyn Fn(&mut VisualTestContext)>; 3] = [
+        Box::new(move |cx| cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none())),
+        Box::new(move |cx| {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                ..Default::default()
+            })
+        }),
+        Box::new({
+            let state = state.clone();
+            move |cx| {
+                cx.update(|window, cx| window.focus(&state.focus_handle(cx), cx));
+                cx.simulate_keystrokes("a");
+            }
+        }),
+    ];
+    for interact in interactions {
+        reveal(&state, "font-size", cx);
+        fade_in(cx);
+        assert_eq!(reveal_state(&state, cx), Some(false));
+        interact(cx);
+        draw(cx);
+        assert_eq!(reveal_state(&state, cx), Some(true));
+        let fade = cx.update(|_, cx| cx.theme().motion.duration_slow);
+        cx.executor().advance_clock(fade);
+        draw(cx);
+        assert_eq!(reveal_state(&state, cx), None);
+    }
+}
+
+#[gpui::test]
+fn a_reveal_is_announced(cx: &mut TestAppContext) {
+    let titled = |title: &'static str, id: &'static str| {
+        SettingItem::new(title, SettingField::switch(|_| false, |_, _| {})).id(id)
+    };
+    let pages = vec![
+        SettingPage::new("General").group(SettingGroup::new().item(titled("Language", "language"))),
+        SettingPage::new("Appearance").group(SettingGroup::new().title("Fonts").items([
+            titled("Line Height", "line-height"),
+            item("custom").id("custom"),
+        ])),
+    ];
+    let (_, state, cx) = open_state_host(pages, None, cx);
+    // The announcement is drawn for assistive technology, so connect one:
+    // without it the element is skipped and there is nothing to read.
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let announcement = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("settings-reveal-announcement").map(|_| {
+            cx.update(|_, cx| {
+                state
+                    .read(cx)
+                    .revealed
+                    .as_ref()
+                    .unwrap()
+                    .announcement
+                    .clone()
+            })
+        })
+    };
+    assert_eq!(announcement(cx), None);
+
+    reveal(&state, "line-height", cx);
+    assert_eq!(announcement(cx).as_deref(), Some("Line Height"));
+    // A custom item has no title of its own.
+    reveal(&state, "custom", cx);
+    assert_eq!(announcement(cx).as_deref(), Some("Fonts"));
+}
+
+#[cfg(feature = "test-support")]
+fn folded_page_pages() -> Vec<SettingPage> {
+    vec![
+        SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+        SettingPage::new("Appearance").group(SettingGroup::new().item(item("theme"))),
+        SettingPage::new("Editor").groups([
+            SettingGroup::new().title("Fonts").item(item("font")),
+            SettingGroup::new().title("Tabs").item(item("tab size")),
+            SettingGroup::new()
+                .title("Cursor")
+                .item(item("cursor style").id("cursor-style")),
+        ]),
+    ]
+}
+
+/// A sidebar row by its label: whether it is expanded and selected, or
+/// `None` while it is not drawn.
+#[cfg(feature = "test-support")]
+fn sidebar_row(
+    label: &str,
+    cx: &mut VisualTestContext,
+) -> Option<(Option<bool>, Option<bool>, gpui::Bounds<Pixels>)> {
+    cx.update(|window, _| {
+        gpui_base::test_support::find_all(window, &[], &"sidebar-item".into())
+            .into_iter()
+            .find(|row| row.label() == Some(label))
+            .map(|row| (row.expanded(), row.selected(), row.bounds()))
+    })
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn the_sidebar_unfolds_the_page_the_state_goes_to(cx: &mut TestAppContext) {
+    let (host, state, cx) = open_state_host(folded_page_pages(), None, cx);
+    let expanded = |label, cx: &mut VisualTestContext| sidebar_row(label, cx).map(|row| row.0);
+    let selected = |label, cx: &mut VisualTestContext| sidebar_row(label, cx).map(|row| row.1);
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    assert_eq!(selected("Tabs", cx), None);
+
+    // Going to a group of a folded page shows the group as selected.
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix: 2,
+                    group_ix: Some(1),
+                },
+                cx,
+            )
+        })
+    });
+    draw(cx);
+    assert_eq!(expanded("Editor", cx), Some(Some(true)));
+    assert_eq!(selected("Tabs", cx), Some(Some(true)));
+
+    // The user folds the page on display, and it stays folded.
+    let (_, _, bounds) = sidebar_row("Editor", cx).unwrap();
+    cx.simulate_click(
+        point(bounds.left() + px(16.), bounds.center().y),
+        Default::default(),
+    );
+    draw(cx);
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    for _ in 0..2 {
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+    }
+    assert_eq!(expanded("Editor", cx), Some(Some(false)));
+    assert_eq!(selected("Editor", cx), Some(Some(true)));
+
+    // Revealing an item on it from another page unfolds it again.
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(SelectIndex::default(), cx)
+        })
+    });
+    draw(cx);
+    reveal(&state, "cursor-style", cx);
+    assert_eq!(
+        cx.update(|_, cx| state.read(cx).selected_index()),
+        SelectIndex {
+            page_ix: 2,
+            group_ix: Some(2),
+        }
+    );
+    assert_eq!(expanded("Editor", cx), Some(Some(true)));
+    assert_eq!(selected("Cursor", cx), Some(Some(true)));
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn a_reveal_before_the_first_frame_unfolds_its_page(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_state_host(folded_page_pages(), Some("cursor-style"), cx);
+    next_frame(cx);
+    assert_eq!(sidebar_row("Editor", cx).map(|row| row.0), Some(Some(true)));
+    assert_eq!(sidebar_row("Cursor", cx).map(|row| row.1), Some(Some(true)));
 }

@@ -47,7 +47,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| PaintedTriangle)
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -144,7 +144,7 @@ fn main() {
                 canvas_bounds: None,
             })
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

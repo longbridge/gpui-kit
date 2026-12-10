@@ -1,11 +1,12 @@
 use crate::theme::ActiveTheme;
 use crate::{Disableable, Icon, IconName, Sizable, Size, StyledExt, h_flex};
-use gpui_base::LogicalStyledExt as _;
+use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _};
+use rust_i18n::t;
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, StyleRefinement,
-    Styled, Window, div, prelude::FluentBuilder as _,
+    App, BoxShadow, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui::{ClickEvent, Hsla, StatefulInteractiveElement};
 
@@ -135,6 +136,8 @@ impl RenderOnce for Rating {
             });
         }
         let value = state.read(cx).value;
+        let ring = cx.theme().ring;
+        let radius = cx.theme().radius;
 
         h_flex()
             .flex_row_dir(cx)
@@ -155,6 +158,8 @@ impl RenderOnce for Rating {
                     this = this.child(
                         div()
                             .id(ix)
+                            .role(Role::Button)
+                            .aria_label(t!("Rating.Star", value = ix, max = max).to_string())
                             .p_0p5()
                             .flex_none()
                             .flex_shrink_0()
@@ -168,40 +173,183 @@ impl RenderOnce for Rating {
                                 .with_size(size),
                             )
                             .when(!disabled, |this| {
-                                this.on_mouse_move(window.listener_for(
-                                    &state,
-                                    move |state, _, _, cx| {
-                                        if state.hovered_value != ix {
-                                            state.hovered_value = ix;
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                                .on_click({
-                                    let state = state.clone();
-                                    let on_click = on_click.clone();
-                                    move |_: &ClickEvent, window, cx| {
-                                        let new = if value >= ix {
-                                            ix.saturating_sub(1)
-                                        } else {
-                                            ix
-                                        };
+                                this.focusable()
+                                    .tab_stop(true)
+                                    .focus_visible(move |style| {
+                                        style.rounded(radius).shadow(vec![BoxShadow {
+                                            color: ring,
+                                            offset: point(px(0.), px(0.)),
+                                            blur_radius: px(0.),
+                                            spread_radius: px(2.),
+                                            inset: false,
+                                        }])
+                                    })
+                                    .on_mouse_move(window.listener_for(
+                                        &state,
+                                        move |state, _, _, cx| {
+                                            if state.hovered_value != ix {
+                                                state.hovered_value = ix;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .on_click({
+                                        let state = state.clone();
+                                        let on_click = on_click.clone();
+                                        move |_: &ClickEvent, window, cx| {
+                                            let new = if value >= ix {
+                                                ix.saturating_sub(1)
+                                            } else {
+                                                ix
+                                            };
 
-                                        state.update(cx, |state, cx| {
-                                            state.value = new;
-                                            cx.notify();
-                                        });
+                                            state.update(cx, |state, cx| {
+                                                state.value = new;
+                                                cx.notify();
+                                            });
 
-                                        if let Some(on_click) = &on_click {
-                                            on_click(&new, window, cx);
+                                            if let Some(on_click) = &on_click {
+                                                on_click(&new, window, cx);
+                                            }
                                         }
-                                    }
-                                })
-                            }),
+                                    })
+                            })
+                            .a11y_disabled(disabled),
                     );
                 }
 
                 this
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{
+        Context, KeyDownEvent, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext,
+        div, px, size,
+    };
+    use rust_i18n::t;
+
+    use super::*;
+
+    struct Harness {
+        picks: Rc<RefCell<Vec<usize>>>,
+        disabled: bool,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let picks = self.picks.clone();
+            div().tab_group().size_full().child(
+                Rating::new("rating")
+                    .max(3)
+                    .value(0)
+                    .disabled(self.disabled)
+                    .on_click(move |value, _, _| picks.borrow_mut().push(*value)),
+            )
+        }
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        disabled: bool,
+    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<usize>>>) {
+        cx.update(crate::init);
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let picks = picks.clone();
+            move |_, _| Harness { picks, disabled }
+        });
+        cx.simulate_resize(size(px(400.), px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, picks)
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// A star is an icon-only action: each one must be a named button, not an
+    /// anonymous clickable glyph.
+    #[gpui::test]
+    fn every_star_is_a_named_button(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx, false);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let mut buttons = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Button")
+            .map(|aria| {
+                aria["label"]
+                    .as_str()
+                    .expect("every star button is named")
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        buttons.sort();
+        let mut expected = vec![
+            t!("Rating.Star", value = 1, max = 3).to_string(),
+            t!("Rating.Star", value = 2, max = 3).to_string(),
+            t!("Rating.Star", value = 3, max = 3).to_string(),
+        ];
+        expected.sort();
+        assert_eq!(buttons, expected);
+    }
+
+    /// A star takes focus like a button and the native activation keys reach
+    /// its click handler.
+    #[gpui::test]
+    fn enter_and_space_select_the_focused_star(cx: &mut TestAppContext) {
+        let (cx, picks) = open(cx, false);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_some(),
+                "a star must be a keyboard focus stop"
+            );
+            window.draw(cx).clear(cx);
+        });
+
+        press(cx, "enter");
+        assert_eq!(&*picks.borrow(), &[1], "Enter selects the focused star");
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "space");
+        assert_eq!(&*picks.borrow(), &[1, 2], "Space selects the focused star");
+    }
+
+    /// A disabled rating is inert: no star is a focus stop or an activation
+    /// target.
+    #[gpui::test]
+    fn a_disabled_rating_is_not_keyboard_reachable(cx: &mut TestAppContext) {
+        let (cx, picks) = open(cx, true);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_none(),
+                "a disabled rating must not take focus"
+            );
+        });
+        press(cx, "enter");
+        assert!(picks.borrow().is_empty());
     }
 }

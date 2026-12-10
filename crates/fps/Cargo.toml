@@ -9,7 +9,7 @@ repository = "https://github.com/longbridge/gpui-kit/tree/main/crates/fps"
 readme = "README.md"
 edition.workspace = true
 publish = true
-version = "0.12.0"
+version = "0.13.0"
 
 [lib]
 doctest = false
@@ -19,7 +19,7 @@ doctest = false
 # only crate that uses it, and cargo unifies features across the graph.
 gpui = { workspace = true, features = ["profiler"], optional = true }
 gpui-fast = { workspace = true, features = ["profiler"] , optional = true }
-web-time = "1"
+web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sysinfo = "0.37"

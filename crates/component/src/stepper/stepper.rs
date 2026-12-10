@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+    App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use gpui_base::LogicalStyledExt as _;
@@ -113,6 +114,7 @@ impl RenderOnce for Stepper {
         let total_items = self.items.len();
         div()
             .id(self.id)
+            .role(Role::List)
             .w_full()
             .when(self.layout.is_horizontal(), |this| {
                 this.h_flex().flex_row_dir(cx)
@@ -122,6 +124,7 @@ impl RenderOnce for Stepper {
             .children(self.items.into_iter().enumerate().map(|(step, item)| {
                 let is_last = step + 1 == total_items;
                 item.step(step)
+                    .total_items(total_items)
                     .with_size(self.size)
                     .checked_step(self.step)
                     .layout(self.layout)
@@ -135,5 +138,54 @@ impl RenderOnce for Stepper {
                         }
                     })
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Element as _;
+
+    struct Probe {
+        facts: Rc<std::cell::RefCell<Option<(Option<Role>, Option<usize>)>>>,
+    }
+
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let facts = self.facts.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let element = Stepper::new("steps")
+                        .items([StepperItem::new(), StepperItem::new(), StepperItem::new()])
+                        .render(window, cx)
+                        .into_element();
+                    let role = element.a11y_role();
+                    let mut node = gpui::accesskit::Node::new(role.unwrap_or(Role::Unknown));
+                    element.write_a11y_info(&mut node);
+                    *facts.borrow_mut() = Some((role, node.size_of_set()));
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_stepper_is_a_list(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let facts = Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let facts = facts.clone();
+            move |_, _| Probe { facts }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (role, size_of_set) = facts
+            .borrow()
+            .expect("the stepper exposes accessibility facts");
+        assert_eq!(role, Some(Role::List));
+        assert_eq!(
+            size_of_set, None,
+            "the step count belongs on each item, not the list"
+        );
     }
 }

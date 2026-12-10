@@ -647,4 +647,108 @@ mod tests {
         draw(cx);
         assert_eq!(center.get() - with_strip, CLOSED_BOTTOM_STRIP);
     }
+
+    /// Dragging a bottom dock with its collapsed tab bar hidden all the way to
+    /// the bottom edge hits 0px mid-drag. The resize tracker must stay mounted
+    /// across frames so the user can drag back up in the same gesture, and
+    /// releasing at 0px must settle cleanly so `toggle_dock` can reopen it.
+    #[gpui::test]
+    fn dragging_a_zero_strip_bottom_dock_to_the_bottom_recovers(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let mut skin = None;
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let this = DockSkin::new(cx);
+            skin = Some(this.clone());
+            DockArea::new("test", None, window, cx).with_renderer(this)
+        });
+        let skin = skin.unwrap();
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let center = Rc::new(std::cell::Cell::new(px(0.)));
+        cx.update(|window, cx| {
+            skin.set_collapsed_tab_bar_visible(false, cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::tabs().panel(MeasuredProbe::new(center.clone(), cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock(
+                    DockPlacement::Bottom,
+                    DockLayout::tabs().panel(MeasuredProbe::new(Rc::default(), cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
+            });
+        });
+
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let drag_step = |cx: &mut VisualTestContext, y: f32| {
+            cx.simulate_mouse_move(point(px(400.), px(y)), MouseButton::Left, Modifiers::none());
+            draw(cx);
+        };
+
+        draw(cx);
+        let open_center_height = center.get();
+
+        // 1. Drag to the bottom edge (0px), render a frame while collapsed,
+        // then drag back up in the same gesture.
+        cx.simulate_mouse_down(
+            point(px(400.), px(400.5)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        drag_step(cx, 406.);
+        drag_step(cx, 600.);
+        assert!(!cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        drag_step(cx, 450.);
+        cx.simulate_mouse_up(
+            point(px(400.), px(450.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Bottom)),
+            Some(px(150.))
+        );
+
+        // 2. Drag to the bottom edge (0px), render a frame, then release.
+        // Reopening via `toggle_dock` must restore the dock's visible height.
+        cx.simulate_mouse_down(
+            point(px(400.), px(450.5)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        drag_step(cx, 456.);
+        drag_step(cx, 600.);
+        cx.simulate_mouse_up(
+            point(px(400.), px(600.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(cx);
+        assert!(!cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert!(center.get() > open_center_height);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Bottom, window, cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Bottom)),
+            Some(px(150.))
+        );
+        assert!(
+            center.get() < px(600.),
+            "reopened bottom dock must actually occupy its saved height"
+        );
+    }
 }

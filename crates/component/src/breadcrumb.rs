@@ -98,6 +98,7 @@ impl RenderOnce for BreadcrumbItem {
             } else {
                 Role::ListItem
             })
+            .aria_label(self.label.clone())
             .child(self.label)
             .text_color(cx.theme().muted_foreground)
             .when(self.is_last, |this| this.text_color(cx.theme().foreground))
@@ -176,6 +177,12 @@ impl RenderOnce for Breadcrumb {
         }
 
         h_flex()
+            // A breadcrumb is a navigation aid, so assistive technology
+            // should reach it as a navigation landmark rather than an
+            // anonymous row of links and list items. A role needs a stateful
+            // element, so give the row an id as well.
+            .id("breadcrumb")
+            .role(Role::Navigation)
             .flex_row_dir(cx)
             .gap_1p5()
             .text_sm()
@@ -231,5 +238,35 @@ mod tests {
         for (disabled, node) in nodes.iter() {
             assert_eq!(node.is_disabled(), *disabled, "disabled {disabled}");
         }
+    }
+
+    #[gpui::test]
+    fn a_breadcrumb_is_a_navigation_landmark(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let element = Breadcrumb::new()
+                .child("Home")
+                .child("Documents")
+                .render(window, cx)
+                .into_element();
+
+            assert_eq!(element.a11y_role(), Some(Role::Navigation));
+        });
+    }
+
+    #[gpui::test]
+    fn a_breadcrumb_item_exposes_its_label(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let mut node = gpui::accesskit::Node::new(Role::Unknown);
+            BreadcrumbItem::new("Documents")
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+
+            assert_eq!(node.label(), Some("Documents"));
+        });
     }
 }

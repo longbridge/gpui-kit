@@ -1,8 +1,10 @@
+extern crate gpui_kit as gpui;
 mod app;
 mod repository;
 
 use std::path::PathBuf;
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, SharedString, WindowBounds, WindowOptions, component::TitleBar, px, size,
 };
@@ -95,10 +97,10 @@ fn main() {
                 app_id: Some("gpui-kit-tig".into()),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Tig::new(repository, window, cx).with_initial_file(file, line))
             })
-            .expect("Failed to open Git history window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

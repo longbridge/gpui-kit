@@ -786,14 +786,19 @@ impl RenderOnce for Button {
             .line_height(relative(1.25))
             .refine_style(&instance_style);
 
-        // The explicit name wins: it exists precisely for the cases where the
-        // visible content is not what a listener needs to hear.
-        let accessibility_label = self
+        // The explicit name wins, then the visible label. An icon-only button
+        // has neither, so its tooltip becomes the name, as it does for Toggle
+        // and as an HTML `title` is the last-resort name; a named button keeps
+        // the tooltip as its description.
+        let tooltip = self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone());
+        let (accessibility_label, description) = match self
             .accessibility_label
             .clone()
-            .or_else(|| self.label.clone());
-        // Like an HTML `title`, the tooltip describes the button.
-        let description = self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone());
+            .or_else(|| self.label.clone())
+        {
+            Some(label) => (Some(label), tooltip),
+            None => (tooltip, None),
+        };
         // A loading button with no icon shows the spinner where an icon would sit.
         let icon = self.icon.or_else(|| {
             self.loading.then(|| {
@@ -1470,6 +1475,62 @@ mod tests {
             Some("Save"),
             "and must not change what is drawn"
         );
+    }
+
+    /// An icon-only button has no visible text, so its tooltip is the
+    /// accessible name, not a description repeated after it. A button that
+    /// already has a name keeps the tooltip as its description.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn an_icon_only_button_is_named_by_its_tooltip(cx: &mut gpui::TestAppContext) {
+        use crate::IconName;
+        use gpui::{Context, Render};
+
+        struct NamingHarness;
+
+        impl Render for NamingHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        Button::new("icon-only")
+                            .icon(IconName::Search)
+                            .tooltip("Search"),
+                    )
+                    .child(
+                        Button::new("labelled")
+                            .label("Save")
+                            .tooltip("Save the document"),
+                    )
+                    .child(
+                        Button::new("named")
+                            .icon(IconName::Plus)
+                            .accessibility_label("Create")
+                            .tooltip("Adds an item"),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| NamingHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            let find = |id: &str| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id.to_string()))
+                    .expect("the button is observed")
+            };
+
+            let icon_only = find("icon-only");
+            assert_eq!(icon_only.label(), Some("Search"));
+            assert_eq!(icon_only.description(), None);
+
+            let labelled = find("labelled");
+            assert_eq!(labelled.label(), Some("Save"));
+            assert_eq!(labelled.description(), Some("Save the document"));
+
+            let named = find("named");
+            assert_eq!(named.label(), Some("Create"));
+            assert_eq!(named.description(), Some("Adds an item"));
+        });
     }
 
     #[gpui::test]

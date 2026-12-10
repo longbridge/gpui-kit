@@ -179,7 +179,7 @@ fn main() {
                 show_42: true,
             })
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

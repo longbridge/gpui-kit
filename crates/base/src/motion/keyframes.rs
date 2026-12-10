@@ -80,10 +80,14 @@ impl<T: Interpolate> Keyframes<T> {
             return self.frames[self.frames.len() - 1].value.clone();
         }
         let from = &self.frames[upper - 1];
-        let to = &self.frames[upper];
-        if from.offset == to.offset {
-            return to.value.clone();
-        }
+        // A later keyframe at the same offset overrides an earlier one, as in
+        // CSS, so the segment runs to the last frame sharing the next offset
+        // rather than the first.
+        let to_ix = upper
+            + self.frames[upper..]
+                .partition_point(|frame| frame.offset == self.frames[upper].offset)
+            - 1;
+        let to = &self.frames[to_ix];
         let segment = (progress - from.offset) / (to.offset - from.offset);
         from.value
             .interpolate(&to.value, from.easing.sample(segment))

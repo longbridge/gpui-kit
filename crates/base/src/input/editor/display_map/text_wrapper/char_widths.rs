@@ -390,6 +390,17 @@ pub(super) fn is_fast_char(c: char) -> bool {
             | '\u{0451}'
             | '\u{2010}'..='\u{2027}'
             | '\u{2030}'..='\u{203A}'
+            // Arrows, math operators, key symbols (⌘ ⌥ ⌃ ⏎), and box drawing
+            // and geometric shapes, without the characters drawn as emoji by default
+            // (⌚ ⌛ ⏩-⏳ ⏸-⏺ ◽ ◾). Notes and changelogs use them often, and a line with
+            // one of them was shaped prefix by prefix again at every new wrap width.
+            | '\u{2190}'..='\u{22FF}'
+            | '\u{2300}'..='\u{2319}'
+            | '\u{231C}'..='\u{23E8}'
+            | '\u{23F4}'..='\u{23F7}'
+            | '\u{23FB}'..='\u{23FF}'
+            | '\u{2500}'..='\u{25FC}'
+            | '\u{25FF}'
             | '\u{3000}'..='\u{3029}'
             | '\u{3030}'..='\u{303F}'
             | '\u{3041}'..='\u{3096}'

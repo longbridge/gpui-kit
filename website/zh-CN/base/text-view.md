@@ -265,7 +265,7 @@ TextView::new(&document).motion(
 
 不设错位时每次更新整块一起淡入。设了错位时，追加的文字按词拆分（词带上其后的空白），中日韩文字按字拆分；一次追加很长时会压缩错位，保证最后一个词在一个淡入时长内开始。追踪器比较的是渲染后的文字而不是源码字节，因此 `set_text` 传入以当前文本为前缀的更长文本会被视为追加；流式过程中被补齐的 Markdown 标记（`**bo` 变成粗体 `bold`）只让发生变化的字形重新淡入，不会整段闪烁。每次只比较更新触及的块，并且只在还有文字在淡入时才请求下一帧。系统开启减少动态效果时跳过淡入。
 
-`TextViewState::set_range_highlights` 在 `rendered_text()`（与纯文本复制得到的文字一致）的指定范围后面绘制背景，应用可以借此显示搜索结果或引用位置，无需重新解析或修改文档样式。这些范围只参与绘制、不参与排版，因此不会改变布局。Markdown 源码里的范围（例如 `selected_source_range()` 返回的范围）可以用 `rendered_text().range_for_source(range)` 转换过来。`reveal_range` 通过视图自身的列表、外层 `gpui::list`，或者其他容器上的 `TextView::on_reveal`，把范围起点所在的行滚动到可见区域内；规则详见[高亮文本范围](../component/text-view.md#高亮文本范围)和[滚动到范围](../component/text-view.md#滚动到范围)。
+`TextViewState::set_range_highlights` 在 `rendered_text()`（与纯文本复制得到的文字一致）的指定范围后面绘制背景，应用可以借此显示搜索结果或引用位置，无需重新解析或修改文档样式。这些范围只参与绘制、不参与排版，因此不会改变布局。Markdown 源码里的范围（例如 `selected_source_range()` 返回的范围）可以用 `rendered_text().range_for_source(range)` 转换过来。`reveal_range` 通过视图自身的列表、外层 `gpui::list`，或者其他容器上的 `TextView::on_reveal`，把范围起点所在的行滚动到可见区域内；规则详见[高亮文本范围](../component/text-view.md#高亮文本范围)和[滚动到范围](../component/text-view.md#滚动到范围)。设为 `hit_testable` 的视图会保留文字绘制的位置，`source_offset_for_point` 可以把窗口坐标换算成源码偏移，`bounds_for_source_offset` 则把源码偏移换算回显示出来的光标；详见[坐标与源码位置](../component/text-view.md#坐标与源码位置)。
 
 通过 `SelectionFormat` 可以选择复制渲染文本或 Markdown 源码；`SelectionFormat::SourceAcrossStyles` 只在选区跨越多种样式时复制源码，例如跨过 `**bold**` 的边界或跨越两个块。链接路由、代码块操作、表格操作、图片和 Markdown 插件继续使用与兼容 API 相同的 builder，详见 [gpui-component TextView 文档](../component/text-view.md)。
 
@@ -282,6 +282,17 @@ cargo run -p gpui-base-examples -- text-view
 ## 显示变化后的选区保持
 
 样式、语法高亮、继承字体或宽度变化时，已完成的选区默认保持相同的逻辑文本范围和复制内容，同时应用新的显示样式和换行布局。移动已挂载的视图不会用旧的鼠标矩形重新计算选区。新的选择操作或显式清除会正常更新选区；替换原文或 Markdown 解析配置仍会清除选区。拥有视图的代码必须保持状态和选择参与者挂载；这个行为不会固定外层虚拟列表中已卸载的行。
+
+## 选区确定后的回调
+
+应用不必轮询 `selected_text()`，`TextView::on_selection_change` 会在选区确定后调用处理函数：拖选后松开指针、双击或三击选中一个词或段落，以及调用 `select_all` 之后。双击和三击要等文字绘制时才会成为一段范围，所以处理函数在绘制它的那一帧之后运行。处理函数收到 `TextViewSelection`，包含复制得到的文字（去掉首尾空白）、能映射回原文时的 Markdown `source_range`，以及选区结束处的窗口坐标 `position`（全选时为 `None`）。已上报的选区被清除时（点击别处、调用 `clear_selection` 或替换文本），处理函数收到 `None`。拖动中的选区和没有选中任何内容的单击不会上报。挂上处理函数之前已有的选区会在第一帧上报；流式追加文本不会再次上报。
+
+```rust
+TextView::new(&state).on_selection_change(|selection, _, cx| match selection {
+    Some(selection) => show_quote_button(&selection.text, selection.position, cx),
+    None => hide_quote_button(cx),
+})
+```
 
 
 ## 构建外部富文本组件

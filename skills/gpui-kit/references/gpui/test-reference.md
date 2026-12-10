@@ -74,11 +74,9 @@ actions!(my_app, [Increment, Decrement]);
 
 #[gpui_kit::test]
 fn test_action_dispatch(cx: &mut TestAppContext) {
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new(|cx| MyComponent::new(cx))
-        }).unwrap()
-    });
+    // `TestAppContext::add_window` opens the window synchronously;
+    // `App::open_window` returns a task.
+    let window = cx.add_window(|_, cx| MyComponent::new(cx));
 
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let counter = window.root(&mut cx).unwrap();
@@ -246,8 +244,7 @@ impl Render for Form {
 #[gpui_kit::test]
 async fn confirming_from_the_keyboard_commits_the_value(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut language = None;
-    let (handle, _view) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -266,14 +263,12 @@ async fn confirming_from_the_keyboard_commits_the_value(cx: &mut TestAppContext)
                         cx,
                     )
                 });
-                language = Some(state.clone());
-                let view = cx.new(|_| Form { language: state });
-                view
+                cx.new(|_| Form { language: state })
             },
         )
-        .expect("open test window")
     });
-    let language = language.unwrap();
+    let (handle, view) = opening.await.expect("open test window");
+    let language = view.read_with(cx, |form, _| form.language.clone());
 
     // Open the menu, move to "Go" and confirm — the same path a user takes.
     cx.update_window(handle.into(), |_, window, cx| {
@@ -383,8 +378,8 @@ fn open_picker(
 ) -> (AnyWindowHandle, Entity<SelectState<Recording>>, Log) {
     cx.update(gpui_kit::init);
     let log = Rc::new(RefCell::new(Vec::new()));
-    let mut language = None;
-    let (handle, _view) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
+        let log = log.clone();
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -394,7 +389,7 @@ fn open_picker(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 let delegate = Recording {
                     items: vec!["Rust", "Go"],
                     accept,
@@ -402,14 +397,18 @@ fn open_picker(
                 };
                 let state =
                     cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(0)), window, cx));
-                language = Some(state.clone());
-                let view = cx.new(|_| Picker { language: state });
-                view
+                cx.new(|_| Picker { language: state })
             },
         )
-        .expect("open test window")
     });
-    (handle.into(), language.unwrap(), log)
+    // `open_window` resolves on a later turn of the executor.
+    cx.run_until_parked();
+    let (handle, view) = cx
+        .foreground_executor()
+        .block_test(opening)
+        .expect("open test window");
+    let language = view.read_with(cx, |picker, _| picker.language.clone());
+    (handle.into(), language, log)
 }
 
 fn confirm_next(cx: &mut TestAppContext, handle: AnyWindowHandle) {

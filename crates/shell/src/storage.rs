@@ -42,6 +42,11 @@ const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_STORE_KEYS: usize = 4096;
 const MAX_STORE_VALUE_BYTES: usize = 1024 * 1024;
 const MAX_FLUSH_WAITERS: usize = 1024;
+/// Byte length of an empty pretty-printed JSON object (`{}`).
+const EMPTY_OBJECT_BYTES: u64 = 2;
+/// Fixed per-entry formatting overhead in `serde_json::to_vec_pretty`:
+/// `  ` (2) + `: ` (2) + `,\n` / outer `\n\n` (2).
+const SCALAR_ENTRY_OVERHEAD_BYTES: u64 = 6;
 
 /// Settles a `flush` once the revision it is waiting for reaches the disk.
 ///
@@ -68,6 +73,9 @@ pub struct Storage {
     /// while `localStorage` needs `--localstorage-file`.
     persisted: bool,
     values: Option<serde_json::Map<String, Json>>,
+    /// Exact byte length of `serde_json::to_vec_pretty(values)`, kept in sync
+    /// incrementally by [`Self::set`], [`Self::remove`], and [`Self::clear`].
+    pretty_bytes: u64,
     /// The outcome of the read done when the path was set, so the first script
     /// call gets the answer rather than the syscall.
     pub(crate) warm: Option<Result<serde_json::Map<String, Json>, String>>,
@@ -117,6 +125,7 @@ impl Storage {
             path,
             persisted: true,
             values: None,
+            pretty_bytes: EMPTY_OBJECT_BYTES,
             warm: None,
             revision: 0,
             written: 0,
@@ -132,15 +141,13 @@ impl Storage {
     pub fn in_memory() -> Self {
         Self {
             values: Some(serde_json::Map::new()),
+            pretty_bytes: EMPTY_OBJECT_BYTES,
             persisted: false,
             ..Self::new(PathBuf::new())
         }
     }
 
-    /// Loads on first use. A missing file is an empty store — a first run is
-    /// not an error. A malformed file is an error, because silently discarding
-    /// a user's settings is worse than refusing to start.
-    pub fn values(&mut self) -> Result<&mut serde_json::Map<String, Json>, String> {
+    fn ensure_loaded(&mut self) -> Result<(), String> {
         if self.values.is_none() {
             // Whatever [`set_storage_path`] read at start-up. The fallback covers
             // a host that never called it, which is already an error the store
@@ -149,9 +156,19 @@ impl Storage {
                 Some(loaded) => loaded,
                 None => self.load(),
             };
-            self.values = Some(loaded?);
+            let values = loaded?;
+            self.pretty_bytes = pretty_map_bytes(&values)?;
+            self.values = Some(values);
         }
-        Ok(self.values.as_mut().expect("just populated"))
+        Ok(())
+    }
+
+    /// Loads on first use. A missing file is an empty store — a first run is
+    /// not an error. A malformed file is an error, because silently discarding
+    /// a user's settings is worse than refusing to start.
+    pub fn values(&mut self) -> Result<&serde_json::Map<String, Json>, String> {
+        self.ensure_loaded()?;
+        Ok(self.values.as_ref().expect("just populated"))
     }
 
     /// Records that the values changed. What makes the change reach the disk is
@@ -161,9 +178,8 @@ impl Storage {
     }
 
     pub fn set(&mut self, key: String, value: Json) -> Result<(), String> {
-        let value_size = serde_json::to_vec(&value)
-            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?
-            .len();
+        let value_size = compact_json_len(&value)
+            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?;
         if value_size > MAX_STORE_VALUE_BYTES {
             return Err(format!(
                 "store value `{key}` is {value_size} bytes, over the \
@@ -171,12 +187,72 @@ impl Storage {
             ));
         }
 
-        let mut candidate = self.values()?.clone();
-        candidate.insert(key, value);
-        validate_values(&candidate)?;
-        self.values = Some(candidate);
+        let new_contribution = entry_pretty_contribution(&key, &value, Some(value_size))
+            .map_err(|error| format!("cannot encode the store: {error}"))?;
+
+        self.ensure_loaded()?;
+        let values = self.values.as_mut().expect("just populated");
+        let len = values.len();
+        match values.entry(key) {
+            serde_json::map::Entry::Occupied(mut occupied) => {
+                let old_contribution =
+                    entry_pretty_contribution(occupied.key(), occupied.get(), None)
+                        .map_err(|error| format!("cannot encode the store: {error}"))?;
+                let new_total = self
+                    .pretty_bytes
+                    .saturating_sub(old_contribution)
+                    .saturating_add(new_contribution);
+                if new_total > MAX_STORE_BYTES {
+                    return Err(format!(
+                        "store is {new_total} bytes, over the {MAX_STORE_BYTES}-byte limit"
+                    ));
+                }
+                occupied.insert(value);
+                self.pretty_bytes = new_total;
+            }
+            serde_json::map::Entry::Vacant(vacant) => {
+                if len >= MAX_STORE_KEYS {
+                    return Err(format!("store exceeded the {MAX_STORE_KEYS}-key limit"));
+                }
+                let new_total = self.pretty_bytes.saturating_add(new_contribution);
+                if new_total > MAX_STORE_BYTES {
+                    return Err(format!(
+                        "store is {new_total} bytes, over the {MAX_STORE_BYTES}-byte limit"
+                    ));
+                }
+                vacant.insert(value);
+                self.pretty_bytes = new_total;
+            }
+        }
         self.touch();
         Ok(())
+    }
+
+    pub fn remove(&mut self, key: &str) -> Result<(), String> {
+        self.ensure_loaded()?;
+        let removed = self.values.as_mut().expect("just populated").remove(key);
+        if let Some(old) = removed {
+            let old_contribution = entry_pretty_contribution(key, &old, None)
+                .map_err(|error| format!("cannot encode the store: {error}"))?;
+            self.pretty_bytes = self
+                .pretty_bytes
+                .saturating_sub(old_contribution)
+                .max(EMPTY_OBJECT_BYTES);
+        }
+        self.touch();
+        Ok(())
+    }
+
+    pub fn clear(&mut self) -> Result<bool, String> {
+        self.ensure_loaded()?;
+        let values = self.values.as_mut().expect("just populated");
+        if values.is_empty() {
+            return Ok(false);
+        }
+        values.clear();
+        self.pretty_bytes = EMPTY_OBJECT_BYTES;
+        self.touch();
+        Ok(true)
     }
 
     /// Whether memory is ahead of the disk.
@@ -355,39 +431,162 @@ impl Storage {
         let Some(values) = &self.values else {
             return Ok(None);
         };
-        validate_values(values)?;
-        serde_json::to_vec_pretty(values)
-            .map(Some)
-            .map_err(|error| format!("cannot encode the store: {error}"))
+        if values.len() > MAX_STORE_KEYS {
+            return Err(format!("store exceeded the {MAX_STORE_KEYS}-key limit"));
+        }
+        if self.pretty_bytes > MAX_STORE_BYTES {
+            return Err(format!(
+                "store is {} bytes, over the {MAX_STORE_BYTES}-byte limit",
+                self.pretty_bytes
+            ));
+        }
+        let mut body = Vec::with_capacity(self.pretty_bytes as usize);
+        serde_json::to_writer_pretty(&mut body, values)
+            .map_err(|error| format!("cannot encode the store: {error}"))?;
+        debug_assert_eq!(body.len() as u64, self.pretty_bytes);
+        if body.len() as u64 > MAX_STORE_BYTES {
+            return Err(format!(
+                "store is {} bytes, over the {MAX_STORE_BYTES}-byte limit",
+                body.len()
+            ));
+        }
+        Ok(Some(body))
     }
 }
 
-fn validate_values(values: &serde_json::Map<String, Json>) -> Result<(), String> {
+/// Zero-allocation [`std::io::Write`] sink that counts emitted bytes.
+struct CountingWriter {
+    bytes: u64,
+}
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(buf.len() as u64);
+        Ok(buf.len())
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.bytes = self.bytes.saturating_add(buf.len() as u64);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializes one `(key, value)` entry inside a one-element JSON object so
+/// `serde_json`'s pretty formatter applies the exact indentation level (1) used
+/// when writing the full store map.
+struct SingleEntry<'a>(&'a str, &'a Json);
+
+impl serde::Serialize for SingleEntry<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(self.0, self.1)?;
+        map.end()
+    }
+}
+
+/// Exact byte length of `text` encoded as a JSON string by `serde_json`,
+/// without allocating a buffer.
+fn json_string_encoded_len(text: &str) -> u64 {
+    let mut bytes = 2_u64 + text.len() as u64;
+    for &byte in text.as_bytes() {
+        if byte < 0x20 {
+            bytes += match byte {
+                b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
+                _ => 5,
+            };
+        } else if byte == b'"' || byte == b'\\' {
+            bytes += 1;
+        }
+    }
+    bytes
+}
+
+fn compact_json_len(value: &Json) -> Result<usize, serde_json::Error> {
+    match value {
+        Json::Null => Ok(4),
+        Json::Bool(true) => Ok(4),
+        Json::Bool(false) => Ok(5),
+        Json::String(text) => Ok(json_string_encoded_len(text) as usize),
+        _ => {
+            let mut writer = CountingWriter { bytes: 0 };
+            serde_json::to_writer(&mut writer, value)?;
+            Ok(writer.bytes as usize)
+        }
+    }
+}
+
+/// Exact byte contribution of `(key, value)` to `serde_json::to_vec_pretty(map)`.
+///
+/// For any map of `n >= 0` entries, `serde_json::to_vec_pretty(map).len()` equals
+/// `EMPTY_OBJECT_BYTES + sum(entry_pretty_contribution(k, v))`:
+/// - `n = 0`: `{}` -> 2
+/// - `n = 1`: `{\n  <k>: <v>\n}` -> `4 + entry` = `2 + (entry + 2)`
+/// - `n >= 2`: each additional entry adds `,\n` (2) + `entry` = `entry + 2`.
+fn entry_pretty_contribution(
+    key: &str,
+    value: &Json,
+    compact_value_bytes: Option<usize>,
+) -> Result<u64, serde_json::Error> {
+    match value {
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => {
+            let value_bytes = match compact_value_bytes {
+                Some(bytes) => bytes as u64,
+                None => compact_json_len(value)? as u64,
+            };
+            Ok(SCALAR_ENTRY_OVERHEAD_BYTES + json_string_encoded_len(key) + value_bytes)
+        }
+        Json::Array(_) | Json::Object(_) => {
+            let mut writer = CountingWriter { bytes: 0 };
+            serde_json::to_writer_pretty(&mut writer, &SingleEntry(key, value))?;
+            Ok(writer.bytes - EMPTY_OBJECT_BYTES)
+        }
+    }
+}
+
+fn pretty_map_bytes(values: &serde_json::Map<String, Json>) -> Result<u64, String> {
+    if values.is_empty() {
+        return Ok(EMPTY_OBJECT_BYTES);
+    }
+    let mut total = EMPTY_OBJECT_BYTES;
+    for (key, value) in values {
+        let contribution = entry_pretty_contribution(key, value, None)
+            .map_err(|error| format!("cannot encode the store: {error}"))?;
+        total = total.saturating_add(contribution);
+    }
+    Ok(total)
+}
+
+fn validate_values(values: &serde_json::Map<String, Json>) -> Result<u64, String> {
     if values.len() > MAX_STORE_KEYS {
         return Err(format!("store exceeded the {MAX_STORE_KEYS}-key limit"));
     }
+    // Persistence uses pretty JSON, so enforce the limit against the bytes
+    // that will actually be written rather than a smaller compact estimate.
+    let mut total = EMPTY_OBJECT_BYTES;
     for (key, value) in values {
-        let size = serde_json::to_vec(value)
-            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?
-            .len();
+        let size = compact_json_len(value)
+            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?;
         if size > MAX_STORE_VALUE_BYTES {
             return Err(format!(
                 "store value `{key}` is {size} bytes, over the \
                  {MAX_STORE_VALUE_BYTES}-byte per-value limit"
             ));
         }
+        let contribution = entry_pretty_contribution(key, value, Some(size))
+            .map_err(|error| format!("cannot encode the store: {error}"))?;
+        total = total.saturating_add(contribution);
     }
-    // Persistence uses pretty JSON, so enforce the limit against the bytes
-    // that will actually be written rather than a smaller compact estimate.
-    let size = serde_json::to_vec_pretty(values)
-        .map_err(|error| format!("cannot encode the store: {error}"))?
-        .len() as u64;
-    if size > MAX_STORE_BYTES {
+    if total > MAX_STORE_BYTES {
         return Err(format!(
-            "store is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"
+            "store is {total} bytes, over the {MAX_STORE_BYTES}-byte limit"
         ));
     }
-    Ok(())
+    Ok(total)
 }
 
 fn store_too_large(path: &Path, size: u64) -> String {
@@ -785,6 +984,119 @@ mod tests {
             error.contains("store is") && error.contains("byte limit"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn json_string_encoded_len_matches_serde_json_for_all_ascii_and_utf8() {
+        for byte in 0_u8..=0x7f {
+            let text = String::from(byte as char);
+            let expected = serde_json::to_vec(&text).expect("encode ascii").len() as u64;
+            assert_eq!(
+                json_string_encoded_len(&text),
+                expected,
+                "mismatch for ASCII byte 0x{byte:02x}"
+            );
+        }
+        for sample in [
+            "",
+            "plain ascii 123",
+            "quotes \" and \\ backslash / slash",
+            "\x00\x01\x08\t\n\x0c\r\x1f\x7f",
+            "中文 🚀 café \u{2028}\u{2029}",
+        ] {
+            let expected = serde_json::to_vec(sample).expect("encode sample").len() as u64;
+            assert_eq!(
+                json_string_encoded_len(sample),
+                expected,
+                "mismatch for sample {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_pretty_bytes_matches_serialized_output_across_mutations() {
+        let mut store = Storage::in_memory();
+        let assert_synced = |store: &mut Storage| {
+            let expected = serde_json::to_vec_pretty(store.values().expect("values"))
+                .expect("pretty encode")
+                .len() as u64;
+            assert_eq!(store.pretty_bytes, expected);
+            assert_eq!(
+                validate_values(store.values().expect("values")).expect("valid"),
+                expected
+            );
+        };
+
+        assert_synced(&mut store);
+
+        // Scalar entries with escaping and unicode.
+        store
+            .set("a\"b\n".into(), Json::String("line1\nline2\t\"\\".into()))
+            .expect("insert escaped string");
+        assert_synced(&mut store);
+        store.set("flag".into(), Json::Bool(true)).expect("bool");
+        store.set("empty".into(), Json::Null).expect("null");
+        store
+            .set("num".into(), serde_json::json!(12345.6789))
+            .expect("number");
+        assert_synced(&mut store);
+
+        // Nested arrays and objects (including empty containers) at indent level 1+.
+        store
+            .set(
+                "nested".into(),
+                serde_json::json!({
+                    "empty_obj": {},
+                    "empty_arr": [],
+                    "items": [1, {"deep": ["中文", "\x00"]}, false]
+                }),
+            )
+            .expect("nested");
+        assert_synced(&mut store);
+
+        // Overwrite growing and shrinking existing keys (scalar <-> compound).
+        store
+            .set("nested".into(), Json::String("now-short".into()))
+            .expect("shrink overwrite");
+        assert_synced(&mut store);
+        store
+            .set("flag".into(), serde_json::json!([1, 2, 3, {"k": "v"}]))
+            .expect("grow overwrite");
+        assert_synced(&mut store);
+
+        // Remove missing key and existing keys.
+        store.remove("does-not-exist").expect("remove missing");
+        assert_synced(&mut store);
+        store.remove("flag").expect("remove existing");
+        assert_synced(&mut store);
+        store.remove("a\"b\n").expect("remove escaped");
+        assert_synced(&mut store);
+
+        // Clear back to empty object.
+        assert!(store.clear().expect("clear non-empty"));
+        assert_synced(&mut store);
+        assert!(!store.clear().expect("clear empty"));
+        assert_synced(&mut store);
+
+        // Aggregate byte limit rejects without mutating values or pretty_bytes.
+        let chunk = "x".repeat(MAX_STORE_VALUE_BYTES - 32);
+        for index in 0..8 {
+            store
+                .set(format!("chunk-{index}"), Json::String(chunk.clone()))
+                .expect("within aggregate limit");
+        }
+        let bytes_before = store.pretty_bytes;
+        let len_before = store.values().expect("values").len();
+        let error = store
+            .set("overflow".into(), Json::String(chunk))
+            .expect_err("aggregate byte limit");
+        assert!(
+            error.contains("store is") && error.contains("byte limit"),
+            "{error}"
+        );
+        assert_eq!(store.pretty_bytes, bytes_before);
+        assert_eq!(store.values().expect("values").len(), len_before);
+        assert_synced(&mut store);
     }
 
     #[test]

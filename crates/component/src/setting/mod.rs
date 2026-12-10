@@ -2,6 +2,7 @@ mod fields;
 mod group;
 mod item;
 mod page;
+mod reveal;
 mod settings;
 
 pub use fields::*;

@@ -3,8 +3,8 @@
 //! Wrapping a line measures many of its prefixes. Shaping each one dominates the cost of loading
 //! a large document, while in a monospace font a shaped width depends only on how many
 //! characters there are. The width of every count is read once from the glyph positions of one
-//! shaped run. A lookup must reproduce the shaped widths bit for bit, or a break could move, so a
-//! font is only used here after its shaped widths have been checked against the table.
+//! shaped run. A lookup must reproduce the shaped widths up to `f32` rounding, or a break could
+//! move, so a font is only used here after its shaped widths have been checked against the table.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -76,7 +76,10 @@ impl MonospaceWidths {
             .chain(singles)
             .chain(pairs)
             .chain(ligatures)
-            .all(|sample| this.width(sample.len()) == Some(measure(&sample)))
+            .all(|sample| {
+                this.width(sample.len())
+                    .is_some_and(|width| same_width(width, measure(&sample)))
+            })
             .then_some(this)
     }
 
@@ -105,6 +108,22 @@ impl MonospaceWidths {
     pub(super) fn width(&self, chars: usize) -> Option<Pixels> {
         self.widths.get(chars).copied()
     }
+}
+
+/// Whether a table width and a shaped width are the same up to `f32` rounding.
+///
+/// The table reads glyph positions inside one long run, while a line shaped on its own reports
+/// its width summed separately. For an advance that is not a short binary fraction (JetBrains
+/// Mono at some sizes) the two differ in the last bits: 85.68001 against 85.68, and at worst
+/// 783.36005 against 783.3596 (4.6 times `f32::EPSILON` of the width). Exact equality rejected
+/// the font and sent every long soft-wrapped line through the shaper at every new wrap width.
+/// The allowance is a share of the width (about 0.0015px at 800px), far below anything a break
+/// could depend on; a font whose widths really differ (kerning, ligatures, a snapped grid)
+/// still differs by much more.
+fn same_width(table: Pixels, shaped: Pixels) -> bool {
+    const F32_STEPS: f32 = 16.0;
+    let (table, shaped) = (f32::from(table), f32::from(shaped));
+    (table - shaped).abs() <= table.abs().max(1.0) * F32_STEPS * f32::EPSILON
 }
 
 /// Results of [`MonospaceWidths::detect`] by font and font size bits.

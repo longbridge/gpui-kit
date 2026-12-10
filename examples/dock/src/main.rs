@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use anyhow::{Context as _, Result};
 use gpui_kit::component::{
     IconName, Root, Sizable,
@@ -438,11 +439,13 @@ impl StoryWorkspace {
                 ..gpui_kit::component::TitleBar::window_options()
             };
 
-            let (window, _) = cx.update(|cx| {
-                gpui_kit::open_window(options, cx, |window, cx| {
-                    cx.new(|cx| StoryWorkspace::new(window, cx))
+            let (window, _) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(options, cx, |window, cx| {
+                        cx.new(|cx| StoryWorkspace::new(window, cx))
+                    })
                 })
-            })?;
+                .await?;
             let window = window.downcast::<Root>().expect("kit window has a Root");
 
             window
