@@ -357,7 +357,9 @@ impl TreeState {
         let Some(entry) = self.entries.get(ix) else {
             return;
         };
-        if !entry.is_folder() {
+        // A disabled entry is inert: the pointer path skips it when rendering,
+        // and the keyboard path lands here, so the guard belongs here too.
+        if !entry.is_folder() || entry.is_disabled() {
             return;
         }
 
@@ -730,6 +732,36 @@ mod tests {
             );
             assert!(!press(collapse, cx), "{direction:?}: {collapse} collapses");
         }
+    }
+
+    /// A disabled entry is inert for the keyboard as it is for the pointer:
+    /// the arrow keys and Confirm must not expand or collapse it.
+    #[gpui::test]
+    fn a_disabled_entry_ignores_keyboard_expansion(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        let collector = cx.new(|cx| EventCollector::new(&state, cx));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("src", "src")
+                            .disabled(true)
+                            .child(TreeItem::new("src/lib.rs", "lib.rs")),
+                    ],
+                    cx,
+                );
+                state.set_selected_index(Some(0), cx);
+                state.on_action_right(&SelectRight, window, cx);
+                state.on_action_left(&SelectLeft, window, cx);
+                state.on_action_confirm(&Confirm { secondary: false }, window, cx);
+            });
+        });
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.entries.len(), 1, "a disabled entry must not expand");
+        });
+        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
+        assert!(events.is_empty(), "no expansion event: {events:?}");
     }
 
     struct TreeHarness {
