@@ -215,10 +215,19 @@ impl DescriptionList {
     fn group_item_rows(items: Vec<DescriptionItem>, columns: usize) -> Vec<Vec<DescriptionItem>> {
         let mut rows = vec![];
         let mut current_span = 0;
-        for item in items.into_iter() {
+        for mut item in items.into_iter() {
             // An item cannot span more than the whole row: a wider span would
             // open an empty row in front of it and then overflow its own.
             let span = item._span().unwrap_or(columns).min(columns);
+            // Keep the clamped span on the item itself: rendering reads the
+            // item's span back, so clamping only the local copy would leave
+            // the rendered cell wider than its row.
+            if let DescriptionItem::Item {
+                span: item_span, ..
+            } = &mut item
+            {
+                *item_span = span;
+            }
             if rows.is_empty() {
                 rows.push(vec![]);
             }
@@ -397,5 +406,7 @@ mod tests {
         let rows = super::DescriptionList::group_item_rows(items, 3);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| !row.is_empty()));
+        assert_eq!(rows[0][0]._span(), Some(3));
+        assert_eq!(rows[1][0]._span(), Some(1));
     }
 }
