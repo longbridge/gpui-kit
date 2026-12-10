@@ -1188,6 +1188,42 @@ mod tests {
         assert!(short < long, "{short} < {long}");
         assert_eq!(start, long, "the switch shows the new width at once");
     }
+    /// A press away from the trigger dismisses the tooltip at once. GPUI's
+    /// native tooltip clears on any mouse down; a managed one stayed up over
+    /// the press for its whole grace period.
+    #[gpui::test]
+    fn a_press_away_dismisses_the_tooltip_during_its_grace_period(cx: &mut TestAppContext) {
+        let builds = Rc::new(Cell::new(0));
+        let (mut cx, _) = open(cx, false, builds);
+        let at = point(px(50.), px(25.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        // Leaving the trigger starts the grace period, during which the
+        // tooltip is still painted.
+        let away = point(px(300.), px(300.));
+        cx.simulate_mouse_move(away, None, Default::default());
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.simulate_mouse_down(away, MouseButton::Left, Default::default());
+        assert_tooltip_painted(&mut cx, 0, false);
+    }
+
+    /// Any button dismisses the tooltip, as the native tooltip does, not only
+    /// the left press the trigger itself listens for.
+    #[gpui::test]
+    fn a_right_press_dismisses_the_tooltip(cx: &mut TestAppContext) {
+        let builds = Rc::new(Cell::new(0));
+        let (mut cx, _) = open(cx, false, builds);
+        let at = point(px(50.), px(25.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        assert_tooltip_painted(&mut cx, 0, false);
+    }
 
     struct MovingTrigger {
         left: gpui::Pixels,
