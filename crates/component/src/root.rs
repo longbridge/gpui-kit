@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{
     App, AppContext, Bounds, Context, DefiniteLength, DispatchPhase, ElementId, Entity,
-    FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseMoveEvent,
+    FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakFocusHandle, Window,
     canvas, deferred, div, prelude::FluentBuilder as _,
 };
@@ -842,15 +842,20 @@ impl WindowState {
             .is_some_and(|state| state.tooltip_pressed_trigger == Some(bounds))
     }
 
-    /// Ends the press on the first pointer move outside the trigger. It is
-    /// window-level because a removed or moved trigger never reports a
-    /// hover-leave.
+    /// Ends the press on the first pointer move outside the trigger, and
+    /// dismisses the tooltip on any press.
+    ///
+    /// It is window-level because a removed or moved trigger never reports a
+    /// hover-leave, and because a press that lands anywhere else must clear
+    /// the tooltip its trigger left in the grace period: GPUI's native
+    /// tooltip clears on any mouse down too.
     ///
     /// The listener is always mounted and reads the pressed trigger on each
     /// move, so neither a press nor its end has to render the window state
     /// again to add or remove it.
     fn tooltip_press_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let state = cx.entity().downgrade();
+        let press_state = state.clone();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
@@ -868,6 +873,16 @@ impl WindowState {
                     if pressed_elsewhere {
                         state.update(cx, |state, _| state.tooltip_pressed_trigger = None);
                     }
+                });
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let Some(state) = press_state.upgrade() else {
+                        return;
+                    };
+                    let overlay = state.read(cx).tooltip_overlay.clone();
+                    overlay.update(cx, |overlay, cx| overlay.hide(cx));
                 });
             },
         )
