@@ -57,9 +57,14 @@ impl ProgressCircle {
 
     /// Set the percentage value of the progress circle.
     ///
-    /// The value should be between 0.0 and 100.0.
+    /// The value should be between 0.0 and 100.0. Values outside the range are
+    /// clamped, and `NaN` is treated as `0.0`.
     pub fn value(mut self, value: f32) -> Self {
-        self.value = value.clamp(0., 100.);
+        self.value = if value.is_nan() {
+            0.
+        } else {
+            value.clamp(0., 100.)
+        };
         self
     }
 
@@ -202,6 +207,21 @@ impl RenderOnce for ProgressCircle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_finite_values_clamp_to_the_range() {
+        assert_eq!(ProgressCircle::new("progress").value(f32::NAN).value, 0.);
+        assert_eq!(
+            ProgressCircle::new("progress").value(f32::INFINITY).value,
+            100.
+        );
+        assert_eq!(
+            ProgressCircle::new("progress")
+                .value(f32::NEG_INFINITY)
+                .value,
+            0.
+        );
+    }
 
     #[test]
     fn stores_an_explicit_accessibility_label() {
