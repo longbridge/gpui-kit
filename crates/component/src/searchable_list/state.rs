@@ -271,13 +271,22 @@ where
 
     // MARK: Mutation (no cx — callers emit events and notify)
 
-    /// Add an index+item pair to the selection; no-op if already present.
-    pub(crate) fn add_by_item(&mut self, index: IndexPath, item: D::Item) {
-        if self.selection.iter().any(|(ix, _)| ix == &index) {
-            return;
+    /// Add an index+item pair to the selection.
+    ///
+    /// Returns whether it was added: an item whose value is already selected is
+    /// not added again, whichever row it occupies now.
+    pub(crate) fn add_by_item(&mut self, index: IndexPath, item: D::Item) -> bool {
+        if self
+            .selection
+            .iter()
+            .any(|(_, selected)| selected.value() == item.value())
+        {
+            return false;
         }
 
         self.selection.push((index, item));
+
+        true
     }
 
     /// Remove an index from the selection by index path.
@@ -295,17 +304,11 @@ where
     ///
     /// Requires `cx` only to read the list entity; does not notify.
     pub fn add_selected_index(&mut self, index: IndexPath, cx: &App) -> bool {
-        if self.selection.iter().any(|(ix, _)| ix == &index) {
-            return false;
-        }
-
-        let Some(item) = self.list.read(cx).delegate().delegate.item(index) else {
+        let Some(item) = self.list.read(cx).delegate().delegate.item(index).cloned() else {
             return false;
         };
 
-        self.add_by_item(index, item.clone());
-
-        true
+        self.add_by_item(index, item)
     }
 
     /// Remove a single index from the selection.
