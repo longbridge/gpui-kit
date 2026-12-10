@@ -1,0 +1,29 @@
+[package]
+name = "gpui-kit-native-http"
+version = "0.13.0"
+edition.workspace = true
+publish = false
+
+[features]
+default = ["dep:gpui"]
+gpui-fast = ["dep:gpui-fast"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+anyhow.workspace = true
+bytes = "1"
+futures = "0.3"
+gpui = { workspace = true, optional = true }
+gpui-fast = { workspace = true, optional = true }
+log.workspace = true
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+reqwest = { version = "0.12.15", default-features = false, features = [
+    "http2",
+    "macos-system-configuration",
+    "rustls-tls-native-roots",
+    "socks",
+    "stream",
+] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
