@@ -570,7 +570,9 @@ where
                 });
 
         if unquoted {
-            self.w.write_all(b)
+            // The value is written without quotes, so the characters that
+            // would end it or start a character reference must be escaped.
+            self.write(b, reserved_entity)
         } else if double {
             self.write_attribute_value(b, b"'", reserved_entity_with_apos)
         } else {
@@ -951,6 +953,32 @@ mod tests {
                 .omit_doctype(true)
                 .collapse_whitespace(collapse_whitespace)
                 .preserve_comments(preserve_comments);
+            minifier.minify(&mut input.as_bytes()).unwrap();
+
+            let s = str::from_utf8(&w).unwrap();
+
+            assert_eq!(expected, s);
+        }
+    }
+
+    #[test]
+    fn test_unquoted_attribute_values_escape_markup() {
+        for &(input, expected) in &[
+            // A raw `&` would start a character reference on the next parse:
+            // the value `x&amp;y` would come back as `x&y`.
+            (
+                r#"<a href="x&amp;amp;y">x</a>"#,
+                "<a href=x&#38;amp;y>x</a>",
+            ),
+            // A raw `<` or `>` would break the unquoted value and the tag.
+            (
+                r#"<a title="a&lt;b&gt;c">x</a>"#,
+                "<a title=a&lt;b&gt;c>x</a>",
+            ),
+        ] {
+            let mut w = vec![];
+            let mut minifier = Minifier::new(&mut w);
+            minifier.omit_doctype(true);
             minifier.minify(&mut input.as_bytes()).unwrap();
 
             let s = str::from_utf8(&w).unwrap();
