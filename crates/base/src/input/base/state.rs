@@ -1420,12 +1420,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Replace the entire text content while preserving undo history.
+    /// Replace the entire text content.
     ///
-    /// Unlike [`set_value`](Self::set_value), this method records the
-    /// replacement in the undo stack, allowing the user to undo/redo
-    /// the change. The selection is placed at the end of the new text
-    /// for single-line inputs, or cleared (0..0) for multi-line inputs.
+    /// For editable inputs, this method records the replacement in the undo
+    /// stack, allowing the user to undo or redo the change. The selection is
+    /// placed at the end of the new text for single-line inputs, or cleared
+    /// (0..0) for multi-line inputs.
     ///
     /// Use this when programmatically replacing the full text but the
     /// user should still be able to undo the operation — e.g. formatting.
@@ -1447,6 +1447,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// The `disabled` and `readonly` modes only reject the changes made by the
     /// user, the programmatic APIs must always be able to update the text.
+    /// The undo manager continues to respect the original editability.
     pub(super) fn with_edits_allowed(&mut self, f: impl FnOnce(&mut Self)) {
         let (was_disabled, was_readonly) = (self.disabled, self.readonly);
         (self.disabled, self.readonly) = (false, false);
@@ -1546,15 +1547,18 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[allow(unused)]
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self.undo_manager.set_enabled(self.is_editable());
         self
     }
 
+    /// Set disabled mode. Disabling the input clears its undo and redo history.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {
             return;
         }
 
         self.disabled = disabled;
+        self.undo_manager.set_enabled(self.is_editable());
         if disabled {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
@@ -1572,15 +1576,18 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[allow(unused)]
     pub(crate) fn readonly(mut self, readonly: bool) -> Self {
         self.readonly = readonly;
+        self.undo_manager.set_enabled(self.is_editable());
         self
     }
 
+    /// Set read-only mode. Making the input read-only clears its undo and redo history.
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         if self.readonly == readonly {
             return;
         }
 
         self.readonly = readonly;
+        self.undo_manager.set_enabled(self.is_editable());
         if readonly {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
@@ -5651,8 +5658,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         let selection_before = *self.active_selection();
 
-        let starts_composition = self.ime_marked_range.is_none();
-        if starts_composition {
+        // A change in editability can discard the transaction for a live preedit.
+        let opens_transaction =
+            self.ime_marked_range.is_none() || !self.undo_manager.has_open_transaction();
+        if opens_transaction {
             // Even a canceled preedit separates the typing gestures on either
             // side; its no-op transaction must not reconnect those gestures.
             self.undo_manager.break_transaction_coalescing();
@@ -5699,7 +5708,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 && self.is_valid_input(&old_text.to_string(), cx)
             {
                 self.text = old_text;
-                if starts_composition {
+                if opens_transaction {
                     self.undo_manager.commit_transaction();
                 }
                 return;
@@ -6177,6 +6186,7 @@ mod tests {
             });
         });
         assert_eq!(state.read_with(cx, |state, _| state.value()), "updated🦀");
+        assert!(state.read_with(cx, |state, _| state.undo_manager.has_undos()));
         assert_eq!(changes.get(), 1);
         for disabled in [false, true] {
             cx.update(|window, cx| {
@@ -6202,14 +6212,15 @@ mod tests {
             window.draw(cx).clear(cx);
             window.dispatch_action(Box::new(Undo), cx);
         });
-        assert_eq!(state.read_with(cx, |state, _| state.value()), "initial");
+        assert_eq!(state.read_with(cx, |state, _| state.value()), "updated🦀");
+        let masked_action = gpui::accesskit::ActionData::Value("masked🦀".into());
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state.set_masked(true, window, cx);
-                state.handle_accessibility_set_value(Some(&action), window, cx);
+                state.handle_accessibility_set_value(Some(&masked_action), window, cx);
             });
         });
-        assert_eq!(state.read_with(cx, |state, _| state.value()), "updated🦀");
+        assert_eq!(state.read_with(cx, |state, _| state.value()), "masked🦀");
     }
 
     #[gpui::test]
@@ -9902,6 +9913,65 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_readonly_textarea_does_not_record_programmatic_edits(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state.readonly(true));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("first\nold", window, cx);
+                state.set_selected_range(6..9, cx);
+                state.replace("new", window, cx);
+                state.insert("\nlast", window, cx);
+                assert_eq!(state.value(), "first\nnew\nlast");
+                assert!(!state.undo_manager.has_undos());
+
+                state.replace_all("replacement", window, cx);
+                assert_eq!(state.value(), "replacement");
+                assert!(!state.undo_manager.has_undos());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_leaving_editable_mode_clears_undo_and_redo(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("original", window, cx);
+                state.insert(" one", window, cx);
+                state.insert(" two", window, cx);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "original one");
+                assert!(state.undo_manager.has_undos());
+
+                state.set_readonly(true, cx);
+                assert!(!state.undo_manager.has_undos());
+                state.set_disabled(true, cx);
+                state.set_readonly(false, cx);
+                state.insert(" disabled", window, cx);
+                assert_eq!(state.value(), "original one disabled");
+                assert!(!state.undo_manager.has_undos());
+
+                state.set_disabled(false, cx);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.value(), "original one disabled");
+
+                state.insert(" editable", window, cx);
+                assert_eq!(state.value(), "original one disabled editable");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "original one disabled");
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.value(), "original one disabled editable");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_undo_manager_composition_isolated_from_long_typing(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -10996,6 +11066,29 @@ mod tests {
                 assert_eq!(state.value(), "a");
                 state.redo(&Redo, window, cx);
                 assert_eq!(state.value(), "a是");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_manager_composition_resumes_after_readonly(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("a", window, cx);
+                state.replace_and_mark_text_in_range(None, "s", None, window, cx);
+                state.set_readonly(true, cx);
+                state.set_readonly(false, cx);
+                state.replace_and_mark_text_in_range(None, "sh", None, window, cx);
+                state.replace_text_in_range(None, "是", window, cx);
+                assert_eq!(state.value(), "a是");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "as");
+                assert!(!state.undo_manager.has_undos());
             });
         });
     }
