@@ -232,7 +232,17 @@ impl NavStackState {
             self.push(view, motion, cx);
             return None;
         };
+        let view: AnyView = view.into();
+        let same_page = view.entity_id() == replaced.0.entity_id();
         self.history.replace_current(NavEntry::new(view));
+        // Swapping a page for itself shows nothing to animate, and the two
+        // sides of the transition would be one page, which cannot have its
+        // exit and its entrance at once. Keep it a plain re-render.
+        if same_page {
+            cx.emit(NavStackEvent::Replaced);
+            cx.notify();
+            return Some(replaced.0);
+        }
         self.finish(
             Some(replaced.clone()),
             NavOperation::Replace,
@@ -363,7 +373,7 @@ impl RenderOnce for NavStack {
         // 1 → 0, reversing if the change is interrupted, and both pages of
         // the change read their progress from it.
         let change = transit.and_then(|transit| {
-            let sample = Presence::new(page_id(&transit.outgoing), false)
+            let sample = Presence::new(page_id(&transit.outgoing, transit.index), false)
                 .transition(transition.clone())
                 .sample(window, cx);
             if sample.should_render() {
@@ -384,7 +394,7 @@ impl RenderOnce for NavStack {
             } else {
                 Transition::new(Duration::ZERO)
             };
-            Presence::new(page_id(current), true)
+            Presence::new(page_id(current, depth.saturating_sub(1)), true)
                 .transition(transition)
                 .sample(window, cx);
         }
@@ -449,8 +459,18 @@ impl RenderOnce for NavStack {
     }
 }
 
-fn page_id(view: &AnyView) -> ElementId {
-    ("nav-stack", view.entity_id()).into()
+/// Identifies one mounted page of the stack.
+///
+/// A view can be on the stack twice (a page pushed over itself, as the stack
+/// documents), and the incoming and outgoing pages of one change are then the
+/// same view. They still need separate presence, or each one resets the
+/// other's transition every frame and the change never finishes, so the
+/// page's position is part of its identity: the outgoing page keeps the
+/// position it had on the stack, which is also the one it had as the current
+/// page, so an interrupted change still reverses from where it is.
+fn page_id(view: &AnyView, index: usize) -> ElementId {
+    let page: ElementId = ("nav-stack", view.entity_id()).into();
+    (page, index.to_string()).into()
 }
 
 /// One mounted view of a [`NavStack`], handed to the item renderer.
@@ -809,6 +829,66 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(stack.read_with(cx, |stack, _| stack.transit.is_none()));
+    }
+
+    /// A view pushed over itself is still two entries, as the stack documents,
+    /// so the incoming and outgoing pages of the change are different pages
+    /// and need different presence. Keyed by the view alone, the incoming
+    /// page reset the outgoing one's exit on every frame, and the change
+    /// never finished.
+    #[gpui::test]
+    fn pushing_a_view_over_itself_still_finishes_the_change(cx: &mut TestAppContext) {
+        let stack = cx.new(|_| NavStackState::new());
+        let root = page(cx);
+        let (_, cx) = cx.add_window_view({
+            let stack = stack.clone();
+            move |_, _| Host { stack }
+        });
+        stack.update(cx, |stack, cx| {
+            stack.push(root.clone(), NavMotion::Immediate, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        stack.update(cx, |stack, cx| stack.push(root, NavMotion::Animated, cx));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(stack.read_with(cx, |stack, _| stack.transit.is_some()));
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(stack.read_with(cx, |stack, _| stack.transit.is_some()));
+
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            stack.read_with(cx, |stack, _| stack.transit.is_none()),
+            "the outgoing page never finished its exit"
+        );
+    }
+
+    /// Swapping a page for itself shows nothing to animate, and both sides of
+    /// the change would be that one page. Sharing one presence, each side
+    /// reset the other's transition every frame and the change never finished.
+    #[gpui::test]
+    fn replacing_a_view_with_itself_does_not_start_a_change(cx: &mut TestAppContext) {
+        let stack = cx.new(|_| NavStackState::new());
+        let root = page(cx);
+        let (_, cx) = cx.add_window_view({
+            let stack = stack.clone();
+            move |_, _| Host { stack }
+        });
+        stack.update(cx, |stack, cx| {
+            stack.push(root.clone(), NavMotion::Immediate, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        stack.update(cx, |stack, cx| stack.replace(root, NavMotion::Animated, cx));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            stack.read_with(cx, |stack, _| stack.transit.is_none()),
+            "the page replaced with itself never finished its change"
+        );
     }
 
     #[gpui::test]
