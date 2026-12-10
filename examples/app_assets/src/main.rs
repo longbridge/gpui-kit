@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use anyhow::anyhow;
 use gpui_kit::component::{IconName, v_flex};
 use gpui_kit::*;

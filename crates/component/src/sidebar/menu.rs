@@ -1,5 +1,6 @@
 use crate::{
-    ActiveTheme as _, Collapsible, Icon, IconName, Placement, Sizable as _, StyledExt,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IconName, Placement, Sizable as _,
+    StyledExt,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{ContextMenuExt, PopupMenu},
@@ -180,11 +181,13 @@ impl SidebarMenu {
     }
 
     /// Add multiple [`SidebarMenuItem`] child menu items to the sidebar menu.
+    ///
+    /// Like [`SidebarMenu::child`], this adds to the items already added.
     pub fn children(
         mut self,
         children: impl IntoIterator<Item = impl Into<SidebarMenuItem>>,
     ) -> Self {
-        self.items = children.into_iter().map(Into::into).collect();
+        self.items.extend(children.into_iter().map(Into::into));
         self
     }
 }
@@ -410,8 +413,9 @@ impl SidebarMenuItem {
         self
     }
 
+    /// Add multiple child items to the submenu, keeping the ones already added.
     pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Self>>) -> Self {
-        self.children = children.into_iter().map(Into::into).collect();
+        self.children.extend(children.into_iter().map(Into::into));
         self
     }
 
@@ -679,6 +683,7 @@ impl PreparedItem {
                                         .xsmall()
                                         .ghost()
                                         .tab_stop(focus.is_none())
+                                        .disabled(is_disabled)
                                         .accessibility_label(item.caret_accessibility_label())
                                         .aria_expanded(is_open)
                                         .icon(
@@ -701,16 +706,18 @@ impl PreparedItem {
                                                 },
                                             ),
                                         )
-                                        .on_click({
-                                            move |_, _, cx| {
-                                                // Avoid trigger item click, just expand/collapse submenu
-                                                cx.stop_propagation();
-                                                set_submenu_open(
-                                                    &open_state,
-                                                    !*open_state.read(cx),
-                                                    cx,
-                                                );
-                                            }
+                                        .when(!is_disabled, |this| {
+                                            this.on_click({
+                                                move |_, _, cx| {
+                                                    // Avoid trigger item click, just expand/collapse submenu
+                                                    cx.stop_propagation();
+                                                    set_submenu_open(
+                                                        &open_state,
+                                                        !*open_state.read(cx),
+                                                        cx,
+                                                    );
+                                                }
+                                            })
                                         }),
                                 )
                             })
@@ -1041,5 +1048,75 @@ mod tests {
                 assert_eq!(item.expanded(), None, "{:?}", item.label());
             }
         });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_disabled_item_caret_keeps_its_submenu_closed(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, MouseButton, Render};
+        use gpui_base::test_support::find_all;
+
+        struct MenuHarness;
+
+        impl Render for MenuHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                SidebarMenu::new()
+                    .child(
+                        SidebarMenuItem::new("Archived")
+                            .disable(true)
+                            .children([SidebarMenuItem::new("Old")]),
+                    )
+                    .render("disabled-menu", window, cx)
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MenuHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let caret = cx
+            .update(|window, _| {
+                find_all(window, &[], &"caret".into())
+                    .into_iter()
+                    .find(|caret| caret.label() == Some("Toggle Archived submenu"))
+            })
+            .expect("the disabled item shows its caret");
+        assert_eq!(
+            caret.disabled(),
+            Some(true),
+            "the caret follows the disabled row"
+        );
+
+        let position = caret.bounds().center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let submenus = cx.update(|window, _| find_all(window, &[], &"sidebar-submenu".into()));
+        assert!(
+            submenus.is_empty(),
+            "a disabled item keeps its submenu closed"
+        );
+    }
+
+    #[test]
+    fn children_keeps_the_items_added_before_it() {
+        let menu = SidebarMenu::new()
+            .child(SidebarMenuItem::new("Inbox"))
+            .children([SidebarMenuItem::new("Archive")])
+            .child(SidebarMenuItem::new("Trash"));
+        let labels: Vec<_> = menu.items.iter().map(|item| item.label.clone()).collect();
+        assert_eq!(labels, ["Inbox", "Archive", "Trash"]);
+
+        let item = SidebarMenuItem::new("Projects")
+            .children([SidebarMenuItem::new("Design")])
+            .children([SidebarMenuItem::new("Engineering")]);
+        let labels: Vec<_> = item
+            .children
+            .iter()
+            .map(|item| item.label.clone())
+            .collect();
+        assert_eq!(labels, ["Design", "Engineering"]);
     }
 }

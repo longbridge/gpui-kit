@@ -737,8 +737,7 @@ impl CommandState {
     /// rendered one.
     fn item_row(&self, selected: bool, window: &Window, cx: &App) -> gpui::Div {
         div()
-            .flex()
-            .flex_row()
+            .flex_row_dir(cx)
             .items_center()
             .w_full()
             .gap_2()
@@ -2764,6 +2763,66 @@ mod tests {
             state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y),
             px(0.),
             "reinstalling the model must keep the scroll position",
+        );
+    }
+
+    struct ItemRowDirectionHarness {
+        state: Entity<CommandState>,
+    }
+
+    impl Render for ItemRowDirectionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).child(
+                Command::new(&self.state).item(
+                    CommandItem::new()
+                        .label("Item")
+                        .action(Box::new(OpenTestItem)),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_right_to_left_command_puts_its_shortcut_on_the_left(cx: &mut TestAppContext) {
+        use gpui::Keystroke;
+        use gpui_base::LayoutDirection;
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-o", OpenTestItem, None)]);
+        });
+        let (harness, cx) = cx.add_window_view(|window, cx| ItemRowDirectionHarness {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        cx.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        let selector = cx.update(|_, cx| {
+            let os = cx.platform_info().os;
+            let stroke = Keystroke::parse("ctrl-o").expect("valid keystroke");
+            Box::leak(format!("kbd:{}", stroke.unparse(os)).into_boxed_str()) as &'static str
+        });
+
+        let ltr = cx
+            .debug_bounds(selector)
+            .expect("the shortcut hint should paint");
+        assert!(
+            ltr.center().x > px(160.),
+            "LTR keeps the hint on the right: {ltr:?}"
+        );
+
+        cx.update(|_, cx| LayoutDirection::Rtl.set_global(cx));
+        cx.update(|window, cx| _ = window.draw(cx));
+        let rtl = cx
+            .debug_bounds(selector)
+            .expect("the shortcut hint should paint");
+        assert!(
+            rtl.center().x < px(160.),
+            "RTL moves the hint to the left: {rtl:?}"
         );
     }
 }

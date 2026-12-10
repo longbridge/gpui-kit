@@ -720,7 +720,9 @@ impl CarouselState {
     }
 
     fn clamp_index(&self, index: usize) -> Option<usize> {
-        (self.item_count > 0).then_some(index.min(self.item_count - 1))
+        // `then_some` evaluates its argument eagerly, so an empty carousel
+        // must not reach `item_count - 1` at all.
+        self.item_count.checked_sub(1).map(|last| index.min(last))
     }
 
     fn is_loop_wrap(&self, current: usize, next: usize) -> bool {
@@ -1293,6 +1295,24 @@ mod tests {
         assert_eq!(empty.selected_index(), None);
         assert!(!empty.has_previous());
         assert!(!empty.has_next());
+    }
+
+    #[gpui::test]
+    fn an_empty_carousel_clamps_a_requested_index(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| CarouselState::new(0)));
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_index(3, cx);
+                assert_eq!(state.selected_index(), None);
+            });
+        });
+
+        assert_eq!(
+            CarouselState::new(0)
+                .with_selected_index(3)
+                .selected_index(),
+            None
+        );
     }
 
     #[test]

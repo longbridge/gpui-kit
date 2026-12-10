@@ -1,0 +1,15 @@
+[package]
+name = "gpui-kit-facade-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = { path = "../../../crates/kit", default-features = false, features = ["test-support"] }
+
+[workspace]
+
+[features]
+default = ["official"]
+official = ["gpui-kit/gpui-pre"]
+fast = ["gpui-kit/gpui-fast"]

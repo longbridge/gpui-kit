@@ -373,6 +373,25 @@ impl MaskPattern {
                 let chars_before = chars_before(&|_| true);
                 let mut masked_cursor = (chars_before == 0).then_some(0);
                 for (pos, token) in tokens.iter().enumerate() {
+                    // A separator already in the text is redundant where the
+                    // pattern has not reached its own separator yet, e.g. after
+                    // a character was inserted just before it. Skip it instead
+                    // of stopping the mask there and dropping the text after it.
+                    while text_index < text_chars.len()
+                        && !token.is_match(text_chars[text_index])
+                        && matches!(
+                            token,
+                            MaskToken::Digit | MaskToken::Letter | MaskToken::LetterOrDigit
+                        )
+                        && tokens
+                            .iter()
+                            .any(|t| matches!(t, MaskToken::Sep(c) if *c == text_chars[text_index]))
+                    {
+                        text_index += 1;
+                        if text_index == chars_before {
+                            masked_cursor = Some(result.len());
+                        }
+                    }
                     if text_index >= text_chars.len() {
                         break;
                     }
@@ -422,15 +441,23 @@ impl MaskPattern {
             Self::Pattern { tokens, .. } => {
                 let mut result = String::new();
                 let mask_text_chars: Vec<char> = mask_text.chars().collect();
-                for (text_index, token) in tokens.iter().enumerate() {
+                let mut text_index = 0;
+                for token in tokens {
                     if text_index >= mask_text_chars.len() {
                         break;
                     }
                     let ch = mask_text_chars[text_index];
-                    let unmask_ch = token.unmask_char(ch);
-                    if let Some(ch) = unmask_ch {
+                    // Walk the pattern the same way `is_valid` does: a
+                    // separator the text leaves out is skipped, so the
+                    // characters after it keep their tokens instead of being
+                    // shifted onto it and dropped.
+                    if !token.is_match(ch) {
+                        continue;
+                    }
+                    if let Some(ch) = token.unmask_char(ch) {
                         result.push(ch);
                     }
+                    text_index += 1;
                 }
                 result
             }
@@ -618,6 +645,22 @@ mod tests {
     }
 
     #[test]
+    fn test_unmask_pattern_text_without_separators() {
+        // `is_valid` accepts a text that leaves out the pattern's separators,
+        // so `unmask` must not shift the following characters onto separator
+        // tokens and drop them.
+        let mask = MaskPattern::new("999-999");
+        assert_eq!(mask.is_valid("123456"), true);
+        assert_eq!(mask.unmask("123456"), "123456");
+
+        let mask = MaskPattern::new("(AA)999-999");
+        assert_eq!(mask.is_valid("(AB)123456"), true);
+        assert_eq!(mask.unmask("(AB)123456"), "AB123456");
+        // The fully masked text round-trips as before.
+        assert_eq!(mask.unmask("(AB)123-456"), "AB123456");
+    }
+
+    #[test]
     fn test_is_valid_with_non_ascii_text() {
         let mask = MaskPattern::new("9999年99月");
         assert_eq!(mask.is_valid("2024年"), true);
@@ -791,6 +834,12 @@ mod tests {
         assert_eq!(mask(&phone, "1234", 0), ("(123)4".into(), 0));
         // Input the pattern drops leaves the cursor at the end.
         assert_eq!(mask(&phone, "12a4", 4), ("(12".into(), 3));
+        // A separator the text already has, where the pattern has not reached
+        // its own yet, is skipped instead of ending the mask: inserting a
+        // digit just before it must not drop the text after it.
+        assert_eq!(mask(&phone, "1239)4", 4), ("(123)94".into(), 6));
+        let phone3 = MaskPattern::new("999-999-999");
+        assert_eq!(mask(&phone3, "1239-456", 4), ("123-945-6".into(), 5));
         let date = MaskPattern::new("9999年99月");
         assert_eq!(mask(&date, "202412", 6), ("2024年12".into(), 9));
 

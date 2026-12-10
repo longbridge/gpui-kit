@@ -226,6 +226,7 @@ impl RenderOnce for DropdownButton {
                         })
                         .selected(selected)
                         .disabled(self.disabled)
+                        .aria_expanded(is_menu_open)
                         .when(self.outline, |this| this.outline())
                         .with_size(size)
                         .with_variant(variant)
@@ -296,5 +297,53 @@ mod tests {
             .dropdown_menu(|menu, _, _| menu);
 
         assert_eq!(dropdown.effective_size(), Size::Small);
+    }
+
+    /// The trigger that owns a menu must expose whether that menu is open,
+    /// as Select and DatePicker triggers already do.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_menu_trigger_reports_whether_its_menu_is_expanded(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Modifiers, MouseButton, Render, actions};
+
+        actions!(dropdown_button_test, [OpenSettings]);
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DropdownButton::new("expanded-dropdown")
+                    .button(Button::new("action").label("Action"))
+                    .dropdown_menu(|menu, _, _| menu.menu("Settings", Box::new(OpenSettings)))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let trigger = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from("popup"))
+                    .expect("the menu trigger is painted")
+            })
+        };
+
+        assert_eq!(
+            trigger(cx).expanded(),
+            Some(false),
+            "a closed menu trigger reports a collapsed menu"
+        );
+
+        let position = trigger(cx).bounds().center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            trigger(cx).expanded(),
+            Some(true),
+            "an open menu trigger reports an expanded menu"
+        );
     }
 }

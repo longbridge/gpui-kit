@@ -22,7 +22,6 @@ tracing-wasm = "0.2"
 wasm-bindgen = "=0.2.127"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-reqwest_client.workspace = true
 
 [lints]
 workspace = true
@@ -30,7 +29,7 @@ workspace = true
 # The shared showcase is included with `#[path]`, which cargo-machete cannot
 # follow when detecting its `jiff`, `gpui_base` and `syntect` imports.
 [package.metadata.cargo-machete]
-ignored = ["jiff", "gpui-base", "reqwest_client", "syntect"]
+ignored = ["jiff", "gpui-base", "syntect"]
 
 [features]
 gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform"]

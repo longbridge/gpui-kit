@@ -2,6 +2,7 @@
 //! `GPUI_KIT_DRIVER` set, without debug assertions, to check that the driver
 //! stays off outside debug builds.
 
+extern crate gpui_kit as gpui;
 use gpui_kit::*;
 use std::time::Duration;
 

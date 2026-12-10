@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_fps::fps_monitor;
 use gpui_kit::component::{
     ActiveTheme, IconName, Root, Sizable as _, Size as ComponentSize, StyledExt as _,
@@ -250,7 +251,7 @@ pub fn init(cx: &mut App) {
     #[cfg(not(target_family = "wasm"))]
     {
         let http_client =
-            reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap();
+            gpui_kit_native_http::ReqwestClient::user_agent("gpui-component/story").unwrap();
         cx.set_http_client(std::sync::Arc::new(http_client));
     }
 
