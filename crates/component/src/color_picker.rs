@@ -170,6 +170,9 @@ impl ColorPicker {
         let tab_state = self.state.clone();
 
         v_flex()
+            .when(cfg!(test), |this| {
+                this.debug_selector(|| "color-picker-panel".into())
+            })
             .p_0p5()
             .gap_3()
             .child(
@@ -499,6 +502,7 @@ impl RenderOnce for ColorPicker {
             })
             .child(
                 Popover::new("popover")
+                    .anchor(self.anchor)
                     .open(open)
                     .w_72()
                     .on_open_change(move |open: &bool, _, cx| {
@@ -598,7 +602,7 @@ impl RenderOnce for ColorSelect {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, Context, Render, TestAppContext};
+    use gpui::{AppContext as _, Context, Render, TestAppContext, px};
 
     use super::*;
 
@@ -701,6 +705,61 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().w(gpui::px(400.)).child(ColorSelect::new(&self.state))
         }
+    }
+
+    struct AnchorHarness {
+        state: Entity<ColorPickerState>,
+        anchor: Anchor,
+    }
+
+    impl Render for AnchorHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .left(px(400.))
+                    .top(px(200.))
+                    .child(ColorPicker::new(&self.state).anchor(self.anchor)),
+            )
+        }
+    }
+
+    /// `anchor` is a public builder, so it must place the popover on the named
+    /// corner of the trigger instead of always using the default top-left.
+    #[gpui::test]
+    fn anchor_places_the_popover_on_the_named_corner(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| ColorPickerState::new(window, cx));
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            AnchorHarness {
+                state,
+                anchor: Anchor::TopLeft,
+            }
+        });
+        window.update(|window, cx| crate::test_redraw(window, cx));
+        window.update(|window, cx| crate::test_redraw(window, cx));
+        let top_left = window
+            .debug_bounds("color-picker-panel")
+            .expect("the open picker draws its panel");
+
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.anchor = Anchor::BottomRight;
+                cx.notify();
+            });
+            crate::test_redraw(window, cx);
+        });
+        window.update(|window, cx| crate::test_redraw(window, cx));
+        let bottom_right = window
+            .debug_bounds("color-picker-panel")
+            .expect("the open picker draws its panel");
+
+        assert!(
+            bottom_right.left() < top_left.left() - px(50.),
+            "BottomRight anchors the popover to the trigger's right edge while \
+             TopLeft anchors it to the left edge: {top_left:?} vs {bottom_right:?}"
+        );
     }
 
     #[gpui::test]
