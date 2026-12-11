@@ -622,6 +622,7 @@ pub struct ColorSwatch {
     on_hover: Option<SwatchHoverHandler>,
     tab_index: isize,
     tab_stop: bool,
+    focus_handle: Option<FocusHandle>,
     role: RoleOverride,
 }
 
@@ -641,6 +642,7 @@ impl ColorSwatch {
             on_hover: None,
             tab_index: 0,
             tab_stop: true,
+            focus_handle: None,
             role: RoleOverride::Implicit,
         }
     }
@@ -703,6 +705,13 @@ impl ColorSwatch {
         self.tab_stop = tab_stop;
         self
     }
+
+    /// Supplies the focus handle for this swatch, in place of the one it keeps
+    /// by its id, so that a picker can move focus between its swatches.
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
+    }
 }
 
 impl Styled for ColorSwatch {
@@ -733,10 +742,12 @@ impl RenderOnce for ColorSwatch {
         let label = self
             .accessibility_label
             .unwrap_or_else(|| hex_string(color).into());
-        let focus_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let focus_handle = self.focus_handle.unwrap_or_else(|| {
+            window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
 
         self.base
             .when_some(self.role.resolve(|| Role::RadioButton), |this, role| {
@@ -840,6 +851,34 @@ mod tests {
         for (disabled, role, node) in nodes.iter() {
             assert_eq!(node.role(), *role, "disabled {disabled}");
         }
+    }
+
+    struct SwatchRow {
+        red: FocusHandle,
+        blue: FocusHandle,
+    }
+
+    impl Render for SwatchRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(ColorSwatch::new("red", hsla(0., 1., 0.5, 1.)).track_focus(&self.red))
+                .child(ColorSwatch::new("blue", hsla(0.6, 1., 0.5, 1.)).track_focus(&self.blue))
+        }
+    }
+
+    #[gpui::test]
+    fn a_swatch_tracks_the_focus_handle_it_is_given(cx: &mut TestAppContext) {
+        let (row, cx) = cx.add_window_view(|_, cx| SwatchRow {
+            red: cx.focus_handle(),
+            blue: cx.focus_handle(),
+        });
+        cx.update(|window, cx| {
+            let red = row.read(cx).red.clone();
+            red.focus(window, cx);
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(row.read(cx).blue.is_focused(window));
+        });
     }
 
     #[test]
