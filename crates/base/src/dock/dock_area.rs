@@ -228,9 +228,11 @@ impl DockArea {
 /// Installing layouts: the center region and the three docks.
 impl DockArea {
     /// Replace the center region with a described layout. Whatever was there
-    /// leaves the dock, so its panels are told [`Panel::on_removed`].
+    /// leaves the dock, so its panels are told [`Panel::on_removed`]. A panel
+    /// the layout takes from another region is moved, not duplicated.
     pub fn set_center(&mut self, layout: DockLayout, window: &mut Window, cx: &mut Context<Self>) {
         let (tree, panels) = PaneTree::from_layout(layout, RootKind::Split);
+        self.detach_elsewhere(&panels, DockPlacement::Center);
         self.center = tree;
         self.panels.extend(panels);
         self.reconcile(window, cx);
@@ -239,7 +241,8 @@ impl DockArea {
 
     /// Replace one dock with a described layout, creating the dock if the area
     /// does not have one there yet. A new dock keeps the size and open state of
-    /// the one it replaces, so re-filling a dock does not resize it.
+    /// the one it replaces, so re-filling a dock does not resize it. A panel
+    /// the layout takes from another region is moved, not duplicated.
     ///
     /// [`DockPlacement::Center`] defers to [`Self::set_center`]: the center is
     /// not a dock and has no size or open state of its own.
@@ -255,6 +258,7 @@ impl DockArea {
         }
 
         let (tree, panels) = PaneTree::from_layout(layout, RootKind::Any);
+        self.detach_elsewhere(&panels, placement);
         let dock = self
             .docks
             .get(&placement)
@@ -264,6 +268,24 @@ impl DockArea {
         self.panels.extend(panels);
         self.reconcile(window, cx);
         cx.emit(DockEvent::LayoutChanged);
+    }
+
+    /// Take `panels` out of every region but `keep`, before a layout holding
+    /// them is installed there. `reconcile` then finds them in the new tree,
+    /// so none is told `on_removed`.
+    fn detach_elsewhere(&mut self, panels: &[(PanelId, Arc<dyn PanelView>)], keep: DockPlacement) {
+        let others = std::iter::once((DockPlacement::Center, &mut self.center))
+            .chain(
+                self.docks
+                    .iter_mut()
+                    .map(|(placement, region)| (*placement, &mut region.tree)),
+            )
+            .filter(|(placement, _)| *placement != keep);
+        for (_, tree) in others {
+            for (panel, _) in panels {
+                tree.remove_panel(*panel);
+            }
+        }
     }
 
     /// Take a dock away entirely, panels and all. Distinct from
@@ -599,7 +621,9 @@ impl DockArea {
         self.commit(result, window, cx);
     }
 
-    /// Put `panel` in a new tab group beside `node`.
+    /// Put `panel` in a new tab group beside `node`, moving it from wherever
+    /// it is. Like [`Self::move_panel`], a panel this area does not hold is
+    /// ignored: an id alone carries no view to register.
     pub fn split_at(
         &mut self,
         node: NodeId,
@@ -608,15 +632,12 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(region) = self.placement_of_node(node) else {
-            return;
+        let target = InsertTarget::Split {
+            node,
+            placement,
+            size: None,
         };
-        self.adopt_measured_sizes(region, cx);
-        let Some(tree) = self.tree_mut(region) else {
-            return;
-        };
-        let result = tree.split(node, panel, placement, None);
-        self.commit(result, window, cx);
+        self.move_panel(panel, target, window, cx);
     }
 
     fn remove_panel_id(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2748,6 +2769,123 @@ mod tests {
             "the panel joins its new group once"
         );
         assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+    }
+
+    /// A layout installed in one region takes its panels from wherever else
+    /// they were, as a move.
+    #[gpui::test]
+    fn installing_a_layout_moves_panels_held_elsewhere(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, alpha, cx) = two_groups(&log, cx);
+        let alpha_id = panel_id_of(&alpha);
+        cx.run_until_parked();
+        drain(&log);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(alpha.clone()),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(!panels_in(&area, DockPlacement::Center, cx).contains(&alpha_id));
+        assert_eq!(panels_in(&area, DockPlacement::Left, cx), vec![alpha_id]);
+        let signals = drain(&log);
+        assert_eq!(
+            signals
+                .iter()
+                .filter(|signal| **signal == ("Alpha", PanelSignal::Added))
+                .count(),
+            1
+        );
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_center(DockLayout::tabs().panel(alpha.clone()), window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(panels_in(&area, DockPlacement::Center, cx), vec![alpha_id]);
+        assert!(panels_in(&area, DockPlacement::Left, cx).is_empty());
+        let signals = drain(&log);
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+        assert!(
+            signals.contains(&("Beta", PanelSignal::Removed)),
+            "the center it replaced is still removed"
+        );
+    }
+
+    fn split_beside(
+        area: &Entity<DockArea>,
+        node: NodeId,
+        panel: PanelId,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.split_at(node, panel, Placement::Right, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn splitting_a_held_panel_moves_it(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        let (alpha, beta) = (panel_id_of(&panels[0]), panel_id_of(&panels[1]));
+        let gamma = cx.update(|window, cx| {
+            let gamma = TestPanel::logging("Gamma", &log, cx);
+            area.update(cx, |area, cx| {
+                area.add_panel(gamma.clone(), DockPlacement::Left, None, window, cx)
+            });
+            panel_id_of(&gamma)
+        });
+        cx.run_until_parked();
+        drain(&log);
+        let group = child_node(&area, 0, cx);
+
+        split_beside(&area, group, alpha, cx);
+        assert_eq!(
+            panels_in(&area, DockPlacement::Center, cx),
+            vec![beta, alpha],
+            "the panel leaves its group for a new one beside it"
+        );
+
+        split_beside(&area, group, gamma, cx);
+        assert_eq!(
+            panels_in(&area, DockPlacement::Center, cx),
+            vec![beta, gamma, alpha]
+        );
+        assert!(panels_in(&area, DockPlacement::Left, cx).is_empty());
+        let signals = drain(&log);
+        assert!(
+            !signals
+                .iter()
+                .any(|(_, signal)| *signal == PanelSignal::Removed),
+            "a split of a held panel is a move: {signals:?}"
+        );
+    }
+
+    /// `split_at` takes an id, not a view, so it has nothing to register for
+    /// a panel the area does not own.
+    #[gpui::test]
+    fn splitting_an_unowned_panel_is_ignored(cx: &mut TestAppContext) {
+        let log = Log::default();
+        let (area, _panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        let group = child_node(&area, 0, cx);
+        let before = cx.read(|cx| area.read(cx).dump(cx));
+
+        split_beside(&area, group, PanelId::from_u64(9_999_999), cx);
+
+        assert_eq!(cx.read(|cx| area.read(cx).dump(cx)), before);
     }
 
     /// A target whose node is a split, not a tab group, cannot take the panel;
