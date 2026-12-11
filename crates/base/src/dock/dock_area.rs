@@ -169,10 +169,12 @@ impl DockArea {
     /// Set the space reserved for the center region while a dock edge is
     /// dragged.
     ///
-    /// Side-dock drags use `width` and bottom-dock drags use `height`. When the
-    /// reserve and dock minimums exceed the available space, the dragged dock
-    /// keeps its own [`PANEL_MIN_SIZE`] floor. Negative components are floored
-    /// at zero. The reserve is runtime-only.
+    /// Side-dock drags use `width` and bottom-dock drags use `height`. The
+    /// reserve limits only the dock being dragged: the opposite dock keeps its
+    /// current size, and the dragged dock keeps its own [`PANEL_MIN_SIZE`]
+    /// floor. When those and the reserve do not fit, the center gets what is
+    /// left. Negative components are floored at zero. The reserve is
+    /// runtime-only.
     pub fn set_center_min_size(&mut self, min_size: Size<Pixels>, cx: &mut Context<Self>) {
         let clamped = size(min_size.width.max(px(0.)), min_size.height.max(px(0.)));
         if self.center_min_size == clamped {

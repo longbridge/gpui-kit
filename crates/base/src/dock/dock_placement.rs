@@ -96,8 +96,10 @@ impl DockSizing {
     }
 
     /// Clamp an edge dock's size to the space available after reserving room
-    /// for the center and any opposite dock. The dragged dock keeps its own
-    /// [`PANEL_MIN_SIZE`] floor even when the available space is smaller.
+    /// for the center and any opposite dock. The opposite dock is not resized
+    /// and the dragged dock keeps its own [`PANEL_MIN_SIZE`] floor, so the
+    /// center can end up below its reserve when the area is too small for all
+    /// three.
     ///
     /// `DockPlacement::Center` constrains nothing, so it hands the size back
     /// unchanged. See [`Self::size_from_pointer`] for why that variant is
