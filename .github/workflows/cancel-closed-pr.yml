@@ -1,0 +1,34 @@
+name: Cancel CI of closed pull requests
+
+# Once a pull request is merged or closed its checks no longer decide anything:
+# a pull request merged without waiting for CI would otherwise keep its runs
+# queued on the Longbridge organization runners. `main` gets its own run from
+# the merge commit.
+#
+# `pull_request_target` runs in this repository's context, so fork pull
+# requests need no workflow approval and the token can cancel runs. Nothing
+# here checks out or executes pull request code.
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel queued and in-progress runs for the pull request head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for status in requested pending queued waiting in_progress action_required; do
+            gh run list --commit "$HEAD_SHA" --event pull_request --status "$status" \
+              --limit 100 --json databaseId --jq '.[].databaseId'
+          done | sort -u | while read -r id; do
+            echo "Cancelling run $id"
+            gh run cancel "$id" || true
+          done
