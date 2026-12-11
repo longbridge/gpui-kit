@@ -2,6 +2,7 @@ _version: 2
 Attachment:
   Remove:
     en: Remove
+    ar: "إزالة"
     es: "Quitar"
     ja: "削除"
     pt-BR: "Remover"
@@ -11,6 +12,7 @@ Attachment:
     zh-TW: 移除
   Retry:
     en: Retry
+    ar: "إعادة المحاولة"
     es: "Reintentar"
     ja: "再試行"
     pt-BR: "Tentar de novo"
@@ -21,6 +23,7 @@ Attachment:
 Calendar:
   week.0:
     en: Su
+    ar: "ح"
     es: "Do"
     ja: "日"
     pt-BR: "Do"
@@ -31,6 +34,7 @@ Calendar:
     it: Do
   week.1:
     en: Mo
+    ar: "ن"
     es: "Lu"
     ja: "月"
     pt-BR: "Se"
@@ -41,6 +45,7 @@ Calendar:
     it: Lu
   week.2:
     en: Tu
+    ar: "ث"
     es: "Ma"
     ja: "火"
     pt-BR: "Te"
@@ -51,6 +56,7 @@ Calendar:
     it: Ma
   week.3:
     en: We
+    ar: "ر"
     es: "Mi"
     ja: "水"
     pt-BR: "Qa"
@@ -61,6 +67,7 @@ Calendar:
     it: Me
   week.4:
     en: Th
+    ar: "خ"
     es: "Ju"
     ja: "木"
     pt-BR: "Qi"
@@ -71,6 +78,7 @@ Calendar:
     it: Gi
   week.5:
     en: Fr
+    ar: "ج"
     es: "Vi"
     ja: "金"
     pt-BR: "Sx"
@@ -81,6 +89,7 @@ Calendar:
     it: Ve
   week.6:
     en: Sa
+    ar: "س"
     es: "Sá"
     ja: "土"
     pt-BR: "Sá"
@@ -91,6 +100,7 @@ Calendar:
     it: Sa
   month.January:
     en: January
+    ar: "يناير"
     es: "Enero"
     ja: "1月"
     pt-BR: "Janeiro"
@@ -101,6 +111,7 @@ Calendar:
     it: Gennaio
   month.February:
     en: February
+    ar: "فبراير"
     es: "Febrero"
     ja: "2月"
     pt-BR: "Fevereiro"
@@ -111,6 +122,7 @@ Calendar:
     it: Febbraio
   month.March:
     en: March
+    ar: "مارس"
     es: "Marzo"
     ja: "3月"
     pt-BR: "Março"
@@ -121,6 +133,7 @@ Calendar:
     it: Marzo
   month.April:
     en: April
+    ar: "أبريل"
     es: "Abril"
     ja: "4月"
     pt-BR: "Abril"
@@ -131,6 +144,7 @@ Calendar:
     it: Aprile
   month.May:
     en: May
+    ar: "مايو"
     es: "Mayo"
     ja: "5月"
     pt-BR: "Maio"
@@ -141,6 +155,7 @@ Calendar:
     it: Maggio
   month.June:
     en: June
+    ar: "يونيو"
     es: "Junio"
     ja: "6月"
     pt-BR: "Junho"
@@ -151,6 +166,7 @@ Calendar:
     it: Giugno
   month.July:
     en: July
+    ar: "يوليو"
     es: "Julio"
     ja: "7月"
     pt-BR: "Julho"
@@ -161,6 +177,7 @@ Calendar:
     it: Luglio
   month.August:
     en: August
+    ar: "أغسطس"
     es: "Agosto"
     ja: "8月"
     pt-BR: "Agosto"
@@ -171,6 +188,7 @@ Calendar:
     it: Agosto
   month.September:
     en: September
+    ar: "سبتمبر"
     es: "Septiembre"
     ja: "9月"
     pt-BR: "Setembro"
@@ -181,6 +199,7 @@ Calendar:
     it: Settembre
   month.October:
     en: October
+    ar: "أكتوبر"
     es: "Octubre"
     ja: "10月"
     pt-BR: "Outubro"
@@ -191,6 +210,7 @@ Calendar:
     it: Ottobre
   month.November:
     en: November
+    ar: "نوفمبر"
     es: "Noviembre"
     ja: "11月"
     pt-BR: "Novembro"
@@ -201,6 +221,7 @@ Calendar:
     it: Novembre
   month.December:
     en: December
+    ar: "ديسمبر"
     es: "Diciembre"
     ja: "12月"
     pt-BR: "Dezembro"
@@ -212,6 +233,7 @@ Calendar:
 DatePicker:
   placeholder:
     en: "Select date"
+    ar: "حدد تاريخًا"
     es: "Seleccionar fecha"
     ja: "日付を選択"
     pt-BR: "Escolha uma data"
@@ -222,6 +244,7 @@ DatePicker:
     it: "Seleziona data"
   time:
     en: Time
+    ar: "الوقت"
     es: "Hora"
     ja: "時刻"
     pt-BR: "Hora"
@@ -231,6 +254,7 @@ DatePicker:
 Select:
   placeholder:
     en: "Please select"
+    ar: "حدد خيارًا"
     es: "Selecciona una opción"
     ja: "選択してください"
     pt-BR: "Escolha"
@@ -242,6 +266,7 @@ Select:
 ComboBox:
   placeholder:
     en: "Please select"
+    ar: "حدد خيارًا"
     es: "Selecciona una opción"
     ja: "選択してください"
     pt-BR: "Escolha"
@@ -252,6 +277,7 @@ ComboBox:
     it: Seleziona
   search_placeholder:
     en: "Search..."
+    ar: "بحث..."
     es: "Buscar…"
     ja: "検索..."
     pt-BR: "Buscar…"
@@ -262,6 +288,7 @@ ComboBox:
     it: "Cerca..."
   empty:
     en: "No results"
+    ar: "لا توجد نتائج"
     es: "Sin resultados"
     ja: "結果はありません"
     pt-BR: "Nada encontrado"
@@ -273,6 +300,7 @@ ComboBox:
 DropdownButton:
   more_options:
     en: More options
+    ar: "مزيد من الخيارات"
     es: "Más opciones"
     ja: "その他のオプション"
     pt-BR: "Mais opções"
@@ -283,6 +311,7 @@ DropdownButton:
 Dock:
   Unnamed:
     en: Unnamed
+    ar: "بلا اسم"
     es: "Sin nombre"
     ja: "名前なし"
     pt-BR: "Sem nome"
@@ -293,6 +322,7 @@ Dock:
     it: "Senza nome"
   Close:
     en: Close
+    ar: "إغلاق"
     es: "Cerrar"
     ja: "閉じる"
     pt-BR: "Fechar"
@@ -303,6 +333,7 @@ Dock:
     it: Chiudi
   Zoom In:
     en: Zoom In
+    ar: "تكبير اللوحة"
     es: "Ampliar"
     ja: "最大化"
     pt-BR: "Ampliar"
@@ -313,6 +344,7 @@ Dock:
     it: Zoom In
   Zoom Out:
     en: Zoom Out
+    ar: "استعادة حجم اللوحة"
     es: "Reducir"
     ja: "最大化解除"
     pt-BR: "Reduzir"
@@ -323,6 +355,7 @@ Dock:
     it: Zoom Out
   Collapse:
     en: Collapse
+    ar: "طي"
     es: "Contraer"
     ja: "折りたたむ"
     pt-BR: "Recolher"
@@ -333,6 +366,7 @@ Dock:
     it: Nascondi
   Expand:
     en: Expand
+    ar: "توسيع"
     es: "Expandir"
     ja: "展開"
     pt-BR: "Expandir"
@@ -343,6 +377,7 @@ Dock:
     it: Espandi
   Unavailable Panel:
     en: This panel isn’t available in this version.
+    ar: "هذه اللوحة غير متاحة في هذا الإصدار."
     es: "Este panel no está disponible en esta versión."
     ja: "このパネルはこのバージョンでは利用できません。"
     pt-BR: "Este painel não está disponível nesta versão."
@@ -354,6 +389,7 @@ Dock:
 ColorPicker:
   Palette:
     en: Palette
+    ar: "لوحة الألوان"
     es: "Paleta"
     ja: "パレット"
     pt-BR: "Paleta"
@@ -364,6 +400,7 @@ ColorPicker:
     it: Tavolozza
   HSLA:
     en: HSLA
+    ar: "HSLA"
     es: "HSLA"
     ja: "HSLA"
     pt-BR: "HSLA"
@@ -374,6 +411,7 @@ ColorPicker:
     it: HSLA
   Hue:
     en: Hue
+    ar: "درجة اللون"
     es: "Tono"
     ja: "色相"
     pt-BR: "Matiz"
@@ -384,6 +422,7 @@ ColorPicker:
     it: Tonalità
   Saturation:
     en: Saturation
+    ar: "التشبع"
     es: "Saturación"
     ja: "彩度"
     pt-BR: "Saturação"
@@ -394,6 +433,7 @@ ColorPicker:
     it: Saturazione
   Lightness:
     en: Lightness
+    ar: "الإضاءة"
     es: "Luminosidad"
     ja: "明度"
     pt-BR: "Luminosidade"
@@ -404,6 +444,7 @@ ColorPicker:
     it: Luminosità
   Alpha:
     en: Alpha
+    ar: "العتامة"
     es: "Opacidad"
     ja: "アルファ"
     pt-BR: "Opacidade"
@@ -415,6 +456,7 @@ ColorPicker:
 Dialog:
   ok:
     en: OK
+    ar: "موافق"
     es: "Aceptar"
     ja: "OK"
     pt-BR: "OK"
@@ -425,6 +467,7 @@ Dialog:
     it: OK
   cancel:
     en: Cancel
+    ar: "إلغاء"
     es: "Cancelar"
     ja: "キャンセル"
     pt-BR: "Cancelar"
@@ -436,6 +479,7 @@ Dialog:
 Command:
   placeholder:
     en: Type a command or search...
+    ar: "اكتب أمرًا أو ابحث..."
     es: "Escribe un comando o busca…"
     ja: "コマンドを入力、または検索..."
     pt-BR: "Digite um comando ou busque…"
@@ -446,6 +490,7 @@ Command:
     it: Digita un comando o cerca...
   empty:
     en: No results found.
+    ar: "لا توجد نتائج."
     es: "No se encontraron resultados."
     ja: "結果はありません。"
     pt-BR: "Nada encontrado."
@@ -457,6 +502,7 @@ Command:
 List:
   search_placeholder:
     en: Search...
+    ar: "بحث..."
     es: "Buscar…"
     ja: "検索..."
     pt-BR: "Buscar…"
@@ -467,6 +513,7 @@ List:
     it: Ricerca...
 Copy:
   en: Copy
+  ar: "نسخ"
   es: "Copiar"
   it: Copia
   ja: "コピー"
@@ -478,6 +525,7 @@ Copy:
 Input:
   Decrement:
     en: Decrement
+    ar: "إنقاص"
     es: "Disminuir"
     ja: "減らす"
     pt-BR: "Diminuir"
@@ -487,6 +535,7 @@ Input:
     zh-TW: 減少
   Increment:
     en: Increment
+    ar: "زيادة"
     es: "Aumentar"
     ja: "増やす"
     pt-BR: "Aumentar"
@@ -496,6 +545,7 @@ Input:
     zh-TW: 增加
   Replace:
     en: Replace
+    ar: "استبدال"
     es: "Reemplazar"
     ja: "置換"
     pt-BR: "Substituir"
@@ -505,6 +555,7 @@ Input:
     zh-TW: 取代
   Replace All:
     en: Replace All
+    ar: "استبدال الكل"
     es: "Reemplazar todo"
     ja: "すべて置換"
     pt-BR: "Substituir tudo"
@@ -514,6 +565,7 @@ Input:
     zh-TW: 全部取代
   Clear:
     en: Clear
+    ar: "مسح"
     es: "Borrar"
     ja: "クリア"
     pt-BR: "Limpar"
@@ -523,6 +575,7 @@ Input:
     zh-TW: 清除
   Cut:
     en: Cut
+    ar: "قص"
     es: "Cortar"
     ja: "切り取り"
     pt-BR: "Recortar"
@@ -532,6 +585,7 @@ Input:
     zh-TW: 剪下
   Copy:
     en: Copy
+    ar: "نسخ"
     es: "Copiar"
     ja: "コピー"
     pt-BR: "Copiar"
@@ -541,6 +595,7 @@ Input:
     zh-TW: 複製
   Paste:
     en: Paste
+    ar: "لصق"
     es: "Pegar"
     ja: "貼り付け"
     pt-BR: "Colar"
@@ -550,6 +605,7 @@ Input:
     zh-TW: 貼上
   Select All:
     en: Select All
+    ar: "تحديد الكل"
     es: "Seleccionar todo"
     ja: "すべて選択"
     pt-BR: "Selecionar tudo"
@@ -559,6 +615,7 @@ Input:
     zh-TW: 全選
   No Guesses Found:
     en: No Guesses Found
+    ar: "لا توجد اقتراحات"
     es: "No hay sugerencias"
     ja: "候補が見つかりません"
     pt-BR: "Nenhuma sugestão encontrada"
@@ -568,6 +625,7 @@ Input:
     zh-TW: 找不到建議
   Learn Spelling:
     en: Learn Spelling
+    ar: "تعلُّم التهجئة"
     es: "Aprender ortografía"
     ja: "スペルを学習"
     pt-BR: "Aprender ortografia"
@@ -577,6 +635,7 @@ Input:
     zh-TW: 學習拼字
   Go to Definition:
     en: Go to Definition
+    ar: "الانتقال إلى التعريف"
     es: "Ir a la definición"
     ja: "定義へ移動"
     pt-BR: "Ir para a definição"
@@ -586,6 +645,7 @@ Input:
     zh-TW: 前往定義
   Show Code Actions:
     en: Show Code Actions
+    ar: "إظهار إجراءات الكود"
     es: "Mostrar acciones de código"
     ja: "コード アクションの表示"
     pt-BR: "Mostrar ações de código"
@@ -595,6 +655,7 @@ Input:
     zh-TW: 顯示程式碼動作
   Show Password:
     en: Show password
+    ar: "إظهار كلمة المرور"
     es: "Mostrar contraseña"
     ja: "パスワードを表示"
     pt-BR: "Mostrar senha"
@@ -604,6 +665,7 @@ Input:
     zh-TW: 顯示密碼
   Hide Password:
     en: Hide password
+    ar: "إخفاء كلمة المرور"
     es: "Ocultar contraseña"
     ja: "パスワードを非表示"
     pt-BR: "Esconder senha"
@@ -614,6 +676,7 @@ Input:
 Settings:
   search_placeholder:
     en: Search...
+    ar: "بحث..."
     es: "Buscar…"
     ja: "検索..."
     pt-BR: "Buscar…"
@@ -624,6 +687,7 @@ Settings:
     it: Ricerca...
   no_results:
     en: No matching settings
+    ar: "لا توجد إعدادات مطابقة"
     es: "Ningún ajuste coincide"
     ja: "一致する設定がありません"
     pt-BR: "Nenhuma configuração encontrada"
@@ -634,6 +698,7 @@ Settings:
     it: Nessuna impostazione corrispondente
   no_results_description:
     en: Try a different keyword.
+    ar: "جرب كلمة أخرى."
     es: "Prueba con otra palabra."
     ja: "別のキーワードをお試しください。"
     pt-BR: "Tente outra palavra-chave."
@@ -644,6 +709,7 @@ Settings:
     it: Prova con un'altra parola chiave.
   Reset All:
     en: Reset All
+    ar: "إعادة تعيين الكل"
     es: "Restablecer todo"
     ja: "すべてリセット"
     pt-BR: "Restaurar tudo"
@@ -655,6 +721,7 @@ Settings:
 Pagination:
   previous:
     en: Previous
+    ar: "السابق"
     es: "Anterior"
     ja: "前へ"
     pt-BR: "Anterior"
@@ -664,6 +731,7 @@ Pagination:
     zh-TW: 上一頁
   next:
     en: Next
+    ar: "التالي"
     es: "Siguiente"
     ja: "次へ"
     pt-BR: "Próxima"
@@ -674,6 +742,7 @@ Pagination:
 Rating:
   Star:
     en: "Rate {value} out of {max}"
+    ar: "تقييم {value} من {max}"
     es: "Calificar {value} de {max}"
     ja: "{max} 段階中 {value} を評価"
     pt-BR: "Avaliar {value} de {max}"
@@ -684,6 +753,7 @@ Rating:
 Carousel:
   label:
     en: Carousel
+    ar: "عرض الشرائح"
     es: "Carrusel"
     ja: "カルーセル"
     pt-BR: "Carrossel"
@@ -693,6 +763,7 @@ Carousel:
     zh-TW: 輪播
   previous:
     en: Previous slide
+    ar: "الشريحة السابقة"
     es: "Diapositiva anterior"
     ja: "前のスライド"
     pt-BR: "Slide anterior"
@@ -702,6 +773,7 @@ Carousel:
     zh-TW: 上一張
   next:
     en: Next slide
+    ar: "الشريحة التالية"
     es: "Diapositiva siguiente"
     ja: "次のスライド"
     pt-BR: "Próximo slide"
@@ -711,6 +783,7 @@ Carousel:
     zh-TW: 下一張
   slide:
     en: Slide %{current} of %{total}
+    ar: "الشريحة %{current} من %{total}"
     es: "Diapositiva %{current} de %{total}"
     ja: "スライド %{current}/%{total}"
     pt-BR: "Slide %{current} de %{total}"
@@ -720,6 +793,7 @@ Carousel:
     zh-TW: 第 %{current} 張，共 %{total} 張
   pagination:
     en: Carousel pagination
+    ar: "التنقل بين الشرائح"
     es: "Paginación del carrusel"
     ja: "カルーセルのページネーション"
     pt-BR: "Páginas do carrossel"
@@ -729,6 +803,7 @@ Carousel:
     zh-TW: 輪播分頁
   go_to_slide:
     en: Go to slide %{current}
+    ar: "الانتقال إلى الشريحة %{current}"
     es: "Ir a la diapositiva %{current}"
     ja: "スライド %{current} へ移動"
     pt-BR: "Ir para o slide %{current}"
@@ -739,6 +814,7 @@ Carousel:
 Table:
   SortBy:
     en: Sort by %{column}
+    ar: "الفرز حسب %{column}"
     es: "Ordenar por %{column}"
     ja: "%{column} で並べ替え"
     pt-BR: "Ordenar por %{column}"
@@ -748,12 +824,14 @@ Table:
     zh-TW: 依 %{column} 排序
   SortPriority:
     en: "Sort by %{column}, priority %{priority}"
+    ar: "الفرز حسب %{column}، الأولوية %{priority}"
     es: "Ordenar por %{column}, prioridad %{priority}"
     zh-CN: "按 %{column} 排序，优先级 %{priority}"
     zh-HK: "按 %{column} 排序，優先級 %{priority}"
 Chart:
   open:
     en: Open
+    ar: "الافتتاح"
     es: "Apertura"
     ja: "始値"
     pt-BR: "Abertura"
@@ -763,6 +841,7 @@ Chart:
     zh-TW: 開盤
   high:
     en: High
+    ar: "الأعلى"
     es: "Máximo"
     ja: "高値"
     pt-BR: "Máxima"
@@ -772,6 +851,7 @@ Chart:
     zh-TW: 最高
   low:
     en: Low
+    ar: "الأدنى"
     es: "Mínimo"
     ja: "安値"
     pt-BR: "Mínima"
@@ -781,6 +861,7 @@ Chart:
     zh-TW: 最低
   close:
     en: Close
+    ar: "الإغلاق"
     es: "Cierre"
     ja: "終値"
     pt-BR: "Fechamento"
@@ -791,6 +872,7 @@ Chart:
 Questionnaire:
   progress:
     en: Question %{current} of %{total}
+    ar: "السؤال %{current} من %{total}"
     es: "Pregunta %{current} de %{total}"
     ja: "質問 %{current}/%{total}"
     pt-BR: "Pergunta %{current} de %{total}"
@@ -800,6 +882,7 @@ Questionnaire:
     zh-TW: 第 %{current} 題，共 %{total} 題
   previous:
     en: Previous
+    ar: "السابق"
     es: "Anterior"
     ja: "前へ"
     pt-BR: "Anterior"
@@ -809,6 +892,7 @@ Questionnaire:
     zh-TW: 上一題
   next:
     en: Next
+    ar: "التالي"
     es: "Siguiente"
     ja: "次へ"
     pt-BR: "Próxima"
@@ -818,6 +902,7 @@ Questionnaire:
     zh-TW: 下一題
   skip:
     en: Skip
+    ar: "تخطٍّ"
     es: "Omitir"
     ja: "スキップ"
     pt-BR: "Pular"
@@ -827,6 +912,7 @@ Questionnaire:
     zh-TW: 跳過
   submit:
     en: Submit
+    ar: "إرسال"
     es: "Enviar"
     ja: "送信"
     pt-BR: "Enviar"
@@ -836,6 +922,7 @@ Questionnaire:
     zh-TW: 提交
   error.required:
     en: Choose an answer to continue.
+    ar: "اختر إجابة للمتابعة."
     es: "Elige una respuesta para continuar."
     ja: "続行するには回答を選択してください。"
     pt-BR: "Escolha uma resposta para continuar."
@@ -845,6 +932,7 @@ Questionnaire:
     zh-TW: 請選擇一個答案後繼續。
   error.optional:
     en: Choose an answer or skip this question.
+    ar: "اختر إجابة أو تخط هذا السؤال."
     es: "Elige una respuesta u omite esta pregunta."
     ja: "回答を選択するか、この質問をスキップしてください。"
     pt-BR: "Escolha uma resposta ou pule esta pergunta."
@@ -855,6 +943,7 @@ Questionnaire:
 Speech:
   Start:
     en: Dictate
+    ar: "بدء الإملاء"
     es: "Dictar"
     ja: "音声入力"
     pt-BR: "Ditar"
@@ -864,6 +953,7 @@ Speech:
     zh-TW: 語音輸入
   Stop:
     en: Stop dictation
+    ar: "إيقاف الإملاء"
     es: "Detener dictado"
     ja: "音声入力を停止"
     pt-BR: "Parar o ditado"
@@ -873,6 +963,7 @@ Speech:
     zh-TW: 停止語音輸入
   Unavailable:
     en: Dictation unavailable
+    ar: "الإملاء غير متاح"
     es: "Dictado no disponible"
     ja: "音声入力は利用できません"
     pt-BR: "Ditado indisponível"
@@ -883,6 +974,7 @@ Speech:
 Diff:
   BinaryChanges:
     en: Binary file changed
+    ar: "تم تغيير ملف ثنائي"
     es: "Archivo binario modificado"
     ja: "バイナリ ファイルが変更されました"
     pt-BR: "Arquivo binário alterado"
@@ -891,6 +983,7 @@ Diff:
     zh-HK: 二進位檔案已變更
   NoTextChanges:
     en: No text changes in this patch
+    ar: "لا توجد تغييرات نصية في هذا الفرق"
     es: "Este parche no cambia texto"
     ja: "このパッチにはテキストの変更がありません"
     pt-BR: "Nenhuma mudança de texto neste patch"
@@ -899,6 +992,7 @@ Diff:
     zh-HK: 此 patch 沒有文字變更
   NoChanges:
     en: No changes
+    ar: "لا توجد تغييرات"
     es: "Sin cambios"
     ja: "変更なし"
     pt-BR: "Sem alterações"
@@ -907,6 +1001,7 @@ Diff:
     zh-HK: 沒有變更
   EmptyFile:
     en: Empty file
+    ar: "ملف فارغ"
     es: "Archivo vacío"
     ja: "空のファイル"
     pt-BR: "Arquivo vazio"
@@ -915,6 +1010,7 @@ Diff:
     zh-HK: 空檔案
   AddedFile:
     en: Added file
+    ar: "ملف مضاف"
     es: "Archivo añadido"
     ja: "追加されたファイル"
     pt-BR: "Arquivo novo"
@@ -923,6 +1019,7 @@ Diff:
     zh-HK: 新增檔案
   DeletedFile:
     en: Deleted file
+    ar: "ملف محذوف"
     es: "Archivo eliminado"
     ja: "削除されたファイル"
     pt-BR: "Arquivo apagado"
@@ -931,6 +1028,7 @@ Diff:
     zh-HK: 已刪除檔案
   RenamedFile:
     en: Renamed
+    ar: "معاد تسميته"
     es: "Renombrado"
     ja: "名前変更済み"
     pt-BR: "Renomeado"
@@ -939,6 +1037,7 @@ Diff:
     zh-HK: 已重新命名
   CopiedFile:
     en: Copied
+    ar: "منسوخ"
     es: "Copiado"
     ja: "コピー済み"
     pt-BR: "Copiado"
@@ -947,6 +1046,7 @@ Diff:
     zh-HK: 已複製
   HiddenLines:
     en: "%{count} lines not in patch"
+    ar: "أسطر خارج الفرق: %{count}"
     es: "%{count} líneas fuera del parche"
     ja: "パッチに含まれない %{count} 行"
     pt-BR: "%{count} linhas fora do patch"
@@ -955,6 +1055,7 @@ Diff:
     zh-HK: "patch 中未包含 %{count} 行"
   ExpandAbove:
     en: Show %{count} lines above
+    ar: "إظهار الأسطر أعلاه (%{count})"
     es: "Mostrar %{count} líneas encima"
     ja: "上の %{count} 行を表示"
     pt-BR: "Mostrar %{count} linhas acima"
@@ -963,6 +1064,7 @@ Diff:
     zh-HK: 顯示上方 %{count} 行
   ExpandBelow:
     en: Show %{count} lines below
+    ar: "إظهار الأسطر أدناه (%{count})"
     es: "Mostrar %{count} líneas debajo"
     ja: "下の %{count} 行を表示"
     pt-BR: "Mostrar %{count} linhas abaixo"
@@ -971,6 +1073,7 @@ Diff:
     zh-HK: 顯示下方 %{count} 行
   CollapseFile:
     en: Collapse %{name}
+    ar: "طي %{name}"
     es: "Contraer %{name}"
     ja: "%{name} を折りたたむ"
     pt-BR: "Recolher %{name}"
@@ -979,6 +1082,7 @@ Diff:
     zh-HK: 收起 %{name}
   ExpandFile:
     en: Expand %{name}
+    ar: "توسيع %{name}"
     es: "Expandir %{name}"
     ja: "%{name} を展開"
     pt-BR: "Expandir %{name}"
@@ -987,6 +1091,7 @@ Diff:
     zh-HK: 展開 %{name}
   AddAnnotation:
     en: Add annotation to line %{line}
+    ar: "إضافة ملاحظة إلى السطر %{line}"
     es: "Añadir una nota a la línea %{line}"
     ja: "%{line} 行目に注釈を追加"
     pt-BR: "Anotar a linha %{line}"
@@ -995,6 +1100,7 @@ Diff:
     zh-HK: 為第 %{line} 行新增批註
   ConflictedFile:
     en: Conflicts
+    ar: "تعارضات"
     es: "Conflictos"
     ja: "競合"
     pt-BR: "Conflitos"
@@ -1003,6 +1109,7 @@ Diff:
     zh-HK: 有衝突
   CurrentChange:
     en: Current change
+    ar: "التغيير الحالي"
     es: "Cambio actual"
     ja: "現在の変更"
     pt-BR: "Alteração atual"
@@ -1011,6 +1118,7 @@ Diff:
     zh-HK: 目前變更
   IncomingChange:
     en: Incoming change
+    ar: "التغيير الوارد"
     es: "Cambio entrante"
     ja: "入力側の変更"
     pt-BR: "Alteração que chega"
@@ -1019,6 +1127,7 @@ Diff:
     zh-HK: 傳入的變更
   BaseChange:
     en: Common ancestor
+    ar: "السلف المشترك"
     es: "Antecesor común"
     ja: "共通の祖先"
     pt-BR: "Ancestral comum"
@@ -1027,6 +1136,7 @@ Diff:
     zh-HK: 共同祖先
   AcceptCurrent:
     en: Accept Current
+    ar: "قبول الحالي"
     es: "Aceptar el actual"
     ja: "現在の変更を取り込む"
     pt-BR: "Aceitar a atual"
@@ -1035,6 +1145,7 @@ Diff:
     zh-HK: 採用目前變更
   AcceptIncoming:
     en: Accept Incoming
+    ar: "قبول الوارد"
     es: "Aceptar el entrante"
     ja: "入力側の変更を取り込む"
     pt-BR: "Aceitar a que chega"
@@ -1043,6 +1154,7 @@ Diff:
     zh-HK: 採用傳入的變更
   AcceptBoth:
     en: Accept Both
+    ar: "قبول كليهما"
     es: "Aceptar ambos"
     ja: "両方の変更を取り込む"
     pt-BR: "Aceitar as duas"
@@ -1051,6 +1163,7 @@ Diff:
     zh-HK: 保留雙方變更
   AcceptedCurrent:
     en: Accepted current change
+    ar: "تم قبول التغيير الحالي"
     es: "Cambio actual aceptado"
     ja: "現在の変更を取り込みました"
     pt-BR: "Atual aceita"
@@ -1059,6 +1172,7 @@ Diff:
     zh-HK: 已採用目前變更
   AcceptedIncoming:
     en: Accepted incoming change
+    ar: "تم قبول التغيير الوارد"
     es: "Cambio entrante aceptado"
     ja: "入力側の変更を取り込みました"
     pt-BR: "A que chega foi aceita"
@@ -1067,6 +1181,7 @@ Diff:
     zh-HK: 已採用傳入的變更
   AcceptedBoth:
     en: Accepted both changes
+    ar: "تم قبول التغييرين"
     es: "Ambos cambios aceptados"
     ja: "両方の変更を取り込みました"
     pt-BR: "As duas aceitas"
@@ -1075,6 +1190,7 @@ Diff:
     zh-HK: 已保留雙方變更
   UndoResolution:
     en: Undo
+    ar: "تراجع"
     es: "Deshacer"
     ja: "元に戻す"
     pt-BR: "Desfazer"
@@ -1083,6 +1199,7 @@ Diff:
     zh-HK: 復原
   Original:
     en: Original
+    ar: "الأصلي"
     es: "Original"
     ja: "オリジナル"
     pt-BR: "Original"
@@ -1091,6 +1208,7 @@ Diff:
     zh-HK: 原版
   Modified:
     en: Modified
+    ar: "المعدل"
     es: "Modificado"
     ja: "変更済み"
     pt-BR: "Alterado"
@@ -1099,6 +1217,7 @@ Diff:
     zh-HK: 新版
   ExpandLines:
     en: Expand %{count} unchanged lines
+    ar: "توسيع الأسطر غير المتغيرة (%{count})"
     es: "Expandir %{count} líneas sin cambios"
     ja: "変更されていない %{count} 行を展開"
     pt-BR: "Expandir %{count} linhas sem mudança"
@@ -1107,6 +1226,7 @@ Diff:
     zh-HK: 展開 %{count} 行未變更內容
   SourceLine:
     en: "%{side} line %{line}"
+    ar: "السطر %{line} (%{side})"
     es: "%{side}, línea %{line}"
     ja: "%{side} %{line} 行目"
     pt-BR: "%{side} linha %{line}"
@@ -1115,6 +1235,7 @@ Diff:
     zh-HK: "%{side}第 %{line} 行"
   AddedLine:
     en: "%{side} line %{line}, added"
+    ar: "السطر %{line} (%{side})، مضاف"
     es: "%{side}, línea %{line}, añadida"
     ja: "%{side} %{line} 行目、追加"
     pt-BR: "%{side} linha %{line}, adicionada"
@@ -1123,6 +1244,7 @@ Diff:
     zh-HK: "%{side}第 %{line} 行，新增"
   RemovedLine:
     en: "%{side} line %{line}, removed"
+    ar: "السطر %{line} (%{side})، محذوف"
     es: "%{side}, línea %{line}, eliminada"
     ja: "%{side} %{line} 行目、削除"
     pt-BR: "%{side} linha %{line}, removida"
@@ -1131,6 +1253,7 @@ Diff:
     zh-HK: "%{side}第 %{line} 行，刪除"
   UnchangedLines:
     en: "%{count} unchanged lines"
+    ar: "أسطر غير متغيرة: %{count}"
     es: "%{count} líneas sin cambios"
     ja: "変更されていない %{count} 行"
     pt-BR: "%{count} linhas sem mudança"
@@ -1139,6 +1262,7 @@ Diff:
     zh-HK: "%{count} 行未變更內容"
   SelectLine:
     en: Select %{side} line %{line}
+    ar: "تحديد السطر %{line} (%{side})"
     es: "Seleccionar %{side}, línea %{line}"
     ja: "%{side} %{line} 行目を選択"
     pt-BR: "Selecionar %{side} linha %{line}"
@@ -1147,6 +1271,7 @@ Diff:
     zh-HK: 選擇%{side}第 %{line} 行
   NoNewline:
     en: No newline at end of file
+    ar: "لا يوجد سطر جديد في نهاية الملف"
     es: "Sin salto de línea al final del archivo"
     ja: "ファイル末尾に改行がありません"
     pt-BR: "Sem quebra de linha no fim do arquivo"
@@ -1155,6 +1280,7 @@ Diff:
     zh-HK: 檔案末尾沒有換行
   Viewer:
     en: Diff for %{name}
+    ar: "الفروق في %{name}"
     es: "Diferencias de %{name}"
     ja: "%{name} の差分"
     pt-BR: "Diff de %{name}"
@@ -1163,6 +1289,7 @@ Diff:
     zh-HK: "%{name} 的差異"
   ViewerFiles:
     en: Diff for %{count} files
+    ar: "الفروق في الملفات (%{count})"
     es: "Diferencias de %{count} archivos"
     ja: "%{count} 個のファイルの差分"
     pt-BR: "Diff de %{count} arquivos"
