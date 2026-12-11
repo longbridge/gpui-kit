@@ -178,7 +178,7 @@ impl CarouselState {
         let current = self.selected_index;
         let wrapped = current
             .zip(next_index)
-            .is_some_and(|(current, next)| self.is_loop_wrap(current, next));
+            .is_some_and(|(current, next)| self.is_loop_wrap(current, next, next < current));
         let loop_target = current
             .filter(|_| wrapped)
             .zip(next_index)
@@ -258,7 +258,7 @@ impl CarouselState {
         let wrapped = self
             .selected_index
             .zip(Some(index))
-            .is_some_and(|(current, next)| self.is_loop_wrap(current, next));
+            .is_some_and(|(current, next)| self.is_loop_wrap(current, next, next > current));
         self.select_index_with_wrap(index, wrapped, cx)
     }
 
@@ -272,7 +272,7 @@ impl CarouselState {
             self.cancel_user_interaction(cx);
             return false;
         };
-        let wrapped = self.is_loop_wrap(current, index);
+        let wrapped = self.is_loop_wrap(current, index, false);
         self.select_index_with_wrap(index, wrapped, cx)
     }
 
@@ -286,7 +286,7 @@ impl CarouselState {
             self.cancel_user_interaction(cx);
             return false;
         };
-        let wrapped = self.is_loop_wrap(current, index);
+        let wrapped = self.is_loop_wrap(current, index, true);
         self.select_index_with_wrap(index, wrapped, cx)
     }
 
@@ -725,11 +725,20 @@ impl CarouselState {
         self.item_count.checked_sub(1).map(|last| index.min(last))
     }
 
-    fn is_loop_wrap(&self, current: usize, next: usize) -> bool {
-        self.runtime_looping()
-            && self.item_count > 1
-            && ((current == 0 && next + 1 == self.item_count)
-                || (current + 1 == self.item_count && next == 0))
+    fn is_loop_wrap(&self, current: usize, next: usize, forward: bool) -> bool {
+        if !self.runtime_looping() || self.item_count < 2 {
+            return false;
+        }
+        let crossing = (current == 0 && next + 1 == self.item_count)
+            || (current + 1 == self.item_count && next == 0);
+        if !crossing {
+            return false;
+        }
+        // With two items the same pair is both the adjacent step and the wrap
+        // in the opposite direction, so the intended direction decides.
+        self.item_count != 2
+            || (forward && current + 1 == self.item_count)
+            || (!forward && current == 0)
     }
 
     /// Returns the next logical item that has a distinct physical snap point.
@@ -1080,7 +1089,9 @@ impl CarouselState {
                 let wrapped = self
                     .selected_index
                     .zip(selected)
-                    .is_some_and(|(current, next)| self.is_loop_wrap(current, next));
+                    .is_some_and(|(current, next)| {
+                        self.is_loop_wrap(current, next, total_delta < px(0.))
+                    });
                 self.select_index_with_wrap(index, wrapped, cx)
             }
         });
@@ -1885,6 +1896,49 @@ mod tests {
                 assert_eq!(state.nearest_index(point(px(-390.), px(0.))), Some(0));
             });
         });
+    }
+
+    #[gpui::test]
+    fn two_item_loop_keeps_the_navigation_direction(cx: &mut TestAppContext) {
+        fn item(first: f32) -> Bounds<Pixels> {
+            Bounds::new(point(px(first), px(0.)), gpui::size(px(100.), px(40.)))
+        }
+        let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(40.)));
+
+        for (selected, forward) in [(0, true), (1, false)] {
+            let state = cx.update(|cx| {
+                cx.new(|_| {
+                    CarouselState::new(2)
+                        .with_looping(true)
+                        .with_selected_index(selected)
+                })
+            });
+            cx.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.set_geometry(viewport, vec![item(0.), item(100.)]);
+                    state.set_geometry(viewport, vec![item(200.), item(300.)]);
+                    assert_eq!(state.scroll_handle.offset(), point(px(-200.), px(0.)));
+
+                    if forward {
+                        state.scroll_handle.set_offset(point(px(-200.), px(0.)));
+                        assert!(state.select_next(cx));
+                        let target = state.motion_target_for(1).unwrap();
+                        assert!(
+                            target.x < px(-200.),
+                            "next from the first item must animate forward, got {target:?}"
+                        );
+                    } else {
+                        state.scroll_handle.set_offset(point(px(-300.), px(0.)));
+                        assert!(state.select_previous(cx));
+                        let target = state.motion_target_for(0).unwrap();
+                        assert!(
+                            target.x > px(-300.),
+                            "previous from the last item must animate backward, got {target:?}"
+                        );
+                    }
+                });
+            });
+        }
     }
 
     #[test]
