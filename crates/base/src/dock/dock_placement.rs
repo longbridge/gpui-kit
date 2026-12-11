@@ -5,7 +5,7 @@
 //! the resize-handle chrome and collapsed/expanded presentation live in
 //! `crates/component`.
 
-use gpui::{Bounds, Pixels, Point, px};
+use gpui::{Bounds, Pixels, Point, Size, px, size};
 
 use crate::PANEL_MIN_SIZE;
 
@@ -21,6 +21,7 @@ pub struct DockSizing {
     placement: DockPlacement,
     area: Bounds<Pixels>,
     opposite_dock_size: Pixels,
+    center_min_size: Size<Pixels>,
 }
 
 impl DockSizing {
@@ -29,6 +30,7 @@ impl DockSizing {
             placement,
             area: Bounds::default(),
             opposite_dock_size: px(0.),
+            center_min_size: size(PANEL_MIN_SIZE, PANEL_MIN_SIZE),
         }
     }
 
@@ -63,6 +65,19 @@ impl DockSizing {
         self
     }
 
+    /// Set the minimum space reserved for the center region during a dock
+    /// resize drag.
+    ///
+    /// Defaults to [`PANEL_MIN_SIZE`] on each axis. Side docks read `width`;
+    /// bottom docks read `height`. Negative components are floored at zero.
+    pub(crate) fn with_center_min_size(mut self, center_min_size: Size<Pixels>) -> Self {
+        self.center_min_size = size(
+            center_min_size.width.max(px(0.)),
+            center_min_size.height.max(px(0.)),
+        );
+        self
+    }
+
     /// The dock size the pointer implies, before clamping.
     ///
     /// `DockPlacement::Center` names the canvas, which has no edge to measure
@@ -80,11 +95,9 @@ impl DockSizing {
         }
     }
 
-    /// Clamp a size into the range this dock may occupy: never below
-    /// `PANEL_MIN_SIZE`, and never so large it would squeeze the opposite
-    /// dock (if any) below `PANEL_MIN_SIZE` either. The `.max(PANEL_MIN_SIZE)`
-    /// on the computed maximum matters when the area itself is narrower than
-    /// both minimums combined — it keeps the clamp range non-empty.
+    /// Clamp an edge dock's size to the space available after reserving room
+    /// for the center and any opposite dock. The dragged dock keeps its own
+    /// [`PANEL_MIN_SIZE`] floor even when the available space is smaller.
     ///
     /// `DockPlacement::Center` constrains nothing, so it hands the size back
     /// unchanged. See [`Self::size_from_pointer`] for why that variant is
@@ -92,10 +105,12 @@ impl DockSizing {
     pub fn clamp(&self, size: Pixels) -> Pixels {
         let max_size = match self.placement {
             DockPlacement::Left | DockPlacement::Right => {
-                (self.area.size.width - PANEL_MIN_SIZE - self.opposite_dock_size)
+                (self.area.size.width - self.center_min_size.width - self.opposite_dock_size)
                     .max(PANEL_MIN_SIZE)
             }
-            DockPlacement::Bottom => (self.area.size.height - PANEL_MIN_SIZE).max(PANEL_MIN_SIZE),
+            DockPlacement::Bottom => {
+                (self.area.size.height - self.center_min_size.height).max(PANEL_MIN_SIZE)
+            }
             DockPlacement::Center => return size,
         };
         size.clamp(PANEL_MIN_SIZE, max_size)
@@ -273,5 +288,27 @@ mod dock_tests {
         assert!(dock.is_collapsible());
         assert_eq!(dock.size(), px(240.));
         assert!(!dock.is_resizing());
+    }
+
+    #[test]
+    fn center_min_size_caps_side_and_bottom_docks_by_axis() {
+        let center_min = size(px(400.), px(250.));
+        let side = DockSizing::new(DockPlacement::Left)
+            .with_area_width(px(1000.))
+            .with_opposite_dock_size(px(150.))
+            .with_center_min_size(center_min);
+        assert_eq!(side.clamp(px(800.)), px(450.));
+
+        let bottom = DockSizing::new(DockPlacement::Bottom)
+            .with_area_height(px(600.))
+            .with_center_min_size(center_min);
+        assert_eq!(bottom.clamp(px(500.)), px(350.));
+
+        // When the area is smaller than the configured minimum, the dock still
+        // keeps its own PANEL_MIN_SIZE floor.
+        let tight = DockSizing::new(DockPlacement::Right)
+            .with_area_width(px(300.))
+            .with_center_min_size(center_min);
+        assert_eq!(tight.clamp(px(250.)), PANEL_MIN_SIZE);
     }
 }
