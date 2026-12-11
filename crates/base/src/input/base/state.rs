@@ -20,7 +20,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 use sum_tree::Bias;
-use unicode_segmentation::*;
 
 use super::{
     DiagnosticSet, DisplayMap, FoldPlaceholderRenderer, GutterColumn, InputContextMenuCapabilities,
@@ -44,7 +43,9 @@ use crate::Side;
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use crate::input::blink_cursor::CURSOR_WIDTH;
 use crate::input::movement::MoveDirection;
-use crate::input::rope_ext::{next_grapheme_boundary, previous_grapheme_boundary};
+use crate::input::rope_ext::{
+    next_grapheme_boundary, next_word_end, previous_grapheme_boundary, previous_word_start,
+};
 use crate::input::{
     EditorLineNumberRenderer, InputEdit, InputExtras as _, Position, RopeExt as _,
     element::RIGHT_MARGIN,
@@ -2067,7 +2068,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
-    /// Return the start offset of the previous word.
     /// Return the previous start offset of the word before `offset`.
     pub(super) fn previous_start_of_word_at(&self, offset: usize) -> usize {
         if self.masked {
@@ -2077,14 +2077,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return 0;
         }
 
-        let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let target = previous_word_start(&self.text, offset);
         self.token_boundary(target, Bias::Left)
     }
 
@@ -2095,13 +2088,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return self.text.len();
         }
 
-        let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        let right_part = self.text.slice(offset..self.text.len()).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
+        let target = next_word_end(&self.text, offset);
         self.token_boundary(target, Bias::Right)
     }
 

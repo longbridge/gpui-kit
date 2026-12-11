@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use ropey::{LineType, Rope, RopeSlice};
 use sum_tree::Bias;
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 
 /// Parser-independent byte/row/column position used for incremental edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -502,9 +502,237 @@ pub(crate) fn next_grapheme_boundary(rope: &Rope, offset: usize) -> usize {
     }
 }
 
+/// The start byte offset of the previous word before `offset`.
+///
+/// Matches `UnicodeSegmentation::split_word_bound_indices` over `rope[..offset]`,
+/// scanning only the local chunks around `offset` instead of materializing the
+/// full prefix into a `String`.
+pub(crate) fn previous_word_start(rope: &Rope, offset: usize) -> usize {
+    let mut end = rope.clip_offset(offset, Bias::Left);
+    if end == 0 {
+        return 0;
+    }
+
+    // Skip trailing ASCII whitespace without allocating. Keeping the chunk lets
+    // the common single-chunk path avoid a second rope lookup.
+    let (chunk, chunk_start) = loop {
+        let (chunk, chunk_start) = rope.chunk(end - 1);
+        let bytes = &chunk.as_bytes()[..end - chunk_start];
+        if let Some(last_non_ws) = bytes.iter().rposition(|b| !b.is_ascii_whitespace()) {
+            end = chunk_start + last_non_ws + 1;
+            break (chunk, chunk_start);
+        }
+        end = chunk_start;
+        if end == 0 {
+            return 0;
+        }
+    };
+
+    // Fast path: segment inside the current chunk without allocating.
+    let local_end = end - chunk_start;
+    if let Some(local_start) = find_previous_word_start_in_slice(&chunk[..local_end], || {
+        is_after_newline(rope, chunk_start)
+    }) {
+        return chunk_start + local_start;
+    }
+
+    // Slow path: the word or its UAX #29 lookbehind context crosses the chunk
+    // boundary. Grow a local window backwards exponentially until a proven
+    // UAX #29 barrier or document start is reached.
+    const INITIAL_WINDOW: usize = 256;
+    let mut window_len = (end - chunk_start).saturating_add(INITIAL_WINDOW);
+    let mut buf = String::new();
+    loop {
+        let raw_start = end.saturating_sub(window_len);
+        let window_start = rope.clip_offset(raw_start, Bias::Left);
+        copy_slice_into(rope, window_start..end, &mut buf);
+
+        if let Some(local_start) =
+            find_previous_word_start_in_slice(&buf, || is_after_newline(rope, window_start))
+        {
+            return window_start + local_start;
+        }
+
+        if window_start == 0 {
+            return 0;
+        }
+        window_len = window_len.saturating_mul(2);
+    }
+}
+
+/// The end byte offset of the next word after `offset`.
+///
+/// Matches `UnicodeSegmentation::split_word_bound_indices` over `rope[offset..]`,
+/// scanning only the local chunks around `offset` instead of materializing the
+/// full suffix into a `String`.
+pub(crate) fn next_word_end(rope: &Rope, offset: usize) -> usize {
+    let len = rope.len();
+    let mut cursor = rope.clip_offset(offset, Bias::Left);
+    if cursor >= len {
+        return len;
+    }
+
+    // Skip leading ASCII whitespace without allocating. Keep the byte offset of
+    // the last skipped whitespace character so a following non-ASCII Extend /
+    // Format / ZWJ (e.g. `" \u{0301}"`) still merges under UAX #29 WB4.
+    let mut last_ws: Option<usize> = None;
+    let (chunk, chunk_start) = loop {
+        let (chunk, chunk_start) = rope.chunk(cursor);
+        let rel = cursor - chunk_start;
+        let bytes = &chunk.as_bytes()[rel..];
+        if let Some(first_non_ws) = bytes.iter().position(|b| !b.is_ascii_whitespace()) {
+            if first_non_ws > 0 {
+                last_ws = Some(cursor + first_non_ws - 1);
+            }
+            cursor += first_non_ws;
+            break (chunk, chunk_start);
+        }
+        if !bytes.is_empty() {
+            last_ws = Some(chunk_start + chunk.len() - 1);
+        }
+        cursor = chunk_start + chunk.len();
+        if cursor >= len {
+            return len;
+        }
+    };
+
+    // Non-whitespace ASCII bytes never attach to a preceding ASCII whitespace
+    // character under UAX #29, so they can start directly at `cursor`.
+    let scan_start = match last_ws {
+        Some(ws_pos) if !chunk.as_bytes()[cursor - chunk_start].is_ascii() => ws_pos,
+        _ => cursor,
+    };
+
+    // Fast path: segment inside the current chunk without allocating.
+    if scan_start >= chunk_start {
+        let local = &chunk[scan_start - chunk_start..];
+        let at_eof = chunk_start + chunk.len() == len;
+        if let Some(local_end) = find_next_word_end_in_slice(local, at_eof) {
+            return scan_start + local_end;
+        }
+    }
+
+    // Slow path: the word or its UAX #29 lookahead crosses the chunk boundary.
+    const INITIAL_WINDOW: usize = 256;
+    let mut window_len = (chunk_start + chunk.len())
+        .saturating_sub(scan_start)
+        .saturating_add(INITIAL_WINDOW);
+    let mut buf = String::new();
+    loop {
+        let raw_end = scan_start.saturating_add(window_len).min(len);
+        let window_end = rope.clip_offset(raw_end, Bias::Right);
+        let at_eof = window_end == len;
+        copy_slice_into(rope, scan_start..window_end, &mut buf);
+
+        if let Some(local_end) = find_next_word_end_in_slice(&buf, at_eof) {
+            return scan_start + local_end;
+        }
+
+        if at_eof {
+            return len;
+        }
+        window_len = window_len.saturating_mul(2);
+    }
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+fn is_after_newline(rope: &Rope, pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    let (chunk, chunk_start) = rope.chunk(pos - 1);
+    chunk.as_bytes()[pos - 1 - chunk_start] == b'\n'
+}
+
+fn copy_slice_into(rope: &Rope, range: Range<usize>, buf: &mut String) {
+    buf.clear();
+    buf.reserve(range.len());
+    for chunk in rope.slice(range).chunks() {
+        buf.push_str(chunk);
+    }
+}
+
+fn find_previous_word_start_in_slice(
+    slice: &str,
+    at_boundary: impl FnOnce() -> bool,
+) -> Option<usize> {
+    let mut bounds = UnicodeSegmentation::split_word_bound_indices(slice);
+    let (target_start, target_word) = bounds.rfind(|(_, s)| !s.trim_start().is_empty())?;
+
+    // ASCII whitespace immediately before `target_start` unconditionally resets
+    // UAX #29 word context (including lookbehind-2 and Regional Indicator parity).
+    if target_start > 0 && slice.as_bytes()[target_start - 1].is_ascii_whitespace() {
+        return Some(target_start);
+    }
+
+    if at_boundary() {
+        return Some(target_start);
+    }
+
+    // Three preceding segments ensure both lookbehind-2 base characters lie
+    // inside `slice` even if segment 0 started mid-Extend. Regional Indicator
+    // runs also require a non-RI segment strictly after segment 0 to anchor
+    // their pairing parity.
+    let target_is_ri = target_word
+        .chars()
+        .next()
+        .is_some_and(is_regional_indicator);
+    let mut preceding = 0usize;
+    let mut saw_non_ri_anchor = !target_is_ri;
+    let mut prev_seg_was_non_ri = false;
+
+    while let Some((_, seg)) = bounds.next_back() {
+        preceding += 1;
+        if prev_seg_was_non_ri {
+            saw_non_ri_anchor = true;
+        }
+        prev_seg_was_non_ri = seg
+            .chars()
+            .next()
+            .is_some_and(|c| !is_regional_indicator(c));
+
+        if preceding >= 3 && saw_non_ri_anchor {
+            return Some(target_start);
+        }
+    }
+
+    None
+}
+
+fn find_next_word_end_in_slice(slice: &str, at_eof: bool) -> Option<usize> {
+    let mut bounds = UnicodeSegmentation::split_word_bound_indices(slice);
+    let (start, word) = bounds.find(|(_, s)| !s.trim_start().is_empty())?;
+    let end = start + word.len();
+    if at_eof {
+        return Some(end);
+    }
+
+    // Confirm trailing text past `slice` cannot extend `word` (e.g. WB6/WB7b/WB12
+    // lookahead of two base characters, or `word` continuing across the cut).
+    let Some((_, next1)) = bounds.next() else {
+        return None;
+    };
+    if next1
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_whitespace)
+        || bounds.next().is_some()
+    {
+        Some(end)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Point, next_grapheme_boundary, previous_grapheme_boundary};
+    use super::{
+        Point, next_grapheme_boundary, next_word_end, previous_grapheme_boundary,
+        previous_word_start,
+    };
     use ropey::Rope;
     use sum_tree::Bias;
 
@@ -789,6 +1017,119 @@ mod tests {
         }
         assert_eq!(previous_grapheme_boundary(&rope, 0), 0);
         assert_eq!(next_grapheme_boundary(&rope, text.len()), text.len());
+    }
+
+    fn reference_previous_word_start(rope: &Rope, offset: usize) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        let offset = rope.offset_utf16_to_offset(rope.offset_to_offset_utf16(offset));
+        let left_part = rope.slice(0..offset).to_string();
+        UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
+            .rfind(|(_, s)| !s.trim_start().is_empty())
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    fn reference_next_word_end(rope: &Rope, offset: usize) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        let offset = rope.offset_utf16_to_offset(rope.offset_to_offset_utf16(offset));
+        let right_part = rope.slice(offset..rope.len()).to_string();
+        UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
+            .find(|(_, s)| !s.trim_start().is_empty())
+            .map(|(i, s)| offset + i + s.len())
+            .unwrap_or(rope.len())
+    }
+
+    #[test]
+    fn test_word_boundaries_match_unicode_segmentation_across_edge_cases() {
+        let cases = [
+            "",
+            "   \t\r\n  ",
+            "\u{3000}\u{3000}\u{00A0}\u{202F}",
+            "hello world",
+            "don't 3.14159 1,000.50 foo_bar baz:qux",
+            " \u{0301}  a  \u{0301}  b\n\u{0301}c\r\n\u{0301}d\t\u{0301}e\x0C\u{0301}f\x0Bg",
+            "a\u{0301}'b 1\u{202F}000   \u{202F}123\u{202F}   \u{05D0}'\u{05D1} \u{05D0}\"\u{05D1}",
+            "中文🎉 🇸🇪🇸🇪🇸 👨‍👩‍👧‍👦 e\u{0301} مرحبا عالم",
+            "hello\n\u{3000}\u{3000}\u{3000}",
+        ];
+
+        for text in cases {
+            let rope = Rope::from(text);
+            for offset in 0..=text.len() + 2 {
+                assert_eq!(
+                    previous_word_start(&rope, offset),
+                    reference_previous_word_start(&rope, offset),
+                    "previous_word_start mismatch at offset {offset} for {text:?}"
+                );
+                assert_eq!(
+                    next_word_end(&rope, offset),
+                    reference_next_word_end(&rope, offset),
+                    "next_word_end mismatch at offset {offset} for {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_word_boundaries_match_across_chunk_boundaries_and_long_runs() {
+        // Build a multi-chunk rope (> 8 KB) whose chunks split long words,
+        // long whitespace runs, punctuation chains without spaces, combining
+        // marks, ZWJ emoji, and odd/even Regional Indicator runs.
+        let mut text = String::new();
+        text.push_str(&"a".repeat(1500));
+        text.push_str(" don't 1,000.50 ");
+        text.push_str(&" ".repeat(1500));
+        text.push_str("\u{0301}  tail ");
+        text.push_str(&"w1,w2.w3:w4'".repeat(120));
+        text.push_str(" x");
+        text.push_str(&"🇸🇪".repeat(200));
+        text.push('🇸');
+        text.push_str(" ");
+        text.push_str(&"👨‍👩‍👧‍👦".repeat(120));
+        text.push_str(&"\u{3000}".repeat(400));
+        text.push_str("1\u{202F}000\r\nfinal");
+
+        let rope = Rope::from(text.as_str());
+        // Verify every byte offset around chunk boundaries and sampled offsets
+        // across the whole rope.
+        let mut offsets = Vec::new();
+        let mut pos = 0;
+        while pos < text.len() {
+            let (chunk, chunk_start) = rope.chunk(pos);
+            let chunk_end = chunk_start + chunk.len();
+            for delta in 0..=48 {
+                if chunk_start >= delta {
+                    offsets.push(chunk_start - delta);
+                }
+                offsets.push((chunk_start + delta).min(text.len()));
+                if chunk_end >= delta {
+                    offsets.push(chunk_end - delta);
+                }
+                offsets.push((chunk_end + delta).min(text.len()));
+            }
+            pos = chunk_end;
+        }
+        // Also sample evenly across the entire rope.
+        for offset in (0..=text.len()).step_by(19) {
+            offsets.push(offset);
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+
+        for offset in offsets {
+            assert_eq!(
+                previous_word_start(&rope, offset),
+                reference_previous_word_start(&rope, offset),
+                "previous_word_start mismatch at offset {offset}"
+            );
+            assert_eq!(
+                next_word_end(&rope, offset),
+                reference_next_word_end(&rope, offset),
+                "next_word_end mismatch at offset {offset}"
+            );
+        }
     }
 
     #[test]
