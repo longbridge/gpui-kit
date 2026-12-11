@@ -119,11 +119,13 @@ pub struct Dock {
 }
 
 impl Dock {
+    /// A dock at `size`, floored like [`Self::set_size`]: a restored layout
+    /// can carry any size.
     pub fn new(size: Pixels) -> Self {
         Self {
             open: true,
             collapsible: true,
-            size,
+            size: size.max(PANEL_MIN_SIZE),
             live_size: None,
             resizing: false,
         }
