@@ -316,8 +316,26 @@ impl DockArea {
         // A closed dock takes its displayed panel off screen, which the
         // active-state contract counts as no panel being displayed — that is
         // what `TabGroupConstraints::collapsed` carries.
-        self.reconcile(window, cx);
+        self.reconcile_dock_visibility(placement, window, cx);
         cx.emit(DockEvent::LayoutChanged);
+    }
+
+    /// Reconcile after a dock opened or closed. A dock that closed with focus
+    /// inside hands it on, or the keyboard would stay on a panel no longer drawn.
+    fn reconcile_dock_visibility(
+        &mut self,
+        placement: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Read before reconciling: `set_active(false)` may move focus on purpose.
+        let focused = (!self.is_dock_open(placement))
+            .then(|| self.focus_in_region(placement, window, cx))
+            .flatten();
+        self.reconcile(window, cx);
+        if let Some(focused) = focused {
+            self.hand_off_focus(placement, &focused, &[], window, cx);
+        }
     }
 
     /// Whether a dock may be collapsed at all. A skin drawing a collapse
@@ -657,14 +675,53 @@ impl DockArea {
         let result = tree.remove_panel(panel);
         self.commit(result, window, cx);
 
-        // on_removed may deliberately focus another control (or clear focus).
-        // Automatic handoff is only the fallback when the callback left it alone.
-        if !had_focus || window.focused(cx) != focused {
+        if let Some(focused) = focused.filter(|_| had_focus) {
+            self.hand_off_focus(region, &focused, &candidates, window, cx);
+        }
+    }
+
+    /// The focused handle, if it sits in one of `region`'s tab groups.
+    fn focus_in_region(
+        &self,
+        region: DockPlacement,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let mut inside = false;
+        self.layout(region)?.root().walk(&mut |node| {
+            inside = inside
+                || self.groups.get(&node.id()).is_some_and(|group| {
+                    group
+                        .entity
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains_focused(window, cx)
+                });
+        });
+        inside.then(|| window.focused(cx)).flatten()
+    }
+
+    /// Move the focus `region` held before an edit to the next displayed
+    /// panel: the `candidates` groups first, then the center, then the other
+    /// open docks.
+    ///
+    /// A callback run by the edit (`on_removed`, `set_active`) may have moved
+    /// or cleared focus on purpose, so only a `focused` that still holds it is
+    /// handed on.
+    fn hand_off_focus(
+        &self,
+        region: DockPlacement,
+        focused: &FocusHandle,
+        candidates: &[NodeId],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if window.focused(cx).as_ref() != Some(focused) {
             return;
         }
         let next = candidates
-            .into_iter()
-            .find_map(|node| self.focus_target_in_group(node, cx))
+            .iter()
+            .find_map(|node| self.focus_target_in_group(*node, cx))
             .or_else(|| {
                 [
                     DockPlacement::Center,
@@ -772,6 +829,20 @@ impl DockArea {
             None => None,
         };
         self.zoomed = accepted;
+
+        // Everything else in the area stops being drawn, focus with it.
+        if let Some(Zoomed::Group(node)) = accepted
+            && self.focus_handle.contains_focused(window, cx)
+            && let Some(cached) = self.groups.get(&node)
+            && !cached
+                .entity
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            && let Some(panel) = self.focus_target_in_group(node, cx)
+        {
+            panel.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1342,7 +1413,7 @@ impl DockArea {
             pane.dock.set_size(size);
         }
         if pane.dock.is_open() != was_open {
-            self.reconcile(window, cx);
+            self.reconcile_dock_visibility(placement, window, cx);
         }
         cx.notify();
     }
@@ -1370,7 +1441,7 @@ impl DockArea {
         }
         if pane.dock.is_open() != open {
             pane.dock.set_open(open);
-            self.reconcile(window, cx);
+            self.reconcile_dock_visibility(placement, window, cx);
         }
         cx.notify();
     }
@@ -4251,5 +4322,114 @@ mod tests {
             !cx.read(|cx| area.read(cx).is_zoomed()),
             "the area must not fill itself with a group that never zoomed"
         );
+    }
+
+    /// One panel in the center and one in the `placement` dock, with the dock
+    /// panel focused and drawn.
+    fn focus_in_dock(
+        placement: DockPlacement,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<DockArea>,
+        Entity<TestPanel>,
+        Entity<TestPanel>,
+        &mut VisualTestContext,
+    ) {
+        let (area, cx) = setup(cx);
+        let (center, docked) = cx.update(|window, cx| {
+            let center = TestPanel::new("Center", cx);
+            let docked = TestPanel::new("Docked", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(DockLayout::tabs().panel(center.clone()), window, cx);
+                area.set_dock(
+                    placement,
+                    DockLayout::tabs().panel(docked.clone()),
+                    window,
+                    cx,
+                );
+            });
+            (center, docked)
+        });
+        draw_frames(cx, 1);
+        cx.update(|window, cx| docked.read(cx).focus_handle(cx).focus(window, cx));
+        draw_frames(cx, 1);
+        cx.update(|window, cx| {
+            assert!(
+                docked
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            );
+        });
+        (area, center, docked, cx)
+    }
+
+    #[gpui::test]
+    fn closing_a_dock_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Left, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Left, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        cx.update(|window, cx| {
+            assert!(
+                center.read(cx).focus_handle(cx).is_focused(window),
+                "a closed dock no longer draws its panel, so the keyboard \
+                 must not stay on it"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn dragging_a_dock_shut_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Bottom, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                let bottom = area.bounds.bottom_left();
+                area.resize_dock(DockPlacement::Bottom, bottom, window, cx);
+            })
+        });
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.end_dock_resize(DockPlacement::Bottom, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+
+        cx.update(|window, cx| {
+            assert!(center.read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn zooming_a_group_pulls_focus_out_of_the_groups_it_hides(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, alpha, cx) = two_groups(&log, cx);
+        let beta = group_of(&area, 1, cx);
+        draw_frames(cx, 1);
+        cx.update(|window, cx| {
+            let handle = beta.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        });
+        draw_frames(cx, 1);
+
+        let node = child_node(&area, 0, cx);
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_in(node, window, cx)));
+        draw_frames(cx, 1);
+
+        assert_eq!(cx.read(|cx| area.read(cx).zoomed_group()), Some(node));
+        cx.update(|window, cx| {
+            assert!(
+                alpha.read(cx).focus_handle(cx).is_focused(window),
+                "the zoom hides every other group, so focus must follow it in"
+            );
+        });
     }
 }
