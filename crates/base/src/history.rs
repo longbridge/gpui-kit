@@ -62,9 +62,12 @@ impl<T> History<T> {
         self.entries.len() > 1
     }
 
-    /// Returns whether a forward entry is available.
+    /// Returns whether a forward entry can be restored.
+    ///
+    /// A zero entry limit refuses every restore, so the forward branch is
+    /// reported unavailable even when one is still stored.
     pub fn can_forward(&self) -> bool {
-        !self.forward_entries.is_empty()
+        self.max_entries > 0 && !self.forward_entries.is_empty()
     }
 
     /// Moves back one entry and returns the new current entry.
@@ -205,6 +208,27 @@ mod tests {
         assert_eq!(history.forward(), Some(3));
         assert_eq!(history.entries().copied().collect::<Vec<_>>(), [3]);
         assert_eq!(history.back(), None);
+    }
+
+    #[test]
+    fn zero_max_entries_reports_no_forward_movement() {
+        let mut history = History::new();
+        history.push(1);
+        history.push(2);
+        assert_eq!(history.back(), Some(1));
+
+        history = history.max_entries(0);
+
+        // The branch is kept, but a zero limit cannot restore it.
+        assert_eq!(history.forward_entries().copied().collect::<Vec<_>>(), [2]);
+        assert!(!history.can_forward());
+        assert_eq!(history.forward(), None);
+
+        // Raising the limit again makes the kept branch reachable.
+        history = history.max_entries(2);
+        assert!(history.can_forward());
+        assert_eq!(history.forward(), Some(2));
+        assert_eq!(history.entries().copied().collect::<Vec<_>>(), [2]);
     }
 
     #[test]

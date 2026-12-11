@@ -56,6 +56,8 @@ struct Transit {
     outgoing: AnyView,
     /// The position the outgoing view had on the stack.
     index: usize,
+    /// The presence identity of that position: `index + evicted`.
+    position: usize,
     operation: NavOperation,
     motion: NavMotion,
     /// Whether the outgoing view has been drawn since the change started. A
@@ -84,6 +86,13 @@ struct Transit {
 pub struct NavStackState {
     history: History<NavEntry>,
     transit: Option<Transit>,
+    /// Entries evicted from the root of `history` so far.
+    ///
+    /// `History` keeps at most 1000 entries and drops the oldest, so an
+    /// eviction lowers every remaining page's index by one. Adding this count
+    /// back gives each page a position that does not move while it is on the
+    /// stack, which is what its presence is keyed by.
+    evicted: usize,
 }
 
 /// A view on the stack. A page pushed twice is two separate entries.
@@ -111,6 +120,7 @@ impl NavStackState {
         Self {
             history: History::new(),
             transit: None,
+            evicted: 0,
         }
     }
 
@@ -147,7 +157,13 @@ impl NavStackState {
     /// `motion` is [`NavMotion::Immediate`].
     pub fn push(&mut self, view: impl Into<AnyView>, motion: NavMotion, cx: &mut Context<Self>) {
         let outgoing = self.top();
+        let before = self.depth();
         self.history.push(NavEntry::new(view));
+        // At its cap History drops the oldest entry instead of growing, which
+        // is the only push that leaves the depth unchanged.
+        if self.depth() == before {
+            self.evicted += 1;
+        }
         self.finish(
             outgoing,
             NavOperation::Push,
@@ -211,7 +227,11 @@ impl NavStackState {
     /// it. `None` when nothing has been popped since the last push.
     pub fn forward(&mut self, motion: NavMotion, cx: &mut Context<Self>) -> Option<AnyView> {
         let outgoing = self.top();
+        let before = self.depth();
         let view = self.history.forward()?.view;
+        if self.depth() == before {
+            self.evicted += 1;
+        }
         self.finish(
             outgoing,
             NavOperation::Push,
@@ -265,10 +285,13 @@ impl NavStackState {
         cx.notify();
     }
 
-    /// The top view with its position, before an operation moves it.
-    fn top(&self) -> Option<(AnyView, usize)> {
+    /// The top view with its index and presence position, before an
+    /// operation moves it.
+    fn top(&self) -> Option<(AnyView, usize, usize)> {
         let index = self.depth().checked_sub(1)?;
-        self.current().cloned().map(|view| (view, index))
+        self.current()
+            .cloned()
+            .map(|view| (view, index, index + self.evicted))
     }
 
     /// Records the change: `outgoing` stays mounted until its exit
@@ -277,15 +300,16 @@ impl NavStackState {
     /// mounted; the element reverses its presence from wherever it is.
     fn finish(
         &mut self,
-        outgoing: Option<(AnyView, usize)>,
+        outgoing: Option<(AnyView, usize, usize)>,
         operation: NavOperation,
         motion: NavMotion,
         event: NavStackEvent,
         cx: &mut Context<Self>,
     ) {
-        self.transit = outgoing.map(|(outgoing, index)| Transit {
+        self.transit = outgoing.map(|(outgoing, index, position)| Transit {
             outgoing,
             index,
+            position,
             operation,
             motion,
             outgoing_shown: false,
@@ -352,11 +376,12 @@ impl Styled for NavStack {
 
 impl RenderOnce for NavStack {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (current, depth, transit) = {
+        let (current, depth, evicted, transit) = {
             let state = self.state.read(cx);
             (
                 state.current().cloned(),
                 state.depth(),
+                state.evicted,
                 state.transit.clone(),
             )
         };
@@ -377,7 +402,7 @@ impl RenderOnce for NavStack {
         // before it was ever drawn has no exit to run, so the change ends at
         // once and the current view settles without animating in.
         let exiting = transit.as_ref().map(|transit| {
-            Presence::new(page_id(&transit.outgoing, transit.index), false)
+            Presence::new(page_id(&transit.outgoing, transit.position), false)
                 .transition(transition.clone())
                 .sample(window, cx)
         });
@@ -415,7 +440,7 @@ impl RenderOnce for NavStack {
             } else {
                 Transition::new(Duration::ZERO)
             };
-            Presence::new(page_id(current, depth.saturating_sub(1)), true)
+            Presence::new(page_id(current, depth.saturating_sub(1) + evicted), true)
                 .transition(transition)
                 .sample(window, cx)
         });
@@ -425,7 +450,9 @@ impl RenderOnce for NavStack {
         // entrance can have different lengths, and the page that was brought
         // in must not be snapped to its end while it is still moving.
         let change = transit.and_then(|transit| {
-            let exiting = exiting?;
+            let exiting = Presence::new(page_id(&transit.outgoing, transit.position), false)
+                .transition(transition.clone())
+                .sample(window, cx);
             let entering_running =
                 entering.is_some_and(|sample| sample.status != MotionStatus::Finished);
             if exiting.should_render() || entering_running {
@@ -509,9 +536,13 @@ impl RenderOnce for NavStack {
 /// page's position is part of its identity: the outgoing page keeps the
 /// position it had on the stack, which is also the one it had as the current
 /// page, so an interrupted change still reverses from where it is.
-fn page_id(view: &AnyView, index: usize) -> ElementId {
+///
+/// The position is the page's index plus the entries evicted below it, so it
+/// stays with the page when `History` drops the root at its cap and every
+/// index shifts down.
+fn page_id(view: &AnyView, position: usize) -> ElementId {
     let page: ElementId = ("nav-stack", view.entity_id()).into();
-    (page, index.to_string()).into()
+    (page, position.to_string()).into()
 }
 
 /// One mounted view of a [`NavStack`], handed to the item renderer.
@@ -968,6 +999,38 @@ mod tests {
             assert_eq!(transit.operation, NavOperation::Pop);
             assert_eq!(transit.outgoing, pages[2]);
         });
+    }
+
+    /// `History` keeps at most 1000 entries and drops the root at the cap, so
+    /// every index shifts down while the top keeps the last slot. Keyed by
+    /// index alone, pushing the top view over itself there gives the incoming
+    /// and outgoing pages one presence, and the change never finishes.
+    #[gpui::test]
+    fn pushing_over_itself_at_the_cap_still_finishes_the_change(cx: &mut TestAppContext) {
+        let stack = cx.new(|_| NavStackState::new());
+        let views: Vec<AnyView> = (0..1000).map(|_| page(cx)).collect();
+        for view in &views {
+            stack.update(cx, |stack, cx| {
+                stack.push(view.clone(), NavMotion::Immediate, cx)
+            });
+        }
+        let (_, cx) = cx.add_window_view({
+            let stack = stack.clone();
+            move |_, _| Host { stack }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let top = views.last().unwrap().clone();
+        stack.update(cx, |stack, cx| stack.push(top, NavMotion::Animated, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(stack.read_with(cx, |stack, _| stack.transit.is_some()));
+
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            stack.read_with(cx, |stack, _| stack.transit.is_none()),
+            "the change at the cap never finished"
+        );
     }
 
     /// An interrupted change reverses every page from where it is: the page
