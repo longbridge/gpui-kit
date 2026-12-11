@@ -609,6 +609,7 @@ impl TabGroupSkin {
                                     this.suffix(
                                         Button::new(("close-tab", ix))
                                             .icon(IconName::Close)
+                                            .accessibility_label(t!("Dock.Close"))
                                             .xsmall()
                                             // The regular ghost hover matches the
                                             // inactive tab bar background in the
@@ -2002,11 +2003,15 @@ mod tests {
         }
     }
 
-    /// Render a two-tab group through the real [`DockSkin`] and report whether
-    /// the first tab drew a close button. The second tab is a non-closable
-    /// filler (a lone panel draws no tab bar) that never draws one, so the
-    /// probe is unambiguous.
-    fn drew_close_button(cx: &mut TestAppContext, closable: bool, enabled: bool) -> bool {
+    /// Render a two-tab group through the real [`DockSkin`] for the close
+    /// button tests. The first tab is the panel under test; the second is a
+    /// non-closable filler (a lone panel draws no tab bar) that never draws a
+    /// close button, so the probe is unambiguous.
+    fn close_button_bar(
+        cx: &mut TestAppContext,
+        closable: bool,
+        enabled: bool,
+    ) -> &mut VisualTestContext {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
         let (area, cx) = cx.add_window_view(|window, cx| {
@@ -2028,6 +2033,12 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx
+    }
+
+    /// Whether the first tab drew a close button.
+    fn drew_close_button(cx: &mut TestAppContext, closable: bool, enabled: bool) -> bool {
+        let cx = close_button_bar(cx, closable, enabled);
         let button = cx.debug_bounds(CLOSE_BUTTON_SELECTOR);
         if enabled && closable {
             assert_eq!(
@@ -2060,6 +2071,25 @@ mod tests {
     #[gpui::test]
     fn close_buttons_are_off_by_default(cx: &mut TestAppContext) {
         assert!(!drew_close_button(cx, true, false));
+    }
+
+    /// The X is an icon-only button, so a screen reader has nothing but the
+    /// name the tab bar gives it.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_close_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        let cx = close_button_bar(cx, true, true);
+        let button = cx
+            .update(|window, _| {
+                gpui_base::test_support::find(
+                    window,
+                    &[],
+                    &gpui::ElementId::from(("close-tab", 0usize)),
+                )
+            })
+            .expect("a closable panel's tab draws a close button");
+        let expected = t!("Dock.Close").to_string();
+        assert_eq!(button.label(), Some(expected.as_str()));
     }
 
     #[gpui::test]
