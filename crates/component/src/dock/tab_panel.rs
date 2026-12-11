@@ -56,6 +56,9 @@ const CLOSE_BUTTON_SELECTOR: &str = "dock-tab-close-button";
 /// Debug-bounds selector prefix for a tab, suffixed with its panel index.
 const TAB_SELECTOR: &str = "dock-tab";
 
+/// Debug-bounds selector for the one-panel title row, for tests.
+const TITLE_SELECTOR: &str = "dock-tab-title";
+
 /// Debug-bounds selector prefix for a dock's collapse button, suffixed with
 /// its placement.
 const DOCK_TOGGLE_SELECTOR: &str = "dock-toggle";
@@ -248,6 +251,18 @@ impl TabGroupSkin {
         }
     }
 
+    /// Whether this group is part of the closed bottom dock, whose strip opens
+    /// the dock again when clicked.
+    fn in_closed_bottom_dock(&self, group: &TabGroupContext, cx: &App) -> bool {
+        self.shared.area().upgrade().is_some_and(|area| {
+            let area = area.read(cx);
+            !area.is_dock_open(DockPlacement::Bottom)
+                && area
+                    .layout(DockPlacement::Bottom)
+                    .is_some_and(|tree| tree.find_node(group.node()).is_some())
+        })
+    }
+
     /// Whether a dock's collapse affordance belongs in *this* group's tab bar,
     /// and which way it points. `None` means this group draws none.
     fn dock_toggle_button(
@@ -312,6 +327,8 @@ impl TabGroupSkin {
                 })
                 .debug_selector(move || format!("{DOCK_TOGGLE_SELECTOR}-{placement:?}"))
                 .on_click(move |_, window, cx| {
+                    // The collapsed title row around it opens the dock too.
+                    cx.stop_propagation();
                     _ = area.update(cx, |area, cx| {
                         toggle_dock_by_user(area, placement, window, cx)
                     });
@@ -430,7 +447,10 @@ impl TabGroupSkin {
         let has_leading = left_button.is_some() || bottom_button.is_some();
         let handle = PanelHandle::of(panel);
         let title_style = handle.and_then(|handle| handle.title_style(cx));
-        let drag = tab_drag(group, ix, cx);
+        // A collapsed strip has no content, so nothing is rearranged in it.
+        let collapsed = group.is_collapsed();
+        let drag = (!collapsed).then(|| tab_drag(group, ix, cx)).flatten();
+        let opens_dock = collapsed && self.in_closed_bottom_dock(group, cx);
 
         h_flex()
             .id("tab-title")
@@ -442,8 +462,17 @@ impl TabGroupSkin {
             .pe(rems(0.5), cx)
             .when(left_button.is_some(), |this| this.ps(rems(0.5), cx))
             .when(right_button.is_some(), |this| this.pe(rems(0.5), cx))
+            .debug_selector(|| TITLE_SELECTOR.to_string())
             .when_some(title_style, |this, style| {
                 this.bg(style.background).text_color(style.foreground)
+            })
+            .when(opens_dock, |this| {
+                let area = self.shared.area().clone();
+                this.on_click(move |_, window, cx| {
+                    _ = area.update(cx, |area, cx| {
+                        toggle_dock_by_user(area, DockPlacement::Bottom, window, cx)
+                    });
+                })
             })
             .when(has_leading, |this| {
                 this.child(
@@ -490,7 +519,7 @@ impl TabGroupSkin {
             // The title row stands in for the tab strip, so a tab dropped on
             // it joins the group, as it would on the group's content. Its own
             // panel dropped back is ignored by base.
-            .when(group.is_droppable(), |this| {
+            .when(!collapsed && group.is_droppable(), |this| {
                 this.drag_over::<DragPanel>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
                     .on_drop({
                         let group = group.clone();
@@ -520,8 +549,8 @@ impl TabGroupSkin {
         let bottom_button = self.dock_toggle_button(DockPlacement::Bottom, group, cx);
         let right_button = self.dock_toggle_button(DockPlacement::Right, group, cx);
         let has_leading = left_button.is_some() || bottom_button.is_some();
-        let is_bottom_dock = bottom_button.is_some();
         let collapsed = group.is_collapsed();
+        let opens_dock = collapsed && self.in_closed_bottom_dock(group, cx);
         // `ScrollHandle` indexes the strip's children in layout order, not
         // in tab order: a right-to-left bar reverses its tabs and lays the
         // trailing space out before them. `TabReveal::item` in `TabBar` maps
@@ -666,7 +695,7 @@ impl TabGroupSkin {
 
                                     // Clicking the strip of a collapsed bottom
                                     // dock is how it is opened again.
-                                    if is_bottom_dock && collapsed {
+                                    if opens_dock {
                                         _ = area.update(cx, |area, cx| {
                                             toggle_dock_by_user(
                                                 area,
@@ -2431,6 +2460,195 @@ mod tests {
         cx.simulate_click(tab.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*events.borrow(), vec![(DockPlacement::Bottom, true)]);
+    }
+
+    /// An 800×600 area whose bottom dock is closed, leaving its strip along
+    /// the bottom edge. Returns the skin to change its settings.
+    fn collapsed_bottom_dock(
+        cx: &mut TestAppContext,
+        layouts: impl FnOnce(&mut App) -> (Option<DockLayout>, DockLayout),
+    ) -> (Entity<DockArea>, Rc<DockSkin>, &mut VisualTestContext) {
+        cx.update(|cx| crate::init(cx));
+        let mut skin = None;
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let renderer = DockSkin::new(cx);
+            skin = Some(renderer.clone());
+            DockArea::new("strip", None, window, cx).with_renderer(renderer)
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            let (center, bottom) = layouts(cx);
+            area.update(cx, |area, cx| {
+                if let Some(center) = center {
+                    area.set_center(center, window, cx);
+                }
+                area.set_dock(DockPlacement::Bottom, bottom, window, cx);
+                if area.is_dock_open(DockPlacement::Bottom) {
+                    area.toggle_dock(DockPlacement::Bottom, window, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        (area, skin.expect("the skin was built"), cx)
+    }
+
+    fn probes(count: usize, cx: &mut App) -> DockLayout {
+        (0..count).fold(DockLayout::tabs(), |layout, _| {
+            layout.panel_view(panel_handle(Probe::new(cx)), cx)
+        })
+    }
+
+    fn drag(cx: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + gpui::point(px(20.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The strip reopens the dock whether or not the skin draws the toggle
+    /// button.
+    #[gpui::test]
+    fn a_collapsed_strip_opens_without_the_toggle_button(cx: &mut TestAppContext) {
+        let (area, skin, cx) = collapsed_bottom_dock(cx, |cx| (None, probes(2, cx)));
+        cx.update(|window, cx| {
+            skin.set_toggle_button_visible(false, cx);
+            crate::test_redraw(window, cx);
+        });
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-0").leak())
+            .expect("the collapsed strip draws its tab");
+        cx.simulate_click(tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+    }
+
+    /// Every group of a split bottom dock is drawn as part of the strip, so
+    /// each one reopens the dock, not only the group holding the toggle.
+    #[gpui::test]
+    fn every_group_on_a_collapsed_strip_opens_the_dock(cx: &mut TestAppContext) {
+        let (area, _skin, cx) = collapsed_bottom_dock(cx, |cx| {
+            let bottom = DockLayout::h_split()
+                .child(probes(2, cx), None)
+                .child(probes(3, cx), None);
+            (None, bottom)
+        });
+
+        // Only the right group has a third tab.
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-2").leak())
+            .expect("the right group draws its tabs on the strip");
+        cx.simulate_click(tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+    }
+
+    /// A one-panel group draws a title row instead of tabs; on the strip the
+    /// whole row reopens the dock, and its toggle button still opens it once.
+    #[gpui::test]
+    fn a_collapsed_title_row_opens_the_dock(cx: &mut TestAppContext) {
+        let (area, skin, cx) = collapsed_bottom_dock(cx, |cx| (None, probes(1, cx)));
+        cx.update(|window, cx| {
+            skin.set_toggle_button_visible(false, cx);
+            crate::test_redraw(window, cx);
+        });
+
+        let row = cx
+            .debug_bounds(TITLE_SELECTOR)
+            .expect("the collapsed strip draws the title row");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Bottom, window, cx)
+            });
+            skin.set_toggle_button_visible(true, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let button = cx
+            .debug_bounds(format!("{DOCK_TOGGLE_SELECTOR}-{:?}", DockPlacement::Bottom).leak())
+            .expect("the title row offers the toggle");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)),
+            "the button and the row must not both toggle the dock"
+        );
+    }
+
+    /// A center whose two groups draw title rows, over a closed bottom dock
+    /// of two one-panel groups, so every title row would be draggable if the
+    /// strip allowed it. Returns the center's left panel and the bottom's
+    /// right one.
+    fn title_rows_over_a_collapsed_strip(
+        cx: &mut TestAppContext,
+    ) -> (Entity<DockArea>, PanelId, PanelId, &mut VisualTestContext) {
+        let mut ids = None;
+        let (area, _skin, cx) = collapsed_bottom_dock(cx, |cx| {
+            let center_left = panel_handle(Probe::new(cx));
+            let bottom_right = panel_handle(Probe::new(cx));
+            ids = Some((center_left.panel_id(cx), bottom_right.panel_id(cx)));
+            let center = DockLayout::h_split()
+                .child(DockLayout::tabs().panel_view(center_left, cx), None)
+                .child(probes(1, cx), None);
+            let bottom = DockLayout::h_split()
+                .child(probes(1, cx), None)
+                .child(DockLayout::tabs().panel_view(bottom_right, cx), None);
+            (Some(center), bottom)
+        });
+        let (center_left, bottom_right) = ids.expect("the panels were made");
+        (area, center_left, bottom_right, cx)
+    }
+
+    fn holds(
+        area: &Entity<DockArea>,
+        placement: DockPlacement,
+        panel: PanelId,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        cx.read(|cx| {
+            area.read(cx)
+                .layout(placement)
+                .and_then(|tree| tree.find_panel_node(panel))
+                .is_some()
+        })
+    }
+
+    // The strip runs along the bottom 29px of the 600px window; the center's
+    // title rows are the top 30px. Each half is 400px wide.
+
+    /// A panel dropped on a collapsed title row would vanish into the closed
+    /// dock, so the row takes no drop, as the strip's tabs do not.
+    #[gpui::test]
+    fn a_collapsed_title_row_takes_no_drop(cx: &mut TestAppContext) {
+        let (area, center_left, _, cx) = title_rows_over_a_collapsed_strip(cx);
+        drag(
+            cx,
+            gpui::point(px(40.), px(15.)),
+            gpui::point(px(460.), px(585.)),
+        );
+        assert!(holds(&area, DockPlacement::Center, center_left, cx));
+    }
+
+    /// A collapsed title row starts no drag, as the strip's tabs do not.
+    #[gpui::test]
+    fn a_collapsed_title_row_starts_no_drag(cx: &mut TestAppContext) {
+        let (area, _, bottom_right, cx) = title_rows_over_a_collapsed_strip(cx);
+        drag(
+            cx,
+            gpui::point(px(440.), px(585.)),
+            gpui::point(px(460.), px(15.)),
+        );
+        assert!(holds(&area, DockPlacement::Bottom, bottom_right, cx));
     }
 
     /// A dock that refuses to close is not reported as toggled.
