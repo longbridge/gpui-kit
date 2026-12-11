@@ -15218,9 +15218,11 @@ impl InputBaseState<crate::input::InputMode> {
         &mut self,
         step: impl Into<Option<NumberStep>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.number_step = step.into();
+        // The step is reported to assistive technology, so re-render it.
+        cx.notify();
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
