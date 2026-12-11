@@ -275,6 +275,10 @@ windows-future = { version = "0.3", optional = true }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
+# Unit tests observe rendered windows through `gpui_base::test_support`, and the
+# Kit's impls for its `Observed` wrapper sit behind this crate's `test-support`,
+# so turn the feature on for every test build, `--no-default-features` included.
+gpui-component = { path = ".", default-features = false, features = ["test-support"] }
 indoc = "2"
 
 # The theme font-probe tests borrow the platform's real text system. macOS

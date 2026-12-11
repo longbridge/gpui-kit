@@ -22,7 +22,7 @@ extend-ignore-re = [
     'da: "Oktober"',
     'da: "Erstat alle"',
     'da: "Nulstil alle"',
-    'da: "Giv \{value\} ud af \{max\}"',
+    'da: "Giv %\{value\} ud af %\{max\}"',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]
