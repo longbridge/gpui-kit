@@ -21,6 +21,7 @@ pub struct Avatar {
     src: Option<ImageSource>,
     name: Option<SharedString>,
     short_name: SharedString,
+    color_key: Option<SharedString>,
     placeholder: Icon,
     size: Size,
 }
@@ -33,6 +34,7 @@ impl Avatar {
             src: None,
             name: None,
             short_name: SharedString::default(),
+            color_key: None,
             placeholder: Icon::new(IconName::User),
             size: Size::Medium,
         }
@@ -57,10 +59,28 @@ impl Avatar {
         self
     }
 
+    /// Set what the fallback color is derived from, instead of the initials.
+    ///
+    /// By default the color comes from the initials, so "Anna Miller" and
+    /// "Adam Moore" share one, and a person shown as "Miller, Anna" in one
+    /// place gets another. A stable key such as an email address or a user id
+    /// gives each person one color wherever the avatar appears.
+    pub fn color_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.color_key = Some(key.into());
+        self
+    }
+
     /// Set placeholder icon, default: [`IconName::User`]
     pub fn placeholder(mut self, icon: impl Into<Icon>) -> Self {
         self.placeholder = icon.into();
         self
+    }
+}
+
+impl Avatar {
+    /// What the fallback color is derived from.
+    fn identity_key(&self) -> &SharedString {
+        self.color_key.as_ref().unwrap_or(&self.short_name)
     }
 }
 
@@ -92,7 +112,7 @@ impl RenderOnce for Avatar {
         let identity = self
             .name
             .is_some()
-            .then(|| IdentityColor::new(&self.short_name, cx));
+            .then(|| IdentityColor::new(self.identity_key(), cx));
 
         // The tinted outline belongs to the initials. An image, or the anonymous
         // placeholder, keeps the neutral border.
@@ -170,9 +190,14 @@ impl IdentityColor {
     const HUES: u64 = 12;
     const HUE_STEP: f32 = 360. / Self::HUES as f32;
 
-    fn new(short_name: &SharedString, cx: &App) -> Self {
-        let hue = (gpui::hash(short_name) % Self::HUES) as f32 * Self::HUE_STEP;
-        Self::from_hue(hue, cx.theme().is_dark())
+    fn new(key: &SharedString, cx: &App) -> Self {
+        Self::from_hue(Self::hue(key), cx.theme().is_dark())
+    }
+
+    /// The hue on the ring for `key`: the initials, or the avatar's
+    /// [`color_key`](Avatar::color_key).
+    fn hue(key: &SharedString) -> f32 {
+        (gpui::hash(key) % Self::HUES) as f32 * Self::HUE_STEP
     }
 
     fn from_hue(hue: f32, is_dark: bool) -> Self {
@@ -276,6 +301,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_color_key_tells_apart_people_with_the_same_initials() {
+        let anna = Avatar::new().name("Anna Miller");
+        let adam = Avatar::new().name("Adam Moore");
+        assert_eq!(anna.short_name, adam.short_name);
+        assert_eq!(
+            IdentityColor::hue(anna.identity_key()),
+            IdentityColor::hue(adam.identity_key())
+        );
+
+        let anna = anna.color_key("anna@example.com");
+        let adam = adam.color_key("adam@example.com");
+        assert_ne!(
+            IdentityColor::hue(anna.identity_key()),
+            IdentityColor::hue(adam.identity_key())
+        );
     }
 
     #[test]

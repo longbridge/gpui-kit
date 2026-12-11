@@ -45,6 +45,16 @@ lightness and chroma, which keeps every avatar at the same visual weight and its
 text above WCAG AA contrast in both the light and dark themes. The outline
 follows the same hue; an Avatar showing an image keeps the neutral border.
 
+People with the same initials share a color, and a person shown under another
+name gets a different one. Pass a stable key, such as an email address or a user
+id, to derive the color from it instead:
+
+```rust
+Avatar::new()
+    .name("Anna Miller")
+    .color_key("anna@example.com")
+```
+
 ### Avatar Placeholder
 
 For anonymous users or when no name is provided:
