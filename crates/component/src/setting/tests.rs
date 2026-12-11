@@ -1174,3 +1174,37 @@ fn a_reveal_before_the_first_frame_unfolds_its_page(cx: &mut TestAppContext) {
     assert_eq!(sidebar_row("Editor", cx).map(|row| row.0), Some(Some(true)));
     assert_eq!(sidebar_row("Cursor", cx).map(|row| row.1), Some(Some(true)));
 }
+
+#[gpui::test]
+fn searchable_false_leaves_out_the_search_field(cx: &mut TestAppContext) {
+    struct Host(bool);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Settings::new("settings").searchable(self.0).pages([
+                SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+                SettingPage::new("Appearance").group(SettingGroup::new().item(item("theme"))),
+            ])
+        }
+    }
+
+    fn text_inputs(searchable: bool, cx: &mut TestAppContext) -> usize {
+        let (_, cx) = cx.add_window_view(move |_, _| Host(searchable));
+        cx.simulate_accessibility_activation();
+        draw(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "TextInput")
+            .count()
+    }
+
+    cx.update(crate::init);
+    assert_eq!(text_inputs(true, cx), 1);
+    assert_eq!(text_inputs(false, cx), 0);
+}
