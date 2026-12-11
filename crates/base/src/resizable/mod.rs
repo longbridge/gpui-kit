@@ -339,7 +339,15 @@ impl ResizableState {
         let Some(panel) = self.panels.get(panel_ix) else {
             return true;
         };
-        self.sizes.get(panel_ix).map(|size| size.as_f32()) == Some(PANEL_MIN_SIZE.as_f32())
+        // `PANEL_MIN_SIZE` is the placeholder of a panel that has not been
+        // laid out yet, but it is also a size a panel can legitimately have.
+        // Only the former is a first measure to adopt: once the panel has
+        // bounds, the same ones change nothing and must not mark the state
+        // changed again on every frame.
+        let first_measure = self.sizes.get(panel_ix).map(|size| size.as_f32())
+            == Some(PANEL_MIN_SIZE.as_f32())
+            && panel.bounds.size.along(self.axis).is_zero();
+        first_measure
             || panel.bounds != bounds
             || panel.size_range != *size_range
             || panel.fixed != fixed
@@ -359,10 +367,13 @@ impl ResizableState {
     ) {
         self.panels[panel_ix].fixed = fixed;
         let size = bounds.size.along(self.axis);
-        // This check is only necessary to stop the very first panel from resizing on its own
-        // it needs to be passed when the panel is freshly created so we get the initial size,
-        // but its also fine when it sometimes passes later.
-        if self.sizes[panel_ix].as_f32() == PANEL_MIN_SIZE.as_f32() {
+        // The first measure gives a freshly created panel its size. It is
+        // recognized by the placeholder in `sizes` and the absence of bounds:
+        // `PANEL_MIN_SIZE` alone cannot tell it from a panel measured at the
+        // minimum, whose preference must not be rewritten by its bounds.
+        if self.sizes[panel_ix].as_f32() == PANEL_MIN_SIZE.as_f32()
+            && self.panels[panel_ix].bounds.size.along(self.axis).is_zero()
+        {
             self.sizes[panel_ix] = size;
             self.panels[panel_ix].size = Some(size);
         }
@@ -962,6 +973,42 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(renders.get(), before, "the reader rendered again");
+    }
+
+    /// A panel laid out at exactly the minimum panel size has been
+    /// measured: the minimum is also the placeholder of a panel that has
+    /// never been laid out, so the two used to be indistinguishable. The
+    /// panel then looked fresh on every frame: its bounds were re-adopted
+    /// as its preference and the state was marked changed each time,
+    /// rebuilding every view that read it.
+    #[gpui::test]
+    fn a_panel_measured_at_the_minimum_reports_no_change_for_the_same_bounds(
+        cx: &mut TestAppContext,
+    ) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.bounds.size = size(px(100.), px(100.));
+                state.sync_panels_count(Axis::Horizontal, 1, cx);
+                let bounds = gpui::Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(100.), px(100.)),
+                };
+                let size_range = px(100.)..Pixels::MAX;
+
+                // The first measure is adopted: the placeholder is not a size.
+                assert!(state.panel_size_changes(0, bounds, &size_range, false));
+                state.update_panel_size(0, bounds, size_range.clone(), false, cx);
+                assert_eq!(state.panels[0].size, Some(px(100.)));
+
+                // The same bounds on the next frame change nothing, also
+                // though the panel is exactly at the minimum.
+                assert!(
+                    !state.panel_size_changes(0, bounds, &size_range, false),
+                    "a measured panel at the minimum reported a change again"
+                );
+            });
+        });
     }
 
     #[gpui::test]

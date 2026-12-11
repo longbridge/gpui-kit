@@ -366,4 +366,30 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Every color key the default theme declares must reach a field: serde
+    /// ignores an unknown key, so a stale spelling silently drops the color
+    /// and the palette keeps its fallback instead.
+    #[test]
+    fn the_default_theme_declares_only_color_keys_the_schema_reads() {
+        let raw: serde_json::Value = serde_json::from_str(DEFAULT_THEME).unwrap();
+        for theme in raw["themes"].as_array().unwrap() {
+            let declared = theme["colors"].as_object().unwrap();
+            let config: ThemeConfig = serde_json::from_value(theme.clone()).unwrap();
+            let parsed = serde_json::to_value(&config.colors).unwrap();
+            let parsed = parsed.as_object().unwrap();
+
+            let mut unknown = declared
+                .keys()
+                .filter(|key| parsed.get(key.as_str()).is_none_or(|value| value.is_null()))
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            unknown.sort_unstable();
+            assert!(
+                unknown.is_empty(),
+                "{} declares color keys the schema does not read: {unknown:?}",
+                theme["name"]
+            );
+        }
+    }
 }

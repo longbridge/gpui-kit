@@ -341,4 +341,40 @@ where
             l.delegate_mut().update_selection_snapshot(snapshot);
         });
     }
+
+    /// Replace the delegate's items, keeping the cursor and the selection on
+    /// the values they pointed at: an index is a position in the old items,
+    /// not an identity. A selected value the new items no longer have is
+    /// dropped, and the adapter's selection snapshot follows the selection.
+    pub(crate) fn replace_items<P: 'static>(
+        &mut self,
+        items: D,
+        window: &mut Window,
+        cx: &mut Context<P>,
+    ) {
+        let mut selection = self.selection.clone();
+        self.list.update(cx, |list, cx| {
+            let cursor = list
+                .selected_index()
+                .and_then(|ix| list.delegate().delegate.item(ix))
+                .and_then(|item| items.position(item.value()));
+            selection.retain_mut(|(ix, item)| {
+                let Some(position) = items.position(item.value()) else {
+                    return false;
+                };
+                let Some(replacement) = items.item(position) else {
+                    return false;
+                };
+                *ix = position;
+                *item = replacement.clone();
+                true
+            });
+            list.delegate_mut().delegate = items;
+            list.set_selected_index(cursor, window, cx);
+            list.delegate_mut()
+                .update_selection_snapshot(selection.clone());
+            cx.notify();
+        });
+        self.selection = selection;
+    }
 }
