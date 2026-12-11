@@ -1399,7 +1399,10 @@ impl DockArea {
     /// A collapsible bottom dock is the exception: it follows the pointer
     /// below the minimum down to its closed strip, so closing it by drag is
     /// one continuous motion. That size is only shown, and
-    /// [`Self::end_dock_resize`] settles it on release.
+    /// [`Self::end_dock_resize`] settles it on release. The drag reopens a
+    /// closed dock once the pointer passes its strip, but never closes one:
+    /// that waits for the release, so a pointer wavering over the strip does
+    /// not flip the panels' active state.
     fn resize_dock(
         &mut self,
         placement: DockPlacement,
@@ -1424,10 +1427,13 @@ impl DockArea {
         let Some(pane) = self.docks.get_mut(&placement) else {
             return;
         };
+        pane.dock.begin_resize();
         let was_open = pane.dock.is_open();
         if placement == DockPlacement::Bottom && pane.dock.is_collapsible() && size < PANEL_MIN_SIZE
         {
-            pane.dock.set_open(size > strip);
+            if size > strip {
+                pane.dock.set_open(true);
+            }
             pane.dock.set_live_size(Some(size.max(strip)));
         } else {
             pane.dock.set_open(true);
@@ -1441,7 +1447,9 @@ impl DockArea {
     }
 
     /// Settle a drag that ended below the minimum: nearer the closed strip it
-    /// closes, nearer the minimum it opens at the minimum.
+    /// closes, nearer the minimum it opens at the minimum. A drag that left
+    /// the dock's size or open state changed reports
+    /// [`DockEvent::LayoutChanged`].
     fn end_dock_resize(
         &mut self,
         placement: DockPlacement,
@@ -1452,20 +1460,28 @@ impl DockArea {
         let Some(pane) = self.docks.get_mut(&placement) else {
             return;
         };
-        let Some(size) = pane.dock.live_size() else {
-            return;
-        };
-        pane.dock.set_live_size(None);
-
-        let open = size >= (strip + PANEL_MIN_SIZE) / 2.;
-        if open {
-            pane.dock.set_size(PANEL_MIN_SIZE);
+        let start = pane.dock.take_resize_start();
+        let mut toggled = false;
+        if let Some(size) = pane.dock.live_size() {
+            pane.dock.set_live_size(None);
+            let open = size >= (strip + PANEL_MIN_SIZE) / 2.;
+            if open {
+                pane.dock.set_size(PANEL_MIN_SIZE);
+            }
+            if pane.dock.is_open() != open {
+                pane.dock.set_open(open);
+                toggled = true;
+            }
+            cx.notify();
         }
-        if pane.dock.is_open() != open {
-            pane.dock.set_open(open);
+        let end = (pane.dock.size(), pane.dock.is_open());
+
+        if toggled {
             self.reconcile_dock_visibility(placement, window, cx);
         }
-        cx.notify();
+        if start.is_some_and(|start| start != end) {
+            cx.emit(DockEvent::LayoutChanged);
+        }
     }
 }
 
@@ -1993,6 +2009,8 @@ impl DockContext {
 
     /// End a resize started with [`Self::resize_to`]. A bottom dock dragged
     /// below its minimum snaps shut or to the minimum, whichever is nearer.
+    /// The area emits [`DockEvent::LayoutChanged`] if the resize changed the
+    /// dock's size or open state.
     pub fn end_resize(&self, window: &mut Window, cx: &mut App) {
         (self.on_resize_end)(window, cx);
     }
@@ -2178,7 +2196,7 @@ impl DockArea {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, point, size};
 
     use std::{
         cell::{Cell, RefCell},
@@ -2260,6 +2278,102 @@ mod tests {
             1,
             "only an effective size change is persisted"
         );
+    }
+
+    /// A drag's size lives on the dock, not in the tree, so base has to report
+    /// it itself or a host without `DockSkin` never persists it.
+    #[gpui::test]
+    fn a_dock_resize_reports_a_layout_change_only_when_it_changes_one(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(TestPanel::new("Left", cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock_size(DockPlacement::Left, px(200.), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let events = Rc::new(Cell::new(0));
+        let observed = events.clone();
+        let _subscription = cx.update(|window, cx| {
+            window.subscribe(&area, cx, move |_, event: &DockEvent, _, _| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+        });
+        let drag = |xs: &[f32], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                area.update(cx, |area, cx| {
+                    for x in xs {
+                        area.resize_dock(DockPlacement::Left, point(px(*x), px(300.)), window, cx);
+                    }
+                    area.end_dock_resize(DockPlacement::Left, window, cx);
+                });
+            });
+        };
+
+        drag(&[], cx);
+        drag(&[260., 200.], cx);
+        assert_eq!(events.get(), 0, "a drag that ends where it began");
+
+        drag(&[260., 320.], cx);
+        assert_eq!(events.get(), 1);
+        assert_eq!(
+            cx.read(|cx| area.read(cx).dock_size(DockPlacement::Left)),
+            Some(px(320.))
+        );
+    }
+
+    /// Each crossing of the strip used to flip the dock open or shut, and with
+    /// it the active state of the panel inside.
+    #[gpui::test]
+    fn a_bottom_dock_drag_over_its_strip_settles_active_state_once(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Bottom,
+                    DockLayout::tabs().panel(TestPanel::logging("Bottom", &log, cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        drain(&log);
+
+        // Dock heights 80, 10, 60, 10, 60: across the 29px strip and back.
+        for y in [520., 590., 540., 590., 540.] {
+            cx.update(|window, cx| {
+                area.update(cx, |area, cx| {
+                    area.resize_dock(DockPlacement::Bottom, point(px(400.), px(y)), window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(drain_active(&log), []);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.end_dock_resize(DockPlacement::Bottom, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(drain_active(&log), [("Bottom", false)]);
     }
 
     /// Two tab groups side by side, holding one logging panel each.
