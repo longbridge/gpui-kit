@@ -191,8 +191,6 @@ mod tests {
     /// announces, so the key has to exist in every shipped locale.
     #[test]
     fn the_default_accessible_name_exists_in_every_locale() {
-        use rust_i18n::Backend as _;
-
         let backend = crate::_rust_i18n_backend();
         let locales = backend.available_locales();
         assert!(
