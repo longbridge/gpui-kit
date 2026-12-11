@@ -477,28 +477,19 @@ where
                 .unwrap_or_else(|| t!("Select.placeholder").into()),
         );
 
-        let Some(selected_index) = self.selected_index(cx) else {
+        // The committed value, not the keyboard cursor: the popup can
+        // highlight another row while searching, but the trigger still shows
+        // what is selected.
+        let Some((_, item)) = self.state.selection.first() else {
             return default_title;
         };
 
-        let Some(title) = self
-            .state
-            .list
-            .read(cx)
-            .delegate()
-            .delegate
-            .item(selected_index)
-            .map(|item| {
-                if let Some(el) = item.display_title() {
-                    el
-                } else if let Some(prefix) = self.title_prefix.as_ref() {
-                    format!("{}{}", prefix, item.title()).into_any_element()
-                } else {
-                    item.title().into_any_element()
-                }
-            })
-        else {
-            return default_title;
+        let title = if let Some(el) = item.display_title() {
+            el
+        } else if let Some(prefix) = self.title_prefix.as_ref() {
+            format!("{}{}", prefix, item.title()).into_any_element()
+        } else {
+            item.title().into_any_element()
         };
 
         div()
@@ -533,7 +524,7 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
-        let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
+        let show_clean = self.state.cleanable && !self.state.selection.is_empty();
         let bounds = self.state.bounds;
         let menu_side = self.state.menu_side.clone();
         let allow_open = !(self.state.open || self.state.disabled);
@@ -1393,7 +1384,7 @@ mod tests {
             assert_eq!(
                 state.read(cx).selected_index(cx),
                 Some(IndexPath::new(1)),
-                "initial cursor should be seeded on ListState so display_title can read it",
+                "initial cursor should be seeded on ListState so keyboard navigation starts from it",
             );
             assert_eq!(state.read(cx).selected_value(), Some(&"Go"));
         });
@@ -1656,5 +1647,116 @@ mod tests {
             }
             assert_eq!(renders.get(), rendered, "the page was built again");
         }
+    }
+
+    #[derive(Clone)]
+    struct RecordedChoice(&'static str);
+
+    impl crate::searchable_list::SearchableListItem for RecordedChoice {
+        type Value = &'static str;
+
+        fn title(&self) -> gpui::SharedString {
+            self.0.into()
+        }
+
+        fn display_title(&self) -> Option<gpui::AnyElement> {
+            use gpui::IntoElement as _;
+            use gpui_base::TestTextExt as _;
+
+            Some(gpui::div().test_text(self.0).into_any_element())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.0
+        }
+    }
+
+    struct RecordedSelect {
+        state: gpui::Entity<SelectState<SearchableVec<RecordedChoice>>>,
+    }
+
+    impl gpui::Render for RecordedSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div()
+                .w(gpui::px(240.))
+                .child(Select::new(&self.state).cleanable(true))
+        }
+    }
+
+    /// The trigger is the control's value, not a preview of the row the
+    /// keyboard is on: searching (or a search with no match) leaves it on
+    /// the committed item, and keeps its clear button.
+    #[gpui::test]
+    fn the_trigger_stays_on_the_committed_value_while_searching(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| RecordedSelect {
+            state: cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(vec![
+                        RecordedChoice("A"),
+                        RecordedChoice("B"),
+                        RecordedChoice("C"),
+                    ]),
+                    Some(IndexPath::new(1)),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            }),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                gpui_base::test_support::begin_frame(window);
+                window.draw(cx).clear(cx);
+            });
+            cx.update(|window, _| {
+                let texts = gpui_base::test_support::texts(window)
+                    .into_iter()
+                    .map(|text| text.text().to_string())
+                    .collect::<Vec<_>>();
+                let clear = gpui_base::test_support::snapshots(window)
+                    .into_iter()
+                    .any(|node| node.label() == Some("Clear"));
+                (texts, clear)
+            })
+        };
+
+        let (texts, clear) = draw(cx);
+        assert_eq!(texts, ["B"]);
+        assert!(clear, "a selected value shows its clear button");
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("A", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value while another row is highlighted: {texts:?}",
+        );
+        assert!(clear);
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("zzz", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value when nothing matches: {texts:?}",
+        );
+        assert!(
+            clear,
+            "the clear button stays while a value is selected, even with no matches",
+        );
     }
 }
