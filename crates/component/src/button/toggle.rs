@@ -276,6 +276,7 @@ pub struct ToggleGroup {
     disabled: bool,
     segmented: bool,
     single: bool,
+    accessibility_label: Option<SharedString>,
     items: Vec<Toggle>,
     on_click: Option<Rc<dyn Fn(&Vec<bool>, &mut Window, &mut App) + 'static>>,
 }
@@ -291,6 +292,7 @@ impl ToggleGroup {
             disabled: false,
             segmented: false,
             single: false,
+            accessibility_label: None,
             items: Vec::new(),
             on_click: None,
         }
@@ -338,6 +340,16 @@ impl ToggleGroup {
     /// reconcile a state in which several are.
     pub fn single(mut self) -> Self {
         self.single = true;
+        self
+    }
+
+    /// Set the name a screen reader announces for the group, such as
+    /// "Working days" for a row of weekday toggles.
+    ///
+    /// The group is exposed as a toolbar, and each toggle is named on its own;
+    /// this names what the toggles are for. Nothing is added to the screen.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 }
@@ -390,6 +402,9 @@ impl RenderOnce for ToggleGroup {
 
         BaseToggleGroup::new(self.id)
             .axis(Axis::Horizontal)
+            .when_some(self.accessibility_label, |this, label| {
+                this.aria_label(label)
+            })
             // Each item owns its click, so the group itself listens for none.
             .child(
                 crate::h_flex()
@@ -805,6 +820,37 @@ mod tests {
         cx.simulate_click(point(px(90.), px(16.)), Modifiers::default());
         draw(cx);
         assert_eq!(color.get(), Some(foreground));
+    }
+
+    #[gpui::test]
+    fn accessibility_label_names_the_group(cx: &mut TestAppContext) {
+        struct Harness;
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                ToggleGroup::new("days")
+                    .accessibility_label("Working days")
+                    .child(Toggle::new("mon").label("Mon"))
+                    .child(Toggle::new("tue").label("Tue"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        let toolbars = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "Toolbar")
+            .collect::<Vec<_>>();
+        assert_eq!(toolbars.len(), 1, "{tree:#}");
+        assert_eq!(toolbars[0]["aria"]["label"], "Working days", "{tree:#}");
     }
 
     #[cfg(feature = "test-support")]
