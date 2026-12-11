@@ -29,7 +29,7 @@ use gpui_base::{
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _,
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, Size,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     dock::{
         ClosePanel, PanelControl, PanelHandle, PanelStyle, PanelView, SkinShared, ToggleZoom,
@@ -37,7 +37,7 @@ use crate::{
     },
     h_flex,
     menu::{DropdownMenu as _, PopupMenu},
-    tab::{Tab, TabBar},
+    tab::{Tab, TabBar, TabVariant},
 };
 
 /// Names the tab bar's zoom button in the debug-bounds map, so a test can ask
@@ -590,20 +590,29 @@ impl TabGroupSkin {
             }
         }
 
+        let variant = self.shared.tab_variant();
+        // Only square `Tab` tabs butt against the button areas and share their
+        // borders; any other variant gets a plain container.
+        let joined = variant == TabVariant::Tab;
+
         TabBar::new("tab-bar")
+            .with_variant(variant)
             .track_scroll(&self.scroll_handle)
             .when(has_leading, |this| {
                 this.prefix(
                     h_flex()
                         .items_center()
                         .top_0()
-                        // Overlap the first tab by 1px so their borders don't double up.
-                        .inset_e(-px(1.), cx)
-                        .border_e(px(1.), cx)
-                        .border_b_1()
                         .h_full()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().tokens.tab_bar)
+                        .when(joined, |this| {
+                            this
+                                // Overlap the first tab by 1px so their borders don't double up.
+                                .inset_e(-px(1.), cx)
+                                .border_e(px(1.), cx)
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().tokens.tab_bar)
+                        })
                         .px_2()
                         .children(left_button)
                         .children(bottom_button),
@@ -618,6 +627,7 @@ impl TabGroupSkin {
                         let can_close = !collapsed && group.is_panel_closable(panel_id, cx);
                         let handle = PanelHandle::of(panel);
                         let drag = tab_drag(group, ix, cx);
+                        let selected = !collapsed && Some(ix) == displayed_ix;
 
                         Tab::new()
                             .ix(ix)
@@ -641,6 +651,19 @@ impl TabGroupSkin {
                             .when(
                                 can_close && self.shared.close_button_visible.get(),
                                 |this| {
+                                    // `Tab` keeps its secondary foreground; any
+                                    // other variant takes the colour its own tab
+                                    // text resolves to, so the icon stays visible
+                                    // on a filled selected tab.
+                                    let close_foreground = if joined {
+                                        cx.theme().secondary_foreground
+                                    } else {
+                                        variant.foreground(selected, cx)
+                                    };
+                                    let label_padding = variant
+                                        .inner_paddings(Size::default())
+                                        .right
+                                        .to_pixels(window.rem_size());
                                     this.suffix(
                                         Button::new(("close-tab", ix))
                                             .icon(IconName::Close)
@@ -653,17 +676,18 @@ impl TabGroupSkin {
                                             // idle background and no border.
                                             .custom(
                                                 ButtonCustomVariant::new(cx)
-                                                    .foreground(cx.theme().secondary_foreground)
+                                                    .foreground(close_foreground)
                                                     .hover(*cx.theme().tokens.secondary_hover)
                                                     .active(*cx.theme().tokens.secondary_active),
                                             )
                                             // The 20px XS button has a 12px icon:
                                             // 4px inside plus 8px outside matches
                                             // the label's 12px leading padding.
-                                            // Offset the label's own 12px right
-                                            // padding and the tab's 4px gap so the
-                                            // text-to-icon distance is also 12px.
-                                            .ms(-px(8.), cx)
+                                            // Offset the label's own right
+                                            // padding (12px on `Tab`) and the
+                                            // tab's 4px gap so the text-to-icon
+                                            // distance is also 12px.
+                                            .ms(px(4.) - label_padding, cx)
                                             .me(rems(0.5), cx)
                                             .tab_stop(false)
                                             .debug_selector(|| CLOSE_BUTTON_SELECTOR.to_string())
@@ -682,7 +706,7 @@ impl TabGroupSkin {
                             // comparison is against the panel on screen, not
                             // the stored index: a hidden displayed tab falls
                             // back to the first visible one.
-                            .selected(!collapsed && Some(ix) == displayed_ix)
+                            .selected(selected)
                             .on_click({
                                 let group = group.clone();
                                 let area = self.shared.area().clone();
@@ -811,11 +835,15 @@ impl TabGroupSkin {
                         .items_center()
                         .top_0()
                         .inset_e(px(0.), cx)
-                        .border_b_1()
                         .h_full()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().tokens.tab_bar)
-                        .when(has_controls, |this| this.border_s(px(1.), cx).px_2())
+                        .when(joined, |this| {
+                            this.border_b_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().tokens.tab_bar)
+                        })
+                        .when(has_controls, |this| {
+                            this.px_2().when(joined, |this| this.border_s(px(1.), cx))
+                        })
                         .gap_1()
                         .children(title_suffix)
                         .children(toolbar)
@@ -2155,6 +2183,119 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| crate::test_redraw(window, cx));
             assert_eq!(cx.debug_bounds(CLOSE_BUTTON_SELECTOR).is_some(), expected);
+        }
+    }
+
+    /// A two-tab group through the real [`DockSkin`], the second tab closable,
+    /// with close buttons on. Returns the area, the skin, the closable panel's
+    /// id and the flag its activation sets.
+    fn variant_bar(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<DockArea>,
+        Rc<DockSkin>,
+        PanelId,
+        Rc<Cell<bool>>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(|cx| crate::init(cx));
+        let mut skin = None;
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let renderer = DockSkin::new(cx);
+            skin = Some(renderer.clone());
+            DockArea::new("skin", None, window, cx).with_renderer(renderer)
+        });
+        let skin = skin.expect("skin constructed with the area");
+        cx.update(|_, cx| skin.set_close_button_visible(true, cx));
+        let (closable_id, activated) = cx.update(|window, cx| {
+            let filler = panel_handle(TabProbe::new(false, cx));
+            let closable = TabProbe::new(true, cx);
+            let activated = closable.read(cx).activated.clone();
+            let closable = panel_handle(closable);
+            let id = closable.panel_id(cx);
+            let layout = DockLayout::tabs()
+                .panel_view(filler, cx)
+                .panel_view(closable, cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            (id, activated)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        (area, skin, closable_id, activated, cx)
+    }
+
+    /// The height the first tab was drawn at. `Underline` tabs are taller than
+    /// `Tab` tabs, so it tells which variant the bar was built with.
+    fn first_tab_height(cx: &mut VisualTestContext) -> Pixels {
+        cx.debug_bounds(format!("{TAB_SELECTOR}-0").leak())
+            .expect("the bar draws its first tab")
+            .size
+            .height
+    }
+
+    #[gpui::test]
+    fn tab_bars_use_the_tab_variant_by_default(cx: &mut TestAppContext) {
+        let (_, skin, _, _, cx) = variant_bar(cx);
+        assert_eq!(skin.shared().tab_variant(), TabVariant::Tab);
+        let default = first_tab_height(cx);
+        cx.update(|window, cx| {
+            skin.set_tab_variant(TabVariant::Tab, cx);
+            crate::test_redraw(window, cx);
+        });
+        assert_eq!(
+            first_tab_height(cx),
+            default,
+            "choosing `Tab` explicitly draws what the default draws"
+        );
+    }
+
+    #[gpui::test]
+    fn the_tab_variant_updates_an_open_dock(cx: &mut TestAppContext) {
+        let (_, skin, _, _, cx) = variant_bar(cx);
+        let tab = first_tab_height(cx);
+        for (variant, taller) in [(TabVariant::Underline, true), (TabVariant::Tab, false)] {
+            cx.update(|_, cx| skin.set_tab_variant(variant, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            assert_eq!(skin.shared().tab_variant(), variant);
+            assert_eq!(first_tab_height(cx) > tab, taller, "{variant:?}");
+        }
+    }
+
+    /// Selecting a tab and closing one work whichever variant draws the bar.
+    #[gpui::test]
+    fn tabs_select_and_close_under_every_variant(cx: &mut TestAppContext) {
+        for variant in [
+            TabVariant::Tab,
+            TabVariant::Outline,
+            TabVariant::Pill,
+            TabVariant::Segmented,
+            TabVariant::Underline,
+            TabVariant::Folder,
+        ] {
+            let (area, skin, closable_id, activated, cx) = variant_bar(cx);
+            cx.update(|window, cx| {
+                skin.set_tab_variant(variant, cx);
+                crate::test_redraw(window, cx);
+            });
+
+            let tab = cx
+                .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
+                .unwrap_or_else(|| panic!("{variant:?} draws the second tab"));
+            cx.simulate_click(tab.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            assert!(activated.get(), "{variant:?}: clicking a tab selects it");
+
+            let button = cx
+                .debug_bounds(CLOSE_BUTTON_SELECTOR)
+                .unwrap_or_else(|| panic!("{variant:?} draws the close button"));
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                cx.update(|_, cx| area.read(cx).panel(closable_id).is_none()),
+                "{variant:?}: the close button closes its tab"
+            );
         }
     }
 

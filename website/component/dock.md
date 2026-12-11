@@ -143,6 +143,7 @@ Dock state retains compatibility with layouts saved by earlier releases. Keep a 
 ```rust
 self.dock_skin.set_panel_style(PanelStyle::default(), cx);
 self.dock_skin.set_toggle_button_visible(true, cx);
+self.dock_skin.set_tab_variant(TabVariant::Underline, cx);
 ```
 
 For complete control, implement the renderer traits in `gpui-base`. The same layout data and operations can then drive an entirely different Dock style.
