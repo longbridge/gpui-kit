@@ -75,7 +75,9 @@ gpui-fast-web = { package = "gpui-fast-web", version = "0.1.22", default-feature
 # rest resolve to the selected backend (official or Fast) in crates that do not
 # depend on GPUI themselves. Official `gpui-macros` emits `::gpui::` and would
 # bind to whichever `gpui` crate the caller happens to have, or none.
-# Apart from that rewrite the expansion matches `gpui-macros` 0.3.0.
+# Otherwise the expansion matches `gpui-macros` 0.3.0, except that paths stay
+# relative (`gpui::`) in crates without gpui-kit and `#[bench]` names the
+# caller's own `criterion` crate.
 gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
 sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }
 reqwest = { version = "0.12.15", default-features = false, features = [
