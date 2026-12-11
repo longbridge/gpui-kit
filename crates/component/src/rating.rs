@@ -160,6 +160,18 @@ impl RenderOnce for Rating {
                             .id(ix)
                             .role(Role::Button)
                             .aria_label(t!("Rating.Star", value = ix, max = max).to_string())
+                            // A star is a toggle: it is pressed while it is
+                            // part of the current rating, the same state a
+                            // click turns on or off.
+                            .aria_toggled(if filled {
+                                gpui::accesskit::Toggled::True
+                            } else {
+                                gpui::accesskit::Toggled::False
+                            })
+                            // A star is both "toggled" and "selected";
+                            // different assistive technology reads one or the
+                            // other, so state both (as `Radio` does).
+                            .aria_selected(filled)
                             .p_0p5()
                             .flex_none()
                             .flex_shrink_0()
@@ -310,6 +322,67 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(buttons, expected);
+    }
+
+    /// Every star reports whether it is part of the current rating as its
+    /// toggle state, so a screen reader hears more than the star's name.
+    #[gpui::test]
+    fn every_star_reports_whether_it_is_part_of_the_rating(cx: &mut TestAppContext) {
+        /// Each named star button with its toggle and selected state, in name
+        /// order.
+        fn star_states(cx: &mut VisualTestContext) -> Vec<(String, String, Option<bool>)> {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("accessibility tree");
+            let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+            let mut stars = tree["nodes"]
+                .as_object()
+                .expect("nodes")
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Button")
+                .map(|aria| {
+                    (
+                        aria["label"]
+                            .as_str()
+                            .expect("every star button is named")
+                            .to_string(),
+                        aria["toggled"].as_str().unwrap_or("none").to_string(),
+                        aria["selected"].as_bool(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            stars.sort();
+            stars
+        }
+
+        fn expected(on: usize) -> Vec<(String, String, Option<bool>)> {
+            let mut states = (1..=3)
+                .map(|ix| {
+                    let on = ix <= on;
+                    (
+                        t!("Rating.Star", value = ix, max = 3).to_string(),
+                        if on { "True" } else { "False" }.to_string(),
+                        Some(on),
+                    )
+                })
+                .collect::<Vec<_>>();
+            states.sort();
+            states
+        }
+
+        let (cx, _) = open(cx, false);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(star_states(cx), expected(0), "no star at value 0");
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "enter");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(star_states(cx), expected(1), "one star at value 1");
     }
 
     /// A star takes focus like a button and the native activation keys reach
