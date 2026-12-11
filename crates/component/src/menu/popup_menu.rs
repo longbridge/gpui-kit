@@ -1398,6 +1398,16 @@ impl PopupMenu {
                         this.focus_handle.focus(window, cx);
                     }
                     this.selected_index = Some(ix);
+                } else if *hovered {
+                    // Pointing at a row that cannot be chosen leaves no row
+                    // selected, so Enter cannot activate a row the pointer
+                    // has left.
+                    if this.active_submenu().is_some_and(|submenu| {
+                        submenu.focus_handle(cx).contains_focused(window, cx)
+                    }) {
+                        this.focus_handle.focus(window, cx);
+                    }
+                    this.selected_index = None;
                 } else if !is_submenu
                     && this.selected_index == Some(ix)
                     // A key press ends hover under a still pointer; keep the

@@ -217,17 +217,27 @@ mod tests {
 
         cx.update(crate::init);
         let value = Rc::new(Cell::new(100.));
-        let (_, mut cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let value = value.clone();
             move |_, _| Harness { value }
         });
 
         let indicator_width = |cx: &mut gpui::VisualTestContext| {
-            // The first draw retargets the transition, the second samples it
-            // once the clock has moved past the transition duration.
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // GPUI Fast reuses views nobody notified, so the harness is told
+            // to render again before each draw. The first draw retargets the
+            // transition, the second samples it once the clock has moved past
+            // the transition duration. A running transition asks for the next
+            // animation frame, which notifies the view; tests have no frame
+            // loop to deliver it, so that notify is made here by hand.
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    view.update(cx, |_, cx| cx.notify());
+                    window.draw(cx).clear(cx);
+                });
+            };
+            draw(cx);
             cx.executor().advance_clock(Duration::from_secs(1));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            draw(cx);
             cx.update(|window, _| {
                 let scale = window.scale_factor();
                 window
