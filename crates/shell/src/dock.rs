@@ -601,6 +601,9 @@ pub(crate) struct DockContexts {
     /// a number, and a number is what comes back from script.
     tab_groups: RefCell<HashMap<u64, TabGroupContext>>,
     docks: RefCell<HashMap<DockPlacement, DockContext>>,
+    /// The dock whose edge is being dragged. Not cleared with the contexts: a
+    /// resize spans many frames.
+    resizing: Cell<Option<DockPlacement>>,
 }
 
 impl DockContexts {
@@ -629,6 +632,21 @@ impl DockContexts {
 
     pub(crate) fn dock(&self, placement: DockPlacement) -> Option<DockContext> {
         self.docks.borrow().get(&placement).cloned()
+    }
+
+    pub(crate) fn begin_resize(&self, placement: DockPlacement) {
+        self.resizing.set(Some(placement));
+    }
+
+    /// End the resize of `placement`, if it is the one in progress.
+    pub(crate) fn end_resize(&self, placement: DockPlacement, window: &mut Window, cx: &mut App) {
+        if self.resizing.get() != Some(placement) {
+            return;
+        }
+        self.resizing.set(None);
+        if let Some(dock) = self.dock(placement) {
+            dock.end_resize(window, cx);
+        }
     }
 }
 

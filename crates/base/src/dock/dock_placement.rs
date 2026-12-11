@@ -115,16 +115,20 @@ pub struct Dock {
     collapsible: bool,
     size: Pixels,
     live_size: Option<Pixels>,
+    resize_start: Option<(Pixels, bool)>,
     resizing: bool,
 }
 
 impl Dock {
+    /// A dock at `size`, floored like [`Self::set_size`]: a restored layout
+    /// can carry any size.
     pub fn new(size: Pixels) -> Self {
         Self {
             open: true,
             collapsible: true,
-            size,
+            size: size.max(PANEL_MIN_SIZE),
             live_size: None,
+            resize_start: None,
             resizing: false,
         }
     }
@@ -168,6 +172,16 @@ impl Dock {
 
     pub(crate) fn set_live_size(&mut self, size: Option<Pixels>) {
         self.live_size = size;
+    }
+
+    /// Record the `(size, open)` a drag starts from, once per drag, so its
+    /// release can tell whether there is anything to persist.
+    pub(crate) fn begin_resize(&mut self) {
+        self.resize_start.get_or_insert((self.size, self.open));
+    }
+
+    pub(crate) fn take_resize_start(&mut self) -> Option<(Pixels, bool)> {
+        self.resize_start.take()
     }
 
     pub fn is_resizing(&self) -> bool {

@@ -14,6 +14,15 @@ extend-ignore-re = [
     'pt-BR: "Atual aceita"',
     # Valid Spanish translation of "Conflicts".
     'es: "Conflictos"',
+    # Valid Danish translations.
+    'da: "Januar"',
+    'da: "Februar"',
+    'da: "Juni"',
+    'da: "Juli"',
+    'da: "Oktober"',
+    'da: "Erstat alle"',
+    'da: "Nulstil alle"',
+    'da: "Giv %\{value\} ud af %\{max\}"',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]

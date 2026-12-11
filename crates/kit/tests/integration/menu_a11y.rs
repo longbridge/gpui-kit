@@ -56,9 +56,10 @@ fn accessible_menu_items(window: &Window) -> Vec<(String, Option<u64>, Option<u6
     items
 }
 
-/// A screen reader names the menu and says where each item is, "2 of 5".
-/// Separators only draw a line, so they are neither announced nor counted,
-/// and a submenu is named after the item that opens it.
+/// A screen reader names the menu and says where each item is, "2 of 4".
+/// Separators only draw a line and group labels only title a group, so they
+/// are neither announced as items nor counted, and a submenu is named after
+/// the item that opens it.
 #[gpui_kit::test]
 fn a_menu_is_named_and_numbers_its_items_without_separators(cx: &mut TestAppContext) {
     // GPUI Fast's test window builds accessibility data only when asked to.
@@ -90,15 +91,15 @@ fn a_menu_is_named_and_numbers_its_items_without_separators(cx: &mut TestAppCont
         let menu = window.within("popup-menu");
         assert_eq!(menu.find(3usize).role(), None, "separator");
         assert_eq!(menu.find(5usize).role(), None, "separator");
-        let item = |label: &str, position| (label.to_owned(), Some(position), Some(5));
+        assert_eq!(menu.find(0usize).role(), None, "group label");
+        let item = |label: &str, position| (label.to_owned(), Some(position), Some(4));
         assert_eq!(
             accessible_menu_items(window),
             [
-                item("Order", 1),
-                item("Name", 2),
-                item("Date", 3),
-                item("Group by", 4),
-                item("Reset", 5),
+                item("Name", 1),
+                item("Date", 2),
+                item("Group by", 3),
+                item("Reset", 4),
             ]
         );
 

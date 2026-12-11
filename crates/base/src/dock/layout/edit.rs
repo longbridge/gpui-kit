@@ -43,8 +43,10 @@ impl EditResult {
 }
 
 impl PaneTree {
+    /// A panel the tree already holds is left where it is: a panel appears
+    /// at most once, and [`Self::move_panel`] is how one changes place.
     pub fn insert_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
-        self.edit(|tree| tree.apply_insert(panel, target))
+        self.edit(|tree| !tree.contains_panel(panel) && tree.apply_insert(panel, target))
     }
 
     pub fn remove_panel(&mut self, panel: PanelId) -> EditResult {
@@ -52,8 +54,12 @@ impl PaneTree {
     }
 
     /// Move a panel to a new home without ever removing it from the tree's
-    /// perspective, so the caller never fires `on_removed` for a drag.
+    /// perspective, so the caller never fires `on_removed` for a drag. A
+    /// target this tree cannot resolve leaves the panel where it was.
     pub fn move_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
+        if !self.can_insert(target) {
+            return EditResult::default();
+        }
         self.edit(|tree| {
             let detached = tree.detach_panel(panel);
             let inserted = tree.apply_insert(panel, target);
@@ -186,6 +192,17 @@ impl PaneTree {
 }
 
 impl PaneTree {
+    /// Whether [`Self::apply_insert`] would land a panel at `target`, checked
+    /// before a move detaches anything.
+    pub(crate) fn can_insert(&self, target: InsertTarget) -> bool {
+        match target {
+            InsertTarget::Tabs { node, .. } => self
+                .find_node(node)
+                .is_some_and(|node| matches!(node.kind_ref(), NodeKind::Tabs { .. })),
+            InsertTarget::Split { node, .. } => self.path_of_node(node).is_some(),
+        }
+    }
+
     /// Returns whether the panel actually landed. A target this tree cannot
     /// resolve — a stale node id, or one whose kind does not match the
     /// target — is a no-op rather than an error, and reports `false`.
@@ -563,6 +580,55 @@ mod tests {
             tree.find_node(tabs).is_none(),
             "the emptied group collapses"
         );
+    }
+
+    #[test]
+    fn inserting_a_panel_the_tree_already_holds_is_a_no_op() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let before = tree.clone();
+
+        let into_group = tree.insert_panel(
+            panel(1),
+            InsertTarget::Tabs {
+                node: tabs,
+                ix: None,
+                activate: true,
+            },
+        );
+        let beside_group = tree.split(tabs, panel(1), Placement::Right, None);
+
+        assert!(!into_group.changed());
+        assert!(!beside_group.changed());
+        assert_eq!(tree, before, "a panel appears at most once in a tree");
+    }
+
+    #[test]
+    fn a_move_to_an_unresolvable_target_leaves_the_panel_in_place() {
+        let (mut tree, tabs) = tree_with_one_group();
+        tree.split(tabs, panel(2), Placement::Right, None);
+        let before = tree.clone();
+        let split = tree.root().id();
+
+        let onto_split = tree.move_panel(
+            panel(1),
+            InsertTarget::Tabs {
+                node: split,
+                ix: None,
+                activate: true,
+            },
+        );
+        let onto_stale = tree.move_panel(
+            panel(1),
+            InsertTarget::Split {
+                node: NodeId::from_u64(u64::MAX),
+                placement: Placement::Left,
+                size: None,
+            },
+        );
+
+        assert!(!onto_split.changed());
+        assert!(!onto_stale.changed());
+        assert_eq!(tree, before, "a move that cannot land detaches nothing");
     }
 
     #[test]

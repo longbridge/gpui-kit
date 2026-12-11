@@ -106,6 +106,9 @@ pub use ::gpui::*;
 pub use ::gpui_fast::*;
 
 // Kit-only consumers must keep facade-aware macro paths on either backend.
+// `gpui_macros` is the `gpui-pre-macros` snapshot, whose expansion names GPUI
+// through this crate; official `gpui-macros` emits `::gpui::`, which binds to
+// the official crate even when the Kit is built on GPUI Fast.
 #[cfg(any(feature = "inspector", debug_assertions))]
 pub use gpui_macros::derive_inspector_reflection;
 pub use gpui_macros::{

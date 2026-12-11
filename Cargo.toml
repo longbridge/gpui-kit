@@ -69,7 +69,16 @@ gpui_web = { package = "gpui_platform_web", version = "=0.3.0", default-features
 gpui-fast = { package = "gpui-fast", version = "0.1.22", features = ["windows-manifest-provided-by-host"] }
 gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.22", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui-fast-web = { package = "gpui-fast-web", version = "0.1.22", default-features = false }
-gpui_macros = { package = "gpui-macros", version = "0.3.0" }
+# The Kit re-exports GPUI's macros from this snapshot instead of official
+# `gpui-macros`: its output names GPUI through the Kit (`::gpui_kit::`) when the
+# caller depends on gpui-kit, so `#[derive(Action)]`, `#[gpui_kit::test]` and the
+# rest resolve to the selected backend (official or Fast) in crates that do not
+# depend on GPUI themselves. Official `gpui-macros` emits `::gpui::` and would
+# bind to whichever `gpui` crate the caller happens to have, or none.
+# Otherwise the expansion matches `gpui-macros` 0.3.0, except that paths stay
+# relative (`gpui::`) in crates without gpui-kit and `#[bench]` names the
+# caller's own `criterion` crate.
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
 sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }
 reqwest = { version = "0.12.15", default-features = false, features = [
     "charset",
