@@ -1559,3 +1559,52 @@ Diff:
     uk: "Різниця у файлах: %{count}"
     zh-CN: "%{count} 个文件的差异"
     zh-HK: "%{count} 個檔案的差異"
+TitleBar:
+  minimize:
+    en: Minimize
+    ar: "تصغير"
+    da: "Minimer"
+    es: "Minimizar"
+    ja: "最小化"
+    pt-BR: "Minimizar"
+    ru: "Свернуть"
+    uk: "Згорнути"
+    zh-CN: 最小化
+    zh-HK: 最小化
+    zh-TW: 最小化
+  maximize:
+    en: Maximize
+    ar: "تكبير"
+    da: "Maksimer"
+    es: "Maximizar"
+    ja: "最大化"
+    pt-BR: "Maximizar"
+    ru: "Развернуть"
+    uk: "Розгорнути"
+    zh-CN: 最大化
+    zh-HK: 最大化
+    zh-TW: 最大化
+  restore:
+    en: Restore
+    ar: "استعادة"
+    da: "Gendan"
+    es: "Restaurar"
+    ja: "元に戻す"
+    pt-BR: "Restaurar"
+    ru: "Восстановить"
+    uk: "Відновити"
+    zh-CN: 还原
+    zh-HK: 還原
+    zh-TW: 還原
+  close:
+    en: Close
+    ar: "إغلاق"
+    da: "Luk"
+    es: "Cerrar"
+    ja: "閉じる"
+    pt-BR: "Fechar"
+    ru: "Закрыть"
+    uk: "Закрити"
+    zh-CN: 关闭
+    zh-HK: 關閉
+    zh-TW: 關閉

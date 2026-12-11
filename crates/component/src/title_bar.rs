@@ -10,11 +10,12 @@ use gpui::Subscription;
 use gpui::{
     AnyElement, App, Background, ClickEvent, Context, Corners, Decorations, DefiniteLength, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Rgba,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
+    Role, StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
     WindowButton, WindowButtonLayout, WindowControlArea, WindowOptions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::TestSupportExt as _;
+use rust_i18n::t;
 use smallvec::SmallVec;
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(34.);
@@ -197,6 +198,18 @@ impl ControlIcon {
         }
     }
 
+    /// The name assistive technology reads for the button, which has only an
+    /// icon.
+    fn label(&self) -> String {
+        match self {
+            Self::Minimize => t!("TitleBar.minimize"),
+            Self::Restore => t!("TitleBar.restore"),
+            Self::Maximize => t!("TitleBar.maximize"),
+            Self::Close { .. } => t!("TitleBar.close"),
+        }
+        .to_string()
+    }
+
     fn icon(&self) -> IconName {
         match self {
             Self::Minimize => IconName::WindowMinimize,
@@ -273,6 +286,8 @@ impl RenderOnce for WindowControl {
         div()
             .id(icon.id())
             .test_support()
+            .role(Role::Button)
+            .aria_label(icon.label())
             .flex()
             .w(TITLE_BAR_HEIGHT)
             .h_full()
@@ -800,6 +815,36 @@ mod tests {
         assert!(has_window_controls(&mut shown));
         let mut hidden = open_bar(false, None, cx);
         assert!(!has_window_controls(&mut hidden));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn window_controls_are_named_buttons(cx: &mut TestAppContext) {
+        use gpui::{ElementId, Role};
+
+        let mut cx = open_bar(true, None, cx);
+        cx.update(|window, _| {
+            let controls = [
+                ("minimize", "Minimize"),
+                ("maximize", "Maximize"),
+                ("restore", "Restore"),
+                ("close", "Close"),
+            ]
+            .into_iter()
+            .filter_map(|(id, name)| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id))
+                    .map(|control| (id, name, control))
+            })
+            .collect::<Vec<_>>();
+            assert!(
+                controls.iter().any(|(id, _, _)| *id == "close"),
+                "the close button is drawn"
+            );
+            for (id, name, control) in controls {
+                assert_eq!(control.role(), Some(Role::Button), "{id}");
+                assert_eq!(control.label(), Some(name), "{id}");
+            }
+        });
     }
 
     #[gpui::test]
