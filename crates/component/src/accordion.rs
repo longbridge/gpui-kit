@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, ThemeStyled as _, h_flex,
-    styled::is_focus_visible,
+    ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex,
+    styled::{focus_ring_inside, is_focus_visible},
 };
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::{
@@ -362,7 +362,9 @@ impl RenderOnce for AccordionItem {
                     })
                 })
             })
-            .when(focus_visible, |this| this.focus_ring_style(window, cx));
+            // The card clips its items, so the ring is drawn inside the
+            // header; the outside band would be cut off on every edge.
+            .when(focus_visible, |this| focus_ring_inside(this, window, cx));
 
         div().flex_1().child(
             BaseAccordionItem::new()
@@ -607,6 +609,72 @@ mod tests {
         assert!(
             cx.debug_bounds("focus-ring").is_some(),
             "keyboard focus must be visible"
+        );
+    }
+
+    fn same_color(left: gpui::Hsla, right: gpui::Hsla) -> bool {
+        (left.h - right.h).abs() < 0.001
+            && (left.s - right.s).abs() < 0.001
+            && (left.l - right.l).abs() < 0.001
+            && (left.a - right.a).abs() < 0.001
+    }
+
+    /// The header's ring must survive the clipping of the accordion card and
+    /// of the item, so every edge of it is painted.
+    #[gpui::test]
+    fn a_keyboard_focused_header_paints_its_whole_focus_ring(cx: &mut TestAppContext) {
+        let (_, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let ring_color =
+            cx.update(|_, cx| cx.theme().ring.alpha(crate::styled::FOCUS_RING_OPACITY));
+        let (ring, mask) = cx.update(|window, _| {
+            let mut ring: Option<(f32, f32, f32, f32)> = None;
+            let mut mask: Option<(f32, f32, f32, f32)> = None;
+            for quad in window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| same_color(quad.border_color, ring_color))
+            {
+                let bounds = quad.bounds;
+                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                ring = Some(match ring {
+                    None => (left, top, right, bottom),
+                    Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
+                });
+
+                let clip = quad.content_mask.bounds;
+                let (clip_left, clip_top) = (clip.origin.x.0, clip.origin.y.0);
+                let (clip_right, clip_bottom) =
+                    (clip_left + clip.size.width.0, clip_top + clip.size.height.0);
+                mask = Some(match mask {
+                    None => (clip_left, clip_top, clip_right, clip_bottom),
+                    Some((l, t, r, b)) => (
+                        l.min(clip_left),
+                        t.min(clip_top),
+                        r.max(clip_right),
+                        b.max(clip_bottom),
+                    ),
+                });
+            }
+            (
+                ring.expect("the focused header paints a focus ring"),
+                mask.unwrap(),
+            )
+        });
+        let (left, top, right, bottom) = ring;
+        let (clip_left, clip_top, clip_right, clip_bottom) = mask;
+        assert!(
+            clip_left <= left + 0.5
+                && clip_top <= top + 0.5
+                && clip_right >= right - 0.5
+                && clip_bottom >= bottom - 0.5,
+            "the focus ring ({left},{top})-({right},{bottom}) is clipped to \
+             ({clip_left},{clip_top})-({clip_right},{clip_bottom})"
         );
     }
 }
