@@ -262,6 +262,9 @@ impl RenderOnce for Switch {
                 .h_flex()
                 .gap_2()
                 .items_start()
+                // The tooltip belongs to the whole control, label included,
+                // not just the track.
+                .map(|this| self.tooltip.apply(this))
                 // `label_side` is logical: Right means after the track, which
                 // is its left in a right-to-left layout.
                 .when(self.label_side.is_left() != rtl, |this| {
@@ -302,7 +305,6 @@ impl RenderOnce for Switch {
                         .when(focus_visible && self.focus_ring_enabled, |this| {
                             this.focus_ring_style(window, cx)
                         })
-                        .map(|this| self.tooltip.apply(this))
                         .child(
                             // Switch Toggle
                             SwitchThumb::new(checked)
@@ -735,5 +737,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_tooltip_covers_the_whole_switch_including_its_label(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+        use std::time::Duration;
+
+        struct TooltipHarness;
+
+        impl Render for TooltipHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(20.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .tooltip("Explain the switch"),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let probe = cx.new(|_| TooltipHarness);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(probe.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let painted_quads =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.painted_quads().len());
+        let before = painted_quads(&mut cx);
+
+        let label = cx
+            .debug_bounds("switch-label")
+            .expect("the label must participate in prepaint");
+        cx.simulate_mouse_move(label.center(), None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let after = painted_quads(&mut cx);
+        assert!(
+            after > before,
+            "hovering the label must show the switch's tooltip: painted quads {before} -> {after}"
+        );
     }
 }

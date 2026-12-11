@@ -767,15 +767,24 @@ impl WindowState {
 
     pub fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<'_, WindowState>) {
         self.focused_input = None;
-        if let Some(previous_handle) = self
+        // The trigger may have left the tree while the sheet was open. Focusing
+        // it anyway would leave a handle that is no longer rendered, and every
+        // key event dispatched from it is dropped; fall back to the overlay
+        // that is still open, if any, or to nothing.
+        let previous_handle = self
             .active_sheet
             .as_ref()
             .and_then(|s| s.previous_focused_handle.as_ref())
             .and_then(|h| h.upgrade())
-        {
-            window.focus(&previous_handle, cx);
-        }
+            .filter(|h| h.is_rendered(window));
         self.active_sheet = None;
+        if let Some(previous_handle) = previous_handle {
+            window.focus(&previous_handle, cx);
+        } else if let Some(container) = self.modal_focus_container().cloned() {
+            window.focus(&container, cx);
+        } else {
+            window.blur(cx);
+        }
         gpui_base::TextSelection::clear(window, cx);
         cx.notify();
     }
