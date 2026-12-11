@@ -274,12 +274,16 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let focused = self.focus_in_region(placement, window, cx);
         if self.docks.remove(&placement).is_none() {
             return;
         }
         // The dock's panels leave the dock entirely, so they are told, unlike
         // the panels of a dock that merely closed.
         self.reconcile(window, cx);
+        if let Some(focused) = focused {
+            self.hand_off_focus(placement, &focused, &[], window, cx);
+        }
         cx.emit(DockEvent::LayoutChanged);
     }
 
@@ -4381,6 +4385,22 @@ mod tests {
                 "a closed dock no longer draws its panel, so the keyboard \
                  must not stay on it"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn removing_a_dock_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Right, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.remove_dock(DockPlacement::Right, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        cx.update(|window, cx| {
+            assert!(center.read(cx).focus_handle(cx).is_focused(window));
         });
     }
 
