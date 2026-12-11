@@ -875,19 +875,28 @@ Pagination:
     zh-CN: 下一页
     zh-HK: 下一頁
     zh-TW: 下一頁
+  more_pages:
+    en: More pages
+    es: "Más páginas"
+    ja: "その他のページ"
+    pt-BR: "Mais páginas"
+    ru: "Больше страниц"
+    zh-CN: 更多页码
+    zh-HK: 更多頁碼
+    zh-TW: 更多頁碼
 Rating:
   Star:
-    en: "Rate {value} out of {max}"
-    ar: "تقييم {value} من {max}"
-    da: "Giv {value} ud af {max}"
-    es: "Calificar {value} de {max}"
-    ja: "{max} 段階中 {value} を評価"
-    pt-BR: "Avaliar {value} de {max}"
-    ru: "Оценить {value} из {max}"
-    uk: "Оцінити на {value} з {max}"
-    zh-CN: 评分 {value}（满分 {max}）
-    zh-HK: 評分 {value}（滿分 {max}）
-    zh-TW: 評分 {value}（滿分 {max}）
+    en: "Rate %{value} out of %{max}"
+    ar: "تقييم %{value} من %{max}"
+    da: "Giv %{value} ud af %{max}"
+    es: "Calificar %{value} de %{max}"
+    ja: "%{max} 段階中 %{value} を評価"
+    pt-BR: "Avaliar %{value} de %{max}"
+    ru: "Оценить %{value} из %{max}"
+    uk: "Оцінити на %{value} з %{max}"
+    zh-CN: 评分 %{value}（满分 %{max}）
+    zh-HK: 評分 %{value}（滿分 %{max}）
+    zh-TW: 評分 %{value}（滿分 %{max}）
 Carousel:
   label:
     en: Carousel

@@ -322,6 +322,18 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(buttons, expected);
+        assert!(
+            !buttons.iter().any(|name| name.contains('{')),
+            "star names must interpolate their placeholders, got {buttons:?}"
+        );
+        assert_eq!(
+            buttons
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            buttons.len(),
+            "every star must have its own name, got {buttons:?}"
+        );
     }
 
     /// Every star reports whether it is part of the current rating as its
