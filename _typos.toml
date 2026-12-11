@@ -23,6 +23,13 @@ extend-ignore-re = [
     'da: "Erstat alle"',
     'da: "Nulstil alle"',
     'da: "Giv %\{value\} ud af %\{max\}"',
+    # Valid French translations.
+    'fr: "Aucun paramètre correspondant"',
+    'fr: "Noter %\{value\} sur %\{max\}"',
+    'fr: "Diapositive %\{current\} sur %\{total\}"',
+    'fr: "Question %\{current\} sur %\{total\}"',
+    'fr: "Conflits"',
+    'fr: "Ancêtre commun"',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]
