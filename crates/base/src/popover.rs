@@ -57,7 +57,12 @@ impl PopoverState {
             open: default_open,
             on_open_change: None,
             dismiss_subscription: None,
-            deferred_context: None,
+            // A popover that starts open is still an open popup: it owns a
+            // deferred interaction context from the start, so a popup opened
+            // from inside it is nested and a press in that popup does not
+            // dismiss it. Without this, only a popover opened by a transition
+            // (its trigger, `show`, a controlled `open`) would register one.
+            deferred_context: default_open.then(|| GlobalState::register_deferred_popover(cx)),
         }
     }
 
