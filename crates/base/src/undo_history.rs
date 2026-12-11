@@ -66,7 +66,14 @@ impl<T> UndoHistory<T> {
 
     /// Pushes a change into the current transaction or starts a new one.
     pub fn push(&mut self, item: T) {
-        if self.ignoring || self.max_undos == 0 {
+        if self.ignoring {
+            return;
+        }
+
+        // A new change invalidates the redo branch even when history is
+        // capped to zero and the change itself is not recorded.
+        self.redos.clear();
+        if self.max_undos == 0 {
             return;
         }
 
@@ -84,7 +91,6 @@ impl<T> UndoHistory<T> {
         }
 
         self.last_changed_at = Some(Instant::now());
-        self.redos.clear();
     }
 
     /// Undoes the latest transaction, returning changes newest first.
@@ -317,6 +323,22 @@ mod tests {
         assert!(history.can_redo());
         history = history.max_undos(1);
         assert_eq!(history.redo(), Some(vec![1]));
+    }
+
+    #[test]
+    fn a_push_at_zero_max_undos_still_clears_redo() {
+        let mut history = UndoHistory::new();
+        history.push(1);
+        assert_eq!(history.undo(), Some(vec![1]));
+        history = history.max_undos(0);
+
+        // The change is not recorded, but it is still a new edit: the redo
+        // branch it was made on top of must not come back later.
+        history.push(2);
+
+        history = history.max_undos(1);
+        assert!(!history.can_redo());
+        assert_eq!(history.redo(), None);
     }
 
     #[test]
