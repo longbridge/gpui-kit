@@ -647,6 +647,58 @@ fn sections_head_the_pages_after_them_and_hide_without_results(cx: &mut TestAppC
     assert_eq!(sections("proxy", cx), vec![(Some(2), vec![3])]);
 }
 
+/// Settings with sections, as [`StateHost`] without them.
+struct SectionsHost {
+    state: Entity<SettingsState>,
+}
+
+impl Render for SectionsHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let page =
+            |keyword| SettingPage::new(keyword).group(SettingGroup::new().item(item(keyword)));
+        div().size_full().child(
+            Settings::new("sections-keyboard-test")
+                .state(&self.state)
+                .page(page("general"))
+                .section(SettingSection::new("Editor").pages([page("font"), page("theme")])),
+        )
+    }
+}
+
+#[gpui::test]
+fn the_arrow_keys_move_across_the_sidebar_sections(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let mut state = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|cx| SectionsHost {
+            state: cx.new(|cx| SettingsState::new(window, cx)),
+        });
+        state = Some(host.read(cx).state.clone());
+        Root::new(host, window, cx)
+    });
+    let state = state.unwrap();
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+    cx.update(|window, cx| {
+        let handle = state.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    draw(cx);
+
+    // From the search box, one Tab reaches the pages, and the arrow keys
+    // move on from the page outside a section to the pages in it.
+    let page_after = |keys: &[&str], cx: &mut VisualTestContext| {
+        for keys in keys {
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+        }
+        cx.update(|_, cx| state.read(cx).selected_index().page_ix)
+    };
+    assert_eq!(page_after(&["tab", "down", "enter"], cx), 1);
+    assert_eq!(page_after(&["end", "enter"], cx), 2);
+    assert_eq!(page_after(&["home", "enter"], cx), 0);
+}
+
 #[gpui::test]
 fn the_state_observer_follows_the_search_box(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};
