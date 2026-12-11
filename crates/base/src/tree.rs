@@ -438,39 +438,55 @@ impl TreeState {
     }
 
     fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let len = self.entries.len();
-        if len == 0 {
-            return;
-        }
-        let ix = match self.selected_ix {
-            Some(ix) if ix > 0 => ix - 1,
-            // With nothing selected, or from the first entry, Up wraps to the end.
-            _ => len - 1,
-        };
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
-        cx.notify();
+        self.select_adjacent_entry(false, cx);
     }
 
     fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_adjacent_entry(true, cx);
+    }
+
+    /// Select the next enabled entry in the asked direction, wrapping at the
+    /// ends.
+    ///
+    /// A disabled entry is skipped, as the pointer path and the other roving
+    /// widgets (`Tabs`, `RadioGroup`, the menu) already skip theirs: the
+    /// selection must not rest on an entry nothing can activate. When every
+    /// entry is disabled the selection stays where it is.
+    fn select_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
         let len = self.entries.len();
         if len == 0 {
             return;
         }
-        let ix = match self.selected_ix {
-            Some(ix) if ix + 1 < len => ix + 1,
-            // With nothing selected, or from the last entry, Down wraps to the start.
-            _ => 0,
+        let step = if forward { 1 } else { len - 1 };
+        let mut ix = match self.selected_ix {
+            Some(ix) if ix < len => (ix + step) % len,
+            // Nothing is selected, or the selection is past a rebuilt list:
+            // start from the matching end.
+            _ if forward => 0,
+            _ => len - 1,
         };
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Bottom);
-        cx.notify();
+        for _ in 0..len {
+            if !self.entries[ix].is_disabled() {
+                self.selected_ix = Some(ix);
+                self.scroll_handle.scroll_to_item(
+                    ix,
+                    if forward {
+                        gpui::ScrollStrategy::Bottom
+                    } else {
+                        gpui::ScrollStrategy::Top
+                    },
+                );
+                cx.notify();
+                return;
+            }
+            ix = (ix + step) % len;
+        }
     }
 
     fn on_entry_click(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected_ix = Some(ix);
+        // The click closes the row menu, so its outline goes with it.
+        self.right_clicked_ix = None;
         self.toggle_expand(ix, cx);
         cx.notify();
     }
@@ -572,7 +588,10 @@ impl Styled for Tree {
 
 impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus_handle = self.state.read(cx).focus_handle.clone();
+        let (focus_handle, right_clicked) = {
+            let state = self.state.read(cx);
+            (state.focus_handle.clone(), state.right_clicked_ix.is_some())
+        };
         self.state.update(cx, |state, _| {
             state.render_item = self.render_item;
             state.list_style = self.list_style;
@@ -580,6 +599,15 @@ impl RenderOnce for Tree {
 
         div()
             .id(self.id)
+            .when(right_clicked, |this| {
+                let state = self.state.clone();
+                this.on_mouse_down_out(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.right_clicked_ix = None;
+                        cx.notify();
+                    });
+                })
+            })
             .test_support()
             .role(gpui::Role::Tree)
             .key_context(CONTEXT)
@@ -817,6 +845,44 @@ mod tests {
         assert_eq!(press("up", cx), None);
     }
 
+    /// The arrow keys skip a disabled entry, as the pointer path and the
+    /// other roving widgets (`Tabs`, `RadioGroup`, the menu) already do, so
+    /// the selection never rests on an entry no input can activate.
+    #[gpui::test]
+    fn arrow_keys_skip_disabled_entries(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("a", "a"),
+                        TreeItem::new("b", "b").disabled(true),
+                        TreeItem::new("c", "c"),
+                    ],
+                    cx,
+                );
+            });
+        });
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| match key {
+                    "up" => state.on_action_up(&SelectUp, window, cx),
+                    _ => state.on_action_down(&SelectDown, window, cx),
+                })
+            });
+            state.read_with(cx, |state, _| state.selected_index())
+        };
+
+        // Nothing is selected yet: Down starts at the first entry.
+        assert_eq!(press("down", cx), Some(0));
+        // The disabled middle entry is passed over in both directions, and
+        // each end wraps onto the other.
+        assert_eq!(press("down", cx), Some(2), "Down skips the disabled entry");
+        assert_eq!(press("down", cx), Some(0), "Down wraps");
+        assert_eq!(press("up", cx), Some(2), "Up wraps");
+        assert_eq!(press("up", cx), Some(0), "Up skips the disabled entry");
+    }
+
     /// A disabled entry is inert for the keyboard as it is for the pointer:
     /// the arrow keys and Confirm must not expand or collapse it.
     #[gpui::test]
@@ -904,6 +970,84 @@ mod tests {
 
     fn folder() -> TreeItem {
         TreeItem::new("src", "src").child(TreeItem::new("src/lib.rs", "lib.rs"))
+    }
+
+    struct CompactTreeHarness {
+        state: Entity<TreeState>,
+    }
+
+    impl Render for CompactTreeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Tree::new(&self.state)
+                    .w(px(200.))
+                    .h(px(100.))
+                    .list_style(StyleRefinement::default().size_full())
+                    .item(|ix, _, _, _, _| {
+                        div()
+                            .id(("tree-entry", ix))
+                            .debug_selector(move || format!("tree-entry-{ix}"))
+                            .h(px(20.))
+                            .w_full()
+                            .into_any_element()
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_an_entry_clears_the_right_clicked_highlight(cx: &mut TestAppContext) {
+        let (state, cx, entry) =
+            open_tree(cx, vec![folder(), TreeItem::new("readme", "readme")], false);
+
+        cx.simulate_mouse_down(entry, MouseButton::Right, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, Some(0));
+        });
+
+        // A click on another entry (a leaf, which does not rebuild the
+        // entries) dismisses the row menu; its outline must go with it.
+        let leaf = cx
+            .debug_bounds("tree-entry-1")
+            .expect("the second entry is painted")
+            .center();
+        cx.simulate_click(leaf, Modifiers::default());
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(1));
+            assert_eq!(
+                state.right_clicked_ix, None,
+                "clicking another entry clears the right-click highlight"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_outside_the_tree_clears_the_right_clicked_highlight(cx: &mut TestAppContext) {
+        let state = cx.new(|cx| TreeState::new(cx).items(vec![folder()]));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| CompactTreeHarness { state }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let entry = cx
+            .debug_bounds("tree-entry-0")
+            .expect("the first entry is painted")
+            .center();
+        cx.simulate_mouse_down(entry, MouseButton::Right, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, Some(0));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // A press outside the tree dismisses the row menu; its outline must
+        // go with it, as it does in `List`.
+        let outside = point(px(400.), px(300.));
+        cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, None);
+        });
     }
 
     #[gpui::test]

@@ -1,8 +1,11 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div,
+    Action, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div,
 };
 use smallvec::SmallVec;
 
@@ -97,18 +100,39 @@ impl RenderOnce for AlertDialogTrigger {
     }
 }
 
+/// Runs `action` from a node inside the alert dialog instead of from whatever
+/// holds focus, so a control still reaches the dialog when focus sits outside
+/// it: a native web view that keeps taking focus back, an always-on-top
+/// window, or application code that focused something behind the dialog.
+fn dispatch_from_anchor(
+    anchor: &RefCell<Option<FocusHandle>>,
+    action: &dyn Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Clone out before dispatching so the dialog's handlers never run while
+    // the cell is borrowed.
+    let anchor = anchor.borrow().clone();
+    match anchor {
+        Some(anchor) => anchor.dispatch_action(action, window, cx),
+        None => window.dispatch_action(action.boxed_clone(), cx),
+    }
+}
+
 macro_rules! alert_close_part {
-    ($name:ident, $id:literal) => {
+    ($name:ident, $id:literal, $anchor_key:literal, $action:expr) => {
         #[derive(IntoElement)]
         pub struct $name {
             style: StyleRefinement,
             children: SmallVec<[gpui::AnyElement; 1]>,
+            anchor: Rc<RefCell<Option<FocusHandle>>>,
         }
         impl $name {
             pub fn new() -> Self {
                 Self {
                     style: StyleRefinement::default(),
                     children: SmallVec::new(),
+                    anchor: Rc::default(),
                 }
             }
         }
@@ -128,11 +152,21 @@ macro_rules! alert_close_part {
             }
         }
         impl RenderOnce for $name {
-            fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+            fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+                let anchor = window
+                    .use_keyed_state($anchor_key, cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone();
+                *self.anchor.borrow_mut() = Some(anchor.clone());
+                let cell = self.anchor;
                 div()
                     .id($id)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::Cancel), cx)
+                    // A zero-size, out-of-flow node that tracks the anchor. It
+                    // is never hovered, so it takes no focus of its own and does
+                    // not enter the Tab order, but it sits inside the dialog.
+                    .child(div().absolute().size_0().track_focus(&anchor))
+                    .on_click(move |_, window, cx| {
+                        dispatch_from_anchor(&cell, &$action, window, cx)
                     })
                     .children(self.children)
                     .refine_style(&self.style)
@@ -140,14 +174,25 @@ macro_rules! alert_close_part {
         }
     };
 }
-alert_close_part!(AlertDialogClose, "alert-dialog-close");
-alert_close_part!(AlertDialogCancel, "alert-dialog-cancel");
+alert_close_part!(
+    AlertDialogClose,
+    "alert-dialog-close",
+    "alert-dialog-close-anchor",
+    crate::actions::Cancel
+);
+alert_close_part!(
+    AlertDialogCancel,
+    "alert-dialog-cancel",
+    "alert-dialog-cancel-anchor",
+    crate::actions::Cancel
+);
 
 /// Wrapper that dispatches the alert dialog's confirm action.
 #[derive(IntoElement)]
 pub struct AlertDialogAction {
     style: StyleRefinement,
     children: SmallVec<[gpui::AnyElement; 1]>,
+    anchor: Rc<RefCell<Option<FocusHandle>>>,
 }
 
 impl AlertDialogAction {
@@ -155,6 +200,7 @@ impl AlertDialogAction {
         Self {
             style: StyleRefinement::default(),
             children: SmallVec::new(),
+            anchor: Rc::default(),
         }
     }
 }
@@ -178,11 +224,25 @@ impl Styled for AlertDialogAction {
 }
 
 impl RenderOnce for AlertDialogAction {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let anchor = window
+            .use_keyed_state("alert-dialog-action-anchor", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        *self.anchor.borrow_mut() = Some(anchor.clone());
+        let cell = self.anchor;
         div()
             .id("alert-dialog-action")
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::actions::Confirm { secondary: false }), cx)
+            // A zero-size, out-of-flow node that tracks the anchor. It takes no
+            // focus of its own, but it sits inside the dialog.
+            .child(div().absolute().size_0().track_focus(&anchor))
+            .on_click(move |_, window, cx| {
+                dispatch_from_anchor(
+                    &cell,
+                    &crate::actions::Confirm { secondary: false },
+                    window,
+                    cx,
+                )
             })
             .children(self.children)
             .refine_style(&self.style)
@@ -358,5 +418,97 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert_eq!(bounds.get().origin, point(px(0.), px(0.)));
+    }
+    /// The action and cancel parts dispatch from a node inside the alert
+    /// dialog, so they still reach it when focus sits outside: a native web
+    /// view, another window, or application code that focused something
+    /// behind the dialog would otherwise leave them inert.
+    #[gpui::test]
+    fn parts_reach_the_alert_dialog_when_focus_is_outside(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Modifiers};
+
+        struct Harness {
+            outside: FocusHandle,
+            confirmed: Rc<Cell<usize>>,
+            cancelled: Rc<Cell<usize>>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let confirmed = self.confirmed.clone();
+                let cancelled = self.cancelled.clone();
+                div()
+                    .size_full()
+                    .child(div().id("outside").track_focus(&self.outside).size(px(10.)))
+                    .child(
+                        AlertDialog::new(cx)
+                            .on_ok(move |_, _, _| {
+                                confirmed.set(confirmed.get() + 1);
+                                true
+                            })
+                            .on_cancel(move |_, _, _| {
+                                cancelled.set(cancelled.get() + 1);
+                                true
+                            })
+                            .popup(
+                                div()
+                                    .size(px(300.))
+                                    .child(
+                                        AlertDialogCancel::new().child(
+                                            div()
+                                                .debug_selector(|| "alert-cancel".into())
+                                                .size(px(40.)),
+                                        ),
+                                    )
+                                    .child(
+                                        AlertDialogAction::new().child(
+                                            div()
+                                                .debug_selector(|| "alert-action".into())
+                                                .size(px(40.)),
+                                        ),
+                                    ),
+                            ),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (outside, confirmed, cancelled) = cx.update(|cx| {
+            (
+                cx.focus_handle(),
+                Rc::new(Cell::new(0)),
+                Rc::new(Cell::new(0)),
+            )
+        });
+        let (o, confirmed_in, cancelled_in) =
+            (outside.clone(), confirmed.clone(), cancelled.clone());
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| Harness {
+                outside: o,
+                confirmed: confirmed_in,
+                cancelled: cancelled_in,
+            });
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            outside.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let action = cx
+            .debug_bounds("alert-action")
+            .expect("action painted")
+            .center();
+        cx.simulate_click(action, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(confirmed.get(), 1, "the action reached the alert dialog");
+
+        let cancel = cx
+            .debug_bounds("alert-cancel")
+            .expect("cancel painted")
+            .center();
+        cx.simulate_click(cancel, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 1, "the cancel reached the alert dialog");
     }
 }
