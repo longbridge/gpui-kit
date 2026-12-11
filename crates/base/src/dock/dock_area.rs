@@ -622,7 +622,7 @@ impl DockArea {
             return;
         };
         let result = tree.set_active(node, ix);
-        self.commit(result, window, cx);
+        self.commit_active(placement, node, result, window, cx);
     }
 
     /// Replace the slot sizes of the split at `node` in place.
@@ -1078,6 +1078,41 @@ impl DockArea {
         cx.emit(DockEvent::LayoutChanged);
     }
 
+    /// [`Self::commit`] for an edit that only changed which tab `node`
+    /// displays. No other container can disagree with the tree afterwards, so
+    /// only that group is synced rather than every one in the dock.
+    fn commit_active(
+        &mut self,
+        region: DockPlacement,
+        node: NodeId,
+        result: EditResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !result.changed() {
+            return;
+        }
+
+        let tabs = self
+            .layout(region)
+            .and_then(|tree| tree.find_node(node))
+            .and_then(|node| match node.kind() {
+                PaneRef::Tabs { panels, active_ix } => Some((panels.to_vec(), active_ix)),
+                PaneRef::Split { .. } => None,
+            });
+        let group = self.groups.get(&node).map(|cached| cached.entity.clone());
+        let (Some((panels, active_ix)), Some(group)) = (tabs, group) else {
+            self.commit_changed(true, window, cx);
+            return;
+        };
+
+        let views = self.views_of(&panels);
+        group.update(cx, |group, cx| {
+            group.sync_from_tree(views, active_ix, window, cx)
+        });
+        cx.emit(DockEvent::LayoutChanged);
+    }
+
     /// Bring the entity cache in line with the trees.
     ///
     /// Because `NodeId` survives every edit and every normalization rule, a
@@ -1094,8 +1129,7 @@ impl DockArea {
         }
 
         // Sets rather than vectors: these are membership tests, run once per
-        // cached entity and once per live panel, and a drag reaches this path
-        // on every mouse move.
+        // cached entity and once per live panel.
         let mut live_nodes = HashSet::with_capacity(plans.len());
         let mut live_panels: HashSet<PanelId> = HashSet::new();
 
@@ -1109,11 +1143,9 @@ impl DockArea {
                     sizes,
                 } => {
                     let state = self.split_entity(node, cx);
-                    let (previous, adopted) = self
-                        .splits
-                        .get(&node)
-                        .map(|cached| (cached.children.clone(), cached.sizes.clone()))
-                        .unwrap_or_default();
+                    let Some(cached) = self.splits.get_mut(&node) else {
+                        continue;
+                    };
                     // Only a split the edit changed is handed anything. The
                     // state of every other split may legitimately disagree
                     // with its tree — a window resize rescales it silently —
@@ -1121,9 +1153,9 @@ impl DockArea {
                     // edit never named. For a slot the tree leaves `None`, it
                     // would also un-pin the measurement the first layout pass
                     // resolved it to, and the whole split re-flexes.
-                    if previous != children || adopted != sizes {
+                    if cached.children != children || cached.sizes != sizes {
                         state.update(cx, |state, cx| {
-                            sync_split_panels(state, &previous, &children, &sizes, cx);
+                            sync_split_panels(state, &cached.children, &children, &sizes, cx);
                             state.sync_panels_count(axis, children.len(), cx);
                             // The tree is authoritative on how space divides,
                             // so its sizes land last — `insert_panel`
@@ -1142,8 +1174,6 @@ impl DockArea {
                             // already agree.
                             state.adopt_sizes(&scale_sizes_to(state.container_size(), &sizes), cx);
                         });
-                    }
-                    if let Some(cached) = self.splits.get_mut(&node) {
                         cached.children = children;
                         cached.sizes = sizes;
                     }
@@ -1318,7 +1348,7 @@ impl DockArea {
                     return;
                 };
                 let result = tree.set_active(node, *ix);
-                self.commit(result, window, cx);
+                self.commit_active(region, node, result, window, cx);
             }
             TabGroupEvent::ZoomIn => {
                 let node = group.read(cx).node();
@@ -1347,17 +1377,24 @@ impl DockArea {
     /// user arranged, and rewriting it on every layout pass would let a
     /// transient window size become the stored layout.
     fn adopt_measured_sizes(&mut self, placement: DockPlacement, cx: &App) {
-        let measured: HashMap<NodeId, Vec<Pixels>> = self
-            .splits
-            .iter()
+        let Some(tree) = self.layout(placement) else {
+            return;
+        };
+        let mut measured: HashMap<NodeId, Vec<Pixels>> = HashMap::new();
+        tree.root().walk(&mut |node| {
+            let Some(cached) = self.splits.get(&node.id()) else {
+                return;
+            };
+            let state = cached.entity.read(cx);
             // Only splits that have actually been laid out. A split created
             // earlier in this same edit has a zero container and its `sizes`
             // are whatever `insert_panel` left behind — adopting those would
             // freeze a placeholder ratio into the tree, and every later edit
             // would divide space according to it.
-            .filter(|(_, cached)| cached.entity.read(cx).container_size() > Pixels::ZERO)
-            .map(|(node, cached)| (*node, cached.entity.read(cx).sizes().clone()))
-            .collect();
+            if state.container_size() > Pixels::ZERO {
+                measured.insert(node.id(), state.sizes().clone());
+            }
+        });
 
         if let Some(tree) = self.tree_mut(placement) {
             tree.adopt_measured_sizes(&measured);
@@ -4285,6 +4322,105 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(drain_active(&log), []);
+    }
+
+    /// Switching tabs changes nothing any other container renders, so only
+    /// the group that switched may be synced or redrawn.
+    #[gpui::test]
+    fn switching_tabs_leaves_every_other_group_alone(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, cx) = setup(cx);
+        let a = cx.update(|window, cx| {
+            let a = TestPanel::logging("A", &log, cx);
+            let b = TestPanel::logging("B", &log, cx);
+            let c = TestPanel::logging("C", &log, cx);
+            let left = TestPanel::logging("Left", &log, cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(a.clone()).panel(b), None)
+                        .child(DockLayout::tabs().panel(c), None),
+                    window,
+                    cx,
+                );
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(left),
+                    window,
+                    cx,
+                );
+            });
+            a
+        });
+        cx.run_until_parked();
+        drain(&log);
+
+        let group = group_of(&area, 0, cx);
+        let node = cx.read(|cx| group.read(cx).node());
+        let others: Vec<Entity<TabGroup>> = cx.read(|cx| {
+            area.read(cx)
+                .groups
+                .iter()
+                .filter(|(other, _)| **other != node)
+                .map(|(_, cached)| cached.entity.clone())
+                .collect()
+        });
+        assert_eq!(others.len(), 2);
+
+        let redraws = Rc::new(Cell::new(0));
+        let layout_changes = Rc::new(Cell::new(0));
+        let _subscriptions = cx.update(|window, cx| {
+            let mut subscriptions: Vec<_> = others
+                .iter()
+                .map(|other| {
+                    let redraws = redraws.clone();
+                    cx.observe(other, move |_, _| redraws.set(redraws.get() + 1))
+                })
+                .collect();
+            let layout_changes = layout_changes.clone();
+            subscriptions.push(
+                window.subscribe(&area, cx, move |_, event: &DockEvent, _, _| {
+                    if matches!(event, DockEvent::LayoutChanged) {
+                        layout_changes.set(layout_changes.get() + 1);
+                    }
+                }),
+            );
+            subscriptions
+        });
+        let active_ix = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                match area
+                    .read(cx)
+                    .layout(DockPlacement::Center)
+                    .unwrap()
+                    .find_node(node)
+                    .unwrap()
+                    .kind()
+                {
+                    PaneRef::Tabs { active_ix, .. } => active_ix,
+                    PaneRef::Split { .. } => panic!("a tab group"),
+                }
+            })
+        };
+
+        cx.update(|window, cx| group.update(cx, |group, cx| group.select_tab(1, window, cx)));
+        cx.run_until_parked();
+
+        assert_eq!(drain_active(&log), [("A", false), ("B", true)]);
+        assert_eq!(active_ix(cx), 1);
+        assert_eq!(cx.read(|cx| group.read(cx).active_ix()), 1);
+        assert_eq!(layout_changes.get(), 1);
+
+        let a = panel_id_of(&a);
+        cx.update(|window, cx| area.update(cx, |area, cx| area.select_panel(a, window, cx)));
+        cx.run_until_parked();
+
+        assert_eq!(drain_active(&log), [("B", false), ("A", true)]);
+        assert_eq!(active_ix(cx), 0);
+        assert_eq!(cx.read(|cx| group.read(cx).active_ix()), 0);
+        assert_eq!(layout_changes.get(), 2);
+
+        assert_eq!(redraws.get(), 0, "no other group is synced or redrawn");
     }
 
     /// The old `TabPanel::insert_panel_at` took a brand-new panel; the tree
