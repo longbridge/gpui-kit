@@ -1448,11 +1448,16 @@ impl Element for Scrollbar {
         state.set(inner);
 
         let mut states = vec![];
-        let mut has_both = self.axis.is_both();
         let scroll_size = self
             .scroll_size
             .unwrap_or(self.scroll_handle.content_size());
         let scroll_viewport_size = self.scroll_viewport_size.unwrap_or(hitbox.size);
+        // The horizontal track ends before the vertical one only when the
+        // vertical scrollbar is actually shown. Reserving its width otherwise
+        // leaves a dead gap at the end of a horizontally overflowing area that
+        // has nothing to scroll vertically.
+        let shows_vertical =
+            self.axis.has_vertical() && scroll_size.height > scroll_viewport_size.height;
 
         for axis in self.axis.all().into_iter() {
             let is_vertical = axis.is_vertical();
@@ -1481,7 +1486,7 @@ impl Element for Scrollbar {
                 };
 
             // The horizontal scrollbar is set avoid overlapping with the vertical scrollbar, if the vertical scrollbar is visible.
-            let margin = if has_both && !is_vertical {
+            let margin = if shows_vertical && !is_vertical {
                 track_width
             } else {
                 px(0.)
@@ -1489,7 +1494,6 @@ impl Element for Scrollbar {
 
             // Hide scrollbar, if the scroll area is smaller than the container.
             if scroll_area_size <= scroll_viewport_size {
-                has_both = false;
                 continue;
             }
 
@@ -3394,5 +3398,89 @@ mod tests {
             Modifiers::default(),
         );
         assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn horizontal_only_overflow_uses_the_full_track(cx: &mut TestAppContext) {
+        struct Probe {
+            scrollbar: Scrollbar,
+            thumb: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Element for Probe {
+            type RequestLayoutState = ();
+            type PrepaintState = PrepaintState;
+            fn id(&self) -> Option<ElementId> {
+                Element::id(&self.scrollbar)
+            }
+            fn source_location(&self) -> Option<&'static Location<'static>> {
+                None
+            }
+            fn request_layout(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (LayoutId, ()) {
+                self.scrollbar.request_layout(id, inspector, window, cx)
+            }
+            fn prepaint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) -> PrepaintState {
+                let state = self
+                    .scrollbar
+                    .prepaint(id, inspector, bounds, layout, window, cx);
+                self.thumb.set(state.states[0].thumb_fill_bounds);
+                state
+            }
+            fn paint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                state: &mut PrepaintState,
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                self.scrollbar
+                    .paint(id, inspector, bounds, layout, state, window, cx);
+            }
+        }
+        struct Root {
+            handle: TestHandle,
+            thumb: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div().size(px(100.)).child(Probe {
+                    scrollbar: Scrollbar::new(&self.handle)
+                        .axis(ScrollbarAxis::Both)
+                        .mode(ScrollbarMode::Always),
+                    thumb: self.thumb.clone(),
+                })
+            }
+        }
+
+        // Only the horizontal axis overflows, so no vertical scrollbar is
+        // shown and the horizontal track keeps the full 100px width.
+        let handle = TestHandle::new(size(px(500.), px(100.)));
+        handle.set_offset(point(px(-400.), px(0.)));
+        let thumb = Rc::new(Cell::new(Bounds::default()));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            let thumb = thumb.clone();
+            move |_, _| Root { handle, thumb }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // At the content end the thumb ends at the track end, one inset in.
+        assert_eq!(thumb.get().right(), px(96.));
     }
 }
