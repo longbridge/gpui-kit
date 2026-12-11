@@ -10,8 +10,13 @@ on:
       # binaries were built from; that commit has been tested already.
       - "!shell-*"
 
+# A newer push to the same branch, pull request or tag supersedes the run in
+# progress, on main too: only the latest commit's result matters, and every
+# superseded run holds Longbridge organization runners other repositories wait
+# for. `github.ref` keeps each pull request (`refs/pull/<n>/merge`), branch and
+# tag in its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.ref_name == 'main' && github.sha || 'anysha' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
