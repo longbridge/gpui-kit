@@ -612,6 +612,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "gpui-fast"))]
     fn same_color(left: gpui::Hsla, right: gpui::Hsla) -> bool {
         (left.h - right.h).abs() < 0.001
             && (left.s - right.s).abs() < 0.001
@@ -621,6 +622,11 @@ mod tests {
 
     /// The header's ring must survive the clipping of the accordion card and
     /// of the item, so every edge of it is painted.
+    ///
+    /// GPUI Fast composites the clipped card into a layer of its own, whose
+    /// quads `Window::painted_quads` does not list, so this reads the scene
+    /// on the default backend only.
+    #[cfg(not(feature = "gpui-fast"))]
     #[gpui::test]
     fn a_keyboard_focused_header_paints_its_whole_focus_ring(cx: &mut TestAppContext) {
         let (_, cx) = keyboard_harness(cx, false);

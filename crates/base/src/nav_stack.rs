@@ -58,6 +58,9 @@ struct Transit {
     index: usize,
     operation: NavOperation,
     motion: NavMotion,
+    /// Whether the outgoing view has been drawn since the change started. A
+    /// view covered before it was ever drawn has no exit to run.
+    outgoing_shown: bool,
 }
 
 /// A stack of views, one visible at a time, with the pages popped off it
@@ -285,6 +288,7 @@ impl NavStackState {
             index,
             operation,
             motion,
+            outgoing_shown: false,
         });
         cx.emit(event);
         cx.notify();
@@ -369,6 +373,35 @@ impl RenderOnce for NavStack {
                 .unwrap_or_else(|| Transition::new(Duration::ZERO))
         };
 
+        // The outgoing view's exit is sampled first. A view that was covered
+        // before it was ever drawn has no exit to run, so the change ends at
+        // once and the current view settles without animating in.
+        let exiting = transit.as_ref().map(|transit| {
+            Presence::new(page_id(&transit.outgoing, transit.index), false)
+                .transition(transition.clone())
+                .sample(window, cx)
+        });
+        let outgoing_shown = transit
+            .as_ref()
+            .is_some_and(|transit| transit.outgoing_shown);
+        let transit = match (transit, exiting) {
+            (Some(_), Some(exiting)) if !outgoing_shown && !exiting.should_render() => {
+                self.state.update(cx, |state, _| state.transit = None);
+                None
+            }
+            (Some(transit), Some(_)) => {
+                if !outgoing_shown {
+                    self.state.update(cx, |state, _| {
+                        if let Some(transit) = &mut state.transit {
+                            transit.outgoing_shown = true;
+                        }
+                    });
+                }
+                Some(transit)
+            }
+            _ => None,
+        };
+
         // Each mounted page keeps its own presence, so an interrupted
         // change reverses every page from where it is instead of restarting
         // the pages that were not part of the interruption. The current view
@@ -392,9 +425,7 @@ impl RenderOnce for NavStack {
         // entrance can have different lengths, and the page that was brought
         // in must not be snapped to its end while it is still moving.
         let change = transit.and_then(|transit| {
-            let exiting = Presence::new(page_id(&transit.outgoing, transit.index), false)
-                .transition(transition.clone())
-                .sample(window, cx);
+            let exiting = exiting?;
             let entering_running =
                 entering.is_some_and(|sample| sample.status != MotionStatus::Finished);
             if exiting.should_render() || entering_running {
