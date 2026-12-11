@@ -6,7 +6,7 @@ use gpui_kit::component::{
     button::Button,
     list::{List, ListDelegate, ListItem, ListState},
     menu::{ContextMenuExt, PopupMenu},
-    sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection, TableState},
     tree::{Tree, TreeItem, TreeState},
 };
@@ -158,6 +158,139 @@ fn sidebar_menu_keeps_keyboard_focus_on_an_item_by_its_id(cx: &mut TestAppContex
         window.render_frame(cx);
         window.press("enter", cx);
         assert_eq!(content.read(cx).activations, ["Carol"]);
+    })
+    .unwrap();
+}
+
+struct GroupedLists {
+    add_button: bool,
+    activations: Vec<&'static str>,
+}
+
+impl Render for GroupedLists {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::ClickEvent;
+
+        let menu = |labels: [&'static str; 2]| {
+            SidebarMenu::new().children(labels.map(|label| {
+                SidebarMenuItem::new(label).on_click(cx.listener(
+                    move |this, event: &ClickEvent, _, _| {
+                        if let ClickEvent::Keyboard(_) = event {
+                            this.activations.push(label);
+                        }
+                    },
+                ))
+            }))
+        };
+        let shared = SidebarGroup::new("Shared").child(menu(["B1", "B2"]));
+        let shared = if self.add_button {
+            shared.suffix(|_, _| Button::new("add").label("Add"))
+        } else {
+            shared
+        };
+        div()
+            .flex()
+            .size_full()
+            .child(Button::new("before").label("Before"))
+            .child(
+                Sidebar::new("sidebar")
+                    .child(SidebarGroup::new("My lists").child(menu(["A1", "A2"])))
+                    .child(shared),
+            )
+            .child(Button::new("after").label("After"))
+    }
+}
+
+fn open_grouped_lists(
+    cx: &mut TestAppContext,
+    add_button: bool,
+) -> (gpui_kit::AnyWindowHandle, Entity<GroupedLists>) {
+    cx.update(gpui_kit::init);
+    let (handle, content) = common::open_window(cx, Some(size(px(640.), px(400.))), |_, cx| {
+        cx.new(|_| GroupedLists {
+            add_button,
+            activations: Vec::new(),
+        })
+    });
+    (handle.into(), content)
+}
+
+/// The row with the keyboard focus, as the one Enter activates.
+fn focused_row(window: &mut Window, content: &Entity<GroupedLists>, cx: &mut App) -> &'static str {
+    window.press("enter", cx);
+    content
+        .read(cx)
+        .activations
+        .last()
+        .copied()
+        .expect("a row has the focus")
+}
+
+#[gpui_kit::test]
+fn sidebar_moves_through_all_groups_with_one_tab_stop(cx: &mut TestAppContext) {
+    let (handle, content) = open_grouped_lists(cx, false);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(focused_row(window, &content, cx), "A1");
+
+        window.press("down", cx);
+        assert_eq!(focused_row(window, &content, cx), "A2");
+        window.press("down", cx);
+        assert_eq!(
+            focused_row(window, &content, cx),
+            "B1",
+            "Down moves on to the next group"
+        );
+        window.press("up", cx);
+        assert_eq!(focused_row(window, &content, cx), "A2");
+        window.press("end", cx);
+        assert_eq!(focused_row(window, &content, cx), "B2");
+        window.press("home", cx);
+        assert_eq!(focused_row(window, &content, cx), "A1");
+
+        window.press("end", cx);
+        window.press("tab", cx);
+        assert_eq!(
+            window.find("after").focused(),
+            Some(true),
+            "the sidebar is one Tab stop"
+        );
+        window.press("shift-tab", cx);
+        assert_eq!(focused_row(window, &content, cx), "B2");
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("before").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_group_header_buttons_keep_their_tab_stop(cx: &mut TestAppContext) {
+    let (handle, content) = open_grouped_lists(cx, true);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("tab", cx);
+        assert_eq!(focused_row(window, &content, cx), "A1");
+        window.press("tab", cx);
+        assert_eq!(window.find("add").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("after").focused(), Some(true));
+
+        // The rows' Tab stop follows the focused row into the second group,
+        // past the button in its header.
+        window.press("shift-tab", cx);
+        window.press("shift-tab", cx);
+        window.press("end", cx);
+        assert_eq!(focused_row(window, &content, cx), "B2");
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("add").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(focused_row(window, &content, cx), "B2");
+        window.press("tab", cx);
+        assert_eq!(window.find("after").focused(), Some(true));
     })
     .unwrap();
 }

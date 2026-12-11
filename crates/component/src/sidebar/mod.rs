@@ -423,6 +423,15 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
         if list_state.item_count() != content_len {
             list_state.reset(content_len);
         }
+        let keyboard = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-keyboard", id)),
+                cx,
+                |_, _| Rc::new(SidebarKeyboard::default()),
+            )
+            .read(cx)
+            .clone();
+        keyboard.begin_frame(content_len);
 
         // Determine effective expanded width from user's custom style or default.
         // Non-pixel widths still render correctly, but cannot use pixel width transitions.
@@ -485,12 +494,17 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
                                     div()
                                         .id(ix)
                                         .when_some(group, |this, group| {
-                                            this.child(
-                                                group
-                                                    .collapsed(layout.icon_collapsed)
-                                                    .render(ix, window, cx)
-                                                    .into_any_element(),
-                                            )
+                                            this.child(keyboard.draw_item(
+                                                ix,
+                                                window,
+                                                cx,
+                                                |window, cx| {
+                                                    group
+                                                        .collapsed(layout.icon_collapsed)
+                                                        .render(ix, window, cx)
+                                                        .into_any_element()
+                                                },
+                                            ))
                                         })
                                         .when(is_first, |this| this.pt_3())
                                         .when(is_last, |this| this.pb_3())
