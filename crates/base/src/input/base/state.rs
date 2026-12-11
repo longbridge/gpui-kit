@@ -3766,8 +3766,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         // A CRLF clipboard puts a `\r` before every `\n`. The `\n` separates
         // the lines, so the `\r` belongs to the separator: a line handed to one
         // cursor is inserted inline and must not carry half a line break.
+        // `split_terminator` drops the empty tail after a final newline: a
+        // copied block of complete lines ends with the terminator of its last
+        // line, which is not an extra line to match against the cursor count.
         let lines: Vec<String> = new_text
-            .split('\n')
+            .split_terminator('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
             .collect();
         let count = self.selections.len();
@@ -15332,6 +15335,28 @@ mod tests {
         input.read_with(&cx, |state, _| {
             assert!(!state.value().contains('\r'), "{:?}", state.value());
         });
+    }
+
+    /// Copying complete lines ends the clipboard with the newline that
+    /// terminates the last one. That newline is a terminator, not another
+    /// line, so it must not stop N cursors from taking one line each.
+    #[gpui::test]
+    fn test_multi_cursor_paste_distributes_lines_ending_with_a_newline(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|1\n|2");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("x\ny\n".to_string()));
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.paste(&Paste, window, cx);
+            });
+        });
+        // One clipboard line per cursor, not the whole clipboard at each.
+        assert_cursors(&mut cx, &input, "x|1\ny|2");
     }
 
     #[gpui::test]
