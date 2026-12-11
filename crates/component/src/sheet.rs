@@ -487,4 +487,81 @@ mod tests {
             Placement::Right
         );
     }
+
+    /// Closing a sheet gives focus back to what had it before, but only while
+    /// that element is still rendered. A trigger removed in the meantime must
+    /// not keep focus: a handle outside the tree drops every key event.
+    #[gpui::test]
+    fn closing_a_sheet_does_not_restore_focus_to_a_removed_trigger(cx: &mut TestAppContext) {
+        use gpui::FocusHandle;
+
+        struct Host {
+            opener: FocusHandle,
+            show_opener: Rc<Cell<bool>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().when(self.show_opener.get(), |this| {
+                    this.child(
+                        div()
+                            .id("opener")
+                            .track_focus(&self.opener)
+                            .size(px(40.))
+                            .child("opener"),
+                    )
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let opener = cx.update(|cx| cx.focus_handle());
+        let show_opener = Rc::new(Cell::new(true));
+        let (opener_for_view, show_for_view) = (opener.clone(), show_opener.clone());
+        let host: Rc<std::cell::RefCell<Option<gpui::Entity<Host>>>> = Rc::default();
+        let host_slot = host.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| Host {
+                opener: opener_for_view,
+                show_opener: show_for_view,
+            });
+            *host_slot.borrow_mut() = Some(view.clone());
+            crate::Root::new(view, window, cx)
+        });
+        let host = host.borrow().clone().expect("the host view was created");
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            opener.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(opener),
+            "a rendered trigger gets focus back"
+        );
+
+        // The trigger leaves the tree while the sheet is open.
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        // The host reads `show_opener` while rendering, so it is told to render
+        // again; a backend that keeps views nobody notified would still draw
+        // the trigger otherwise.
+        show_opener.set(false);
+        cx.update(|window, cx| {
+            host.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, cx| window.focused(cx)).is_none(),
+            "focus was restored to a trigger that is no longer rendered"
+        );
+    }
 }

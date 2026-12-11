@@ -228,9 +228,11 @@ impl DockArea {
 /// Installing layouts: the center region and the three docks.
 impl DockArea {
     /// Replace the center region with a described layout. Whatever was there
-    /// leaves the dock, so its panels are told [`Panel::on_removed`].
+    /// leaves the dock, so its panels are told [`Panel::on_removed`]. A panel
+    /// the layout takes from another region is moved, not duplicated.
     pub fn set_center(&mut self, layout: DockLayout, window: &mut Window, cx: &mut Context<Self>) {
         let (tree, panels) = PaneTree::from_layout(layout, RootKind::Split);
+        self.detach_elsewhere(&panels, DockPlacement::Center);
         self.center = tree;
         self.panels.extend(panels);
         self.reconcile(window, cx);
@@ -239,7 +241,8 @@ impl DockArea {
 
     /// Replace one dock with a described layout, creating the dock if the area
     /// does not have one there yet. A new dock keeps the size and open state of
-    /// the one it replaces, so re-filling a dock does not resize it.
+    /// the one it replaces, so re-filling a dock does not resize it. A panel
+    /// the layout takes from another region is moved, not duplicated.
     ///
     /// [`DockPlacement::Center`] defers to [`Self::set_center`]: the center is
     /// not a dock and has no size or open state of its own.
@@ -255,6 +258,7 @@ impl DockArea {
         }
 
         let (tree, panels) = PaneTree::from_layout(layout, RootKind::Any);
+        self.detach_elsewhere(&panels, placement);
         let dock = self
             .docks
             .get(&placement)
@@ -266,6 +270,24 @@ impl DockArea {
         cx.emit(DockEvent::LayoutChanged);
     }
 
+    /// Take `panels` out of every region but `keep`, before a layout holding
+    /// them is installed there. `reconcile` then finds them in the new tree,
+    /// so none is told `on_removed`.
+    fn detach_elsewhere(&mut self, panels: &[(PanelId, Arc<dyn PanelView>)], keep: DockPlacement) {
+        let others = std::iter::once((DockPlacement::Center, &mut self.center))
+            .chain(
+                self.docks
+                    .iter_mut()
+                    .map(|(placement, region)| (*placement, &mut region.tree)),
+            )
+            .filter(|(placement, _)| *placement != keep);
+        for (_, tree) in others {
+            for (panel, _) in panels {
+                tree.remove_panel(*panel);
+            }
+        }
+    }
+
     /// Take a dock away entirely, panels and all. Distinct from
     /// [`Self::toggle_dock`], which only takes it off screen.
     pub fn remove_dock(
@@ -274,12 +296,16 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let focused = self.focus_in_region(placement, window, cx);
         if self.docks.remove(&placement).is_none() {
             return;
         }
         // The dock's panels leave the dock entirely, so they are told, unlike
         // the panels of a dock that merely closed.
         self.reconcile(window, cx);
+        if let Some(focused) = focused {
+            self.hand_off_focus(placement, &focused, &[], window, cx);
+        }
         cx.emit(DockEvent::LayoutChanged);
     }
 
@@ -316,8 +342,26 @@ impl DockArea {
         // A closed dock takes its displayed panel off screen, which the
         // active-state contract counts as no panel being displayed — that is
         // what `TabGroupConstraints::collapsed` carries.
-        self.reconcile(window, cx);
+        self.reconcile_dock_visibility(placement, window, cx);
         cx.emit(DockEvent::LayoutChanged);
+    }
+
+    /// Reconcile after a dock opened or closed. A dock that closed with focus
+    /// inside hands it on, or the keyboard would stay on a panel no longer drawn.
+    fn reconcile_dock_visibility(
+        &mut self,
+        placement: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Read before reconciling: `set_active(false)` may move focus on purpose.
+        let focused = (!self.is_dock_open(placement))
+            .then(|| self.focus_in_region(placement, window, cx))
+            .flatten();
+        self.reconcile(window, cx);
+        if let Some(focused) = focused {
+            self.hand_off_focus(placement, &focused, &[], window, cx);
+        }
     }
 
     /// Whether a dock may be collapsed at all. A skin drawing a collapse
@@ -371,6 +415,9 @@ impl DockArea {
 impl DockArea {
     /// Add a panel to a region, merging it into the first tab group there,
     /// or starting a group when the region is empty.
+    ///
+    /// A panel the dock already holds is not added twice: within the region
+    /// it is selected where it sits, and from another region it is moved.
     pub fn add_panel<P: Panel>(
         &mut self,
         panel: Entity<P>,
@@ -410,13 +457,10 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The registration is written before the target is resolved, because
-        // both want `&mut self`, so an add that finds nowhere to put the panel
-        // has to undo it. *Undo*, not remove: adding a panel the dock already
-        // holds is a legitimate call — a host re-placing one it owns — and
-        // dropping its view would strand it in a tree with no entity, which is
-        // what `reconcile`'s `views_of` asserts against.
-        let previous = self.panels.insert(id, panel);
+        let held = self.placement_of_panel(id);
+        if held == Some(placement) {
+            return self.select_panel(id, window, cx);
+        }
 
         // A dock is created to hold the panel; `size` seeds it.
         if placement != DockPlacement::Center && !self.docks.contains_key(&placement) {
@@ -429,24 +473,21 @@ impl DockArea {
             );
         }
 
+        let Some(target) = self.layout(placement).map(|tree| region_target(tree, size)) else {
+            return;
+        };
+        if held.is_some() {
+            // A move, so the panel is neither told `on_removed` nor handed a
+            // second registration.
+            return self.move_panel(id, target, window, cx);
+        }
+
+        // The registration is written before the edit, because both want
+        // `&mut self`, so an add that places nothing has to undo it.
+        let previous = self.panels.insert(id, panel);
         let Some(tree) = self.tree_mut(placement) else {
             self.restore_registration(id, previous);
             return;
-        };
-        let target = match first_tab_group(tree.root()) {
-            Some(node) => InsertTarget::Tabs {
-                node,
-                ix: None,
-                activate: true,
-            },
-            // An empty region has no container to merge into, so the panel
-            // makes one beside the root. `normalize` then removes the emptied
-            // root and, for a dock, collapses the wrapper away again.
-            None => InsertTarget::Split {
-                node: tree.root().id(),
-                placement: Placement::Right,
-                size,
-            },
         };
         let result = tree.insert_panel(id, target);
         if !result.changed() {
@@ -495,6 +536,14 @@ impl DockArea {
         let Some(destination) = self.placement_of_node(target_node(&target)) else {
             return;
         };
+        // Checked before anything is detached: a target that cannot take the
+        // panel would otherwise leave it in no tree, for `reconcile` to destroy.
+        if !self
+            .layout(destination)
+            .is_some_and(|tree| tree.can_insert(target))
+        {
+            return;
+        }
         let source = self.placement_of_panel(panel);
 
         // A split target divides an existing slot, so the tree needs real
@@ -520,16 +569,8 @@ impl DockArea {
                 tree.move_panel(panel, target).changed()
             }
             source => {
-                // Across trees a move is a detach plus an insert. The detach's
-                // `removed_panels` is deliberately dropped on the floor: the
-                // panel is still in the dock, so it must not hear `on_removed`.
-                //
-                // Both halves are committed on, not just the insert. A target
-                // whose node kind does not match the insert is a silent no-op
-                // in `apply_insert`, and committing on the insert alone would
-                // early-return with the panel already gone from the source —
-                // stranded in `self.panels`, belonging to no tree, for the
-                // next reconcile to prune and destroy.
+                // Across trees a move is a detach plus an insert, committed
+                // together so the panel never looks removed to `reconcile`.
                 let detached = source
                     .and_then(|source| self.tree_mut(source))
                     .is_some_and(|tree| tree.remove_panel(panel).changed());
@@ -602,7 +643,9 @@ impl DockArea {
         self.commit(result, window, cx);
     }
 
-    /// Put `panel` in a new tab group beside `node`.
+    /// Put `panel` in a new tab group beside `node`, moving it from wherever
+    /// it is. Like [`Self::move_panel`], a panel this area does not hold is
+    /// ignored: an id alone carries no view to register.
     pub fn split_at(
         &mut self,
         node: NodeId,
@@ -611,15 +654,12 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(region) = self.placement_of_node(node) else {
-            return;
+        let target = InsertTarget::Split {
+            node,
+            placement,
+            size: None,
         };
-        self.adopt_measured_sizes(region, cx);
-        let Some(tree) = self.tree_mut(region) else {
-            return;
-        };
-        let result = tree.split(node, panel, placement, None);
-        self.commit(result, window, cx);
+        self.move_panel(panel, target, window, cx);
     }
 
     fn remove_panel_id(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,14 +697,53 @@ impl DockArea {
         let result = tree.remove_panel(panel);
         self.commit(result, window, cx);
 
-        // on_removed may deliberately focus another control (or clear focus).
-        // Automatic handoff is only the fallback when the callback left it alone.
-        if !had_focus || window.focused(cx) != focused {
+        if let Some(focused) = focused.filter(|_| had_focus) {
+            self.hand_off_focus(region, &focused, &candidates, window, cx);
+        }
+    }
+
+    /// The focused handle, if it sits in one of `region`'s tab groups.
+    fn focus_in_region(
+        &self,
+        region: DockPlacement,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let mut inside = false;
+        self.layout(region)?.root().walk(&mut |node| {
+            inside = inside
+                || self.groups.get(&node.id()).is_some_and(|group| {
+                    group
+                        .entity
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains_focused(window, cx)
+                });
+        });
+        inside.then(|| window.focused(cx)).flatten()
+    }
+
+    /// Move the focus `region` held before an edit to the next displayed
+    /// panel: the `candidates` groups first, then the center, then the other
+    /// open docks.
+    ///
+    /// A callback run by the edit (`on_removed`, `set_active`) may have moved
+    /// or cleared focus on purpose, so only a `focused` that still holds it is
+    /// handed on.
+    fn hand_off_focus(
+        &self,
+        region: DockPlacement,
+        focused: &FocusHandle,
+        candidates: &[NodeId],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if window.focused(cx).as_ref() != Some(focused) {
             return;
         }
         let next = candidates
-            .into_iter()
-            .find_map(|node| self.focus_target_in_group(node, cx))
+            .iter()
+            .find_map(|node| self.focus_target_in_group(*node, cx))
             .or_else(|| {
                 [
                     DockPlacement::Center,
@@ -772,6 +851,20 @@ impl DockArea {
             None => None,
         };
         self.zoomed = accepted;
+
+        // Everything else in the area stops being drawn, focus with it.
+        if let Some(Zoomed::Group(node)) = accepted
+            && self.focus_handle.contains_focused(window, cx)
+            && let Some(cached) = self.groups.get(&node)
+            && !cached
+                .entity
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            && let Some(panel) = self.focus_target_in_group(node, cx)
+        {
+            panel.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1342,7 +1435,7 @@ impl DockArea {
             pane.dock.set_size(size);
         }
         if pane.dock.is_open() != was_open {
-            self.reconcile(window, cx);
+            self.reconcile_dock_visibility(placement, window, cx);
         }
         cx.notify();
     }
@@ -1370,7 +1463,7 @@ impl DockArea {
         }
         if pane.dock.is_open() != open {
             pane.dock.set_open(open);
-            self.reconcile(window, cx);
+            self.reconcile_dock_visibility(placement, window, cx);
         }
         cx.notify();
     }
@@ -1752,6 +1845,24 @@ fn first_tab_group(node: &PaneNode) -> Option<NodeId> {
     match node.kind() {
         PaneRef::Tabs { .. } => Some(node.id()),
         PaneRef::Split { children, .. } => children.iter().find_map(first_tab_group),
+    }
+}
+
+/// Where an add lands in a region: the first tab group there, or, in an empty
+/// region, a new group beside the root. `normalize` then removes the emptied
+/// root and, for a dock, collapses the wrapper away again.
+fn region_target(tree: &PaneTree, size: Option<Pixels>) -> InsertTarget {
+    match first_tab_group(tree.root()) {
+        Some(node) => InsertTarget::Tabs {
+            node,
+            ix: None,
+            activate: true,
+        },
+        None => InsertTarget::Split {
+            node: tree.root().id(),
+            placement: Placement::Right,
+            size,
+        },
     }
 }
 
@@ -2666,6 +2777,263 @@ mod tests {
         );
     }
 
+    fn panels_in(
+        area: &Entity<DockArea>,
+        placement: DockPlacement,
+        cx: &mut VisualTestContext,
+    ) -> Vec<PanelId> {
+        cx.read(|cx| {
+            area.read(cx)
+                .layout(placement)
+                .map(|tree| tree.panels().collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// A host re-adding a panel it already placed, as in opening a file that
+    /// is already open, gets the one panel shown, never a second tab for it.
+    #[gpui::test]
+    fn adding_a_held_panel_again_places_it_once(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, panels, cx) = one_group(&log, &["Alpha", "Beta"], Some(1), cx);
+        let alpha = panels[0].clone();
+        let alpha_id = panel_id_of(&alpha);
+        cx.run_until_parked();
+        drain(&log);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.add_panel(alpha.clone(), DockPlacement::Center, None, window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            panels_in(&area, DockPlacement::Center, cx),
+            vec![alpha_id, panel_id_of(&panels[1])]
+        );
+        let shown = cx.read(|cx| {
+            let tree = area.read(cx).layout(DockPlacement::Center).unwrap();
+            let node = tree.find_panel_node(alpha_id).unwrap();
+            match tree.find_node(node).unwrap().kind() {
+                PaneRef::Tabs { active_ix, .. } => active_ix,
+                PaneRef::Split { .. } => unreachable!(),
+            }
+        });
+        assert_eq!(shown, 0, "the re-added panel is the displayed one");
+        let signals = drain(&log);
+        assert!(!signals.contains(&("Alpha", PanelSignal::Added)));
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.add_panel(alpha.clone(), DockPlacement::Left, None, window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(!panels_in(&area, DockPlacement::Center, cx).contains(&alpha_id));
+        assert_eq!(panels_in(&area, DockPlacement::Left, cx), vec![alpha_id]);
+        let signals = drain(&log);
+        assert_eq!(
+            signals
+                .iter()
+                .filter(|signal| **signal == ("Alpha", PanelSignal::Added))
+                .count(),
+            1,
+            "the panel joins its new group once"
+        );
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+    }
+
+    /// A layout installed in one region takes its panels from wherever else
+    /// they were, as a move.
+    #[gpui::test]
+    fn installing_a_layout_moves_panels_held_elsewhere(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, alpha, cx) = two_groups(&log, cx);
+        let alpha_id = panel_id_of(&alpha);
+        cx.run_until_parked();
+        drain(&log);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(alpha.clone()),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(!panels_in(&area, DockPlacement::Center, cx).contains(&alpha_id));
+        assert_eq!(panels_in(&area, DockPlacement::Left, cx), vec![alpha_id]);
+        let signals = drain(&log);
+        assert_eq!(
+            signals
+                .iter()
+                .filter(|signal| **signal == ("Alpha", PanelSignal::Added))
+                .count(),
+            1
+        );
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_center(DockLayout::tabs().panel(alpha.clone()), window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(panels_in(&area, DockPlacement::Center, cx), vec![alpha_id]);
+        assert!(panels_in(&area, DockPlacement::Left, cx).is_empty());
+        let signals = drain(&log);
+        assert!(!signals.contains(&("Alpha", PanelSignal::Removed)));
+        assert!(
+            signals.contains(&("Beta", PanelSignal::Removed)),
+            "the center it replaced is still removed"
+        );
+    }
+
+    fn split_beside(
+        area: &Entity<DockArea>,
+        node: NodeId,
+        panel: PanelId,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.split_at(node, panel, Placement::Right, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn splitting_a_held_panel_moves_it(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        let (alpha, beta) = (panel_id_of(&panels[0]), panel_id_of(&panels[1]));
+        let gamma = cx.update(|window, cx| {
+            let gamma = TestPanel::logging("Gamma", &log, cx);
+            area.update(cx, |area, cx| {
+                area.add_panel(gamma.clone(), DockPlacement::Left, None, window, cx)
+            });
+            panel_id_of(&gamma)
+        });
+        cx.run_until_parked();
+        drain(&log);
+        let group = child_node(&area, 0, cx);
+
+        split_beside(&area, group, alpha, cx);
+        assert_eq!(
+            panels_in(&area, DockPlacement::Center, cx),
+            vec![beta, alpha],
+            "the panel leaves its group for a new one beside it"
+        );
+
+        split_beside(&area, group, gamma, cx);
+        assert_eq!(
+            panels_in(&area, DockPlacement::Center, cx),
+            vec![beta, gamma, alpha]
+        );
+        assert!(panels_in(&area, DockPlacement::Left, cx).is_empty());
+        let signals = drain(&log);
+        assert!(
+            !signals
+                .iter()
+                .any(|(_, signal)| *signal == PanelSignal::Removed),
+            "a split of a held panel is a move: {signals:?}"
+        );
+    }
+
+    /// `split_at` takes an id, not a view, so it has nothing to register for
+    /// a panel the area does not own.
+    #[gpui::test]
+    fn splitting_an_unowned_panel_is_ignored(cx: &mut TestAppContext) {
+        let log = Log::default();
+        let (area, _panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        let group = child_node(&area, 0, cx);
+        let before = cx.read(|cx| area.read(cx).dump(cx));
+
+        split_beside(&area, group, PanelId::from_u64(9_999_999), cx);
+
+        assert_eq!(cx.read(|cx| area.read(cx).dump(cx)), before);
+    }
+
+    /// A target whose node is a split, not a tab group, cannot take the panel;
+    /// the move must leave it where it was rather than lose it.
+    #[gpui::test]
+    fn a_move_that_cannot_land_leaves_the_panel_in_place(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, alpha, cx) = two_groups(&log, cx);
+        let gamma = cx.update(|window, cx| {
+            let gamma = TestPanel::logging("Gamma", &log, cx);
+            area.update(cx, |area, cx| {
+                area.add_panel(gamma.clone(), DockPlacement::Left, None, window, cx)
+            });
+            gamma
+        });
+        cx.run_until_parked();
+        drain(&log);
+        let before = cx.read(|cx| area.read(cx).dump(cx));
+        let split = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+
+        move_panel_into(&area, panel_id_of(&alpha), split, None, true, cx);
+        move_panel_into(&area, panel_id_of(&gamma), split, None, true, cx);
+
+        assert_eq!(cx.read(|cx| area.read(cx).dump(cx)), before);
+        let signals = drain(&log);
+        assert!(
+            !signals
+                .iter()
+                .any(|(_, signal)| *signal == PanelSignal::Removed),
+            "no panel was removed: {signals:?}"
+        );
+    }
+
+    /// A file written with a collapsed dock must not restore one that cannot
+    /// be dragged back out.
+    #[gpui::test]
+    fn a_dock_restored_at_zero_size_gets_the_minimum(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.update(|window, cx| {
+            register_test_panels(cx);
+            let alpha = TestPanel::new("Alpha", cx);
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(alpha),
+                    window,
+                    cx,
+                )
+            });
+        });
+        let mut state = cx.read(|cx| area.read(cx).dump(cx));
+        let left = state.left_dock.take().unwrap();
+        state.left_dock = Some(DockState::new(
+            left.panel().clone(),
+            DockPlacement::Left,
+            px(0.),
+            true,
+        ));
+
+        cx.update(|window, cx| area.update(cx, |area, cx| area.load(state, window, cx).unwrap()));
+
+        assert_eq!(
+            cx.read(|cx| area.read(cx).dock_size(DockPlacement::Left)),
+            Some(PANEL_MIN_SIZE)
+        );
+    }
+
     /// Moving a panel this area does not own is a no-op, not a ghost insert.
     #[gpui::test]
     fn a_move_of_an_unowned_panel_is_ignored(cx: &mut TestAppContext) {
@@ -3511,67 +3879,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_move_onto_an_unusable_target_leaves_no_stranded_panel(cx: &mut TestAppContext) {
-        // `apply_insert` is a silent no-op when the target node's kind does
-        // not match. Committing on the insert alone would early-return with
-        // the panel already gone from the source tree but still in the view
-        // map, for some later unrelated edit to prune and destroy.
-        let log = log_of();
-        let (area, _alpha, cx) = two_groups(&log, cx);
-        let gamma = cx.update(|window, cx| {
-            let gamma = TestPanel::logging("Gamma", &log, cx);
-            area.update(cx, |area, cx| {
-                area.set_dock(
-                    DockPlacement::Left,
-                    DockLayout::tabs().panel(gamma.clone()),
-                    window,
-                    cx,
-                );
-            });
-            gamma
-        });
-        cx.run_until_parked();
-        drain(&log);
-
-        let gamma_id = panel_id_of(&gamma);
-        // The center root is a split, so a `Tabs` insert naming it does
-        // nothing at all.
-        let center_root = cx.read(|cx| {
-            area.read(cx)
-                .layout(DockPlacement::Center)
-                .unwrap()
-                .root()
-                .id()
-        });
-
-        cx.update(|window, cx| {
-            area.update(cx, |area, cx| {
-                area.move_panel(
-                    gamma_id,
-                    InsertTarget::Tabs {
-                        node: center_root,
-                        ix: None,
-                        activate: true,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-
-        assert!(
-            cx.read(|cx| area.read(cx).panel(gamma_id).is_none()),
-            "the view map agrees with the trees straight away, rather than \
-             carrying a panel that belongs to no tree"
-        );
-        assert!(
-            drain(&log).contains(&("Gamma", PanelSignal::Removed)),
-            "and the panel was told so at the point of the call"
-        );
-    }
-
-    #[gpui::test]
     fn an_all_hidden_container_reports_itself_invisible(cx: &mut TestAppContext) {
         // What the old `StackPanel::render` asked of each slot before hiding
         // it. `render_node` feeds this straight to `resizable_panel().visible`.
@@ -4251,5 +4558,130 @@ mod tests {
             !cx.read(|cx| area.read(cx).is_zoomed()),
             "the area must not fill itself with a group that never zoomed"
         );
+    }
+
+    /// One panel in the center and one in the `placement` dock, with the dock
+    /// panel focused and drawn.
+    fn focus_in_dock(
+        placement: DockPlacement,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<DockArea>,
+        Entity<TestPanel>,
+        Entity<TestPanel>,
+        &mut VisualTestContext,
+    ) {
+        let (area, cx) = setup(cx);
+        let (center, docked) = cx.update(|window, cx| {
+            let center = TestPanel::new("Center", cx);
+            let docked = TestPanel::new("Docked", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(DockLayout::tabs().panel(center.clone()), window, cx);
+                area.set_dock(
+                    placement,
+                    DockLayout::tabs().panel(docked.clone()),
+                    window,
+                    cx,
+                );
+            });
+            (center, docked)
+        });
+        draw_frames(cx, 1);
+        cx.update(|window, cx| docked.read(cx).focus_handle(cx).focus(window, cx));
+        draw_frames(cx, 1);
+        cx.update(|window, cx| {
+            assert!(
+                docked
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            );
+        });
+        (area, center, docked, cx)
+    }
+
+    #[gpui::test]
+    fn closing_a_dock_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Left, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Left, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        cx.update(|window, cx| {
+            assert!(
+                center.read(cx).focus_handle(cx).is_focused(window),
+                "a closed dock no longer draws its panel, so the keyboard \
+                 must not stay on it"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn removing_a_dock_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Right, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.remove_dock(DockPlacement::Right, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        cx.update(|window, cx| {
+            assert!(center.read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn dragging_a_dock_shut_hands_its_focus_to_the_center(cx: &mut TestAppContext) {
+        let (area, center, _, cx) = focus_in_dock(DockPlacement::Bottom, cx);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                let bottom = area.bounds.bottom_left();
+                area.resize_dock(DockPlacement::Bottom, bottom, window, cx);
+            })
+        });
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.end_dock_resize(DockPlacement::Bottom, window, cx)
+            })
+        });
+        draw_frames(cx, 1);
+
+        assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+
+        cx.update(|window, cx| {
+            assert!(center.read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn zooming_a_group_pulls_focus_out_of_the_groups_it_hides(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, alpha, cx) = two_groups(&log, cx);
+        let beta = group_of(&area, 1, cx);
+        draw_frames(cx, 1);
+        cx.update(|window, cx| {
+            let handle = beta.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        });
+        draw_frames(cx, 1);
+
+        let node = child_node(&area, 0, cx);
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_in(node, window, cx)));
+        draw_frames(cx, 1);
+
+        assert_eq!(cx.read(|cx| area.read(cx).zoomed_group()), Some(node));
+        cx.update(|window, cx| {
+            assert!(
+                alpha.read(cx).focus_handle(cx).is_focused(window),
+                "the zoom hides every other group, so focus must follow it in"
+            );
+        });
     }
 }

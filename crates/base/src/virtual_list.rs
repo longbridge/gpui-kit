@@ -379,6 +379,9 @@ pub struct ItemSizeLayout {
     content_size: Size<Pixels>,
     sizes: Rc<[Pixels]>,
     origins: Rc<[Pixels]>,
+    /// The snapped gap between items, included in every `sizes` entry but
+    /// the last.
+    gap: Pixels,
     last_layout_bounds: Bounds<Pixels>,
 }
 
@@ -392,7 +395,13 @@ impl ItemSizeLayout {
         content_bounds: &Bounds<Pixels>,
     ) -> Option<Bounds<Pixels>> {
         let origin = *self.origins.get(ix)?;
-        let item_size = self.sizes[ix];
+        // A size carries the gap that follows its item, but the gap is not
+        // part of the item.
+        let item_size = if ix + 1 < self.sizes.len() {
+            self.sizes[ix] - self.gap
+        } else {
+            self.sizes[ix]
+        };
         Some(match axis {
             Axis::Horizontal => Bounds {
                 origin: point(content_bounds.left() + origin, px(0.)),
@@ -501,6 +510,7 @@ impl Element for VirtualList {
                             // Snap to device pixels so fractional sizes do not
                             // accumulate into misaligned origins and seams.
                             let gap = window.pixel_snap(gap);
+                            state.gap = gap;
                             // Prepare each item's size by axis
                             state.sizes = self
                                 .item_sizes
@@ -1133,6 +1143,71 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert_eq!(second_item_offset(cx), point(px(30.), px(0.)));
+    }
+
+    /// Ten 10px rows with `gap` between them, in a 120 by 100 viewport.
+    struct GapHarness {
+        gap: Pixels,
+        scroll_handle: VirtualListScrollHandle,
+    }
+
+    impl Render for GapHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-gap",
+                Axis::Vertical,
+                Rc::new(vec![size(px(30.), px(10.)); 10]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.))
+                                .debug_selector(move || format!("gap-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .track_scroll(&self.scroll_handle)
+            .gap(self.gap)
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    #[gpui::test]
+    fn scroll_to_item_aligns_the_item_not_the_gap_after_it(cx: &mut TestAppContext) {
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (view, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| GapHarness {
+                gap: px(20.),
+                scroll_handle,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Bottom puts the item bottom edge on the viewport bottom, not the
+        // bottom of the gap that follows it.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Bottom);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().bottom(), px(100.));
+
+        // Center puts the item middle on the viewport middle.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Center);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().center().y, px(50.));
     }
 
     #[gpui::test]
