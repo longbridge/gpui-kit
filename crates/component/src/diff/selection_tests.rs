@@ -215,3 +215,24 @@ fn native_word_selection_matches_base_for_rtl_and_korean_text() {
         );
     }
 }
+
+#[test]
+fn native_word_selection_matches_base_for_greek_text() {
+    // The Greek cases gpui_base::text_boundary pins for its own selector: a
+    // double-click selects the same text in a diff as in an input.
+    for (text, clicked, expected) in [
+        ("Ελληνικά είναι ωραία", "λλην", "Ελληνικά"),
+        ("Ελληνικά είναι ωραία", "ραί", "ωραία"),
+        // Polytonic Greek in the Greek Extended block.
+        ("Ἑλληνικὴ γλῶσσα", "λλην", "Ἑλληνικὴ"),
+        // The Greek question mark is punctuation, not part of the word.
+        ("κάνεις\u{037E} ναι", "άνε", "κάνεις"),
+    ] {
+        let offset = text.find(clicked).unwrap();
+        assert_eq!(
+            word_range(text, offset).map(|range| &text[range]),
+            Some(expected),
+            "{text:?} at {offset}"
+        );
+    }
+}

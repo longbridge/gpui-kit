@@ -845,6 +845,9 @@ impl PopupMenu {
         menu.menu_items.clear();
         menu.selected_index = None;
         menu.checkable.clear();
+        // The measurements went with the items: let a checked item in the new
+        // content be scrolled to, even if the old content spent the frames.
+        menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
         *self = f(menu, window, cx);
         cx.notify();
     }
@@ -2374,5 +2377,62 @@ mod tests {
             None,
             "an item that took an option's place is not an option"
         );
+    }
+
+    /// A menu that opens with a placeholder and is rebuilt with its content
+    /// keeps the frame budget it had when it opened. `scroll_to_checked_item`
+    /// gives up while there is nothing checked to scroll to, so a rebuild has
+    /// to give it a fresh budget, or the menu never scrolls to the checked
+    /// item of the content that replaced the placeholder.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn rebuilding_a_menu_scrolls_to_its_checked_item(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.menu.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let menu = cx.new(|cx| {
+                PopupMenu::new(cx)
+                    .scrollable(true)
+                    .max_h(px(80.))
+                    .menu("Loading...", Box::new(CheckItem))
+            });
+            MenuHost { menu }
+        });
+        // The placeholder has nothing checked, so the menu spends its frames.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        menu.update_in(cx, |menu, window, cx| {
+            menu.rebuild(window, cx, |menu, _, _| {
+                (0..10).fold(menu, |menu, ix| {
+                    menu.menu_with_check(format!("Option {ix}"), ix == 9, Box::new(CheckItem))
+                })
+            });
+        });
+        // The new items are measured on the first frame and scrolled on the
+        // next one.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        menu.read_with(cx, |menu, _| {
+            assert!(
+                menu.scroll_handle.offset().y < px(0.),
+                "the rebuilt menu scrolled to its checked item, offset {:?}",
+                menu.scroll_handle.offset()
+            );
+        });
     }
 }

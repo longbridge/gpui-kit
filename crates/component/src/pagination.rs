@@ -227,6 +227,7 @@ impl RenderOnce for Pagination {
                             .label(page.to_string())
                             .compact()
                             .disabled(is_disabled)
+                            .aria_selected(is_selected)
                             .when(!is_selected && item_state.has_on_change(), |this| {
                                 let state = item_state.clone();
                                 this.on_click(move |_, window, cx| {
@@ -277,6 +278,57 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[gpui::test]
+    fn the_current_page_is_selected_for_assistive_technology(cx: &mut gpui::TestAppContext) {
+        use gpui::Render;
+        use gpui_base::test_support::find;
+
+        struct PageHarness;
+
+        impl Render for PageHarness {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                Pagination::new("pages")
+                    .current_page(3)
+                    .total_pages(10)
+                    .on_click(|_, _, _| {})
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| PageHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let selected = |page: usize| {
+                find(window, &[], &ElementId::from(page))
+                    .unwrap_or_else(|| panic!("page {page} is drawn"))
+                    .selected()
+            };
+            assert_eq!(selected(3), Some(true), "the current page is selected");
+            assert_eq!(selected(1), Some(false), "other pages are not selected");
+            assert_eq!(selected(2), Some(false), "other pages are not selected");
+            assert_eq!(selected(4), Some(false), "other pages are not selected");
+        });
+    }
+
+    #[test]
+    fn test_ellipsis_menu_pages() {
+        // Short gaps list every hidden page.
+        assert_eq!(ellipsis_menu_pages(2..8, 1), 2..8);
+        assert_eq!(ellipsis_menu_pages(2..8, 9), 2..8);
+
+        // Long gaps keep the pages next to the current page.
+        assert_eq!(ellipsis_menu_pages(4..10_000, 1), 4..104);
+        assert_eq!(ellipsis_menu_pages(2..9_997, 10_000), 9_897..9_997);
+        assert_eq!(ellipsis_menu_pages(5_003..10_000, 5_000), 5_003..5_103);
+        assert_eq!(ellipsis_menu_pages(2..4_998, 5_000), 4_898..4_998);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
     fn the_ellipsis_button_is_named_for_assistive_technology(cx: &mut gpui::TestAppContext) {
         use gpui::{ElementId, Render};
         use gpui_base::test_support::find;
@@ -310,18 +362,5 @@ mod tests {
                 "the ellipsis button must announce the pages it opens"
             );
         });
-    }
-
-    #[test]
-    fn test_ellipsis_menu_pages() {
-        // Short gaps list every hidden page.
-        assert_eq!(ellipsis_menu_pages(2..8, 1), 2..8);
-        assert_eq!(ellipsis_menu_pages(2..8, 9), 2..8);
-
-        // Long gaps keep the pages next to the current page.
-        assert_eq!(ellipsis_menu_pages(4..10_000, 1), 4..104);
-        assert_eq!(ellipsis_menu_pages(2..9_997, 10_000), 9_897..9_997);
-        assert_eq!(ellipsis_menu_pages(5_003..10_000, 5_000), 5_003..5_103);
-        assert_eq!(ellipsis_menu_pages(2..4_998, 5_000), 4_898..4_998);
     }
 }
