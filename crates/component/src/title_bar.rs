@@ -282,7 +282,6 @@ impl RenderOnce for WindowControl {
             .items_center()
             .rounded_tl(self.corner_radii.top_left)
             .rounded_tr(self.corner_radii.top_right)
-            .text_color(cx.theme().foreground)
             .hover(|style| style.bg(hover_bg).text_color(hover_fg))
             .active(|style| style.bg(active_bg).text_color(hover_fg))
             .when(is_windows, |this| {
@@ -505,6 +504,9 @@ impl RenderOnce for TitleBar {
                     cx.theme().title_bar,
                     cx.theme().background,
                 ))
+                // The window controls inherit this, so a `text_color` given to
+                // the bar reaches their icons too.
+                .text_color(cx.theme().foreground)
                 .refine_style(&self.style)
                 .when(is_linux, |this| {
                     this.on_double_click(|_, window, _| window.zoom_window())
