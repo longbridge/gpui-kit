@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty,
+    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, Empty,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rems,
@@ -585,6 +585,8 @@ impl TabGroupSkin {
                     .into_iter()
                     .map(|ix| {
                         let panel = &group.panels()[ix];
+                        let panel_id = panel.panel_id(cx);
+                        let can_close = !collapsed && group.is_panel_closable(panel_id, cx);
                         let handle = PanelHandle::of(panel);
                         let drag = tab_drag(group, ix, cx);
 
@@ -596,15 +598,19 @@ impl TabGroupSkin {
                                 Some(tab_name) => this.child(tab_name),
                                 None => this.child(panel_title(panel, window, cx)),
                             })
-                            // Per-tab close (X) button. The gate mirrors
-                            // `TabGroup::close_panel`, plus `!collapsed`, since a
-                            // collapsed strip is a way back in, not a place to
-                            // close. Stops propagation so the click closes by id
+                            .when(can_close, |this| {
+                                let group = group.clone();
+                                this.on_aux_click(move |event: &ClickEvent, window, cx| {
+                                    if event.is_middle_click() {
+                                        cx.stop_propagation();
+                                        group.close(panel_id, window, cx);
+                                    }
+                                })
+                            })
+                            // Stop propagation so the close button closes by id
                             // without also selecting the tab.
                             .when(
-                                !collapsed
-                                    && self.shared.close_button_visible.get()
-                                    && group.is_panel_closable(panel.panel_id(cx), cx),
+                                can_close && self.shared.close_button_visible.get(),
                                 |this| {
                                     this.suffix(
                                         Button::new(("close-tab", ix))
@@ -634,7 +640,6 @@ impl TabGroupSkin {
                                             .debug_selector(|| CLOSE_BUTTON_SELECTOR.to_string())
                                             .on_click({
                                                 let group = group.clone();
-                                                let panel_id = panel.panel_id(cx);
                                                 move |_, window, cx| {
                                                     cx.stop_propagation();
                                                     group.close(panel_id, window, cx);
@@ -2182,6 +2187,102 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn middle_click_closes_an_inactive_tab_without_a_close_button(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+
+        let (active_id, inactive_id, activated) = cx.update(|window, cx| {
+            let active = panel_handle(TabProbe::new(false, cx));
+            let inactive = TabProbe::new(true, cx);
+            let activated = inactive.read(cx).activated.clone();
+            let inactive = panel_handle(inactive);
+            let ids = (active.panel_id(cx), inactive.panel_id(cx));
+            let layout = DockLayout::tabs()
+                .panel_view(active, cx)
+                .panel_view(inactive, cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            (ids.0, ids.1, activated)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(cx.debug_bounds(CLOSE_BUTTON_SELECTOR).is_none());
+
+        let active = cx.debug_bounds("dock-tab-0").expect("active tab").center();
+        let inactive = cx
+            .debug_bounds("dock-tab-1")
+            .expect("inactive tab")
+            .center();
+        for (position, button, panel_id) in [
+            (active, MouseButton::Middle, active_id),
+            (inactive, MouseButton::Right, inactive_id),
+        ] {
+            cx.simulate_mouse_down(position, button, Modifiers::none());
+            cx.simulate_mouse_up(position, button, Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.read(|cx| area.read(cx).panel(panel_id).is_some()));
+        }
+
+        cx.simulate_mouse_down(inactive, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(inactive, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let area = area.read(cx);
+            assert!(area.panel(inactive_id).is_none());
+            assert!(area.panel(active_id).is_some());
+        });
+        assert!(!activated.get(), "closing must not select the inactive tab");
+    }
+
+    #[gpui::test]
+    fn middle_click_closes_active_tab_and_activates_remaining_tab(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+
+        let (active_id, remaining_id, active_activated, remaining_activated) =
+            cx.update(|window, cx| {
+                let active = TabProbe::new(true, cx);
+                let active_activated = active.read(cx).activated.clone();
+                let active = panel_handle(active);
+                let remaining = TabProbe::new(true, cx);
+                let remaining_activated = remaining.read(cx).activated.clone();
+                let remaining = panel_handle(remaining);
+                let ids = (active.panel_id(cx), remaining.panel_id(cx));
+                let layout = DockLayout::tabs()
+                    .panel_view(active, cx)
+                    .panel_view(remaining, cx);
+                area.update(cx, |area, cx| area.set_center(layout, window, cx));
+                (ids.0, ids.1, active_activated, remaining_activated)
+            });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        assert!(active_activated.get(), "the first tab should be active");
+        assert!(
+            !remaining_activated.get(),
+            "the remaining tab should be inactive"
+        );
+
+        let active = cx.debug_bounds("dock-tab-0").expect("active tab").center();
+        cx.simulate_mouse_down(active, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(active, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let area = area.read(cx);
+            assert!(area.panel(active_id).is_none());
+            assert!(area.panel(remaining_id).is_some());
+        });
+        assert!(
+            remaining_activated.get(),
+            "closing the active tab should activate the remaining tab"
+        );
+    }
+
     /// A click is left to the tab bar's animated reveal: the skin's own snap
     /// for a changed tab would land the strip on the first frame and cut the
     /// animation short.
@@ -2368,7 +2469,7 @@ mod tests {
     /// while open. Before/after collapse isolates `!collapsed`; nothing else
     /// changes.
     #[gpui::test]
-    fn a_collapsed_group_draws_no_close_button(cx: &mut TestAppContext) {
+    fn a_collapsed_group_draws_no_close_button_and_ignores_middle_click(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
         let (area, cx) = cx.add_window_view(|window, cx| {
@@ -2379,18 +2480,18 @@ mod tests {
         cx.update(|_, cx| skin.unwrap().set_close_button_visible(true, cx));
         // Two closable panels so the group is draggable (not on its last
         // visible panel) and offers close buttons while open.
-        cx.update(|window, cx| {
-            let a = TabProbe::new(true, cx);
-            let b = TabProbe::new(true, cx);
-            let layout = DockLayout::tabs()
-                .panel_view(panel_handle(a), cx)
-                .panel_view(panel_handle(b), cx);
+        let panel_id = cx.update(|window, cx| {
+            let a = panel_handle(TabProbe::new(true, cx));
+            let b = panel_handle(TabProbe::new(true, cx));
+            let panel_id = a.panel_id(cx);
+            let layout = DockLayout::tabs().panel_view(a, cx).panel_view(b, cx);
             area.update(cx, |area, cx| {
                 area.set_dock(DockPlacement::Bottom, layout, window, cx);
                 if !area.is_dock_open(DockPlacement::Bottom) {
                     area.toggle_dock(DockPlacement::Bottom, window, cx);
                 }
             });
+            panel_id
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -2412,6 +2513,19 @@ mod tests {
             cx.debug_bounds(CLOSE_BUTTON_SELECTOR).is_none(),
             "a collapsed group must not offer a close button"
         );
+
+        let tab = cx
+            .debug_bounds("dock-tab-0")
+            .expect("collapsed tab")
+            .center();
+        cx.simulate_mouse_down(tab, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(tab, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let area = area.read(cx);
+            assert!(area.panel(panel_id).is_some());
+            assert!(!area.is_dock_open(DockPlacement::Bottom));
+        });
     }
 
     /// #4197: a group showing one panel draws a title row instead of a tab
