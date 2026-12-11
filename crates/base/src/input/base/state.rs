@@ -3753,7 +3753,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
         if !self.is_multi_line() {
-            new_text = new_text.replace('\n', "");
+            // Each line break in pasted text becomes one space, as browsers do
+            // for a one-line field, so `12\n34` stays two words. A number field
+            // keeps dropping them: a space is not a digit. Tabs are still
+            // dropped by `normalize_input`. See issue #4718.
+            if !matches!(self.mask_pattern, MaskPattern::Number { .. }) {
+                new_text = new_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            } else {
+                new_text = new_text.replace('\n', "");
+            }
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             return;
         }
@@ -10526,8 +10534,23 @@ mod tests {
             input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.paste(&Paste, window, cx);
-                assert_eq!(state.value(), "abcd");
+                assert_eq!(state.value(), "a b c d");
             });
+
+            // Issue #4718: a pasted line break separates words; a tab is still dropped.
+            for (clip, expected) in [
+                ("12\n34", "12 34"),
+                ("12\r\n34", "12 34"),
+                ("12\r34", "12 34"),
+                ("12\t34", "1234"),
+            ] {
+                cx.write_to_clipboard(ClipboardItem::new_string(clip.to_string()));
+                input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                    state.paste(&Paste, window, cx);
+                    assert_eq!(state.value(), expected, "{clip:?}");
+                });
+            }
         });
 
         cx.run_until_parked();
