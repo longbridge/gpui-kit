@@ -251,6 +251,16 @@ impl TabGroupSkin {
         }
     }
 
+    /// Whether the header is a tab strip, rather than a title row or nothing,
+    /// for this many visible panels. Counting past two changes nothing.
+    fn draws_tab_strip(&self, visible: usize) -> bool {
+        match visible {
+            0 => false,
+            1 => self.shared.panel_style() == PanelStyle::TabBar,
+            _ => true,
+        }
+    }
+
     /// Whether this group is part of the closed bottom dock, whose strip opens
     /// the dock again when clicked.
     fn in_closed_bottom_dock(&self, group: &TabGroupContext, cx: &App) -> bool {
@@ -872,7 +882,13 @@ impl TabGroupRenderer for TabGroupSkin {
         _: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
-        let padded = group.panels().len() > 1
+        let visible = group
+            .panels()
+            .iter()
+            .filter(|panel| panel.visible(cx))
+            .take(2)
+            .count();
+        let padded = self.draws_tab_strip(visible)
             && group
                 .active_panel()
                 .and_then(PanelHandle::of)
@@ -897,18 +913,17 @@ impl TabGroupRenderer for TabGroupSkin {
             .map(|(ix, _)| ix)
             .collect();
 
-        match visible.as_slice() {
-            [] => Empty.into_any_element(),
-            [ix] if self.shared.panel_style() == PanelStyle::Auto => {
-                // A panel that draws its own chrome declines the title bar.
-                let panel = &group.panels()[*ix];
-                if PanelHandle::of(panel).is_some_and(|handle| !handle.title_bar(cx)) {
-                    return Empty.into_any_element();
-                }
-                self.render_title(group, *ix, window, cx)
-            }
-            _ => self.render_tabs(group, window, cx),
+        if self.draws_tab_strip(visible.len()) {
+            return self.render_tabs(group, window, cx);
         }
+        let [ix] = *visible.as_slice() else {
+            return Empty.into_any_element();
+        };
+        // A panel that draws its own chrome declines the title bar.
+        if PanelHandle::of(&group.panels()[ix]).is_some_and(|handle| !handle.title_bar(cx)) {
+            return Empty.into_any_element();
+        }
+        self.render_title(group, ix, window, cx)
     }
 
     fn render_active_panel(
@@ -1985,6 +2000,60 @@ mod tests {
             without,
             with_title + px(30.),
             "the 30px the title bar took go to the panel instead"
+        );
+    }
+
+    /// The content region is padded below a tab strip and not below a title
+    /// row, so the padding follows what the header draws — the visible panels
+    /// and the panel style — not how many panels the group holds.
+    #[gpui::test]
+    fn content_padding_follows_the_tab_strip(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+
+        // The height the first panel gets in a group of `count` panels, the
+        // ones after it hidden when `hide_rest` is set.
+        let measure =
+            |cx: &mut TestAppContext, style: PanelStyle, count: usize, hide_rest: bool| {
+                let height = Rc::new(Cell::new(px(0.)));
+                let mut skin = None;
+                let (area, cx) = cx.add_window_view(|window, cx| {
+                    let this = DockSkin::new(cx);
+                    skin = Some(this.clone());
+                    DockArea::new("skin", None, window, cx).with_renderer(this)
+                });
+                let measured = height.clone();
+                cx.update(|window, cx| {
+                    skin.expect("built with the area")
+                        .set_panel_style(style, cx);
+                    let first = panel_handle(MeasuredProbe::new(measured, cx));
+                    let layout =
+                        (1..count).fold(DockLayout::tabs().panel_view(first, cx), |layout, _| {
+                            let rest = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
+                            rest.update(cx, |rest, cx| rest.set_visible(!hide_rest, cx));
+                            layout.panel_view(panel_handle(rest), cx)
+                        });
+                    area.update(cx, |area, cx| area.set_center(layout, window, cx));
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| crate::test_redraw(window, cx));
+                height.get()
+            };
+
+        let title_row = measure(cx, PanelStyle::Auto, 1, false);
+        let tab_strip = measure(cx, PanelStyle::Auto, 2, false);
+        assert!(
+            tab_strip > px(0.) && tab_strip < title_row,
+            "a tab strip pads the content below it: {tab_strip:?} vs {title_row:?}"
+        );
+        assert_eq!(
+            measure(cx, PanelStyle::TabBar, 1, false),
+            tab_strip,
+            "a lone panel drawn with a tab strip is padded like two"
+        );
+        assert_eq!(
+            measure(cx, PanelStyle::Auto, 2, true),
+            title_row,
+            "a hidden panel leaves a title row, unpadded like a lone panel"
         );
     }
 
