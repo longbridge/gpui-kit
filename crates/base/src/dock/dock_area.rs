@@ -12,8 +12,8 @@ use anyhow::Result;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Axis, Bounds, Context, Div, Empty, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Point, Render, SharedString, Stateful, Styled as _, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px,
+    Pixels, Point, Render, SharedString, Size, Stateful, Styled as _, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -111,6 +111,7 @@ pub struct DockArea {
 
     locked: bool,
     zoomed: Option<Zoomed>,
+    center_min_size: Size<Pixels>,
     focus_handle: FocusHandle,
     renderer: Rc<dyn DockAreaRenderer>,
 }
@@ -143,6 +144,7 @@ impl DockArea {
             panels: HashMap::new(),
             locked: false,
             zoomed: None,
+            center_min_size: size(PANEL_MIN_SIZE, PANEL_MIN_SIZE),
             focus_handle: cx.focus_handle(),
             renderer: Rc::new(BareDockArea),
         }
@@ -154,6 +156,32 @@ impl DockArea {
     pub fn with_renderer(mut self, renderer: Rc<dyn DockAreaRenderer>) -> Self {
         self.renderer = renderer;
         self
+    }
+
+    /// The space reserved for the center region while a dock edge is dragged.
+    ///
+    /// Defaults to [`PANEL_MIN_SIZE`] on each axis and is not persisted with
+    /// the layout.
+    pub fn center_min_size(&self) -> Size<Pixels> {
+        self.center_min_size
+    }
+
+    /// Set the space reserved for the center region while a dock edge is
+    /// dragged.
+    ///
+    /// Side-dock drags use `width` and bottom-dock drags use `height`. The
+    /// reserve limits only the dock being dragged: the opposite dock keeps its
+    /// current size, and the dragged dock keeps its own [`PANEL_MIN_SIZE`]
+    /// floor. When those and the reserve do not fit, the center gets what is
+    /// left. Negative components are floored at zero. The reserve is
+    /// runtime-only.
+    pub fn set_center_min_size(&mut self, min_size: Size<Pixels>, cx: &mut Context<Self>) {
+        let clamped = size(min_size.width.max(px(0.)), min_size.height.max(px(0.)));
+        if self.center_min_size == clamped {
+            return;
+        }
+        self.center_min_size = clamped;
+        cx.notify();
     }
 
     pub fn id(&self) -> SharedString {
@@ -1455,7 +1483,8 @@ impl DockArea {
         // Sizing reads the pointer against the edge the dock physically sits on.
         let sizing = DockSizing::new(placement.physical(crate::LayoutDirection::global(cx)))
             .with_area_bounds(self.bounds)
-            .with_opposite_dock_size(opposite.unwrap_or(px(0.)));
+            .with_opposite_dock_size(opposite.unwrap_or(px(0.)))
+            .with_center_min_size(self.center_min_size);
         let size = sizing
             .size_from_pointer(pointer)
             .min(sizing.clamp(Pixels::MAX));
@@ -2367,6 +2396,72 @@ mod tests {
             cx.read(|cx| area.read(cx).dock_size(DockPlacement::Left)),
             Some(px(320.))
         );
+    }
+
+    #[gpui::test]
+    fn center_min_size_limits_dock_resize_without_changing_defaults(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                assert_eq!(area.center_min_size(), size(PANEL_MIN_SIZE, PANEL_MIN_SIZE));
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(TestPanel::new("Left", cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock(
+                    DockPlacement::Bottom,
+                    DockLayout::tabs().panel(TestPanel::new("Bottom", cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock_size(DockPlacement::Left, px(200.), window, cx);
+                area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Default leaves PANEL_MIN_SIZE for the center.
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.resize_dock(DockPlacement::Left, point(px(750.), px(300.)), window, cx);
+                area.end_dock_resize(DockPlacement::Left, window, cx);
+            });
+        });
+        assert_eq!(
+            cx.read(|cx| area.read(cx).dock_size(DockPlacement::Left)),
+            Some(px(800.) - PANEL_MIN_SIZE)
+        );
+
+        // A larger center minimum stops side drags at width and bottom drags at height.
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_center_min_size(size(px(400.), px(250.)), cx);
+                assert_eq!(area.center_min_size(), size(px(400.), px(250.)));
+
+                area.resize_dock(DockPlacement::Left, point(px(750.), px(300.)), window, cx);
+                area.end_dock_resize(DockPlacement::Left, window, cx);
+                assert_eq!(area.dock_size(DockPlacement::Left), Some(px(400.)));
+
+                // Panel minimum still holds when dragging the side dock inward.
+                area.resize_dock(DockPlacement::Left, point(px(30.), px(300.)), window, cx);
+                area.end_dock_resize(DockPlacement::Left, window, cx);
+                assert_eq!(area.dock_size(DockPlacement::Left), Some(PANEL_MIN_SIZE));
+
+                // Bottom drag stops at area height minus center min height.
+                area.resize_dock(DockPlacement::Bottom, point(px(400.), px(100.)), window, cx);
+                area.end_dock_resize(DockPlacement::Bottom, window, cx);
+                assert_eq!(area.dock_size(DockPlacement::Bottom), Some(px(350.)));
+
+                // Collapse-on-drag below PANEL_MIN_SIZE still closes the bottom dock.
+                area.resize_dock(DockPlacement::Bottom, point(px(400.), px(590.)), window, cx);
+                area.end_dock_resize(DockPlacement::Bottom, window, cx);
+                assert!(!area.is_dock_open(DockPlacement::Bottom));
+            });
+        });
     }
 
     /// Each crossing of the strip used to flip the dock open or shut, and with
