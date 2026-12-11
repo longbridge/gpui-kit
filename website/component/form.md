@@ -151,6 +151,19 @@ field()
     .child(Input::new(&bio_input))
 ```
 
+### Validation Errors
+
+Pass the error while the value is invalid. It takes the place of the
+description and is drawn in the danger color with an icon:
+
+```rust
+field()
+    .label("Email")
+    .description("We only use it for replies.")
+    .when_some(email_error.clone(), |field, error| field.error(error))
+    .child(Input::new(&email_input))
+```
+
 ### Field Visibility
 
 ```rust

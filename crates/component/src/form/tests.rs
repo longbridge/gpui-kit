@@ -298,3 +298,47 @@ fn label_indent_off_keeps_a_set_label_and_still_skips_an_empty_column(cx: &mut T
     assert_eq!(label.left(), unlabeled.left());
     assert!(indented.left() > unlabeled.left());
 }
+
+#[gpui::test]
+fn an_error_takes_the_place_of_the_description(cx: &mut TestAppContext) {
+    struct Harness(bool);
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Form::new().child(
+                Field::new()
+                    .label("Email")
+                    .description_fn(|_, _| {
+                        div()
+                            .debug_selector(|| "description".into())
+                            .child("We only use it for replies.")
+                    })
+                    .when(self.0, |field| field.error("Enter a valid address"))
+                    .child(div().w(px(100.)).h(px(20.))),
+            )
+        }
+    }
+
+    fn shown(invalid: bool, cx: &mut TestAppContext) -> (bool, Vec<String>) {
+        let (_, cx) = cx.add_window_view(move |_, _| Harness(invalid));
+        cx.update(|window, cx| {
+            gpui_base::test_support::begin_frame(window);
+            crate::test_redraw(window, cx);
+        });
+        let description = cx.debug_bounds("description").is_some();
+        let texts = cx.update(|window, _| {
+            gpui_base::test_support::texts(window)
+                .iter()
+                .map(|text| text.text().to_owned())
+                .collect()
+        });
+        (description, texts)
+    }
+
+    cx.update(crate::init);
+    assert_eq!(shown(false, cx), (true, vec![]));
+    assert_eq!(
+        shown(true, cx),
+        (false, vec!["Enter a valid address".to_owned()])
+    );
+}
