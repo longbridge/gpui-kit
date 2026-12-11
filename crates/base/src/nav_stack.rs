@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::{
     History, StyledExt as _,
-    motion::{Presence, PresencePhase, Transition},
+    motion::{MotionStatus, Presence, PresencePhase, Transition},
 };
 
 /// What a running transition is doing, in Qt's terms.
@@ -369,54 +369,64 @@ impl RenderOnce for NavStack {
                 .unwrap_or_else(|| Transition::new(Duration::ZERO))
         };
 
-        // The outgoing view's presence is the change's clock: its exit runs
-        // 1 → 0, reversing if the change is interrupted, and both pages of
-        // the change read their progress from it.
+        // Each mounted page keeps its own presence, so an interrupted
+        // change reverses every page from where it is instead of restarting
+        // the pages that were not part of the interruption. The current view
+        // is sampled every frame too: a view brought back by `forward` or
+        // revealed by `pop` starts its next exit from wherever it is, and
+        // with nothing changing it settles on the spot (the root does not
+        // animate in).
+        let entering = current.as_ref().map(|current| {
+            let transition = if transit.is_some() {
+                transition.clone()
+            } else {
+                Transition::new(Duration::ZERO)
+            };
+            Presence::new(page_id(current, depth.saturating_sub(1)), true)
+                .transition(transition)
+                .sample(window, cx)
+        });
+
+        // The change lasts until both pages have finished: after an
+        // interruption the outgoing view's exit and the incoming view's
+        // entrance can have different lengths, and the page that was brought
+        // in must not be snapped to its end while it is still moving.
         let change = transit.and_then(|transit| {
-            let sample = Presence::new(page_id(&transit.outgoing, transit.index), false)
+            let exiting = Presence::new(page_id(&transit.outgoing, transit.index), false)
                 .transition(transition.clone())
                 .sample(window, cx);
-            if sample.should_render() {
-                Some((transit, 1.0 - sample.progress))
+            let entering_running =
+                entering.is_some_and(|sample| sample.status != MotionStatus::Finished);
+            if exiting.should_render() || entering_running {
+                Some((
+                    transit,
+                    1.0 - exiting.progress,
+                    entering.map_or(1.0, |sample| sample.progress),
+                ))
             } else {
                 self.state.update(cx, |state, _| state.transit = None);
                 None
             }
         });
 
-        // The current view's presence is sampled too, so a view brought back
-        // by `forward` or revealed by `pop` starts its next exit from present.
-        // With nothing changing it settles on the spot; the root does not
-        // animate in.
-        if let Some(current) = &current {
-            let transition = if change.is_some() {
-                transition
-            } else {
-                Transition::new(Duration::ZERO)
-            };
-            Presence::new(page_id(current, depth.saturating_sub(1)), true)
-                .transition(transition)
-                .sample(window, cx);
-        }
-
         let mut items = Vec::with_capacity(3);
         if let Some(current) = current {
             let index = depth - 1;
             match change {
-                Some((transit, progress)) => {
+                Some((transit, exiting, entering)) => {
                     let current = NavPage::new(
                         current,
                         index,
                         PresencePhase::Entering,
                         Some(transit.operation),
-                        progress,
+                        entering,
                     );
                     let outgoing = NavPage::new(
                         transit.outgoing,
                         transit.index,
                         PresencePhase::Exiting,
                         Some(transit.operation),
-                        progress,
+                        exiting,
                     );
                     // A pushed or replacing view paints over what it covers; a
                     // popped view paints over what it reveals.
@@ -479,7 +489,8 @@ fn page_id(view: &AnyView, index: usize) -> ElementId {
 /// the change that is running, so the renderer can move it: `phase` says
 /// whether it is arriving, settled, or leaving; `operation` says which
 /// change; `progress` runs from `0.0` to `1.0` over the transition, already
-/// eased, and is shared by both views of one change.
+/// eased, and follows each page's own presence, so an interrupted change
+/// reverses every page from where it is.
 #[derive(IntoElement)]
 pub struct NavPage {
     base: Div,
@@ -926,5 +937,80 @@ mod tests {
             assert_eq!(transit.operation, NavOperation::Pop);
             assert_eq!(transit.outgoing, pages[2]);
         });
+    }
+
+    /// An interrupted change reverses every page from where it is: the page
+    /// brought in by the interrupting operation runs its own entrance from
+    /// zero instead of inheriting the outgoing page's progress, and the
+    /// change lasts until both pages have finished.
+    #[gpui::test]
+    fn an_interrupted_change_finishes_the_page_it_brought_in(cx: &mut TestAppContext) {
+        struct Recording {
+            stack: Entity<NavStackState>,
+            pages: Rc<RefCell<Vec<(PresencePhase, f32)>>>,
+        }
+
+        impl Render for Recording {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let pages = self.pages.clone();
+                NavStack::new(&self.stack)
+                    .size_full()
+                    .transition(Transition::new(Duration::from_millis(200)).ease(|t| t))
+                    .item(move |page, _, _| {
+                        pages.borrow_mut().push((page.phase(), page.progress()));
+                        page.into_any_element()
+                    })
+            }
+        }
+
+        fn draw(
+            cx: &mut gpui::VisualTestContext,
+            pages: &Rc<RefCell<Vec<(PresencePhase, f32)>>>,
+        ) -> Vec<(PresencePhase, f32)> {
+            pages.borrow_mut().clear();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            pages.borrow().clone()
+        }
+
+        let stack = cx.new(|_| NavStackState::new());
+        let (root, first, second) = (page(cx), page(cx), page(cx));
+        let pages = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let stack = stack.clone();
+            let pages = pages.clone();
+            move |_, _| Recording { stack, pages }
+        });
+
+        stack.update(cx, |stack, cx| stack.push(root, NavMotion::Immediate, cx));
+        draw(cx, &pages);
+        stack.update(cx, |stack, cx| stack.push(first, NavMotion::Animated, cx));
+        draw(cx, &pages);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        draw(cx, &pages);
+
+        // Interrupt the push halfway through.
+        stack.update(cx, |stack, cx| stack.push(second, NavMotion::Animated, cx));
+        let frame = draw(cx, &pages);
+        let entering = frame
+            .iter()
+            .find(|(phase, _)| *phase == PresencePhase::Entering)
+            .expect("a page is entering");
+        assert_eq!(
+            entering.1, 0.0,
+            "the entering page starts its own entrance at zero"
+        );
+
+        // The outgoing page's shortened exit is over, but the entering page
+        // is only halfway through its entrance.
+        cx.executor().advance_clock(Duration::from_millis(100));
+        draw(cx, &pages);
+        assert!(
+            stack.read_with(cx, |stack, _| stack.transit.is_some()),
+            "the change ended before the page it brought in finished"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        draw(cx, &pages);
+        assert!(stack.read_with(cx, |stack, _| stack.transit.is_none()));
     }
 }

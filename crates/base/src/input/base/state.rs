@@ -20,7 +20,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 use sum_tree::Bias;
-use unicode_segmentation::*;
 
 use super::{
     DiagnosticSet, DisplayMap, FoldPlaceholderRenderer, GutterColumn, InputContextMenuCapabilities,
@@ -44,7 +43,9 @@ use crate::Side;
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use crate::input::blink_cursor::CURSOR_WIDTH;
 use crate::input::movement::MoveDirection;
-use crate::input::rope_ext::{next_grapheme_boundary, previous_grapheme_boundary};
+use crate::input::rope_ext::{
+    next_grapheme_boundary, next_word_end, previous_grapheme_boundary, previous_word_start,
+};
 use crate::input::{
     EditorLineNumberRenderer, InputEdit, InputExtras as _, Position, RopeExt as _,
     element::RIGHT_MARGIN,
@@ -671,6 +672,7 @@ pub struct InputAccessibility {
     label: Option<SharedString>,
     placeholder: Option<SharedString>,
     accessibility_id: Option<SharedString>,
+    expanded: Option<bool>,
     value_exposed: bool,
 }
 
@@ -681,6 +683,7 @@ impl InputAccessibility {
             label: None,
             placeholder: None,
             accessibility_id: None,
+            expanded: None,
             value_exposed: true,
         }
     }
@@ -697,6 +700,13 @@ impl InputAccessibility {
 
     pub fn with_accessibility_id(mut self, id: Option<SharedString>) -> Self {
         self.accessibility_id = id;
+        self
+    }
+
+    /// Whether the popup this editor controls is open, as for an editor with
+    /// the combo box role. `None` exposes no expanded state.
+    pub fn with_expanded(mut self, expanded: Option<bool>) -> Self {
+        self.expanded = expanded;
         self
     }
 
@@ -720,6 +730,10 @@ impl InputAccessibility {
 
     pub fn accessibility_id(&self) -> Option<&SharedString> {
         self.accessibility_id.as_ref()
+    }
+
+    pub fn expanded(&self) -> Option<bool> {
+        self.expanded
     }
 
     pub fn value_exposed(&self) -> bool {
@@ -2054,7 +2068,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
-    /// Return the start offset of the previous word.
     /// Return the previous start offset of the word before `offset`.
     pub(super) fn previous_start_of_word_at(&self, offset: usize) -> usize {
         if self.masked {
@@ -2064,14 +2077,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return 0;
         }
 
-        let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let target = previous_word_start(&self.text, offset);
         self.token_boundary(target, Bias::Left)
     }
 
@@ -2082,13 +2088,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return self.text.len();
         }
 
-        let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        let right_part = self.text.slice(offset..self.text.len()).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
+        let target = next_word_end(&self.text, offset);
         self.token_boundary(target, Bias::Right)
     }
 
@@ -3912,40 +3912,254 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .changes
                 .iter()
                 .any(|change| change.token_delta.is_some());
-        let emit_events = self.emit_events;
-        if token_aware {
-            self.emit_events = false;
-            self.last_input_edits.clear();
+
+        if !self.is_multi_line() {
+            let emit_events = self.emit_events;
+            if token_aware {
+                self.emit_events = false;
+                self.last_input_edits.clear();
+            }
+            self.replaying_history = token_aware;
+            self.undo_manager.set_ignoring(true);
+            for change in &replay.changes {
+                let (range, text) = if undo {
+                    (change.new_range.into(), &change.old_text)
+                } else {
+                    (change.old_range.into(), &change.new_text)
+                };
+                let range_utf16 = self.range_to_utf16(&range);
+                self.replace_text_in_range_silent(Some(range_utf16), text, window, cx);
+                self.replay_tokens(&range, text.len(), change.token_delta.as_deref(), undo);
+            }
+            self.restore_selections(replay.selections);
+            self.mode
+                .restore_auto_closed_pairs(replay.auto_closed_pairs.unwrap_or_default());
+            if token_aware {
+                // Token replay bypasses IME normalization; a stale marked range
+                // would otherwise describe text that no longer exists.
+                self.ime_marked_range = None;
+            }
+            self.undo_manager.set_ignoring(false);
+            self.replaying_history = false;
+            self.emit_events = emit_events;
+            if token_aware {
+                if emit_events {
+                    self.emit_change(cx);
+                } else {
+                    self.last_input_edits.clear();
+                }
+            }
+            cx.notify();
+            return;
         }
-        self.replaying_history = token_aware;
+
+        // Multi-line batched replay: apply all text replacements first, flush
+        // annotations/folds/wrap-map once per monotonic disjoint run (typically 1),
+        // and run highlighter, diagnostics, LSP, search, and change events once.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum RunDirection {
+            Undetermined,
+            Ascending,
+            Descending,
+        }
+
+        let emit_events = self.emit_events;
+        self.pause_blink_cursor(cx);
+        M::hide_context_menu(self, cx);
+        M::clear_inline_completion(self, cx);
+        self.last_input_edits.clear();
         self.undo_manager.set_ignoring(true);
+        self.replaying_history = token_aware;
+
+        let mut highlighter_edits = Vec::new();
+        let mut run_start_text = self.text.clone();
+        let mut run_edits: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut run_dir = RunDirection::Undetermined;
+        let mut running_delta: isize = 0;
+        let mut run_count: usize = 0;
+        let mut single_run_edits: Option<Vec<(Range<usize>, usize)>> = None;
+        let mut last_new_end: Option<usize> = None;
+
+        let flush_run = |state: &mut Self,
+                         run_start: &mut Rope,
+                         edits: &mut Vec<(Range<usize>, usize)>,
+                         dir: &mut RunDirection,
+                         delta: &mut isize,
+                         run_count: &mut usize,
+                         single_run_edits: &mut Option<Vec<(Range<usize>, usize)>>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            if edits.is_empty() {
+                return;
+            }
+            if *dir == RunDirection::Descending {
+                edits.reverse();
+            }
+            M::adjust_annotations_batch(state, edits);
+            state
+                .display_map
+                .adjust_folds_for_edits(run_start, &state.text, edits);
+            if edits.len() == 1 && edits[0].0 == (0..run_start.len()) {
+                state.adopt_gutter_wrap_width(run_start, window);
+            }
+            state
+                .display_map
+                .on_text_changed_batch(run_start, &state.text, edits, cx);
+            *run_count += 1;
+            if *run_count == 1 && state.mode.is_folding() {
+                *single_run_edits = Some(std::mem::take(edits));
+            } else {
+                edits.clear();
+                *single_run_edits = None;
+            }
+            *run_start = state.text.clone();
+            *dir = RunDirection::Undetermined;
+            *delta = 0;
+        };
+
         for change in &replay.changes {
-            let (range, text) = if undo {
+            let (raw_range, raw_text): (Range<usize>, &str) = if undo {
                 (change.new_range.into(), &change.old_text)
             } else {
                 (change.old_range.into(), &change.new_text)
             };
-            let range_utf16 = self.range_to_utf16(&range);
-            self.replace_text_in_range_silent(Some(range_utf16), text, window, cx);
-            self.replay_tokens(&range, text.len(), change.token_delta.as_deref(), undo);
+            let new_text = if token_aware {
+                Cow::Borrowed(raw_text)
+            } else {
+                self.normalize_input(raw_text)
+            };
+            let new_text: &str = &new_text;
+
+            let text_len = self.text.len();
+            let clipped = self
+                .text
+                .clip_offset(raw_range.start.min(text_len), Bias::Left)
+                ..self
+                    .text
+                    .clip_offset(raw_range.end.min(text_len), Bias::Right);
+            let range = if token_aware {
+                self.normalize_token_range(clipped)
+            } else {
+                clipped
+            };
+
+            let mut fits = false;
+            if run_edits.is_empty() {
+                run_edits.push((range.clone(), new_text.len()));
+                running_delta = new_text.len() as isize - range.len() as isize;
+                fits = true;
+            } else if run_dir != RunDirection::Descending
+                && range.start as isize >= running_delta
+                && range.end as isize >= running_delta
+            {
+                let pre_start = (range.start as isize - running_delta) as usize;
+                let pre_end = (range.end as isize - running_delta) as usize;
+                if pre_start >= run_edits.last().unwrap().0.end && pre_end <= run_start_text.len() {
+                    run_dir = RunDirection::Ascending;
+                    run_edits.push((pre_start..pre_end, new_text.len()));
+                    running_delta += new_text.len() as isize - range.len() as isize;
+                    fits = true;
+                }
+            }
+            if !fits
+                && run_dir != RunDirection::Ascending
+                && range.end <= run_edits.last().unwrap().0.start
+            {
+                run_dir = RunDirection::Descending;
+                run_edits.push((range.clone(), new_text.len()));
+                fits = true;
+            }
+            if !fits {
+                flush_run(
+                    self,
+                    &mut run_start_text,
+                    &mut run_edits,
+                    &mut run_dir,
+                    &mut running_delta,
+                    &mut run_count,
+                    &mut single_run_edits,
+                    window,
+                    cx,
+                );
+                run_edits.push((range.clone(), new_text.len()));
+                running_delta = new_text.len() as isize - range.len() as isize;
+            }
+
+            let old_text = self.text.clone();
+            self.text.replace(range.clone(), new_text);
+            self.document_revision = self.document_revision.wrapping_add(1);
+            if token_aware {
+                self.replay_tokens(
+                    &raw_range,
+                    new_text.len(),
+                    change.token_delta.as_deref(),
+                    undo,
+                );
+            }
+            let edit = super::mode::replacement_input_edit(&old_text, &self.text, &range, new_text);
+            if emit_events {
+                self.last_input_edits.push((edit, self.text.clone()));
+            }
+            if self.is_code_editor() {
+                highlighter_edits.push((edit, self.text.clone()));
+            }
+            last_new_end = Some((range.start + new_text.len()).min(self.text.len()));
         }
-        self.restore_selections(replay.selections);
+
+        flush_run(
+            self,
+            &mut run_start_text,
+            &mut run_edits,
+            &mut run_dir,
+            &mut running_delta,
+            &mut run_count,
+            &mut single_run_edits,
+            window,
+            cx,
+        );
+
+        if !highlighter_edits.is_empty() {
+            self.mode
+                .update_highlighter_batch::<M>(&highlighter_edits, window, cx);
+        }
+
+        if self.mode.is_folding() {
+            if let Some(edits) = single_run_edits {
+                let mut post_ranges = Vec::with_capacity(edits.len());
+                let mut shift = 0isize;
+                for (range, inserted_len) in &edits {
+                    let start = range.start.saturating_add_signed(shift);
+                    post_ranges.push(start..start + *inserted_len);
+                    shift += *inserted_len as isize - range.len() as isize;
+                }
+                self.update_fold_candidates_batch(&post_ranges);
+            } else if run_count > 1 {
+                self.update_fold_candidates();
+            }
+        }
+
+        if let Some(diagnostics) = self.mode.diagnostics_mut() {
+            diagnostics.reset(&self.text);
+        }
+        M::refresh_language_features(self, window, cx);
+        self.update_search(cx);
+
+        if replay.selections.is_some() {
+            self.restore_selections(replay.selections);
+        } else if let Some(offset) = last_new_end {
+            self.selections.remove_all_but_active();
+            self.set_cursor_to(offset);
+        }
         self.mode
             .restore_auto_closed_pairs(replay.auto_closed_pairs.unwrap_or_default());
-        if token_aware {
-            // Token replay bypasses IME normalization; a stale marked range
-            // would otherwise describe text that no longer exists.
-            self.ime_marked_range = None;
-        }
+        self.ime_marked_range = None;
         self.undo_manager.set_ignoring(false);
         self.replaying_history = false;
-        self.emit_events = emit_events;
-        if token_aware {
-            if emit_events {
-                self.emit_change(cx);
-            } else {
-                self.last_input_edits.clear();
-            }
+        self.update_preferred_column();
+        self.dismiss_touch_selection(cx);
+        self.mode.update_auto_grow(&self.display_map);
+        if emit_events {
+            self.emit_change(cx);
         }
         cx.notify();
     }
@@ -5061,6 +5275,13 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.undo_manager.begin_transaction();
         }
 
+        let initial_text = self.text.clone();
+        let ascending_edits: Vec<(Range<usize>, usize)> = sorted
+            .iter()
+            .rev()
+            .map(|(range, text)| (range.clone(), text.len()))
+            .collect();
+
         let auto_closed_pairs_before = self.mode.auto_closed_pairs().clone();
         let mut recorded = false;
         // Several edits reach the highlighter as one batch, so it reparses
@@ -5078,7 +5299,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.mode.adjust_auto_closed_pair(range, new_text.len());
             self.text.replace(range.clone(), new_text);
 
-            M::adjust_annotations(self, range, new_text.len());
             recorded |= self.push_history(
                 &old_text,
                 range,
@@ -5088,57 +5308,59 @@ impl<M: InputModeKind> InputBaseState<M> {
                 None,
             );
 
-            // Incremental, single-range updates must run per edit.
-            self.display_map
-                .adjust_folds_for_edit(&old_text, range, new_text);
-            if *range == (0..old_text.len()) {
-                self.adopt_gutter_wrap_width(&old_text, window);
-            }
-            self.display_map
-                .on_text_changed(&self.text, range, &Rope::from(*new_text), cx);
-
             let edit = super::mode::replacement_input_edit(&old_text, &self.text, range, new_text);
             if self.emit_events || self.replaying_history {
                 self.last_input_edits.push((edit, self.text.clone()));
             }
-
-            if group {
-                if self.is_code_editor() {
-                    highlighter_edits.push((edit, self.text.clone()));
-                }
-            } else {
-                self.mode.update_highlighter(
-                    super::mode::HighlighterUpdate {
-                        selected_range: range,
-                        old_text: &old_text,
-                        new_text: &self.text,
-                        change_text: new_text,
-                        force: true,
-                        input_edit: Some(edit),
-                    },
-                    window,
-                    cx,
-                );
-
-                self.update_fold_candidates_incremental(range, new_text);
+            if self.is_code_editor() {
+                highlighter_edits.push((edit, self.text.clone()));
             }
         }
+
+        // One batched update for annotations, folds, and wrap layout instead of one per edit.
+        M::adjust_annotations_batch(self, &ascending_edits);
+        self.display_map
+            .adjust_folds_for_edits(&initial_text, &self.text, &ascending_edits);
+        if ascending_edits.len() == 1 && ascending_edits[0].0 == (0..initial_text.len()) {
+            self.adopt_gutter_wrap_width(&initial_text, window);
+        }
+        self.display_map
+            .on_text_changed_batch(&initial_text, &self.text, &ascending_edits, cx);
 
         if group {
             self.mode
                 .update_highlighter_batch::<M>(&highlighter_edits, window, cx);
 
-            // Fold candidates are read from the reparsed document, so each
-            // edit is located where it ended up once every edit was applied.
-            // `sorted` runs from the highest offset down.
-            let mut shift = 0isize;
-            for (range, new_text) in sorted.iter().rev() {
-                let start = (range.start as isize + shift) as usize;
-                self.update_fold_candidates_incremental(&(start..start), new_text);
-                shift += new_text.len() as isize - range.len() as isize;
+            if self.mode.is_folding() {
+                // Fold candidates are read from the reparsed document, so each
+                // edit is located where it ended up once every edit was applied.
+                let mut post_ranges = Vec::with_capacity(ascending_edits.len());
+                let mut shift = 0isize;
+                for (range, inserted_len) in &ascending_edits {
+                    let start = range.start.saturating_add_signed(shift);
+                    post_ranges.push(start..start + *inserted_len);
+                    shift += *inserted_len as isize - range.len() as isize;
+                }
+                self.update_fold_candidates_batch(&post_ranges);
             }
 
             self.undo_manager.commit_transaction();
+        } else {
+            let (range, new_text) = &sorted[0];
+            self.mode.update_highlighter(
+                super::mode::HighlighterUpdate {
+                    selected_range: range,
+                    old_text: &initial_text,
+                    new_text: &self.text,
+                    change_text: new_text,
+                    force: true,
+                    input_edit: highlighter_edits.pop().map(|(edit, _)| edit),
+                },
+                window,
+                cx,
+            );
+
+            self.update_fold_candidates_incremental(range, new_text);
         }
 
         // One observable update per batch instead of one per edit.
@@ -5150,19 +5372,17 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Compute the resulting cursors.
         // One collapsed cursor per edit, at the end of its inserted text.
-        let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
-        ascending.sort_by_key(|edit| edit.0.start);
         let text_len = self.text.len();
         let mut delta: isize = 0;
-        let mut edit_results = Vec::with_capacity(ascending.len());
-        for (range, new_text) in &ascending {
-            let offset = ((range.start as isize + delta) as usize + new_text.len()).min(text_len);
+        let mut edit_results = Vec::with_capacity(ascending_edits.len());
+        for (range, inserted_len) in &ascending_edits {
+            let offset = (range.start.saturating_add_signed(delta) + *inserted_len).min(text_len);
             edit_results.push((range.clone(), offset));
-            delta += new_text.len() as isize - (range.end as isize - range.start as isize);
+            delta += *inserted_len as isize - (range.end as isize - range.start as isize);
         }
 
         let mut used = vec![false; edit_results.len()];
-        let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending.len());
+        let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending_edits.len());
         for selection in original_selections {
             if let Ok(index) = edit_results
                 .binary_search_by_key(&(selection.start, selection.end), |(range, _)| {
@@ -5273,6 +5493,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.display_map.update_fold_candidates_for_edit(
             |range, text| highlighter.fold_ranges_for_edit(range, text),
             edit_range.start..new_end,
+            &self.text,
+        );
+    }
+
+    /// Incrementally update fold candidates after a batch of post-edit byte ranges.
+    fn update_fold_candidates_batch(&mut self, edit_ranges: &[Range<usize>]) {
+        if !self.mode.is_folding() || edit_ranges.is_empty() {
+            return;
+        }
+
+        let Some(highlighter_rc) = self.mode.highlighter() else {
+            return;
+        };
+
+        let highlighter = highlighter_rc.borrow();
+        let Some(highlighter) = highlighter.as_ref() else {
+            return;
+        };
+
+        self.display_map.update_fold_candidates_for_edits(
+            |range, text| highlighter.fold_ranges_for_edit(range, text),
+            edit_ranges,
             &self.text,
         );
     }
@@ -5963,6 +6205,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .when_some(accessibility.accessibility_id.clone(), |this, id| {
                         this.accessibility_id(id)
                     })
+                    .when_some(accessibility.expanded, |this, expanded| {
+                        this.aria_expanded(expanded)
+                    })
                     .when_some(exposed_text, |this, text| this.aria_value(text))
                     .when_some(text_runs, |this, runs| {
                         this.a11y_synthetic_children(move |builder| runs.push(builder))
@@ -6221,6 +6466,32 @@ mod tests {
             });
         });
         assert_eq!(state.read_with(cx, |state, _| state.value()), "masked🦀");
+    }
+
+    #[gpui::test]
+    fn accessibility_projects_the_expanded_state(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) =
+            cx.add_window_view(|window, cx| crate::input::InputState::new(window, cx));
+        for expanded in [Some(true), Some(false), None] {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_accessibility(
+                        InputAccessibility::new(Some(gpui::Role::ComboBox))
+                            .with_label(Some("Fruit".into()))
+                            .with_expanded(expanded),
+                    );
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let editor = crate::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|node| node.role() == Some(gpui::Role::ComboBox))
+                    .expect("a combo box node");
+                assert_eq!(editor.label(), Some("Fruit"));
+                assert_eq!(editor.expanded(), expanded);
+            });
+        }
     }
 
     #[gpui::test]
@@ -10539,6 +10810,195 @@ mod tests {
             *updates.borrow(),
             vec![vec!["aaa bbb Y".to_string(), "X bbb Y".to_string()]]
         );
+    }
+
+    /// Undo and redo of a multi-edit transaction drive the highlighter once as a
+    /// batch, coalesce contiguous fold-candidate extraction, and keep decorations
+    /// and search matches consistent.
+    #[gpui::test]
+    fn test_replay_history_batches_highlighter_folds_and_decorations(cx: &mut TestAppContext) {
+        use crate::input::{
+            FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, RangeDecoration,
+            TextDecoration,
+        };
+        use gpui::HighlightStyle;
+        use std::cell::RefCell;
+
+        struct CountingHighlighter {
+            update_calls: Rc<RefCell<usize>>,
+            batch_calls: Rc<RefCell<Vec<usize>>>,
+            fold_extract_calls: Rc<RefCell<usize>>,
+        }
+
+        impl InputHighlighter for CountingHighlighter {
+            fn language(&self) -> SharedString {
+                "counting".into()
+            }
+            fn update(
+                &mut self,
+                _: Option<InputEdit>,
+                _: &Rope,
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<EditorState>,
+            ) {
+                *self.update_calls.borrow_mut() += 1;
+            }
+            fn update_batch(
+                &mut self,
+                edits: &[(InputEdit, Rope)],
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<EditorState>,
+            ) {
+                self.batch_calls.borrow_mut().push(edits.len());
+            }
+            fn styles(
+                &self,
+                range: &Range<usize>,
+                _: &dyn HighlightStyleResolver,
+            ) -> Vec<(Range<usize>, HighlightStyle)> {
+                vec![(range.clone(), HighlightStyle::default())]
+            }
+            fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
+                let lines = text.lines_len();
+                (0..lines / 2)
+                    .map(|i| FoldRange::new(i * 2, i * 2 + 1))
+                    .collect()
+            }
+            fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+                *self.fold_extract_calls.borrow_mut() += 1;
+                let start_row = text.offset_to_point(range.start).row;
+                let end_row = text.offset_to_point(range.end.min(text.len())).row;
+                (start_row / 2..=end_row / 2)
+                    .filter(|&i| i * 2 + 1 < text.lines_len())
+                    .map(|i| FoldRange::new(i * 2, i * 2 + 1))
+                    .collect()
+            }
+        }
+
+        let update_calls = Rc::new(RefCell::new(0usize));
+        let batch_calls = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let fold_extract_calls = Rc::new(RefCell::new(0usize));
+
+        let doc = "fn a() {\n}\nfn b() {\n}\nfn c() {\n}\nfn d() {\n}\n";
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        let mut _keep_deco = None;
+        let mut _keep_range = None;
+
+        cx.update(|window, cx| {
+            input.update(cx, |s, cx| {
+                let u = update_calls.clone();
+                let b = batch_calls.clone();
+                let f = fold_extract_calls.clone();
+                s.set_highlighter_factory(
+                    Rc::new(move |_: &str| {
+                        Some(Box::new(CountingHighlighter {
+                            update_calls: u.clone(),
+                            batch_calls: b.clone(),
+                            fold_extract_calls: f.clone(),
+                        }) as Box<dyn InputHighlighter>)
+                    }),
+                    cx,
+                );
+                s.set_value(doc, window, cx);
+                s.display_map.ensure_text_prepared(&s.text, cx);
+                s.update_fold_candidates();
+
+                // Track a decoration on line 2 ("fn b() {") and line 6 ("fn d() {").
+                let l2 = s.text.line_start_offset(2);
+                let l6 = s.text.line_start_offset(6);
+                _keep_deco = Some(s.create_decorations_collection(
+                    vec![TextDecoration::new(l2..l2 + 4, HighlightStyle::default())],
+                    cx,
+                ));
+                _keep_range = Some(s.create_range_decorations_collection(
+                    vec![RangeDecoration::new(l6..l6 + 4)],
+                    cx,
+                ));
+
+                s.open_search(false, cx);
+                s.search_session.matcher.update_query("fn ", false);
+                s.update_search(cx);
+                assert_eq!(s.search_session.matcher.len(), 4);
+
+                *update_calls.borrow_mut() = 0;
+                batch_calls.borrow_mut().clear();
+                *fold_extract_calls.borrow_mut() = 0;
+
+                // Indent all 8 lines as one batch.
+                let edits: Vec<(Range<usize>, String)> = (0..8)
+                    .map(|row| {
+                        let off = s.text.line_start_offset(row);
+                        (off..off, "  ".to_string())
+                    })
+                    .collect();
+                s.replace_text_in_ranges(&edits, window, cx);
+
+                assert_eq!(*update_calls.borrow(), 0);
+                assert_eq!(*batch_calls.borrow(), vec![8]);
+                assert_eq!(*fold_extract_calls.borrow(), 1);
+                assert_eq!(s.search_session.matcher.len(), 4);
+                assert_eq!(s.display_map.fold_candidates().len(), 4);
+
+                // Undo should also batch into 1 highlighter call and 1 fold extraction.
+                s.undo(&Undo, window, cx);
+                assert_eq!(s.value(), doc);
+                assert_eq!(*update_calls.borrow(), 0);
+                assert_eq!(*batch_calls.borrow(), vec![8, 8]);
+                assert_eq!(*fold_extract_calls.borrow(), 2);
+                assert_eq!(s.search_session.matcher.len(), 4);
+                assert_eq!(s.display_map.fold_candidates().len(), 4);
+
+                // Redo should also batch into 1 highlighter call and 1 fold extraction.
+                s.redo(&Redo, window, cx);
+                assert_eq!(*update_calls.borrow(), 0);
+                assert_eq!(*batch_calls.borrow(), vec![8, 8, 8]);
+                assert_eq!(*fold_extract_calls.borrow(), 3);
+                assert_eq!(s.search_session.matcher.len(), 4);
+                assert_eq!(s.display_map.fold_candidates().len(), 4);
+            });
+        });
+    }
+
+    /// Batch range/point adjustment matches sequential single-edit adjustment across
+    /// insertions, deletions, replacements, and touching boundaries.
+    #[test]
+    fn test_adjust_range_for_edits_matches_sequential() {
+        use crate::input::decorations::{
+            adjust_range_for_edit, adjust_range_for_edits, prefix_deltas,
+        };
+
+        let batches: Vec<Vec<(Range<usize>, usize)>> = vec![
+            vec![(0..0, 4), (5..5, 4), (10..10, 4)],
+            vec![(0..3, 1), (3..5, 0), (5..5, 2), (8..12, 6)],
+            vec![(2..2, 3), (2..2, 2), (6..9, 0)],
+            vec![(0..10, 0)],
+            vec![(1..4, 2), (4..7, 5), (7..10, 1)],
+        ];
+
+        for edits in &batches {
+            let prefix = prefix_deltas(edits);
+            for start in 0..=14 {
+                for end in start..=14 {
+                    let range = start..end;
+                    let batched = adjust_range_for_edits(&range, edits, &prefix);
+
+                    // Apply sequentially from highest offset to lowest (same as replace_text_in_ranges).
+                    let mut seq = range.clone();
+                    for (edit_range, inserted_len) in edits.iter().rev() {
+                        seq = adjust_range_for_edit(&seq, edit_range, *inserted_len);
+                    }
+                    assert_eq!(
+                        batched, seq,
+                        "mismatch for range {range:?} with edits {edits:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// One keypress records a single edit with the text right after it.
@@ -15218,9 +15678,11 @@ impl InputBaseState<crate::input::InputMode> {
         &mut self,
         step: impl Into<Option<NumberStep>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.number_step = step.into();
+        // The step is reported to assistive technology, so re-render it.
+        cx.notify();
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
