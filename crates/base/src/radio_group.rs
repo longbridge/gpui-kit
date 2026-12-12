@@ -141,7 +141,11 @@ impl Element for RadioGroupScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stop(&self.registry, window);
+        if sync_tab_stop(&self.registry, window) {
+            // `window.refresh()` is ignored while drawing, so schedule the
+            // follow-up refresh on the next frame for radios to pick up the stop.
+            window.on_next_frame(|window, _| window.refresh());
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -161,7 +165,8 @@ impl Element for RadioGroupScope {
 
 /// Make exactly one enabled radio the group's tab stop: the focused radio
 /// while the group has focus, otherwise the checked radio, otherwise the first.
-fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
+/// Returns `true` when the chosen stop changed and radios need another render.
+fn sync_tab_stop(registry: &RadioRegistryRef, window: &Window) -> bool {
     let mut registry = registry.borrow_mut();
     let enabled = |entry: &&RadioEntry| !entry.disabled;
     let stop = registry
@@ -175,8 +180,9 @@ fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
 
     if registry.stop != stop {
         registry.stop = stop;
-        // Radios pick up the new stop when they next render.
-        window.refresh();
+        true
+    } else {
+        false
     }
 }
 
@@ -242,7 +248,9 @@ fn handle_key_down(
     cx.stop_propagation();
     window.prevent_default();
     window.focus(&target, cx);
-    sync_tab_stop(registry, window);
+    if sync_tab_stop(registry, window) {
+        window.refresh();
+    }
     // Selection follows focus in a radio group. The handler runs after the
     // registry borrow ends, because it usually rerenders the group.
     if let Some(on_change) = on_change {
@@ -408,9 +416,12 @@ mod tests {
             }
         });
         let after = view.read_with(cx, |this, _| this.after.clone());
-        // The second frame applies the tab stop chosen by the first.
+        // The first frame chooses the tab stop and schedules a next-frame refresh.
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
         cx.update(|window, cx| window.focus_next(cx));
         Fixture {
             cx,
@@ -492,6 +503,57 @@ mod tests {
             window.focus_prev(cx);
             let before = f.view.read(cx).before.clone();
             assert!(before.is_focused(window), "and one stop going back");
+        });
+    }
+
+    #[gpui::test]
+    fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
+        let changes: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let (view, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |window, cx| {
+                let before = cx.focus_handle().tab_stop(true);
+                before.focus(window, cx);
+                Harness {
+                    axis: Axis::Vertical,
+                    checked: Some(1),
+                    changes,
+                    before,
+                    after: cx.focus_handle().tab_stop(true),
+                }
+            }
+        });
+        let after = view.read_with(cx, |this, _| this.after.clone());
+
+        cx.run_until_parked();
+        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(
+            scheduled > 0,
+            "prepaint must schedule a follow-up frame when the tab stop changes"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "once installed, the group stops requesting frames"
+        );
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                !after.is_focused(window),
+                "Tab enters the radio group instead of skipping it"
+            );
+        });
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            *changes.borrow(),
+            vec![3],
+            "Tab landed on the checked radio (1), so Right skips disabled 2 to 3"
+        );
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(after.is_focused(window));
         });
     }
 }

@@ -12,6 +12,11 @@ on:
       - "crates/base/**"
       - "crates/story-web/**"
 
+# A newer push to the same pull request supersedes the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest

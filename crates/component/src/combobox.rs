@@ -397,10 +397,9 @@ where
     }
 
     /// Replace the underlying delegate (item data source).
-    pub fn set_items(&mut self, items: D, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.list.update(cx, |list, _| {
-            list.delegate_mut().delegate = items;
-        });
+    pub fn set_items(&mut self, items: D, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.replace_items(items, window, cx);
+        cx.notify();
     }
 
     /// Focus the trigger.
@@ -1518,6 +1517,49 @@ mod tests {
 
             state.update(cx, |s, cx| s.remove_selected_index(IndexPath::new(0), cx));
             assert_eq!(state.read(cx).selected_values(), &["Vue"]);
+        });
+    }
+
+    #[gpui::test]
+    fn replacing_items_reconciles_the_selection_and_snapshot(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let state = cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec!["main", "topic", "release"]),
+                    vec![IndexPath::new(1)],
+                    window,
+                    cx,
+                )
+                .multiple(true)
+            });
+            let list = state.read(cx).state.list.clone();
+
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    SearchableVec::new(vec!["release", "main", "topic"]),
+                    window,
+                    cx,
+                );
+            });
+
+            // "topic" moved from row 1 to row 2: cursor and selection follow it.
+            assert_eq!(state.read(cx).selected_values(), vec!["topic"]);
+            assert_eq!(state.read(cx).selection()[0].0, IndexPath::new(2));
+            assert_eq!(list.read(cx).selected_index(), Some(IndexPath::new(2)));
+            assert_eq!(
+                list.read(cx).delegate().selection_snapshot[0].0,
+                IndexPath::new(2)
+            );
+
+            // A selected value the new items no longer have is dropped.
+            state.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(vec!["other"]), window, cx);
+            });
+            assert!(state.read(cx).selected_values().is_empty());
+            assert!(state.read(cx).selection().is_empty());
+            assert!(list.read(cx).delegate().selection_snapshot.is_empty());
         });
     }
 

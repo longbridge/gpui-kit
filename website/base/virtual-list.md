@@ -39,7 +39,7 @@ v_virtual_list(
     sizes,
     |_this, range, _window, _cx| {
         range
-            .map(|ix| div().h_8().px_2().child(format!("Customer {ix}")))
+            .map(|ix| div().w_full().h_8().px_2().child(format!("Customer {ix}")))
             .collect()
     },
 )
@@ -50,6 +50,8 @@ v_virtual_list(
 The closure is handed a `Range<usize>` — only the visible slice, plus a small overdraw — and returns one element per index in that range. It receives `&mut V` for the entity you passed, so it can read your data without cloning it into the closure.
 
 Use `h_virtual_list` for a horizontal list; everything else is identical.
+
+Items are laid out independently. For full-width rows, set `.w_full()` on each row root in `v_virtual_list`. For full-height columns, set `.h_full()` on each column root in `h_virtual_list`.
 
 ## The size contract
 
