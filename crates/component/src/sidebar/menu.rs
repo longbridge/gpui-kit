@@ -449,6 +449,7 @@ pub struct SidebarMenuItem {
     collapsed: bool,
     click_to_toggle: bool,
     children: Vec<Self>,
+    prefix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
     suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
     disabled: bool,
     context_menu: Option<Rc<dyn Fn(PopupMenu, &mut Window, &mut App) -> PopupMenu + 'static>>,
@@ -472,6 +473,7 @@ impl SidebarMenuItem {
             click_to_open: false,
             click_to_toggle: false,
             children: Vec::new(),
+            prefix: None,
             suffix: None,
             disabled: false,
             context_menu: None,
@@ -492,6 +494,23 @@ impl SidebarMenuItem {
     /// Set the icon for the menu item
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Set the prefix for the menu item: an element at its start, before the
+    /// icon, such as an [`Avatar`](crate::avatar::Avatar).
+    ///
+    /// The prefix stays while the sidebar is collapsed, with the label as its
+    /// tooltip, as an icon does. A collapsed item with both shows the prefix
+    /// alone.
+    pub fn prefix<F, E>(mut self, builder: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) -> E + 'static,
+        E: IntoElement,
+    {
+        self.prefix = Some(Rc::new(move |window, cx| {
+            builder(window, cx).into_any_element()
+        }));
         self
     }
 
@@ -594,7 +613,8 @@ impl SidebarMenuItem {
     }
 
     fn collapsed_tooltip(&self) -> Option<SharedString> {
-        (self.collapsed && self.icon.is_some()).then(|| self.label.clone())
+        (self.collapsed && (self.icon.is_some() || self.prefix.is_some()))
+            .then(|| self.label.clone())
     }
 
     /// Accessible name for the submenu caret: the toggle is icon-only,
@@ -800,7 +820,17 @@ impl PreparedItem {
                             .bg(cx.theme().tokens.sidebar_accent)
                             .text_color(cx.theme().sidebar_accent_foreground)
                     })
-                    .when_some(item.icon.clone(), |this, icon| this.child(icon))
+                    .when_some(item.prefix.clone(), |this, prefix| {
+                        this.child(prefix(window, cx))
+                    })
+                    // Collapsed, a row shows one mark: its prefix if it has
+                    // one, else its icon.
+                    .when_some(
+                        item.icon
+                            .clone()
+                            .filter(|_| !(is_collapsed && item.prefix.is_some())),
+                        |this, icon| this.child(icon),
+                    )
                     .when(is_collapsed, |this| {
                         this.justify_center().when(is_active, |this| {
                             this.bg(cx.theme().tokens.sidebar_accent)
@@ -954,6 +984,15 @@ mod tests {
 
         assert!(expanded.collapsed_tooltip().is_none());
         assert!(iconless.collapsed_tooltip().is_none());
+    }
+
+    #[test]
+    fn collapsed_prefix_item_uses_label_as_tooltip() {
+        let item = SidebarMenuItem::new("Ada")
+            .prefix(|_, _| div())
+            .collapsed(true);
+
+        assert_eq!(item.collapsed_tooltip().as_deref(), Some("Ada"));
     }
 
     #[test]
@@ -1270,5 +1309,67 @@ mod tests {
             .map(|item| item.label.clone())
             .collect();
         assert_eq!(labels, ["Design", "Engineering"]);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn prefix_starts_the_row_and_is_its_one_mark_when_collapsed(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, px};
+        use gpui_base::test_support::find;
+
+        struct MenuHarness {
+            collapsed: bool,
+        }
+
+        impl Render for MenuHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                SidebarMenu::new()
+                    .collapsed(self.collapsed)
+                    .child(
+                        SidebarMenuItem::new("Ada")
+                            .icon(Icon::default())
+                            .prefix(|_, _| div().id("avatar").test_support().size(px(16.)))
+                            .suffix(|_, _| div().id("badge").test_support().size(px(16.))),
+                    )
+                    .render("menu", window, cx)
+            }
+        }
+
+        cx.update(crate::init);
+        let (harness, cx) = cx.add_window_view(|_, _| MenuHarness { collapsed: false });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let avatar = find(window, &[], &"avatar".into()).expect("prefix is drawn");
+            let badge = find(window, &[], &"badge".into()).expect("suffix is drawn");
+            assert!(
+                avatar.bounds().right() <= badge.bounds().left(),
+                "the prefix starts the row and the suffix ends it: {:?} {:?}",
+                avatar.bounds(),
+                badge.bounds()
+            );
+        });
+
+        cx.update(|window, cx| {
+            harness.update(cx, |harness, cx| {
+                harness.collapsed = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, _| {
+            let avatar =
+                find(window, &[], &"avatar".into()).expect("a collapsed row keeps its prefix");
+            let row = find(window, &[], &"sidebar-item".into()).expect("the row is drawn");
+            assert_eq!(
+                avatar.bounds().center().x,
+                row.bounds().center().x,
+                "a collapsed row shows its prefix alone, centered, without its icon"
+            );
+            assert!(
+                find(window, &[], &"badge".into()).is_none(),
+                "a collapsed row hides its suffix with its label"
+            );
+        });
     }
 }

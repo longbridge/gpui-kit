@@ -153,6 +153,17 @@ SidebarMenuItem::new("Notifications")
     )
 ```
 
+### 头像与前缀
+
+使用 `prefix` 在项目的开头、图标之前放置元素，例如用户的头像。Sidebar 折叠时它会保留，并以标签作为提示；同时设置了前缀和图标的项目此时只显示前缀。
+
+```rust
+use gpui_kit::component::avatar::Avatar;
+
+SidebarMenuItem::new("Jason Lee")
+    .prefix(|_, _| Avatar::new().name("Jason Lee").xsmall())
+```
+
 ### 右侧放置
 
 ```rust
