@@ -41,6 +41,9 @@ pub struct TextViewStyle {
     /// when `None`.
     table_row_hover: Option<Hsla>,
     is_dark: bool,
+    /// The text color of strong (`**bold**`) runs, or the surrounding text
+    /// color when `None`.
+    strong_color: Option<Hsla>,
 }
 
 impl PartialEq for TextViewStyle {
@@ -66,6 +69,7 @@ impl PartialEq for TextViewStyle {
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
+            && self.strong_color == other.strong_color
     }
 }
 
@@ -114,7 +118,24 @@ impl TextViewStyle {
             table_background: None,
             table_row_hover: None,
             is_dark,
+            strong_color: None,
         }
+    }
+
+    /// Sets the text color of strong (`**bold**`) runs, so emphasis can stand
+    /// out by color as well as weight, e.g. bright strong text over a muted
+    /// body.
+    ///
+    /// Inline code, highlight marks, and links take precedence over this color
+    /// (for example, `**[link](..)**` uses the link color).
+    pub fn with_strong_color(mut self, color: Hsla) -> Self {
+        self.strong_color = Some(color);
+        self
+    }
+
+    /// The text color of strong runs, if one was set.
+    pub(crate) fn strong_color(&self) -> Option<Hsla> {
+        self.strong_color
     }
 
     /// Sets the default body-text color.
