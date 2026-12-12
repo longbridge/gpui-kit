@@ -61,6 +61,7 @@ impl RenderOnce for Skeleton {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "test-support", not(feature = "gpui-fast")))]
     use super::*;
 
     /// The pulse owns the animation, not the element's whole opacity: a caller
