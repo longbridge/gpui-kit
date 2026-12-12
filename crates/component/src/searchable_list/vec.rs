@@ -218,8 +218,18 @@ impl<I: SearchableListItem> SearchableGroup<I> {
             .map(|(ix, _)| ix)
             .collect();
 
-        (!rows.is_empty() || self.title.to_lowercase().contains(&query.to_lowercase()))
-            .then_some(rows)
+        let title_matches = self.title.to_lowercase().contains(&query.to_lowercase());
+        if rows.is_empty() && !title_matches {
+            return None;
+        }
+
+        // A section with no rows is not rendered at all, so a group kept only
+        // by its title would be invisible. Show its rows instead.
+        Some(if rows.is_empty() {
+            (0..self.items.len()).collect()
+        } else {
+            rows
+        })
     }
 }
 
@@ -325,10 +335,11 @@ mod tests {
             assert_eq!(groups.position(&"Cranberry"), Some(IndexPath::new(0)));
             assert_eq!(groups.position(&"Blueberry"), None);
 
-            // A title match keeps the section, with only its matching rows.
+            // A title match keeps the section, and the section's rows are
+            // shown: a section with no rows is not rendered at all.
             _ = groups.perform_search("nuts", window, cx);
             assert_eq!(groups.sections_count(cx), 1);
-            assert_eq!(groups.items_count(0), 0);
+            assert_eq!(groups.items_count(0), 1);
 
             _ = groups.perform_search("b", window, cx);
             assert_eq!(groups.sections_count(cx), 2);
@@ -337,6 +348,25 @@ mod tests {
                 groups.position(&"Cranberry"),
                 Some(IndexPath::new(1).section(1))
             );
+        });
+    }
+
+    #[gpui::test]
+    fn test_searchable_group_title_match_shows_its_rows(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let mut groups = SearchableVec::new(vec![
+                SearchableGroup::new("Fruits").items(["Apple", "Banana"]),
+                SearchableGroup::new("Nuts").items(["Almond", "Walnut"]),
+            ]);
+
+            _ = groups.perform_search("nuts", window, cx);
+
+            assert_eq!(groups.sections_count(cx), 1);
+            assert_eq!(groups.items_count(0), 2);
+            assert_eq!(groups.item(IndexPath::new(0)), Some(&"Almond"));
+            assert_eq!(groups.item(IndexPath::new(1)), Some(&"Walnut"));
+            assert_eq!(groups.position(&"Walnut"), Some(IndexPath::new(1)));
         });
     }
 }

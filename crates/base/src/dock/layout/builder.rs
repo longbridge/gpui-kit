@@ -161,13 +161,25 @@ impl DockLayout {
                 )
             }
             BuilderKind::Tabs { panels, active_ix } => {
-                let ids = panels.iter().map(|(id, _)| *id).collect();
-                collected.extend(panels);
+                // A panel lives in one place, so a repeat mention anywhere in
+                // the layout is dropped and the first one kept.
+                let mut ids = Vec::with_capacity(panels.len());
+                let mut active = active_ix;
+                for (ix, (panel, view)) in panels.into_iter().enumerate() {
+                    if collected.iter().any(|(seen, _)| *seen == panel) {
+                        if ix < active_ix {
+                            active -= 1;
+                        }
+                        continue;
+                    }
+                    ids.push(panel);
+                    collected.push((panel, view));
+                }
                 PaneNode::new(
                     id,
                     NodeKind::Tabs {
                         panels: ids,
-                        active_ix,
+                        active_ix: active,
                     },
                 )
             }
@@ -301,5 +313,42 @@ mod tests {
             panic!("expected a tab group root");
         };
         assert_eq!(active_ix, 1);
+    }
+
+    #[gpui::test]
+    fn a_panel_described_twice_is_placed_once(cx: &mut TestAppContext) {
+        let (tree, panels, alpha, beta) = cx.update(|cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            let (alpha_id, beta_id) = (
+                PanelId::from(alpha.entity_id()),
+                PanelId::from(beta.entity_id()),
+            );
+            let (tree, panels) = PaneTree::from_layout(
+                DockLayout::h_split()
+                    .child(
+                        DockLayout::tabs()
+                            .panel(alpha.clone())
+                            .panel(alpha.clone())
+                            .panel(beta)
+                            .active_index(2),
+                        None,
+                    )
+                    .child(DockLayout::tabs().panel(alpha), None),
+                RootKind::Split,
+            );
+            (tree, panels, alpha_id, beta_id)
+        });
+
+        assert_eq!(tree.panels().collect::<Vec<_>>(), vec![alpha, beta]);
+        assert_eq!(
+            panels.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![alpha, beta]
+        );
+        let group = tree.find_panel_node(beta).unwrap();
+        let PaneRef::Tabs { active_ix, .. } = tree.find_node(group).unwrap().kind() else {
+            panic!("a panel lives in a tab group");
+        };
+        assert_eq!(active_ix, 1, "the described active panel stays displayed");
     }
 }

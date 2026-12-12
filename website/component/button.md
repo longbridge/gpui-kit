@@ -303,6 +303,26 @@ Button::new("details")
 `aria_expanded` is omitted unless set. It describes disclosure state and is
 independent of the button's visual `open` state.
 
+### Custom Pressed Style
+
+Use `Button::active` to extend the variant's pressed appearance, for example to
+remove a raised shadow while the button is held. The caller's refinement wins
+for fields it sets; other variant colors remain unchanged.
+
+The style also applies while pressing a selected button or an open popup trigger.
+It does not apply just because the button is selected/open, and never applies
+while disabled or loading. Calling `active` again replaces the previous custom
+refinement. Omitting it preserves the default appearance.
+
+```rust
+use gpui_kit::Styled as _;
+
+Button::new("raised")
+    .label("Press me")
+    .shadow_sm()
+    .active(|this| this.shadow_none())
+```
+
 ## Button Group
 
 ```rust

@@ -51,8 +51,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Div, DragMoveEvent, Empty, InteractiveElement as _,
-    IntoElement, ParentElement as _, Refineable as _, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    IntoElement, MouseButton, ParentElement as _, Refineable as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_base::dock::{DragPanel, PanelId};
 
@@ -247,18 +247,44 @@ fn wire(
         }),
         // Base clamps every position it is given against the area and the
         // opposite dock, so the drag is only a stream of pointer positions.
+        // The release is caught in the capture phase, hovered or not, so no
+        // element under the pointer can keep it from settling the resize.
         DockCommand::ResizeDock { placement } => element
-            .on_drag(ResizingDock(placement), |drag, _, _, cx| {
-                cx.stop_propagation();
-                cx.new(|_| *drag)
+            .on_drag(ResizingDock(placement), {
+                let contexts = contexts.clone();
+                move |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    contexts.begin_resize(placement);
+                    cx.new(|_| *drag)
+                }
             })
-            .on_drag_move(move |event: &DragMoveEvent<ResizingDock>, window, cx| {
-                if event.drag(cx).0 != placement {
-                    return;
+            .on_drag_move({
+                let contexts = contexts.clone();
+                move |event: &DragMoveEvent<ResizingDock>, window, cx| {
+                    if event.drag(cx).0 != placement {
+                        return;
+                    }
+                    // The release happened where this window could not see it.
+                    if event.event.pressed_button != Some(MouseButton::Left) {
+                        contexts.end_resize(placement, window, cx);
+                        cx.stop_active_drag(window);
+                        return;
+                    }
+                    if let Some(dock) = contexts.dock(placement) {
+                        dock.resize_to(event.event.position, window, cx);
+                    }
                 }
-                if let Some(dock) = contexts.dock(placement) {
-                    dock.resize_to(event.event.position, window, cx);
+            })
+            .capture_any_mouse_up({
+                let contexts = contexts.clone();
+                move |event, window, cx| {
+                    if event.button == MouseButton::Left {
+                        contexts.end_resize(placement, window, cx);
+                    }
                 }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                contexts.end_resize(placement, window, cx);
             }),
     }
 }

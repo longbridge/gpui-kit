@@ -292,6 +292,11 @@ where
     ) {
         if ix.section == 0 && ix.row == 0 {
             // If the item is the first item, scroll to the top.
+            //
+            // The top is applied to the offset right away, so an earlier
+            // deferred target must be dropped: the next frame would resolve it
+            // and scroll away from the top again.
+            self.deferred_scroll_to_index = None;
             let mut offset = self.scroll_handle.base_handle().offset();
             offset.y = px(0.);
             self.scroll_handle.base_handle().set_offset(offset);
@@ -404,8 +409,15 @@ where
         self.set_searching(true, window, cx);
         let search = self.delegate.perform_search(&query, window, cx);
 
-        if highlight_first && self.rows_cache.len() > 0 {
-            self._set_selected_index(Some(IndexPath::default()), window, cx);
+        if highlight_first {
+            // The row cache is a frame behind the delegate: a search may have
+            // emptied or refilled the list since the last render. Ask the
+            // delegate which row exists now, rather than the cache, so that
+            // Enter confirms the first match instead of a row that is gone.
+            let first = (0..self.delegate.sections_count(cx).max(1))
+                .find(|section| self.delegate.items_count(*section, cx) > 0)
+                .map(|section| IndexPath::default().section(section));
+            self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -560,6 +572,9 @@ where
                 .find(|section| self.delegate.items_count(*section, cx) > 0)
                 .map(|section| IndexPath::default().section(section))
         };
+        // Empty sections are skipped, so section 0 may render no header or
+        // footer. Measure the section the sample row comes from instead.
+        let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
         if let Some(index) = item_to_measure {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
@@ -569,14 +584,14 @@ where
 
         if let Some(mut el) = self
             .delegate
-            .render_section_header(0, window, cx)
+            .render_section_header(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_header_size = el.layout_as_root(available_space, window, cx);
         }
         if let Some(mut el) = self
             .delegate
-            .render_section_footer(0, window, cx)
+            .render_section_footer(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
@@ -1039,6 +1054,35 @@ mod measurement_tests {
         assert!(state.read_with(cx, |state, _| state.scroll_handle.offset().y) > end);
     }
 
+    #[gpui::test]
+    fn scrolling_to_the_top_supersedes_a_pending_scroll(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    // Queue a scroll to a row below the first screen.
+                    list.scroll_to_item(IndexPath::new(20), ScrollStrategy::Top, window, cx);
+                    assert!(list.deferred_scroll_to_index.is_some());
+
+                    // A jump to the top applies right away, so the queued
+                    // target must not be resolved on the next frame and scroll
+                    // away from the top again.
+                    list.scroll_to_item(IndexPath::default(), ScrollStrategy::Top, window, cx);
+                    assert!(
+                        list.deferred_scroll_to_index.is_none(),
+                        "the jump to the top supersedes the pending scroll"
+                    );
+                });
+                div()
+            },
+        );
+    }
+
     struct HeightProbe {
         list: Entity<ListState<Delegate>>,
         hold: bool,
@@ -1097,6 +1141,53 @@ mod measurement_tests {
                 assert_eq!(height.get(), px(36.), "reset releases the held height");
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_search_selects_the_first_row_of_its_results(cx: &mut TestAppContext) {
+        use crate::searchable_list::{SearchableVec, adapter::SearchableListAdapter};
+
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| {
+                    let adapter = SearchableListAdapter::new(
+                        SearchableVec::new(vec!["Rust", "Go", "Ruby"]),
+                        |_, _, _, _| {},
+                        |_, _, _| {},
+                        |_, _| div().into_any_element(),
+                    );
+                    ListState::new(adapter, window, cx).searchable(true)
+                });
+
+                list.update(cx, |list, cx| {
+                    // Seed the row cache as a first render would.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 5);
+
+                    // A search with no results leaves nothing selected, even
+                    // though the previous rows are still in the cache.
+                    list.set_query("zzz", window, cx);
+                    assert_eq!(list.selected_index(), None, "no row is left to select");
+
+                    // The empty result renders, then the next search selects
+                    // the first row of its results so Enter can confirm it.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 0);
+                    list.set_query("ru", window, cx);
+                    assert_eq!(
+                        list.selected_index(),
+                        Some(IndexPath::default()),
+                        "the first match is selected"
+                    );
+                });
+
+                div()
+            },
+        );
     }
 
     #[gpui::test]
@@ -1169,6 +1260,102 @@ mod measurement_tests {
                     let element = list.render(window, cx).into_element();
                     assert_eq!(element.a11y_role(), Some(Role::List));
                 });
+                div()
+            },
+        );
+    }
+
+    struct SectionedDelegate {
+        counts: Vec<usize>,
+    }
+
+    impl ListDelegate for SectionedDelegate {
+        type Item = ListItem;
+        fn sections_count(&self, _: &App) -> usize {
+            self.counts.len()
+        }
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.counts[section]
+        }
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+        fn render_item(
+            &mut self,
+            index: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(index.row))
+        }
+        fn render_section_header(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(24.)))
+        }
+        fn render_section_footer(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(16.)))
+        }
+    }
+
+    impl SectionedDelegate {
+        /// Empty sections are not rendered, so this delegate renders no
+        /// header or footer for them.
+        fn has_rows(&self, section: usize) -> bool {
+            self.counts.get(section).copied().unwrap_or(0) > 0
+        }
+    }
+
+    #[gpui::test]
+    fn measures_section_chrome_from_a_section_that_renders(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                for counts in [vec![0, 2], vec![2, 0]] {
+                    let list = cx.new(|cx| {
+                        ListState::new(
+                            SectionedDelegate {
+                                counts: counts.clone(),
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                    list.update(cx, |list, cx| {
+                        list.prepare_items_if_needed(window, cx);
+                        let section = counts.iter().position(|count| *count > 0).unwrap();
+                        for (entry, expected) in [
+                            (RowEntry::SectionHeader(section), px(24.)),
+                            (RowEntry::SectionFooter(section), px(16.)),
+                        ] {
+                            let position = list
+                                .rows_cache
+                                .entities
+                                .iter()
+                                .position(|row| *row == entry)
+                                .unwrap_or_else(|| panic!("{counts:?} renders {entry:?}"));
+                            assert_eq!(
+                                list.rows_cache.entries_sizes[position].height, expected,
+                                "{counts:?} measures {entry:?}"
+                            );
+                        }
+                    });
+                }
                 div()
             },
         );

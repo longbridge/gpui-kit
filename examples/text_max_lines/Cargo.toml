@@ -7,10 +7,10 @@ edition.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
-reqwest_client.workspace = true
+gpui-kit-native-http = { path = "../../crates/native-http" }
 
 [lints]
 workspace = true
 
 [features]
-gpui-fast = ["gpui-kit/gpui-fast"]
+gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit-native-http/gpui-fast"]

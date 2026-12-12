@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use anyhow::{Context as _, Result};
 use gpui_kit::component::{
     IconName, Root, Sizable,

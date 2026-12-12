@@ -139,8 +139,8 @@ gpui-kit = { version = "0.12", features = ["gpui-fast"] }
 ```
 
 Keep the same imports, initialization, and test macros; no application `[patch]`
-or crate alias is needed. The default backend remains the pinned upstream GPUI
-snapshot, selected by the default `gpui-pre` feature. To build on Fast alone and
+or crate alias is needed. The default backend uses the pinned [standalone GPUI](https://github.com/zed-industries/gpui) release.
+The `gpui-pre` feature keeps its existing name for compatibility. To build on Fast alone and
 skip compiling upstream GPUI, turn default features off and list the ones you use:
 
 ```toml
@@ -283,6 +283,10 @@ Software source and documentation code examples: [Apache-2.0](LICENSE-APACHE).
 
 Documentation prose and original illustrations in the Docs, Base, Component, and Shell sections (including Chinese translations) for which GPUI Kit holds licensing rights are also offered under [CC BY 4.0](LICENSE-DOCS.md). When copying or adapting that material, credit **GPUI Kit**, link to the source page and [CC BY 4.0 license](https://creativecommons.org/licenses/by/4.0/), and indicate changes. Existing Apache-2.0 permissions remain; earlier revisions retain their prior terms, and third-party contributions keep their own licenses unless separately authorized. Using facts or ideas without copying protected expression does not require attribution under CC BY 4.0.
 
-- Built on [GPUI](https://github.com/zed-industries/zed), the UI framework from Zed Industries, also Apache-2.0. The `gpui-pre-*` crates are snapshots of it, published with Zed's license and notices intact.
+- Built on [GPUI](https://github.com/zed-industries/gpui), the UI framework from Zed Industries, also Apache-2.0. The `gpui-pre-*` crates are snapshots of it, published with Zed's license and notices intact.
 - UI design based on [shadcn/ui](https://ui.shadcn.com), some from [Reui](https://reui.io).
 - Icons from [Lucide](https://lucide.dev).
+
+Button pressed-style contribution.[^ai-curated]
+
+[^ai-curated]: The `Button::active` builder, its pressed-style rendering changes, regression tests, story example, and English/Chinese documentation were curated with AI assistance: Anthropic for the original proposal, and OpenAI for the corrected implementation, expanded tests, and documentation.

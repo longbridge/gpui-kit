@@ -1,5 +1,5 @@
 use gpui_base::LogicalStyledExt as _;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Axis, Corners, Edges, ElementId, InteractiveElement, IntoElement,
@@ -276,6 +276,7 @@ pub struct ToggleGroup {
     disabled: bool,
     segmented: bool,
     single: bool,
+    accessibility_label: Option<SharedString>,
     items: Vec<Toggle>,
     on_click: Option<Rc<dyn Fn(&Vec<bool>, &mut Window, &mut App) + 'static>>,
 }
@@ -291,6 +292,7 @@ impl ToggleGroup {
             disabled: false,
             segmented: false,
             single: false,
+            accessibility_label: None,
             items: Vec::new(),
             on_click: None,
         }
@@ -340,6 +342,16 @@ impl ToggleGroup {
         self.single = true;
         self
     }
+
+    /// Set the name a screen reader announces for the group, such as
+    /// "Working days" for a row of weekday toggles.
+    ///
+    /// The group is exposed as a toolbar, and each toggle is named on its own;
+    /// this names what the toggles are for. Nothing is added to the screen.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
 }
 
 impl Sizable for ToggleGroup {
@@ -374,18 +386,26 @@ impl RenderOnce for ToggleGroup {
         let disabled = self.disabled;
         let single = self.single;
         let items_len = self.items.len();
-        let checks = self
-            .items
-            .iter()
-            .map(|item| item.checked)
-            .collect::<Vec<bool>>();
-        let clicked_index = Rc::new(Cell::new(None));
+        // One shared snapshot: every item computes its own next state,
+        // because a keyboard click runs only the focused item's listener,
+        // never the group's.
+        let checks = Rc::new(
+            self.items
+                .iter()
+                .map(|item| item.checked)
+                .collect::<Vec<bool>>(),
+        );
+        let on_click = self.on_click;
         // Adjacent segments touch, so the focused one's ring is painted above
         // the rest rather than under its right-hand neighbour.
         let focus_ring_layer = (self.segmented && items_len > 1).then(FocusRingLayer::default);
 
         BaseToggleGroup::new(self.id)
             .axis(Axis::Horizontal)
+            .when_some(self.accessibility_label, |this, label| {
+                this.aria_label(label)
+            })
+            // Each item owns its click, so the group itself listens for none.
             .child(
                 crate::h_flex()
                     .flex_row_dir(cx)
@@ -394,7 +414,6 @@ impl RenderOnce for ToggleGroup {
                     .refine_style(&self.style)
                     .children(self.items.into_iter().enumerate().map({
                         {
-                            let clicked_index = clicked_index.clone();
                             let focus_ring_layer = focus_ring_layer.clone();
                             move |(ix, mut item)| {
                                 item.focus_ring_layer = focus_ring_layer.clone();
@@ -442,37 +461,32 @@ impl RenderOnce for ToggleGroup {
                                 };
 
                                 let effective_disabled = disabled || item.disabled;
-                                let clicked_index = clicked_index.clone();
+                                let checks = checks.clone();
+                                let on_click = on_click.clone();
                                 item.disabled(effective_disabled)
                                     .with_size(self.size)
                                     .with_variant(self.variant)
-                                    .on_click(move |_, _, cx| {
-                                        clicked_index.set(Some(ix));
-                                        cx.propagate();
+                                    // Overridden even without a group callback,
+                                    // so an item's own never runs.
+                                    .on_click(move |_, window, cx| {
+                                        let Some(on_click) = on_click.as_ref() else {
+                                            return;
+                                        };
+                                        // A single group clears every other
+                                        // item; activating its checked item
+                                        // still flips that one off.
+                                        let mut next = if single {
+                                            vec![false; checks.len()]
+                                        } else {
+                                            checks.as_ref().clone()
+                                        };
+                                        next[ix] = !checks[ix];
+                                        on_click(&next, window, cx);
                                     })
                             }
                         }
                     }))
                     .when_some(focus_ring_layer, |this, layer| this.child(layer.overlay())),
-            )
-            .when_some(
-                (!disabled).then_some(self.on_click).flatten(),
-                |this, on_click| {
-                    this.on_click(move |_, window, cx| {
-                        let Some(ix) = clicked_index.take() else {
-                            return;
-                        };
-                        // A single group clears every other item; clicking its
-                        // checked item still flips that one off.
-                        let mut next = if single {
-                            vec![false; checks.len()]
-                        } else {
-                            checks.clone()
-                        };
-                        next[ix] = !checks[ix];
-                        on_click(&next, window, cx);
-                    })
-                },
             )
     }
 }
@@ -642,14 +656,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback(
-        cx: &mut TestAppContext,
-    ) {
+    fn toggle_group_keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
         let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(child_clicks.get(), 0);
-        assert!(changes.borrow().is_empty());
+        assert_eq!(changes.borrow().as_slice(), &[vec![false, false]]);
+    }
+
+    #[gpui::test]
+    fn a_keyboard_click_on_a_single_group_clears_the_checked_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |_, _| SelectionHarness {
+                single: true,
+                changes,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The first item is checked; keyboard activation clears it, as a
+        // pointer click on it does.
+        cx.update(|window, cx| window.focus_next(cx));
+        activate_key(cx, "enter");
+        assert_eq!(changes.borrow().as_slice(), &[vec![false, false, false]]);
     }
 
     /// Three 60 px items with no gap, so the pointer reaches each of them at
@@ -789,6 +820,37 @@ mod tests {
         cx.simulate_click(point(px(90.), px(16.)), Modifiers::default());
         draw(cx);
         assert_eq!(color.get(), Some(foreground));
+    }
+
+    #[gpui::test]
+    fn accessibility_label_names_the_group(cx: &mut TestAppContext) {
+        struct Harness;
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                ToggleGroup::new("days")
+                    .accessibility_label("Working days")
+                    .child(Toggle::new("mon").label("Mon"))
+                    .child(Toggle::new("tue").label("Tue"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        let toolbars = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "Toolbar")
+            .collect::<Vec<_>>();
+        assert_eq!(toolbars.len(), 1, "{tree:#}");
+        assert_eq!(toolbars[0]["aria"]["label"], "Working days", "{tree:#}");
     }
 
     #[cfg(feature = "test-support")]
