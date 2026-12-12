@@ -6,7 +6,7 @@
 //! collapse affordances, the drop placeholder, and the styled drag preview.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
     rc::Rc,
     sync::Arc,
@@ -14,9 +14,9 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, Empty,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     LogicalStyledExt as _,
@@ -240,6 +240,9 @@ pub(crate) struct TabGroupSkin {
     /// into view. The old dock recorded this at the moment of selection; the
     /// group now owns selection, so the skin notices instead of being told.
     last_active_ix: Rc<Cell<Option<usize>>>,
+    /// Lent to the menu built only to ask whether it has entries. That menu is
+    /// never shown, so it needs no focus handle of its own each frame.
+    menu_probe_focus: OnceCell<FocusHandle>,
 }
 
 impl TabGroupSkin {
@@ -248,6 +251,17 @@ impl TabGroupSkin {
             shared,
             scroll_handle: ScrollHandle::default(),
             last_active_ix: Rc::new(Cell::new(None)),
+            menu_probe_focus: OnceCell::new(),
+        }
+    }
+
+    /// Whether the header is a tab strip, rather than a title row or nothing,
+    /// for this many visible panels. Counting past two changes nothing.
+    fn draws_tab_strip(&self, visible: usize) -> bool {
+        match visible {
+            0 => false,
+            1 => self.shared.panel_style() == PanelStyle::TabBar,
+            _ => true,
         }
     }
 
@@ -316,7 +330,7 @@ impl TabGroupSkin {
 
         let area = self.shared.area().clone();
         Some(
-            Button::new(SharedString::from(format!("toggle-dock:{:?}", placement)))
+            Button::new(("toggle-dock", placement as usize))
                 .icon(icon)
                 .xsmall()
                 .ghost()
@@ -340,7 +354,7 @@ impl TabGroupSkin {
     /// and the ellipsis menu.
     fn render_toolbar(
         &self,
-        group: &TabGroupContext,
+        group: &Rc<TabGroupContext>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Div> {
@@ -363,9 +377,9 @@ impl TabGroupSkin {
         let has_menu = closable
             || menu_zoom
             || panel.as_ref().is_some_and(|panel| {
-                panel
-                    .dropdown_menu(PopupMenu::new(cx), window, cx)
-                    .has_enabled_items()
+                let focus_handle = self.menu_probe_focus.get_or_init(|| cx.focus_handle());
+                let probe = PopupMenu::with_focus_handle(focus_handle.clone());
+                panel.dropdown_menu(probe, window, cx).has_enabled_items()
             });
         let zoom = match (zoomed, toolbar_zoom) {
             (true, _) => Some(("zoom-out", IconName::Minimize, t!("Dock.Zoom Out"))),
@@ -435,7 +449,7 @@ impl TabGroupSkin {
     /// The one-panel title bar: no tabs, just the title and the controls.
     fn render_title(
         &self,
-        group: &TabGroupContext,
+        group: &Rc<TabGroupContext>,
         ix: usize,
         window: &mut Window,
         cx: &mut App,
@@ -541,7 +555,8 @@ impl TabGroupSkin {
     /// The full tab bar.
     fn render_tabs(
         &self,
-        group: &TabGroupContext,
+        group: &Rc<TabGroupContext>,
+        visible: &[usize],
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -561,19 +576,14 @@ impl TabGroupSkin {
         let tabs_count = group.panels().len();
         let active_ix = group.active_ix();
         let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
-        let visible: Vec<usize> = group
-            .panels()
-            .iter()
-            .enumerate()
-            .filter(|(_, panel)| panel.visible(cx))
-            .map(|(ix, _)| ix)
-            .collect();
-        let displayed_ix = displayed.and_then(|displayed| {
-            group
+        // `is_panel_closable` looks the panel up in the group, so asking it
+        // once, for any closable panel, answers the group's part for all tabs.
+        let closes_tabs = !collapsed
+            && group
                 .panels()
                 .iter()
-                .position(|panel| panel.panel_id(cx) == displayed)
-        });
+                .find(|panel| panel.closable(cx))
+                .is_some_and(|panel| group.is_panel_closable(panel.panel_id(cx), cx));
 
         // Bring a newly displayed tab into view. The group owns selection now,
         // so the skin notices the change rather than being told about it.
@@ -611,11 +621,11 @@ impl TabGroupSkin {
             })
             .children(
                 visible
-                    .into_iter()
-                    .map(|ix| {
+                    .iter()
+                    .map(|&ix| {
                         let panel = &group.panels()[ix];
                         let panel_id = panel.panel_id(cx);
-                        let can_close = !collapsed && group.is_panel_closable(panel_id, cx);
+                        let can_close = closes_tabs && panel.closable(cx);
                         let handle = PanelHandle::of(panel);
                         let drag = tab_drag(group, ix, cx);
 
@@ -682,7 +692,7 @@ impl TabGroupSkin {
                             // comparison is against the panel on screen, not
                             // the stored index: a hidden displayed tab falls
                             // back to the first visible one.
-                            .selected(!collapsed && Some(ix) == displayed_ix)
+                            .selected(!collapsed && Some(panel_id) == displayed)
                             .on_click({
                                 let group = group.clone();
                                 let area = self.shared.area().clone();
@@ -839,6 +849,7 @@ impl TabGroupRenderer for TabGroupSkin {
             // A collapsed group is a strip of tabs with no content, and the
             // actions act on content. The old dock gated them the same way.
             .when(!group.is_collapsed(), |this| {
+                let group = Rc::new(group.clone());
                 this.on_action({
                     let group = group.clone();
                     move |_: &ToggleZoom, window, cx| {
@@ -853,15 +864,12 @@ impl TabGroupRenderer for TabGroupSkin {
                         group.toggle_zoom(window, cx);
                     }
                 })
-                .on_action({
-                    let group = group.clone();
-                    move |_: &ClosePanel, window, cx| {
-                        let Some(panel) = group.active_panel() else {
-                            return;
-                        };
-                        let panel = panel.panel_id(cx);
-                        group.close(panel, window, cx);
-                    }
+                .on_action(move |_: &ClosePanel, window, cx| {
+                    let Some(panel) = group.active_panel() else {
+                        return;
+                    };
+                    let panel = panel.panel_id(cx);
+                    group.close(panel, window, cx);
                 })
             })
     }
@@ -872,7 +880,13 @@ impl TabGroupRenderer for TabGroupSkin {
         _: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
-        let padded = group.panels().len() > 1
+        let visible = group
+            .panels()
+            .iter()
+            .filter(|panel| panel.visible(cx))
+            .take(2)
+            .count();
+        let padded = self.draws_tab_strip(visible)
             && group
                 .active_panel()
                 .and_then(PanelHandle::of)
@@ -897,18 +911,17 @@ impl TabGroupRenderer for TabGroupSkin {
             .map(|(ix, _)| ix)
             .collect();
 
-        match visible.as_slice() {
-            [] => Empty.into_any_element(),
-            [ix] if self.shared.panel_style() == PanelStyle::Auto => {
-                // A panel that draws its own chrome declines the title bar.
-                let panel = &group.panels()[*ix];
-                if PanelHandle::of(panel).is_some_and(|handle| !handle.title_bar(cx)) {
-                    return Empty.into_any_element();
-                }
-                self.render_title(group, *ix, window, cx)
-            }
-            _ => self.render_tabs(group, window, cx),
+        if self.draws_tab_strip(visible.len()) {
+            return self.render_tabs(&Rc::new(group.clone()), &visible, window, cx);
         }
+        let [ix] = *visible.as_slice() else {
+            return Empty.into_any_element();
+        };
+        // A panel that draws its own chrome declines the title bar.
+        if PanelHandle::of(&group.panels()[ix]).is_some_and(|handle| !handle.title_bar(cx)) {
+            return Empty.into_any_element();
+        }
+        self.render_title(&Rc::new(group.clone()), ix, window, cx)
     }
 
     fn render_active_panel(
@@ -1985,6 +1998,60 @@ mod tests {
             without,
             with_title + px(30.),
             "the 30px the title bar took go to the panel instead"
+        );
+    }
+
+    /// The content region is padded below a tab strip and not below a title
+    /// row, so the padding follows what the header draws — the visible panels
+    /// and the panel style — not how many panels the group holds.
+    #[gpui::test]
+    fn content_padding_follows_the_tab_strip(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+
+        // The height the first panel gets in a group of `count` panels, the
+        // ones after it hidden when `hide_rest` is set.
+        let measure =
+            |cx: &mut TestAppContext, style: PanelStyle, count: usize, hide_rest: bool| {
+                let height = Rc::new(Cell::new(px(0.)));
+                let mut skin = None;
+                let (area, cx) = cx.add_window_view(|window, cx| {
+                    let this = DockSkin::new(cx);
+                    skin = Some(this.clone());
+                    DockArea::new("skin", None, window, cx).with_renderer(this)
+                });
+                let measured = height.clone();
+                cx.update(|window, cx| {
+                    skin.expect("built with the area")
+                        .set_panel_style(style, cx);
+                    let first = panel_handle(MeasuredProbe::new(measured, cx));
+                    let layout =
+                        (1..count).fold(DockLayout::tabs().panel_view(first, cx), |layout, _| {
+                            let rest = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
+                            rest.update(cx, |rest, cx| rest.set_visible(!hide_rest, cx));
+                            layout.panel_view(panel_handle(rest), cx)
+                        });
+                    area.update(cx, |area, cx| area.set_center(layout, window, cx));
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| crate::test_redraw(window, cx));
+                height.get()
+            };
+
+        let title_row = measure(cx, PanelStyle::Auto, 1, false);
+        let tab_strip = measure(cx, PanelStyle::Auto, 2, false);
+        assert!(
+            tab_strip > px(0.) && tab_strip < title_row,
+            "a tab strip pads the content below it: {tab_strip:?} vs {title_row:?}"
+        );
+        assert_eq!(
+            measure(cx, PanelStyle::TabBar, 1, false),
+            tab_strip,
+            "a lone panel drawn with a tab strip is padded like two"
+        );
+        assert_eq!(
+            measure(cx, PanelStyle::Auto, 2, true),
+            title_row,
+            "a hidden panel leaves a title row, unpadded like a lone panel"
         );
     }
 
