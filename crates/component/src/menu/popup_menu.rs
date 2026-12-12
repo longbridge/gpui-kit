@@ -1628,7 +1628,7 @@ impl PopupMenu {
                 )
                 .when(selected, |this| {
                     let menu = menu.clone();
-                    let priority = self.priority + 1;
+                    let priority = gpui_base::layer_priority(self.priority + 1);
                     let (corner, anchor) = submenu_attachment(LayoutDirection::global(cx).is_rtl());
                     // Built once the item is placed and attached to it, with no
                     // offset: a platform that places popups itself flips it

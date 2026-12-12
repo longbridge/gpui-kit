@@ -169,7 +169,7 @@ pub use otp_input::{OtpEvent, OtpInput, OtpState};
 pub use pagination::{Pagination, PaginationItem, PaginationState};
 pub use plot::PlotMotion;
 pub use popover::{Popover, PopoverState};
-pub use popup::{POPUP_PRIORITY, Popup, logical_anchor};
+pub use popup::{POPUP_PRIORITY, Popup, TOP_PRIORITY, layer_priority, logical_anchor};
 pub use positioner::{Align, Positioner, ResolvedPosition};
 pub use progress::{Progress, ProgressIndicator, ProgressTrack};
 pub use radio::{Radio, RadioStyles};

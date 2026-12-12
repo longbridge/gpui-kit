@@ -295,9 +295,9 @@ impl WindowState {
             _ => (None, None, None, None),
         };
 
-        // Base dialogs are deferred at 10 + their layer index. Defer the whole
-        // notification stack after every dialog, including embedded Base forms.
-        let priority = 11 + root.read(cx).active_dialogs.len();
+        // Defer the whole notification stack after every dialog and its
+        // popups, including embedded Base forms.
+        let priority = gpui_base::TOP_PRIORITY;
         // Keep toasts out from under the system bars and the on-screen keyboard.
         let safe_insets = window_border::window_safe_insets(window);
 
