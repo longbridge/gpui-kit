@@ -817,7 +817,9 @@ mod tests {
         assert!(!has_window_controls(&mut hidden));
     }
 
-    #[cfg(feature = "test-support")]
+    // macOS leaves the controls to the system, and the Linux test window is
+    // server-side decorated, so only Windows draws them here.
+    #[cfg(all(feature = "test-support", target_os = "windows"))]
     #[gpui::test]
     fn window_controls_are_named_buttons(cx: &mut TestAppContext) {
         use gpui::{ElementId, Role};
