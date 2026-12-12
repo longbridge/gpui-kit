@@ -7,7 +7,7 @@
 extern crate gpui_fast as gpui;
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, div, px, size,
+    Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, px, size,
 };
 use gpui_component::{alert::Alert, h_flex, init};
 
