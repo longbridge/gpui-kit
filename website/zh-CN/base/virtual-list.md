@@ -23,13 +23,17 @@ use gpui_kit::{px, size};
 
 let sizes = Rc::new(vec![size(px(280.), px(32.)); 100_000]);
 v_virtual_list(cx.entity(), "customers", sizes, |_this, range, _window, _cx| {
-    range.map(|ix| div().h_8().px_2().child(format!("Customer {ix}"))).collect()
+    range
+        .map(|ix| div().w_full().h_8().px_2().child(format!("Customer {ix}")))
+        .collect()
 })
 .track_scroll(&self.scroll_handle)
 .size_full()
 ```
 
 闭包只收到可见范围及少量超绘制，并为每个索引返回一个元素。横向列表使用 `h_virtual_list`。
+
+每个列表项都独立布局。要让纵向列表的行铺满视口宽度，请在行的根元素上设置 `.w_full()`；横向列表则在列的根元素上设置 `.h_full()`，使其铺满视口高度。
 
 ## 尺寸契约
 

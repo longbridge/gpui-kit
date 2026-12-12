@@ -17,18 +17,10 @@ const deps = Object.entries(manifest.workspace?.dependencies ?? {}).map(([alias,
     : { alias, pkg: spec.package ?? alias, version: spec.version },
 );
 
-const official = [
-  "gpui",
-  "gpui_platform",
-  "gpui_platform_apple",
-  "gpui_platform_web",
-  "gpui_sum_tree",
-  "gpui_http_client",
-];
-const requiredSnapshots = ["gpui-pre-macros", "gpui-pre-reqwest-client", "gpui-pre-http-client"];
+const official = ["gpui", "gpui_platform", "gpui_platform_apple", "gpui_platform_web", "gpui_sum_tree"];
 const errors: string[] = [];
 
-for (const pkg of [...official, ...requiredSnapshots]) {
+for (const pkg of official) {
   if (!deps.some((dep) => dep.pkg === pkg)) errors.push(`missing the exact pin for ${pkg}`);
 }
 

@@ -584,7 +584,7 @@ impl TabGroup {
             (_, None) => (source, 0),
         };
 
-        self.drop_indicator = Some(DropIndicator::new(
+        let indicator = Some(DropIndicator::new(
             bounds,
             placement,
             from,
@@ -592,6 +592,10 @@ impl TabGroup {
             drag_session_id,
             epoch,
         ));
+        if self.drop_indicator == indicator {
+            return;
+        }
+        self.drop_indicator = indicator;
         cx.notify();
     }
 
@@ -1372,6 +1376,35 @@ mod tests {
             moved.to(),
             DropPlaceholderBounds::for_placement(bounds, Some(Placement::Right))
         );
+    }
+
+    /// A drag moving within one drop zone produces the same indicator on
+    /// every move, and must not redraw the group each time.
+    #[gpui::test]
+    fn an_unchanged_drop_indicator_does_not_redraw(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let redraws = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let redraws = redraws.clone();
+            cx.observe(&group, move |_, _| redraws.set(redraws.get() + 1))
+        });
+
+        let sync = |placement: Option<Placement>, x: f32, cx: &mut VisualTestContext| {
+            let source = DropPlaceholderBounds::new(point(px(x), px(10.)), size(px(96.), px(30.)));
+            cx.update(|_, cx| {
+                group.update(cx, |group, cx| {
+                    group.sync_drop_placeholder(content_bounds(), placement, 42, source, cx)
+                })
+            });
+        };
+
+        sync(Some(Placement::Left), 10., cx);
+        assert_eq!(redraws.get(), 1);
+        sync(Some(Placement::Left), 20., cx);
+        assert_eq!(redraws.get(), 1, "the pointer moved within the same zone");
+        sync(Some(Placement::Right), 30., cx);
+        assert_eq!(redraws.get(), 2, "the target moved");
     }
 
     /// The indicator is hit state, not a latch: a drag cancelled while

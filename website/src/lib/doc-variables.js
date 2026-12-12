@@ -15,6 +15,10 @@ import { visit } from 'unist-util-visit';
 
 const VARIABLE = /\{\{\s*([a-z_]+)\s*\}\}/g;
 
+// Packages whose workspace pin names the GPUI snapshot, in order of preference.
+// `script/build-website-versions` reads the same list for versioned builds.
+const GPUI_PRE_PACKAGES = ['gpui-pre', 'gpui-pre-macros'];
+
 function readGpuiKitVersion() {
   if (process.env.GPUI_KIT_VERSION) return process.env.GPUI_KIT_VERSION;
   const tag = process.env.PUBLIC_SITE_VERSION?.match(/^v(\d+\.\d+\.\d+)$/);
@@ -28,10 +32,18 @@ function readGpuiPreVersion() {
   if (process.env.GPUI_PRE_VERSION) return process.env.GPUI_PRE_VERSION;
   const manifest = resolve(process.cwd(), '..', 'Cargo.toml');
   if (!existsSync(manifest)) return undefined;
-  // Match the package rather than relying on its workspace alias.
-  const pin = readFileSync(manifest, 'utf8')
-    .match(/^[A-Za-z0-9_-]+\s*=\s*\{[^}\n]*package\s*=\s*"gpui-pre"[^}\n]*version\s*=\s*"=?([^"]+)"/m);
-  return pin?.[1];
+  const source = readFileSync(manifest, 'utf8');
+  // Match the package rather than relying on its workspace alias. Since the
+  // default runtime moved to official GPUI the workspace pins only the macros
+  // of the snapshot, so that pin names the snapshot when `gpui-pre` is absent.
+  for (const name of GPUI_PRE_PACKAGES) {
+    const pin = source.match(new RegExp(
+      `^[A-Za-z0-9_-]+\\s*=\\s*\\{[^}\\n]*package\\s*=\\s*"${name}"[^}\\n]*version\\s*=\\s*"=?([^"]+)"`,
+      'm',
+    ));
+    if (pin) return pin[1];
+  }
+  return undefined;
 }
 
 const resolvers = {

@@ -14,6 +14,22 @@ extend-ignore-re = [
     'pt-BR: "Atual aceita"',
     # Valid Spanish translation of "Conflicts".
     'es: "Conflictos"',
+    # Valid Danish translations.
+    'da: "Januar"',
+    'da: "Februar"',
+    'da: "Juni"',
+    'da: "Juli"',
+    'da: "Oktober"',
+    'da: "Erstat alle"',
+    'da: "Nulstil alle"',
+    'da: "Giv %\{value\} ud af %\{max\}"',
+    # Valid French translations.
+    'fr: "Aucun paramètre correspondant"',
+    'fr: "Noter %\{value\} sur %\{max\}"',
+    'fr: "Diapositive %\{current\} sur %\{total\}"',
+    'fr: "Question %\{current\} sur %\{total\}"',
+    'fr: "Conflits"',
+    'fr: "Ancêtre commun"',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]

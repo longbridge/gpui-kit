@@ -63,6 +63,15 @@ pub(crate) fn unclamped_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl
 
     move |t: f32| {
         let t = t.clamp(0.0, 1.0);
+        // The curve passes through (0, 0) and (1, 1). Return those endpoints
+        // exactly: the polynomial's rounding error otherwise leaves them a
+        // few ULP off, e.g. 0.99999994 at t = 1.
+        if t == 0.0 {
+            return 0.0;
+        }
+        if t == 1.0 {
+            return 1.0;
+        }
         // `t` is elapsed progress along x, not the curve parameter: solve
         // `x(s) = t` before sampling y, otherwise the curve reads much slower
         // than the same control points do in CSS.
@@ -265,7 +274,7 @@ pub type Transition = EffectTransition;
 
 #[cfg(test)]
 mod tests {
-    use super::cubic_bezier;
+    use super::{cubic_bezier, unclamped_cubic_bezier};
 
     #[test]
     fn cubic_bezier_matches_engine_published_values() {
@@ -385,6 +394,24 @@ mod tests {
                 // The public `cubic_bezier` keeps its output in [0, 1].
                 assert!((0.0..=1.0).contains(&y), "ease({t}) = {y} out of range");
             }
+        }
+    }
+
+    #[test]
+    fn cubic_bezier_hits_exact_endpoints() {
+        // The polynomial's rounding error leaves t = 1 at 0.99999994 for
+        // (0, 0.1, 0, 0); the curve is defined to pass through (0, 0) and
+        // (1, 1).
+        for (x1, y1, x2, y2) in [
+            (0.0, 0.1, 0.0, 0.0),
+            (0.0, 0.1, 0.0, 2.0),
+            (1.0, -0.4, 0.35, 0.95),
+            (0.175, 0.885, 0.32, 1.275),
+        ] {
+            assert_eq!(cubic_bezier(x1, y1, x2, y2)(0.0), 0.0);
+            assert_eq!(cubic_bezier(x1, y1, x2, y2)(1.0), 1.0);
+            assert_eq!(unclamped_cubic_bezier(x1, y1, x2, y2)(0.0), 0.0);
+            assert_eq!(unclamped_cubic_bezier(x1, y1, x2, y2)(1.0), 1.0);
         }
     }
 

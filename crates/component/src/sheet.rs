@@ -4,8 +4,8 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DefiniteLength, DismissEvent, Edges,
     EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, StyleRefinement, Styled, Window, WindowControlArea, div,
-    prelude::FluentBuilder as _, px, rems,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     ElementExt as _, LayoutDirection, LogicalStyledExt as _, Sheet as BaseSheet,
@@ -64,6 +64,7 @@ pub struct Sheet {
     resizable: bool,
     on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     title: Option<AnyElement>,
+    accessible_title: Option<SharedString>,
     footer: Option<AnyElement>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -81,6 +82,7 @@ impl Sheet {
             selection_scope: TextSelectionScopeId::default(),
             resizable: true,
             title: None,
+            accessible_title: None,
             footer: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
@@ -91,7 +93,10 @@ impl Sheet {
     }
 
     /// Sets the title of the sheet.
-    pub fn title(mut self, title: impl IntoElement) -> Self {
+    ///
+    /// A plain-text title also names the sheet for assistive technology.
+    pub fn title(mut self, title: impl IntoElement + 'static) -> Self {
+        self.accessible_title = crate::dialog::plain_text(&title);
         self.title = Some(title.into_any_element());
         self
     }
@@ -202,6 +207,16 @@ impl RenderOnce for Sheet {
             .test_support()
             .absolute()
             .occlude()
+            .role(Role::Dialog)
+            .when_some(self.accessible_title.clone(), |this, title| {
+                this.aria_label(title)
+            })
+            // GPUI has no `aria_modal` setter. A sheet with an overlay is
+            // modal: assistive technology must treat the content outside it
+            // as inert. Without the overlay the app beneath stays usable.
+            .when(self.overlay, |this| {
+                this.a11y_synthetic_children(|builder| builder.parent_node().set_modal())
+            })
             .bg(cx.theme().tokens.background)
             .border_color(cx.theme().border)
             .shadow_xl()
@@ -485,6 +500,114 @@ mod tests {
         assert_eq!(
             physical_placement(Placement::Right, LayoutDirection::Ltr),
             Placement::Right
+        );
+    }
+
+    /// The dialog nodes of the last frame, by accessible name.
+    fn a11y_dialogs(cx: &mut VisualTestContext) -> Vec<Option<String>> {
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let mut dialogs: Vec<_> = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Dialog")
+            .map(|aria| aria["label"].as_str().map(str::to_owned))
+            .collect();
+        dialogs.sort();
+        dialogs
+    }
+
+    /// A sheet is a modal surface with a close button, so assistive
+    /// technology must see a dialog named by its title, as it does for a
+    /// dialog. Without a role and a name the whole sheet is absent from the
+    /// accessibility tree: only its close button can be reached.
+    #[gpui::test]
+    fn a_sheet_is_a_dialog_named_by_its_title_for_assistive_technology(cx: &mut TestAppContext) {
+        let (cx, _) = window(cx);
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(a11y_dialogs(cx), [Some("Inspector".to_string())]);
+    }
+
+    /// Closing a sheet gives focus back to what had it before, but only while
+    /// that element is still rendered. A trigger removed in the meantime must
+    /// not keep focus: a handle outside the tree drops every key event.
+    #[gpui::test]
+    fn closing_a_sheet_does_not_restore_focus_to_a_removed_trigger(cx: &mut TestAppContext) {
+        use gpui::FocusHandle;
+
+        struct Host {
+            opener: FocusHandle,
+            show_opener: Rc<Cell<bool>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().when(self.show_opener.get(), |this| {
+                    this.child(
+                        div()
+                            .id("opener")
+                            .track_focus(&self.opener)
+                            .size(px(40.))
+                            .child("opener"),
+                    )
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let opener = cx.update(|cx| cx.focus_handle());
+        let show_opener = Rc::new(Cell::new(true));
+        let (opener_for_view, show_for_view) = (opener.clone(), show_opener.clone());
+        let host: Rc<std::cell::RefCell<Option<gpui::Entity<Host>>>> = Rc::default();
+        let host_slot = host.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| Host {
+                opener: opener_for_view,
+                show_opener: show_for_view,
+            });
+            *host_slot.borrow_mut() = Some(view.clone());
+            crate::Root::new(view, window, cx)
+        });
+        let host = host.borrow().clone().expect("the host view was created");
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            opener.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(opener),
+            "a rendered trigger gets focus back"
+        );
+
+        // The trigger leaves the tree while the sheet is open.
+        open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
+        // The host reads `show_opener` while rendering, so it is told to render
+        // again; a backend that keeps views nobody notified would still draw
+        // the trigger otherwise.
+        show_opener.set(false);
+        cx.update(|window, cx| {
+            host.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.close_sheet(cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, cx| window.focused(cx)).is_none(),
+            "focus was restored to a trigger that is no longer rendered"
         );
     }
 }

@@ -29,7 +29,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
     point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_base::{TestSupportExt as _, TestTextExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -1507,7 +1507,10 @@ fn file_header_bar(
             DiffFileStatus::Conflicted => Some(t!("Diff.ConflictedFile")),
             _ => None,
         };
-        let statistics = !document.is_single_column();
+        // A file without rows (binary, metadata-only or empty) already
+        // explains itself in its notice: `+0 −0` would only repeat that it
+        // has no lines.
+        let statistics = change_statistics(document);
         h_flex()
             .w_full()
             .min_w_0()
@@ -1523,12 +1526,14 @@ fn file_header_bar(
                         this.child(div().flex_shrink_0().child(suffix))
                     }),
             )
-            .when(statistics, |this| {
-                this.child(div().text_xs().text_color(foreground).child(format!(
-                    "+{} −{}",
-                    document.additions(),
-                    document.deletions()
-                )))
+            .when_some(statistics, |this, statistics| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(statistics.clone())
+                        .test_text(statistics),
+                )
             })
             .when_some(status, |this, status| {
                 this.child(
@@ -1610,6 +1615,13 @@ fn file_annotations(
     // No placement: file cards already sit inside the pinned header bar,
     // which takes the viewport's width and cancels the offset itself.
     annotation_elements(&ixs, code, None, window, cx)
+}
+
+/// The change statistics shown in a file header, or `None` when there is
+/// nothing to count: a file without rows, or one with a single column.
+fn change_statistics(document: &DiffFile) -> Option<SharedString> {
+    (!document.is_single_column() && !document.pairs().is_empty())
+        .then(|| format!("+{} −{}", document.additions(), document.deletions()).into())
 }
 
 /// Summarizes a file without source rows: binary, metadata-only or empty.
