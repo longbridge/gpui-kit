@@ -4954,19 +4954,26 @@ impl BlockNode {
                     Some(rendered) => rendered,
                     None => div().child(node.as_text().to_string()).into_any_element(),
                 };
+                let mb = if node_cx.markdown_extensions.block_gap_below(node) {
+                    mb
+                } else {
+                    rems(0.)
+                };
 
-                div()
-                    .pb(mb)
-                    .child(CustomBlockElement {
-                        content: inner,
-                        state: state.clone(),
-                        reveal: node_cx.reveal_at(
-                            node.span.map(|span| TextLeafKey::block(span.start)),
-                            0,
-                            1,
-                        ),
-                    })
-                    .into_any_element()
+                gapped(
+                    div()
+                        .child(CustomBlockElement {
+                            content: inner,
+                            state: state.clone(),
+                            reveal: node_cx.reveal_at(
+                                node.span.map(|span| TextLeafKey::block(span.start)),
+                                0,
+                                1,
+                            ),
+                        })
+                        .into_any_element(),
+                    mb,
+                )
             }
             BlockNode::Table { .. } => {
                 // Tables are data and read a step denser than the body. The
