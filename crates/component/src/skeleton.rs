@@ -59,14 +59,13 @@ impl RenderOnce for Skeleton {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support", not(feature = "gpui-fast")))]
 mod tests {
     use super::*;
 
     /// The pulse owns the animation, not the element's whole opacity: a caller
     /// that dims a placeholder with `Styled::opacity` keeps that factor, the way
     /// nested element opacity composes.
-    #[cfg(all(feature = "test-support", not(feature = "gpui-fast")))]
     #[gpui::test]
     fn a_callers_opacity_is_kept_under_the_pulse(cx: &mut gpui::TestAppContext) {
         use gpui::{Context, ParentElement as _, Render, Styled as _, Window, px};
