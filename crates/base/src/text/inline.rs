@@ -34,7 +34,7 @@ use crate::{
     text::caret,
     text::editor_host::{Caret, CaretAffinity},
     text::node::LinkMark,
-    text::range_highlight::RevealAt,
+    text::range_highlight::{RangePaint, RevealAt},
     text::selection::word_range_at,
     text::state::LineSpan,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
@@ -185,6 +185,22 @@ pub(super) fn combine_highlights(
         }
     }
     combined
+}
+
+/// `highlights` with the text colours that range highlights (`paints`) set
+/// layered over them, as an editor host's foregrounds are; `None` when none
+/// sets one, so the highlights stay as they are.
+pub(super) fn range_foreground_highlights(
+    highlights: &[(Range<usize>, InlineHighlight)],
+    text: &str,
+    paints: &[(Range<usize>, RangePaint)],
+) -> Option<Vec<(Range<usize>, InlineHighlight)>> {
+    let foregrounds: Vec<(Range<usize>, Hsla)> = paints
+        .iter()
+        .filter_map(|(range, paint)| paint.foreground.map(|color| (range.clone(), color)))
+        .collect();
+    (!foregrounds.is_empty())
+        .then(|| foreground_highlights(highlights.to_vec(), text, 0, &foregrounds))
 }
 
 /// Layers host foregrounds after mark/link styling, independent of where a
@@ -413,7 +429,7 @@ pub(super) struct Inline {
     paragraph_rows: Option<ParagraphRows>,
     selection_source: Option<(Arc<Mutex<InlineState>>, Range<usize>)>,
     /// Range highlight backgrounds, painted behind the text.
-    range_backgrounds: Vec<(Range<usize>, Hsla)>,
+    range_backgrounds: Vec<(Range<usize>, RangePaint)>,
     /// The start of a pending reveal, when it is in this text.
     reveal: Option<RevealAt>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -814,7 +830,8 @@ impl Inline {
                         .into_iter()
                         .filter_map(|(range, color)| {
                             let (lo, hi) = (range.start.max(start), range.end.min(end));
-                            (lo < hi).then(|| (lo - start..hi - start, color))
+                            (lo < hi)
+                                .then(|| (lo - start..hi - start, RangePaint::background(color)))
                         }),
                 );
             return;
@@ -823,7 +840,11 @@ impl Inline {
             return;
         };
         sink.report(key, self.styled_text.layout());
-        self.range_backgrounds.extend(sink.backgrounds(key));
+        self.range_backgrounds.extend(
+            sink.backgrounds(key)
+                .into_iter()
+                .map(|(range, color)| (range, RangePaint::background(color))),
+        );
     }
 
     /// Hands the shaped text to the next frame (see [`RetainedLayout`]).
@@ -949,7 +970,10 @@ impl Inline {
 
     /// Paint `backgrounds` behind the text. They are not part of the text
     /// runs, so changing them does not shape the text again.
-    pub(super) fn range_backgrounds(mut self, backgrounds: Vec<(Range<usize>, Hsla)>) -> Self {
+    pub(super) fn range_backgrounds(
+        mut self,
+        backgrounds: Vec<(Range<usize>, RangePaint)>,
+    ) -> Self {
         self.range_backgrounds = backgrounds;
         self
     }
@@ -1280,7 +1304,8 @@ impl Inline {
         );
         let origin = text_layout.bounds().origin;
         let line_height = text_layout.line_height();
-        for (range, color) in &self.range_backgrounds {
+        for (range, paint) in &self.range_backgrounds {
+            let color = &paint.background;
             for (row, left, right) in range_boxes(&glyphs, range.clone()) {
                 window.paint_quad(gpui::fill(
                     Bounds::from_corners(
@@ -1322,13 +1347,18 @@ impl Element for Inline {
             .lock()
             .ok()
             .and_then(|state| state.hovered_link.clone());
+        // Range highlights that set a text colour recolour their text.
+        let recolored =
+            range_foreground_highlights(&self.highlights, &self.text, &self.range_backgrounds);
+        let highlights: &[(Range<usize>, InlineHighlight)] =
+            recolored.as_deref().unwrap_or(&self.highlights);
         let runs = match hovered_link {
             Some((range, color)) => text_runs(
                 self.text.len(),
                 &text_style,
-                &hovered_link_highlights(&self.highlights, &range, color),
+                &hovered_link_highlights(highlights, &range, color),
             ),
-            None => text_runs(self.text.len(), &text_style, &self.highlights),
+            None => text_runs(self.text.len(), &text_style, highlights),
         };
 
         if !HAND_OVER_SHAPED_TEXT {
@@ -3017,8 +3047,9 @@ pub(super) mod test_fonts {
 mod tests {
     use super::{
         GlyphBox, InlineHighlight, aligned_row_left, combine_highlights, point_in_text_selection,
-        range_boxes, text_runs,
+        range_boxes, range_foreground_highlights, text_runs,
     };
+    use crate::text::range_highlight::RangePaint;
     use gpui::{FontWeight, HighlightStyle, SharedString, TextAlign, TextStyle, point, px};
     use std::ops::Range;
 
@@ -3047,6 +3078,39 @@ mod tests {
             .map(|run| (run.len, run.font.family.as_ref()))
             .collect::<Vec<_>>();
         assert_eq!(families, vec![(4, "Body"), (4, "Mono"), (4, "Body")]);
+    }
+
+    #[test]
+    fn a_range_highlight_with_a_foreground_recolors_only_its_range() {
+        let style = TextStyle {
+            color: gpui::black(),
+            ..Default::default()
+        };
+        let paints = vec![(
+            4..8,
+            RangePaint {
+                background: gpui::white(),
+                foreground: Some(gpui::red()),
+            },
+        )];
+
+        let highlights = range_foreground_highlights(&[], "find the run", &paints).unwrap();
+        let runs = text_runs(12, &style, &highlights);
+
+        let colors = runs
+            .iter()
+            .map(|run| (run.len, run.color))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            colors,
+            vec![(4, gpui::black()), (4, gpui::red()), (4, gpui::black())]
+        );
+    }
+
+    #[test]
+    fn a_background_only_range_highlight_leaves_the_text_alone() {
+        let paints = vec![(4..8, RangePaint::background(gpui::white()))];
+        assert!(range_foreground_highlights(&[], "find the run", &paints).is_none());
     }
 
     #[test]
