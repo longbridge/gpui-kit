@@ -2770,7 +2770,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Android delivers its back button as escape, and back leaves a field's
         // text alone: it closes what is open or navigates.
-        if self.clean_on_escape && !cfg!(target_os = "android") {
+        if self.clean_on_escape && !cfg!(target_os = "android") && self.text.len() > 0 {
             return self.clean(window, cx);
         }
 
@@ -15613,6 +15613,77 @@ mod tests {
                 assert_eq!(state.indent_of_next_line_at(offset), "\t");
             });
         });
+    }
+
+    // Android maps Back to Escape and deliberately keeps the input text.
+    #[cfg(not(target_os = "android"))]
+    #[gpui::test]
+    fn escape_propagates_to_dialog_when_input_is_empty(cx: &mut TestAppContext) {
+        use crate::{
+            dialog::{Dialog, DialogHandle},
+            input::InputState,
+        };
+
+        struct Harness {
+            focus: FocusHandle,
+            handle: DialogHandle,
+            input: Entity<InputState>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                Dialog::new(cx)
+                    .handle(self.handle.clone())
+                    .focus_handle(self.focus.clone())
+                    .popup(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+
+        let handle = DialogHandle::new(false);
+        let (view, vcx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |window, cx| Harness {
+                focus: cx.focus_handle(),
+                handle,
+                input: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .clean_on_escape()
+                        .default_value("hello")
+                }),
+            }
+        });
+        let input = view.read_with(vcx, |view, _| view.input.clone());
+        let open_and_focus_input = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                handle.open(window, cx);
+                window.draw(cx).clear(cx);
+                input.update(cx, |state, cx| state.focus(window, cx));
+                window.draw(cx).clear(cx);
+            });
+        };
+        open_and_focus_input(vcx);
+
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(input.read_with(vcx, |state, _| state.value()), "");
+        assert!(handle.is_open(), "clearing text should consume Escape");
+
+        vcx.simulate_keystrokes("escape");
+        assert!(
+            !handle.is_open(),
+            "second Escape on the cleared input should close the dialog"
+        );
+
+        // Already empty: the first Escape closes the dialog.
+        open_and_focus_input(vcx);
+        assert!(handle.is_open());
+
+        vcx.simulate_keystrokes("escape");
+        assert!(
+            !handle.is_open(),
+            "first Escape on an empty input should close the dialog"
+        );
     }
 }
 

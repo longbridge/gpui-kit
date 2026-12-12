@@ -36,6 +36,8 @@ The authoritative module is [`components/dialog.rs`](https://github.com/longbrid
 
 Keep controlled state on the parent render type or in a GPUI entity. Update it in callbacks and call `cx.notify()`; do not recreate persistent entities during every render.
 
+`DialogHandle::open` and `DialogHandle::close` call the registered `on_open_change` callback synchronously when the state changes. If the callback needs to update an entity already being updated by the caller, defer that update with `window.defer` to avoid a panic.
+
 ## Complete Rust example
 
 The complete implementation used by the runnable showcase is embedded directly from Rust source:
