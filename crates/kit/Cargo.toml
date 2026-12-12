@@ -30,7 +30,7 @@ gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform", "dep:gpui-fast-web", "gp
 # The styled component library, `gpui_kit::component`. Initializes `gpui-base` too.
 component = ["dep:gpui-component"]
 # The default icon set for `gpui-component`, `gpui_kit::assets`.
-assets = ["dep:gpui-kit-assets"]
+assets = ["dep:gpui-kit-assets", "gpui-kit-assets/bundled"]
 # GPUI's test harness, native-platform rendering, and Kit UI test helpers.
 test-support = ["gpui?/test-support", "gpui_platform?/test-support", "gpui-base/test-support", "gpui-component?/test-support", "gpui-fast?/test-support", "gpui-fast-platform?/test-support"]
 # `gpui_kit::driver`: drive the application's real windows in-process from a

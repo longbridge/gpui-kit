@@ -100,9 +100,16 @@ fn main() {
 
 ## 关闭 `assets` feature
 
-`gpui-kit` 设置 `default-features = false, features = ["gpui-pre", "component"]` 后不启用 `assets` feature，但这只去掉 `gpui_kit::assets` 重导出；`gpui-component` 仍依赖 `gpui-kit-assets`（`IconName`、`IconNamed` 定义在其中），该 crate 仍会被编译。目前没有能去掉它的 feature（#4261）。
+`gpui-kit` 设置 `default-features = false, features = ["gpui-pre", "component"]` 后不启用 `assets` feature。`gpui-component` 用到其中的 `IconName` 和 `IconNamed`，所以 `gpui-kit-assets` 仍会被编译，但不包含 `rust-embed`，也不包含任何图标数据；`gpui_kit::assets` 也不再导出。
 
 图标由应用通过 `with_assets` 注册的 `AssetSource` 提供；注册自己的资源源即可只提供应用实际使用的图标，未注册时图标显示为空白。
+
+`Assets`、`AllAssets` 和 `icon_assets!` 由 `gpui-kit-assets` 的 `bundled` feature 提供。该 feature 默认开启，`gpui-kit` 的 `assets` feature 也会开启它。直接依赖 `gpui-kit-assets` 并设置 `default-features = false` 的 crate，需要开启 `bundled` 才能使用它们：
+
+```toml
+[dependencies]
+gpui-kit-assets = { version = "{{gpui_kit_version}}", default-features = false, features = ["gpui-pre", "bundled"] }
+```
 
 ## 用 `icon_assets!` 选择更多目录图标
 

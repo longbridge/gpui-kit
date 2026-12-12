@@ -18,26 +18,52 @@ links = "gpui-kit-default-icons"
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-fast = { workspace = true, optional = true }
-log.workspace = true
+log = { workspace = true, optional = true }
 
 [dev-dependencies]
 gpui_platform = { workspace = true, features = ["multithreaded", "x11"] }
 gpui-fast-platform = { workspace = true, features = ["multithreaded", "x11"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "include-exclude"] }
+rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "include-exclude"], optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-reqwest = { workspace = true }
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
+reqwest = { workspace = true, optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [features]
-default = ["gpui-pre"]
+default = ["gpui-pre", "bundled"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
 # features off and enable `gpui-fast` instead to build without it.
 gpui-pre = ["dep:gpui"]
 gpui-fast = ["dep:gpui-fast"]
+# The `Assets` and `AllAssets` sources and the `icon_assets!` macro. Without it,
+# the crate provides only `IconName` and `IconNamed`, with no icon data.
+bundled = [
+    "dep:anyhow",
+    "dep:log",
+    "dep:rust-embed",
+    "dep:reqwest",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+]
+
+[[test]]
+name = "icons"
+required-features = ["bundled"]
+
+[[example]]
+name = "extra_assets"
+required-features = ["bundled"]
+
+[[example]]
+name = "full_assets"
+required-features = ["bundled"]
+
+[[example]]
+name = "selected_assets"
+required-features = ["bundled"]

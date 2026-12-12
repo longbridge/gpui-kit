@@ -279,6 +279,8 @@ gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
 # Kit's impls for its `Observed` wrapper sit behind this crate's `test-support`,
 # so turn the feature on for every test build, `--no-default-features` included.
 gpui-component = { path = ".", default-features = false, features = ["test-support"] }
+# The native menu tests resolve icons from the bundled `Assets` source.
+gpui-kit-assets = { workspace = true, features = ["bundled"] }
 indoc = "2"
 
 # The theme font-probe tests borrow the platform's real text system. macOS

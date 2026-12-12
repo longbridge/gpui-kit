@@ -127,7 +127,7 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 - To skip compiling upstream GPUI, use `default-features = false` and explicitly enable `gpui-fast` and the layers you need. It also works with `assets`, `test-support`, `inspector` or `profiler`.
 - GPUI Fast dependencies use `0.1.0` requirements, so `cargo update` can select compatible `0.1.x` releases.
 - Cargo features are additive: upstream packages still compile if any dependency in the graph enables `gpui-pre`. Do not mix Kit's Fast types with a direct dependency on upstream GPUI.
-- If you use Base, Component, assets, FPS, WebView or Shell on their own, enable their `gpui-fast` feature too when selecting a backend explicitly.
+- If you use Base, Component, assets, FPS, WebView or Shell on their own, enable their `gpui-fast` feature too when selecting a backend explicitly. `gpui-kit-assets` also needs `bundled` for `Assets`, `AllAssets` and `icon_assets!`.
 
 In a checkout of this repository, compare the gallery with `cargo run` and `cargo run --features gpui-fast`. WebAssembly builds use the nightly toolchain described in [WebAssembly](./webassembly.md).
 
