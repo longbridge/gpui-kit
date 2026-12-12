@@ -1,11 +1,10 @@
-# ShareX copy of longbridge/gpui-kit
+# ShareX fork of longbridge/gpui-kit
 
-Copy of [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit), kept by the ShareX team for the ShareX Rust rewrite ([ShareX/ShareX-Rust](https://github.com/ShareX/ShareX-Rust)). It is a copy, not a GitHub fork. It was planned to stay private until ShareX-Rust is public, but GitHub showed it as
-public on 10 December 2026.
+GitHub fork of [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit), kept by the ShareX team for the ShareX Rust rewrite ([ShareX/ShareX-Rust](https://github.com/ShareX/ShareX-Rust)). It was a plain copy until 13 December 2026, when it was re-created as a fork so patches can go upstream as pull requests. The old copy is kept as [ShareX/gpui-kit-copy](https://github.com/ShareX/gpui-kit-copy).
 
 | Branch | What it is |
 |---|---|
-| `main` | Upstream's `main` as of the copy. Not synced since (see below) |
+| `main` | Upstream's `main` as of the fork (13 December 2026). Not synced since (see below) |
 | `sharex` (default) | Tag `v0.13.0` (`24bbe05a`) plus our patches listed below. ShareX uses it as `gpui-kit`, `gpui-component`, `gpui-base`, `gpui-component-macros` and `gpui-kit-assets` 0.13.0+sharex.2 |
 
 ShareX-Rust pins a commit of this repository with the `rev` of five `[patch.crates-io]` entries in its `Cargo.toml`,
@@ -68,9 +67,9 @@ git switch sharex && git merge --no-ff <new tag>
 git push origin sharex
 ```
 
-Pushing `main` or a `v*` tag here would start upstream's build and release workflows (`.github/workflows`), which do not
-check which repository they run in. Turn them off first if `main` or the tags have to be mirrored.
+The fork carries upstream's `main`, tags and build and release workflows (`.github/workflows`), which do not check
+which repository they run in. Keep Actions turned off here, or turn those workflows off before turning Actions on.
 
 ## Sending a patch upstream
 
-GitHub only accepts a pull request from a fork of the upstream repository. Rebase the patch onto upstream's `main`, push it to a public fork (`ShareX/gpui-kit` once this copy becomes a real fork at launch, or a personal fork before then) and open the pull request there. Follow upstream's contribution rules, including any contributor licence agreement.
+GitHub only accepts a pull request from a fork of the upstream repository. Rebase the patch onto upstream's `main`, push it to a branch of this fork and open the pull request from there against upstream's `main`. Follow upstream's contribution rules, including any contributor licence agreement.
