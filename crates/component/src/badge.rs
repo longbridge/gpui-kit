@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
-use crate::{ActiveTheme, Icon, Sizable, Size, StyledExt, ThemeStyled as _, h_flex, white};
+use crate::{ActiveTheme, Icon, Sizable, Size, StyledExt, ThemeStyled as _, black, h_flex, white};
 
 #[derive(Default, Clone)]
 enum BadgeVariant {
@@ -84,6 +84,16 @@ impl Badge {
         self.color = Some(color.into());
         self
     }
+
+    /// The fill behind the count, dot or icon.
+    fn background(&self, cx: &App) -> Hsla {
+        self.color.unwrap_or(cx.theme().red)
+    }
+
+    /// The count, dot or icon color that reads best on [`Self::background`].
+    fn content_color(&self, cx: &App) -> Hsla {
+        readable_color_on(self.background(cx))
+    }
 }
 
 impl ParentElement for Badge {
@@ -106,6 +116,9 @@ impl RenderOnce for Badge {
             BadgeVariant::Dot | BadgeVariant::Icon(_) => true,
         };
 
+        let background = self.background(cx);
+        let content_color = self.content_color(cx);
+
         let (size, text_size) = match self.size {
             Size::Large => (px(24.), px(14.)),
             Size::Medium | Size::Size(_) => (px(16.), px(10.)),
@@ -123,8 +136,8 @@ impl RenderOnce for Badge {
                         .justify_center()
                         .items_center()
                         .rounded_full_style(cx)
-                        .bg(self.color.unwrap_or(cx.theme().red))
-                        .text_color(white())
+                        .bg(background)
+                        .text_color(content_color)
                         .text_size(text_size)
                         .map(|this| match self.variant {
                             BadgeVariant::Dot => this.top_0().inset_e(px(0.), cx).size(px(6.)),
@@ -162,5 +175,114 @@ impl RenderOnce for Badge {
                         }),
                 )
             })
+    }
+}
+
+/// The text color with more contrast against `background` (WCAG relative
+/// luminance).
+///
+/// A badge can be filled with any theme or custom color, and white content on a
+/// light fill -- the dark theme's red, or yellow and green in either theme -- is
+/// hard to read. The content is drawn in whichever of black and white contrasts
+/// more, the rule text marks use.
+fn readable_color_on(background: Hsla) -> Hsla {
+    fn channel(value: f32) -> f32 {
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let rgb = background.to_rgb();
+    let luminance = 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+    // Contrast with black is (L + 0.05) / 0.05 and with white 1.05 / (L + 0.05);
+    // they are equal where (L + 0.05)^2 = 0.0525.
+    if (luminance + 0.05) * (luminance + 0.05) > 0.0525 {
+        black()
+    } else {
+        white()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// WCAG 2.1 relative luminance.
+    fn luminance(color: Hsla) -> f32 {
+        fn channel(value: f32) -> f32 {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let rgb = color.to_rgb();
+        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+    }
+
+    fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        let (lighter, darker) = if a > b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    fn assert_readable(cx: &App, name: &str, badge: &Badge) {
+        let background = badge.background(cx);
+        let content = badge.content_color(cx);
+        let ratio = contrast_ratio(background, content);
+        assert!(
+            ratio >= 4.5,
+            "{name}: content {content:?} on {background:?} is {ratio:.2}:1, below WCAG AA"
+        );
+    }
+
+    #[gpui::test]
+    fn every_badge_color_keeps_its_content_readable(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for mode in [crate::ThemeMode::Light, crate::ThemeMode::Dark] {
+            cx.update(|cx| crate::Theme::change(mode, None, cx));
+            cx.update(|cx| {
+                let theme = cx.theme();
+                let colors = [
+                    ("red", theme.red),
+                    ("blue", theme.blue),
+                    ("yellow", theme.yellow),
+                    ("green", theme.green),
+                    ("cyan", theme.cyan),
+                    ("primary", theme.primary),
+                    ("background", theme.background),
+                    ("foreground", theme.foreground),
+                    ("white", white()),
+                    ("black", black()),
+                ];
+                assert_readable(cx, &format!("default ({mode:?})"), &Badge::new());
+                for (name, color) in colors {
+                    assert_readable(
+                        cx,
+                        &format!("{name} ({mode:?})"),
+                        &Badge::new().color(color),
+                    );
+                }
+            });
+        }
+    }
+
+    /// Whatever fill a caller picks, its content stays at WCAG AA.
+    #[test]
+    fn any_fill_keeps_its_content_readable() {
+        for hue in (0..360).step_by(15) {
+            for saturation in [0., 0.25, 0.5, 0.75, 1.] {
+                for lightness in (0..=100).step_by(5) {
+                    let background = crate::hsl(hue as f32, saturation, lightness as f32 / 100.);
+                    let ratio = contrast_ratio(background, readable_color_on(background));
+                    assert!(
+                        ratio >= 4.5,
+                        "hsl({hue}, {saturation}, {lightness}%) is {ratio:.2}:1"
+                    );
+                }
+            }
+        }
     }
 }
