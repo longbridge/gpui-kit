@@ -29,7 +29,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
     point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::{TestSupportExt as _, TestTextExt as _};
+use gpui_base::{ElementExt as _, TestSupportExt as _, TestTextExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -1934,10 +1934,11 @@ fn add_annotation_button(
 ) -> Option<AnyElement> {
     let handler = code.on_add_annotation.clone()?;
     let position = code.position(file, side, ix);
+    let selected = code.is_selected(file, side, ix);
     let range = code
         .selected_lines
         .clone()
-        .filter(|_| code.is_selected(file, side, ix))
+        .filter(|_| selected)
         .unwrap_or_else(|| {
             DiffLineRange::new(
                 position.path().clone(),
@@ -1967,6 +1968,10 @@ fn add_annotation_button(
             .when(!at_selection_end, |this| {
                 this.opacity(0.)
                     .group_hover("diff-line", |this| this.opacity(1.))
+            })
+            // A press here must not clear the selection this click acts on.
+            .when(selected, |this| {
+                this.keep_text_selection("keep-text-selection")
             })
             .role(gpui::accesskit::Role::Button)
             .aria_label(t!("Diff.AddAnnotation", line = position.line()).to_string())
