@@ -65,10 +65,23 @@ git -C "$repo_root" worktree add --detach "$work_dir/main" origin/main >/dev/nul
 # Documentation writes `{{gpui_pre_version}}` for the GPUI snapshot; each
 # build resolves it from the Cargo.toml of the revision it documents, because
 # the temporary website copies have no workspace manifest next to them.
+#
+# Since the default runtime moved to official GPUI the workspace pins only the
+# macros of the snapshot, so that pin names the snapshot when `gpui-pre` is
+# absent. `website/src/lib/doc-variables.js` reads the same packages.
 gpui_pre_version() {
-  git -C "$repo_root" show "$1:Cargo.toml" 2>/dev/null \
-    | sed -nE 's/^[A-Za-z0-9_-]+[[:space:]]*=.*package[[:space:]]*=[[:space:]]*"gpui-pre".*version[[:space:]]*=[[:space:]]*"=?([^"]+)".*/\1/p' \
-    | head -n 1
+  local manifest package version
+  manifest=$(git -C "$repo_root" show "$1:Cargo.toml" 2>/dev/null) || return 0
+  for package in gpui-pre gpui-pre-macros; do
+    version=$(
+      sed -nE "s/^[A-Za-z0-9_-]+[[:space:]]*=.*package[[:space:]]*=[[:space:]]*\"$package\".*version[[:space:]]*=[[:space:]]*\"=?([^\"]+)\".*/\1/p" \
+        <<<"$manifest" | head -n 1
+    )
+    if [[ -n "$version" ]]; then
+      printf '%s\n' "$version"
+      return 0
+    fi
+  done
 }
 
 gpui_kit_version() {

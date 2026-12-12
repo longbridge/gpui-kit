@@ -1489,6 +1489,9 @@ where
         }
 
         // Column selection mode
+        if !self.col_selectable {
+            return;
+        }
         if let Some(col_ix) = self.first_selectable_col() {
             self.select_col(col_ix, true, cx);
         }
@@ -1526,6 +1529,9 @@ where
         }
 
         // Column selection mode
+        if !self.col_selectable {
+            return;
+        }
         let last = self
             .last_selectable_col()
             .unwrap_or_else(|| columns_count.saturating_sub(1));
@@ -1623,6 +1629,9 @@ where
         }
 
         // Column selection mode
+        if !self.col_selectable {
+            return;
+        }
         let selected_col = self.selected_col.unwrap_or(0);
         let new_col = self
             .adjacent_selectable_col(selected_col, false)
@@ -1649,6 +1658,9 @@ where
         }
 
         // Column selection mode
+        if !self.col_selectable {
+            return;
+        }
         let selected_col = self.selected_col.unwrap_or(0);
         let new_col = self
             .adjacent_selectable_col(selected_col, true)
@@ -4859,5 +4871,80 @@ mod tests {
                 );
             }
         });
+    }
+
+    struct KeyboardColumnsDelegate;
+
+    impl TableDelegate for KeyboardColumnsDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            2
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            2
+        }
+
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            Column::new(format!("col-{col_ix}"), format!("Col {col_ix}"))
+        }
+
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// `col_selectable(false)` takes the column out of the selection, as it
+    /// already does for a header click, so the column keys must not select or
+    /// move one. Row navigation is not column selection and keeps working.
+    #[gpui::test]
+    fn keyboard_column_navigation_honors_col_selectable(cx: &mut TestAppContext) {
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| {
+            TableState::new(KeyboardColumnsDelegate, window, cx).col_selectable(false)
+        });
+
+        window
+            .update(cx, |table, window, cx| {
+                table.action_select_next_col(&SelectNextColumn, window, cx);
+                assert_eq!(
+                    table.selection(),
+                    TableSelection::None,
+                    "Right must not select a column when col_selectable is off"
+                );
+
+                table.set_selected_col(1, cx);
+                table.action_select_prev_col(&SelectPrevColumn, window, cx);
+                assert_eq!(
+                    table.selected_col(),
+                    Some(1),
+                    "Left must not move the column selection"
+                );
+                table.action_select_first_column(&SelectFirst, window, cx);
+                assert_eq!(
+                    table.selected_col(),
+                    Some(1),
+                    "Home must not move the column selection"
+                );
+                table.action_select_last_column(&SelectLast, window, cx);
+                assert_eq!(
+                    table.selected_col(),
+                    Some(1),
+                    "End must not move the column selection"
+                );
+
+                // Row selection is not column selection and still works.
+                table.clear_selection(cx);
+                table.action_select_first_column(&SelectFirst, window, cx);
+                assert_eq!(table.selected_row(), Some(0));
+                table.action_select_last_column(&SelectLast, window, cx);
+                assert_eq!(table.selected_row(), Some(1));
+            })
+            .unwrap();
     }
 }

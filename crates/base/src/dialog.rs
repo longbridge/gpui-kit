@@ -31,6 +31,7 @@ pub enum DialogChangeReason {
     Imperative,
 }
 
+/// Shared imperative handle for reading and changing a [`Dialog`]'s open state.
 #[derive(Clone)]
 pub struct DialogHandle {
     open: Rc<Cell<bool>>,
@@ -47,9 +48,13 @@ impl DialogHandle {
     pub fn is_open(&self) -> bool {
         self.open.get()
     }
+    /// Open the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         self.set_open(true, DialogChangeReason::Imperative, window, cx);
     }
+    /// Close the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
         self.set_open(false, DialogChangeReason::Imperative, window, cx);
     }
@@ -458,6 +463,27 @@ impl Dialog {
         self.handle = Some(handle);
         self
     }
+    /// Register a callback for the dialog's open and close actions.
+    ///
+    /// [`DialogHandle::open`] and [`DialogHandle::close`] call this
+    /// synchronously when the state changes. Updating the same entity from
+    /// both the caller and the callback can panic. Use [`Window::defer`] when
+    /// the callback needs to update the entity already being updated:
+    ///
+    /// ```ignore
+    /// let view = cx.entity().downgrade();
+    /// Dialog::new(cx)
+    ///     .handle(self.dialog.clone())
+    ///     .on_open_change(move |open, _reason, window, cx| {
+    ///         let view = view.clone();
+    ///         window.defer(cx, move |_, cx| {
+    ///             let _ = view.update(cx, |this, cx| {
+    ///                 this.dialog_open = open;
+    ///                 cx.notify();
+    ///             });
+    ///         });
+    ///     })
+    /// ```
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, DialogChangeReason, &mut Window, &mut App) + 'static,

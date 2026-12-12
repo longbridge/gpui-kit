@@ -228,6 +228,7 @@ pub struct Button {
     dropdown_caret: bool,
     hover_group: Option<SharedString>,
     hover_group_held: bool,
+    active_style: Option<StyleRefinement>,
     size: Size,
     content_style: StyleRefinement,
     icon_size: Option<Size>,
@@ -301,6 +302,7 @@ impl Button {
             dropdown_caret: false,
             hover_group: None,
             hover_group_held: false,
+            active_style: None,
             tab_index: 0,
             tab_stop: true,
         }
@@ -544,6 +546,19 @@ impl Button {
         self
     }
 
+    /// Set the style applied while the button is pressed, extending the variant's
+    /// pressed colors. For example, `.active(|this| this.shadow(pressed_shadow))`
+    /// can give a tactile button a sunken edge.
+    ///
+    /// Also applies to selected buttons and open popup triggers, preserving their
+    /// selected colors unless the refinement overrides them. Never applies while
+    /// disabled or loading. By default, no additional pressed style is applied.
+    /// Calling this again replaces the previous custom pressed style.
+    pub fn active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        self.active_style = Some(f(StyleRefinement::default()));
+        self
+    }
+
     /// Set to show a dropdown caret icon at the end of the button.
     pub fn dropdown_caret(mut self, dropdown_caret: bool) -> Self {
         self.dropdown_caret = dropdown_caret;
@@ -771,19 +786,32 @@ impl RenderOnce for Button {
                     // A loading button keeps its normal colors, but must not react
                     // to the pointer, it is not waiting for another click.
                     .when(interactive, |this| {
-                        this.active(|this| {
-                            let active_style = style.active(self.outline, cx);
-                            this.bg(active_style.bg)
-                                .border_color(active_style.border)
-                                .text_color(active_style.fg)
-                        })
-                        .when_some(hover_group, |this, group| {
+                        this.when_some(hover_group, |this, group| {
                             let idle_bg = style.hovered(self.outline, cx).bg.opacity(0.5);
                             this.when(hover_group_held, |this| this.bg(idle_bg))
                                 .group_hover(group, |this| this.bg(idle_bg))
                         })
                     })
             })
+            .when(
+                interactive && (!selected || self.active_style.is_some()),
+                |this| {
+                    this.active(|this| {
+                        let this = if selected {
+                            this
+                        } else {
+                            let active_style = style.active(self.outline, cx);
+                            this.bg(active_style.bg)
+                                .border_color(active_style.border)
+                                .text_color(active_style.fg)
+                        };
+                        match &self.active_style {
+                            Some(caller_style) => this.refine_style(caller_style),
+                            None => this,
+                        }
+                    })
+                },
+            )
             .hover(|this| {
                 // Always register the hover style: GPUI only refreshes the cached
                 // hover state while one is present. If a selected button skipped it,
@@ -1912,6 +1940,147 @@ mod tests {
         assert_eq!(clicks.get(), 1);
     }
 
+    #[cfg(feature = "test-support")]
+    fn check_caller_active_style(selected: bool, open: bool, cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Modifiers, MouseDownEvent, MouseUpEvent, Render, point};
+
+        const IDLE: f32 = 80.;
+        const PRESSED: f32 = 100.;
+
+        struct Harness {
+            selected: bool,
+            open: bool,
+            disabled: bool,
+            loading: bool,
+            custom_style: bool,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size(px(200.)).child(
+                    Button::new("press")
+                        .ghost()
+                        .label("Press")
+                        .w(px(IDLE))
+                        .selected(self.selected)
+                        .open(self.open)
+                        .disabled(self.disabled)
+                        .loading(self.loading)
+                        .when(self.custom_style, |this| {
+                            this.active(|this| this.w(px(PRESSED)))
+                        }),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| Harness {
+            selected,
+            open,
+            disabled: false,
+            loading: false,
+            custom_style: true,
+        });
+        let width = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                gpui_base::test_support::find(window, &[], &ElementId::from("press"))
+                    .expect("button is painted")
+                    .bounds()
+                    .size
+                    .width
+            })
+        };
+        let press = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(10.), px(10.)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            });
+        };
+        let release = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(10.), px(10.)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            });
+        };
+
+        assert_eq!(width(cx), px(IDLE));
+        press(cx);
+        assert_eq!(width(cx), px(PRESSED));
+        cx.update(|window, cx| {
+            let expected = if selected || open {
+                ButtonVariant::Ghost.selected(false, cx).bg
+            } else {
+                ButtonVariant::Ghost.active(false, cx).bg
+            };
+            let bounds = gpui_base::test_support::find(window, &[], &ElementId::from("press"))
+                .expect("button is painted")
+                .bounds()
+                .scale(window.scale_factor());
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| { quad.bounds == bounds && quad.background == expected }),
+                "the caller refinement must preserve the variant's pressed or selected background"
+            );
+        });
+        release(cx);
+        assert_eq!(width(cx), px(IDLE));
+
+        for (disabled, loading) in [(true, false), (false, true)] {
+            view.update(cx, |harness, cx| {
+                harness.disabled = disabled;
+                harness.loading = loading;
+                cx.notify();
+            });
+            assert_eq!(width(cx), px(IDLE));
+            press(cx);
+            assert_eq!(width(cx), px(IDLE));
+            release(cx);
+        }
+
+        view.update(cx, |harness, cx| {
+            harness.loading = false;
+            cx.notify();
+        });
+        assert_eq!(width(cx), px(IDLE));
+        press(cx);
+        assert_eq!(width(cx), px(PRESSED));
+        view.update(cx, |harness, cx| {
+            harness.custom_style = false;
+            cx.notify();
+        });
+        assert_eq!(width(cx), px(IDLE));
+        release(cx);
+        press(cx);
+        assert_eq!(width(cx), px(IDLE));
+        release(cx);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn caller_active_style_on_normal_button(cx: &mut gpui::TestAppContext) {
+        check_caller_active_style(false, false, cx);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn caller_active_style_on_selected_button(cx: &mut gpui::TestAppContext) {
+        check_caller_active_style(true, false, cx);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn caller_active_style_on_open_button(cx: &mut gpui::TestAppContext) {
+        check_caller_active_style(false, true, cx);
+    }
+
     #[gpui::test]
     fn test_button_builder(_cx: &mut gpui::TestAppContext) {
         let button = Button::new("complex-button")
@@ -1929,12 +2098,15 @@ mod tests {
             .tab_stop(true)
             .dropdown_caret(false)
             .rounded(ButtonRounded::Medium)
+            .active(|this| this.shadow_sm())
             .on_click(|_, _, _| {});
 
         assert_eq!(button.label, Some("Save Changes".into()));
         assert_eq!(button.variant, ButtonVariant::Primary);
         assert!(button.outline);
         assert_eq!(button.size, Size::Large);
+        assert!(button.active_style.is_some());
+        assert!(Button::new("default").active_style.is_none());
         assert!(button.tooltip.is_some());
         assert_eq!(button.tooltip_show_delay, Some(Duration::from_millis(100)));
         assert!(button.compact);

@@ -346,7 +346,11 @@ impl Element for TabListScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stops(&self.registry.borrow(), self.tab_stop, window, cx);
+        if sync_tab_stops(&self.registry.borrow(), self.tab_stop, window, cx) {
+            // `window.refresh()` is ignored while drawing, so schedule the
+            // follow-up refresh on the next frame for tabs to pick up the flag.
+            window.on_next_frame(|window, _| window.refresh());
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -367,7 +371,8 @@ impl Element for TabListScope {
 /// Make exactly one enabled tab the list's tab stop: the focused tab while
 /// the list has focus, otherwise the selected tab, otherwise the first.
 /// A list that is not a tab stop leaves every tab out of the `Tab` order.
-fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &mut Window, cx: &mut App) {
+/// Returns `true` when any tab's flag changed and tabs need another render.
+fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &Window, cx: &mut App) -> bool {
     let enabled = |entry: &&TabEntry| !entry.disabled;
     let stop = tab_stop
         .then(|| {
@@ -391,10 +396,7 @@ fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &mut Window, cx:
             }
         });
     }
-    // Tabs pick up their new flag when they next render.
-    if changed {
-        window.refresh();
-    }
+    changed
 }
 
 enum Step {
@@ -462,7 +464,9 @@ fn handle_key_down(
     };
 
     window.focus(&target, cx);
-    sync_tab_stops(&registry.borrow(), tab_stop, window, cx);
+    if sync_tab_stops(&registry.borrow(), tab_stop, window, cx) {
+        window.refresh();
+    }
     cx.stop_propagation();
 }
 
@@ -787,9 +791,12 @@ mod tests {
                 }
             });
             let after = view.read_with(cx, |this, _| this.after.clone());
-            // The second frame applies the roving tab stop chosen by the first.
+            // The first frame chooses the roving tab stop and schedules a next-frame refresh.
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
             // Enter the list from the stop before it. `Tab` itself is bound by
             // the window root; moving to the next tab stop is what it does.
             cx.update(|window, cx| window.focus_next(cx));
@@ -892,6 +899,61 @@ mod tests {
             assert_eq!(f.focused_tab(), Some(1), "the next tab sits to the left");
             f.cx.simulate_keystrokes("right");
             assert_eq!(f.focused_tab(), Some(0));
+        }
+
+        #[gpui::test]
+        fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
+            let activated: Rc<RefCell<Vec<usize>>> = Rc::default();
+            let (view, cx) = cx.add_window_view({
+                let activated = activated.clone();
+                move |window, cx| {
+                    let before = cx.focus_handle().tab_stop(true);
+                    before.focus(window, cx);
+                    KeyHarness {
+                        axis: Axis::Horizontal,
+                        tab_stop: true,
+                        selected: 1,
+                        activated,
+                        before,
+                        after: cx.focus_handle().tab_stop(true),
+                    }
+                }
+            });
+            let after = view.read_with(cx, |this, _| this.after.clone());
+
+            cx.run_until_parked();
+            let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert!(
+                scheduled > 0,
+                "prepaint must schedule a follow-up frame when the tab stop changes"
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "once installed, the tab list stops requesting frames"
+            );
+
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(
+                    !after.is_focused(window),
+                    "Tab enters the tab list instead of skipping it"
+                );
+            });
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            assert_eq!(
+                *activated.borrow(),
+                vec![1],
+                "Tab landed on the selected tab"
+            );
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(after.is_focused(window));
+            });
         }
     }
 
