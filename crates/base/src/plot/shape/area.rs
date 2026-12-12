@@ -91,26 +91,8 @@ impl<T> Area<T> {
         let mut area_builder = PathBuilder::fill();
         let mut line_builder = PathBuilder::stroke(px(1.));
 
-        let mut points = vec![];
-
-        let mut first_x_tick = None;
-        let mut last_x_tick = None;
-        for (index, v) in self.data.iter().enumerate() {
-            if index == 0 {
-                first_x_tick = (self.x)(v);
-            }
-            if index == self.data.len() - 1 {
-                last_x_tick = (self.x)(v);
-            }
-            let x_tick = (self.x)(v);
-            let y_tick = (self.y1)(v);
-
-            if let (Some(x), Some(y)) = (x_tick, y_tick) {
-                let pos = origin_point(px(x), px(y), origin);
-
-                points.push(pos);
-            }
-        }
+        let (points, baseline_span) =
+            project_area(&self.data, self.x.as_ref(), self.y1.as_ref(), origin);
 
         if points.is_empty() {
             return (None, None);
@@ -154,24 +136,23 @@ impl<T> Area<T> {
                 }
             }
             Curve::StepAfter => {
-                area_builder.move_to(points[0]);
-                line_builder.move_to(points[0]);
-                for (i, p) in points.windows(2).enumerate() {
-                    area_builder.line_to(Point::new(p[1].x, p[0].y));
-                    line_builder.line_to(Point::new(p[1].x, p[0].y));
-                    // Don't draw the vertical line for the last point
-                    if i < points.len() - 2 {
-                        area_builder.line_to(p[1]);
-                        line_builder.line_to(p[1]);
-                    }
+                // The same stepped vertices as a line: the final turn closes
+                // the area at the last datum instead of the one before it.
+                let vertices = super::step_after_vertices(&points);
+                area_builder.move_to(vertices[0]);
+                line_builder.move_to(vertices[0]);
+                for p in &vertices[1..] {
+                    area_builder.line_to(*p);
+                    line_builder.line_to(*p);
                 }
             }
         }
 
         // Close path
-        if let (Some(first), Some(last), Some(y)) = (first_x_tick, last_x_tick, self.y0) {
-            area_builder.line_to(origin_point(px(last), px(y), bounds.origin));
-            area_builder.line_to(origin_point(px(first), px(y), bounds.origin));
+        if let (Some((first, last)), Some(y)) = (baseline_span, self.y0) {
+            let baseline = origin_point(px(0.), px(y), origin);
+            area_builder.line_to(Point::new(last, baseline.y));
+            area_builder.line_to(Point::new(first, baseline.y));
             area_builder.close();
         }
 
@@ -225,5 +206,59 @@ impl<T> Area<T> {
         if let Some(line) = line {
             window.paint_path(line, self.stroke);
         }
+    }
+}
+
+/// Project an area's data to points, and the x span its baseline closes
+/// under: the first and last point actually drawn. A datum an accessor
+/// rejects is skipped by the path, so it must not stretch the baseline.
+fn project_area<T>(
+    data: &[T],
+    x: &dyn Fn(&T) -> Option<f32>,
+    y: &dyn Fn(&T) -> Option<f32>,
+    origin: Point<Pixels>,
+) -> (Vec<Point<Pixels>>, Option<(Pixels, Pixels)>) {
+    let mut points = Vec::new();
+    for value in data {
+        if let (Some(x), Some(y)) = (x(value), y(value)) {
+            points.push(origin_point(px(x), px(y), origin));
+        }
+    }
+    let span = points
+        .first()
+        .zip(points.last())
+        .map(|(first, last)| (first.x, last.x));
+    (points, span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use gpui::point;
+
+    #[test]
+    fn baseline_span_follows_the_drawn_points() {
+        // The first and last datum have no y: the path skips them, so the
+        // baseline closes under the middle points instead of the raw data.
+        let data = [(0., None), (10., Some(50.)), (20., Some(30.)), (30., None)];
+        let (points, span) = project_area(
+            &data,
+            &|datum| Some(datum.0),
+            &|datum| datum.1,
+            point(px(0.), px(0.)),
+        );
+
+        assert_eq!(
+            points,
+            vec![point(px(10.), px(50.)), point(px(20.), px(30.))]
+        );
+        assert_eq!(span, Some((px(10.), px(20.))));
+
+        // Nothing drawn: there is no baseline to close.
+        let (points, span) =
+            project_area(&data, &|_| None, &|datum| datum.1, point(px(0.), px(0.)));
+        assert!(points.is_empty());
+        assert_eq!(span, None);
     }
 }

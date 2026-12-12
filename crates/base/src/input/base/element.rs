@@ -6,8 +6,8 @@ use gpui::Corners;
 use gpui::Half;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Edges, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Edges, Element, ElementId,
+    ElementInputHandler, Entity, GlobalElementId,
 };
 use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
@@ -25,7 +25,8 @@ use crate::{
     input::{
         RopeExt as _,
         blink_cursor::CURSOR_WIDTH,
-        display_map::{FontSpan, LineLayout},
+        display_map::{FontSpan, LineLayout, WINDOWED_LINE_MIN_BYTES},
+        long_lines::window_columns,
     },
 };
 
@@ -1221,14 +1222,45 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let state = self.state.clone();
             let hitbox = hitbox.id;
             move |event: &gpui::ScrollEvent, phase, window, cx| {
-                if phase.capture()
-                    && hitbox.should_handle_scroll(window)
-                    && state
-                        .read(cx)
-                        .takes_scroll(event.delta.pixel_delta(window.line_height()))
-                {
-                    crate::scroll_bounce::claim_scroll(hitbox, None, cx);
+                crate::scroll_bounce::observe_scroll(event, phase, window, cx);
+                if phase.bubble() {
+                    // All surrounding capture consumers have now checked
+                    // the claim. Finish it before a token or fold child can
+                    // stop bubble ahead of the input's normal scroll handler.
+                    if let Some(start) = crate::scroll_bounce::take_scroll(hitbox, event, cx) {
+                        state.update(cx, |state, _| state.wheel_start = start);
+                    }
+                    return;
                 }
+                let start = crate::scroll_bounce::scroll_start_pending(event, window, cx);
+                state.update(cx, |state, cx| {
+                    state.begin_scroll(event, cx);
+                    state.wheel_taken = None;
+                    state.wheel_start = start;
+                });
+                if !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let line_height = state
+                    .read(cx)
+                    .last_layout
+                    .as_ref()
+                    .map_or(window.line_height(), |layout| layout.line_height);
+                let delta = event.delta.pixel_delta(line_height);
+                let now = cx.background_executor().now();
+                let claimed_around = crate::scroll_bounce::claimed_around(hitbox, window, cx);
+                let (takes, held) = state.update(cx, |state, cx| {
+                    (
+                        state.takes_scroll(event, delta, claimed_around, now, cx),
+                        state.holds_scroll(event, now),
+                    )
+                });
+                let takes = takes
+                    && crate::scroll_bounce::claim_scroll(hitbox, None, held, event, window, cx);
+                state.update(cx, |state, _| {
+                    state.wheel_taken = Some(takes);
+                    state.wheel_start = false;
+                });
             }
         });
 
@@ -1350,8 +1382,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let line_height_f64 = f64::from(f32::from(line_height));
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let display_rows = state.display_map.display_row_count();
         let empty_bottom = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -1359,7 +1390,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_height,
         );
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
+            display_rows as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
             f64::from(f32::from(bounds_size.height)),
             window.scale_factor(),
         );
@@ -2031,6 +2062,39 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .extras
             .gutter_decorations_width()
             .map_or(px(0.), |width| width + GUTTER_DECORATION_GAP)
+    }
+
+    /// Where the text and the gutter start, and the width the gutter and a
+    /// left scrollbar's clearance take from a field `width` wide:
+    /// `(text_origin_x, gutter_origin_x, reserved_width)`.
+    fn text_columns(
+        state: &InputBaseState<M>,
+        line_number_width: Pixels,
+        width: Pixels,
+        cx: &App,
+    ) -> (Pixels, Pixels, Pixels) {
+        let (mut text_origin_x, gutter_origin_x) = if state.gutter_side.is_left() {
+            (line_number_width, px(0.))
+        } else {
+            (px(0.), width - line_number_width)
+        };
+        let mut reserved_width = line_number_width;
+        if state.scrollbar_placement.is_left() {
+            let clearance = (Scrollbar::vertical(&state.scroll_handle).full_width(cx)
+                - state.editor_paddings.left)
+                .max(RIGHT_MARGIN);
+            if text_origin_x < clearance {
+                reserved_width += clearance - text_origin_x;
+                text_origin_x = clearance;
+            }
+        }
+        (text_origin_x, gutter_origin_x, reserved_width)
+    }
+
+    /// The width the text wraps at in a text column `text_width` wide; `None`
+    /// when it doesn't wrap.
+    fn wrap_width(state: &InputBaseState<M>, text_width: Pixels) -> Option<Pixels> {
+        (state.is_multi_line() && state.soft_wrap).then(|| text_width - RIGHT_MARGIN)
     }
 
     /// Layout shaped lines for whitespace indicators (space and tab).
@@ -3047,6 +3111,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                                 x,
                                 width,
                                 text: Some(shaped),
+                                cells: None,
                                 caret_before: false,
                             });
                             x += width;
@@ -3057,6 +3122,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             x,
                             width,
                             text: None,
+                            cells: None,
                             caret_before: false,
                         });
                         x += width;
@@ -3076,6 +3142,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             x,
                             width,
                             text: Some(shaped),
+                            cells: None,
                             caret_before: false,
                         });
                     }
@@ -3245,6 +3312,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         display_text: &Rope,
         last_layout: &LastLayout,
         shaped_display_rows: Range<usize>,
+        text_window: Option<&Range<Pixels>>,
         font_size: Pixels,
         runs: &[TextRun],
         bg_segments: &[(Range<usize>, Hsla)],
@@ -3321,6 +3389,42 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         };
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
+            // Shape only the visible window of a long monospace line. Lines carrying inlay
+            // hints take the regular path, which places the hints between fragments.
+            let has_inlays = !inlays.is_empty() && {
+                let start = display_text.line_start_offset(buffer_line);
+                let end = start
+                    + state
+                        .display_map
+                        .line(buffer_line)
+                        .map_or(0, |line| line.len());
+                let ix = inlays.partition_point(|inlay| inlay.offset < start);
+                inlays.get(ix).is_some_and(|inlay| inlay.offset <= end)
+            };
+            if let Some(visible) = text_window
+                && !has_inlays
+                && let Some(line) = Self::layout_windowed_line(
+                    state,
+                    display_text,
+                    last_layout,
+                    WindowedLine {
+                        visible_index: vi,
+                        buffer_line,
+                        visible,
+                        run_offset,
+                    },
+                    &run_index,
+                    font_size,
+                    bg_segments,
+                    whitespace_indicators.clone(),
+                    window,
+                )
+            {
+                // +1 for the `\n`
+                run_offset += line.len() + 1;
+                lines.push(line);
+                continue;
+            }
             let line_text: String = display_text.slice_line(buffer_line).into();
             let line_item = state
                 .display_map
@@ -3400,6 +3504,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             width,
                             text: Some(text),
                             caret_before: false,
+                            cells: None,
                         });
                         x += width;
                         start = at;
@@ -3424,6 +3529,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         width,
                         text: Some(label),
                         caret_before: inlay.caret_before,
+                        cells: None,
                     });
                     x += width;
                 }
@@ -3462,6 +3568,93 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         lines
+    }
+
+    /// Lay out a long line whose characters are all one monospace cell by shaping
+    /// only the columns around the visible text x range. Returns `None` (full shaping) for short,
+    /// wrapped, or ineligible lines.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_windowed_line(
+        state: &InputBaseState<M>,
+        display_text: &Rope,
+        last_layout: &LastLayout,
+        line: WindowedLine<'_>,
+        run_index: &RunIndex<'_>,
+        font_size: Pixels,
+        bg_segments: &[(Range<usize>, Hsla)],
+        whitespace_indicators: Option<WhitespaceIndicators>,
+        window: &mut Window,
+    ) -> Option<LineLayout> {
+        use crate::input::display_map::InputLine;
+
+        let slice = display_text.slice_line(line.buffer_line);
+        if slice.len() < WINDOWED_LINE_MIN_BYTES {
+            return None;
+        }
+        let line_item = state.display_map.line(line.buffer_line)?;
+        if line_item.wrapped_lines.len() != 1 {
+            return None;
+        }
+        let cells = state.long_lines.borrow_mut().index(
+            line.buffer_line,
+            slice,
+            state.document_revision,
+            window,
+        )?;
+        let advance = cells.x_for_column(1);
+        let columns = window_columns(line.visible, advance, cells.columns());
+        let range = cells.byte_for_column(columns.start)..cells.byte_for_column(columns.end);
+
+        let line_runs = run_index.runs_for_range(line.run_offset, &range);
+        let line_runs = if bg_segments.is_empty() {
+            line_runs
+        } else {
+            split_runs_by_bg_segments(
+                last_layout.visible_line_byte_offsets[line.visible_index] + range.start,
+                &line_runs,
+                bg_segments,
+            )
+        };
+        let sub_line: SharedString = cells.text()[range.clone()].to_string().into();
+        let line_runs = align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
+        let shaped = window
+            .text_system()
+            .shape_line(sub_line, font_size, &line_runs, None);
+        if !state.long_lines.borrow_mut().check_window(
+            line.buffer_line,
+            &cells,
+            range.clone(),
+            &shaped,
+        ) {
+            return None;
+        }
+        let has_background = has_background(&line_runs);
+        Some(
+            LineLayout::new()
+                .inline_lines(smallvec::smallvec![InputLine::windowed(
+                    cells, range, shaped
+                )])
+                .with_background(has_background)
+                .with_whitespaces(whitespace_indicators),
+        )
+    }
+
+    /// The text x range visible at horizontal scroll offset `scroll_x`, when
+    /// long lines may be shaped one window at a time.
+    fn text_window(
+        state: &InputBaseState<M>,
+        scroll_x: Pixels,
+        text_width: Pixels,
+        window: &Window,
+    ) -> Option<Range<Pixels>> {
+        let eligible = state.is_multi_line()
+            && !state.soft_wrap
+            && !state.masked
+            && !state.tokens_visible()
+            && state.text_align == TextAlign::Left
+            && state.text.len() > 0;
+        (eligible && state.long_lines.borrow_mut().advance(window).is_some())
+            .then(|| -scroll_x..(-scroll_x + text_width.max(px(0.))))
     }
 
     /// First usize is the offset of skipped.
@@ -3655,7 +3848,7 @@ pub(super) struct PrepaintState {
     range_decoration_frames: Vec<(Path, Hsla)>,
     gutter_decorations: Vec<PaintQuad>,
     hover_definition_hitbox: Option<Hitbox>,
-    indent_guides_path: Option<Path>,
+    indent_guides_path: Option<crate::input::indent::IndentGuidePaths>,
     /// The whole input, for deciding whether a long press started in it.
     hitbox: Hitbox,
     bounds: Bounds<Pixels>,
@@ -3879,7 +4072,42 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        (window.request_layout(style, [], cx), ())
+        if !(state.mode.is_auto_grow() && state.soft_wrap) {
+            return (window.request_layout(style, [], cx), ());
+        }
+        // Auto grow: the rows are only known once the text is wrapped at the
+        // width layout gives the field, which a plain node would first learn
+        // in prepaint, a frame late. Measured, the field wraps at the offered
+        // width and takes its rows in the same layout pass, so it is drawn at
+        // its full height in the first frame it is drawn.
+        let field = self.state.clone();
+        let scale_factor = window.scale_factor();
+        let layout_id = window.request_measured_layout(
+            style,
+            move |known_dimensions, available_space, _, cx| {
+                let width = known_dimensions.width.or(match available_space.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    _ => None,
+                });
+                let rows = field.update(cx, |state, cx| {
+                    if let Some(width) = width {
+                        state.display_map.ensure_text_prepared(&state.text, cx);
+                        // No gutter in auto grow; only a left scrollbar's
+                        // clearance comes off the width, as in prepaint.
+                        let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
+                        let wrap_width = Self::wrap_width(state, width - reserved);
+                        state.display_map.on_layout_changed(wrap_width, cx);
+                        state.mode.update_auto_grow(&state.display_map);
+                    }
+                    state.mode.max_rows().min(state.mode.rows())
+                });
+                size(
+                    width.unwrap_or_default(),
+                    ceil_to_device_pixel(rows * line_height, scale_factor),
+                )
+            },
+        );
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -3911,6 +4139,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.sync_font_spans(cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
+            state.release_interrupted_scroll();
             if cx.reduce_motion() {
                 state.overscroll.reset();
             } else if state.overscroll.step(cx.background_executor().now()) {
@@ -3920,7 +4149,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         });
 
         let state = self.state.read(cx);
-        let multi_line = state.is_multi_line();
         let text = state.text.clone();
         let is_empty = text.len() == 0;
         let placeholder = self.placeholder.clone();
@@ -3954,29 +4182,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         };
 
         let gutter_side = state.gutter_side;
-        let (mut text_origin_x, gutter_origin_x) = if gutter_side.is_left() {
-            (line_number_width, px(0.))
-        } else {
-            (px(0.), bounds.size.width - line_number_width)
-        };
-        let mut reserved_width = line_number_width;
-        if state.scrollbar_placement.is_left() {
-            let clearance = (Scrollbar::vertical(&state.scroll_handle).full_width(cx)
-                - state.editor_paddings.left)
-                .max(RIGHT_MARGIN);
-            if text_origin_x < clearance {
-                reserved_width += clearance - text_origin_x;
-                text_origin_x = clearance;
-            }
-        }
+        let (text_origin_x, gutter_origin_x, reserved_width) =
+            Self::text_columns(&state, line_number_width, bounds.size.width, cx);
         let text_width = bounds.size.width - reserved_width;
 
         let mut bounds = bounds;
-        let wrap_width = if multi_line && state.soft_wrap {
-            Some(text_width - RIGHT_MARGIN)
-        } else {
-            None
-        };
+        let wrap_width = Self::wrap_width(&state, text_width);
 
         let wrapping_indent = state.wrapping_indent;
         let wrap_width_changed = state
@@ -4173,15 +4384,26 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let margin = visible_display_rows.len();
         let shaped_display_rows = visible_display_rows.start.saturating_sub(margin)
             ..visible_display_rows.end.saturating_add(margin);
+        // Long monospace lines are shaped only around the visible x range.
+        state
+            .long_lines
+            .borrow_mut()
+            .begin_frame(&style.font(), text_size);
+        let text_width = bounds.size.width - line_number_width;
+        let scroll_x = state
+            .deferred_scroll_offset
+            .map_or_else(|| state.scroll_handle.offset().x, |offset| offset.x);
+        let text_window = Self::text_window(&state, scroll_x, text_width, window);
         let mut lines = Self::layout_lines(
             &state,
             &display_text,
             &last_layout,
-            shaped_display_rows,
+            shaped_display_rows.clone(),
+            text_window.as_ref(),
             text_size,
             &runs,
             &document_colors,
-            whitespace_indicators,
+            whitespace_indicators.clone(),
             window,
         );
         // A text area starts each paragraph at the edge it reads from, the way
@@ -4232,6 +4454,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 .filter(|(cached_key, _)| *cached_key == key);
             longest_line_width = match cached {
                 Some((_, width)) => width.max(widest_laid_out_line),
+                None if text_window.is_some()
+                    && longest_line.len() >= WINDOWED_LINE_MIN_BYTES
+                    && let Some(cells) = state.long_lines.borrow_mut().index(
+                        longest_row,
+                        longest_line,
+                        state.document_revision,
+                        window,
+                    ) =>
+                {
+                    // A cell-indexed line is measured without shaping it.
+                    cells.width().max(widest_laid_out_line)
+                }
                 None => {
                     let longest_line: SharedString = longest_line.to_string().into();
                     let tab_stop =
@@ -4278,8 +4512,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let display_rows = state.display_map.display_row_count();
         let empty_bottom_height = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -4291,7 +4524,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         // last content row, so take the max rather than summing — summing
         // left a band of empty space the cursor could never reach.
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * f64::from(f32::from(line_height))
+            display_rows as f64 * f64::from(f32::from(line_height))
                 + f64::from(f32::from(empty_bottom_height.max(ghost_lines_height))),
             f64::from(f32::from(bounds.size.height)),
             window.scale_factor(),
@@ -4377,6 +4610,39 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 cx,
             );
         cursor_scroll_offset.y = px(final_scroll_y_f64 as f32);
+        // When following the caret scrolled past the shaped window band, lay the lines out
+        // again for the final offset so this frame never paints unshaped text.
+        if let Some(previous) = text_window.as_ref() {
+            let visible =
+                -cursor_scroll_offset.x..(-cursor_scroll_offset.x + text_width.max(px(0.)));
+            let state = self.state.read(cx);
+            let advance = state.long_lines.borrow_mut().advance(window);
+            if let Some(advance) = advance
+                && window_columns(previous, advance, usize::MAX)
+                    != window_columns(&visible, advance, usize::MAX)
+            {
+                let mut lines = Self::layout_lines(
+                    state,
+                    &display_text,
+                    &last_layout,
+                    shaped_display_rows,
+                    Some(&visible),
+                    text_size,
+                    &runs,
+                    &document_colors,
+                    whitespace_indicators,
+                    window,
+                );
+                for line in &mut lines {
+                    line.align = if state.is_single_line() || state.is_code_editor() {
+                        state.text_align
+                    } else {
+                        line.start_align()
+                    };
+                }
+                last_layout.lines = Rc::new(lines);
+            }
+        }
         last_layout.ghost_lines = current_row
             .filter(|_| ghost_line_count > 0)
             .map(|row| (row, ghost_lines_height));
@@ -4805,8 +5071,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
 
             // Paint indent guides
-            if let Some(path) = prepaint.indent_guides_path.take() {
-                window.paint_path(path, editor_style.border.opacity(0.85));
+            if let Some(guides) = prepaint.indent_guides_path.take() {
+                if let Some(path) = guides.normal {
+                    window.paint_path(path, editor_style.border.opacity(0.85));
+                }
+                if let Some(path) = guides.active {
+                    window.paint_path(path, editor_style.muted_foreground.opacity(0.6));
+                }
             }
 
             // Application decorations sit below the user's selection.
@@ -5101,6 +5372,14 @@ pub(super) fn runs_for_range(
     result
 }
 
+/// Where a windowed line sits in the current layout.
+struct WindowedLine<'a> {
+    visible_index: usize,
+    buffer_line: usize,
+    visible: &'a Range<Pixels>,
+    run_offset: usize,
+}
+
 /// Start offsets of `runs`, so a row deep into a long line finds its runs without rescanning
 /// every run before it.
 struct RunIndex<'a> {
@@ -5383,6 +5662,65 @@ mod tests {
         assert!(
             height >= line * wrapped as f32 - px(0.01),
             "{height:?} for {wrapped} rows of {line:?}"
+        );
+    }
+
+    struct FirstFrameHarness(Option<Entity<crate::input::TextareaState>>);
+
+    impl Render for FirstFrameHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                div().w(px(240.)).children(
+                    self.0
+                        .clone()
+                        .map(|field| crate::input::Textarea::new(&field)),
+                ),
+            )
+        }
+    }
+
+    /// A field added to a window already on screen (a new row, a screen that
+    /// opens) is laid out at its wrapped height in its first frame, so what
+    /// sits below it doesn't move in the next one.
+    #[gpui::test]
+    fn auto_grow_textarea_has_its_wrapped_height_in_the_first_frame(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "5277e49f-ad10-4d1c-9ce1-0123456789ab-5277e49f-ad10-4d1c-9ce1-0123456789ab";
+        let (view, cx) = cx.add_window_view(|_, _| FirstFrameHarness(None));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        // The field arrives in a window already on screen, as a new row does.
+        let field = cx.update(|window, cx| {
+            let field = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(1, 20)
+                    .default_value(long)
+            });
+            view.update(cx, |view, _| view.0 = Some(field.clone()));
+            field
+        });
+        let mut heights = Vec::new();
+        for _ in 0..2 {
+            draw(cx);
+            heights.push(field.read_with(cx, |f, _| f.text_bounds().unwrap().size.height));
+        }
+        let (line, wrapped) = field.read_with(cx, |f, _| {
+            (f.line_height().unwrap(), f.display_map().wrap_row_count())
+        });
+        assert!(wrapped > 1, "{wrapped} rows");
+        assert!(
+            heights[0] >= line * wrapped as f32 - px(0.01),
+            "first frame {:?} for {wrapped} rows of {line:?}",
+            heights[0]
+        );
+        assert_eq!(
+            heights[0], heights[1],
+            "the height moved after the first frame"
         );
     }
 
@@ -7187,6 +7525,159 @@ mod tests {
         assert_eq!(outer.offset().y, px(-40.), "outside the textarea it does");
     }
 
+    /// A textarea 100 px down a taller plain scroll area.
+    struct PlainNestedTextarea(Entity<crate::input::TextareaState>, gpui::ScrollHandle);
+
+    impl Render for PlainNestedTextarea {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("outer-viewport")
+                .w(px(240.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.1)
+                .child(div().h(px(100.)))
+                .child(div().h(px(120.)).child(self.0.clone()))
+                .child(div().h(px(600.)))
+        }
+    }
+
+    fn nested_textarea<R: Render>(
+        cx: &mut TestAppContext,
+        bounce: bool,
+        root: impl FnOnce(Entity<crate::input::TextareaState>, gpui::ScrollHandle) -> R,
+    ) -> (
+        Entity<crate::input::TextareaState>,
+        gpui::ScrollHandle,
+        VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let text = (1..=40)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let outer = gpui::ScrollHandle::new();
+        let mut textarea = None;
+        let window = cx.open_window(size(px(240.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .scroll_bounce(bounce)
+                    .default_value(text)
+            });
+            textarea = Some(state.clone());
+            root(state, outer.clone())
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (textarea.unwrap(), outer, cx)
+    }
+
+    fn swipe_at_textarea(cx: &mut VisualTestContext, dy: f32, touch_phase: gpui::TouchPhase) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(100.), px(160.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            touch_phase,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn a_textarea_at_its_end_lets_the_wheel_scroll_the_area_around_it(cx: &mut TestAppContext) {
+        let (textarea, outer, mut cx) = nested_textarea(cx, false, PlainNestedTextarea);
+        swipe_at_textarea(&mut cx, -40., gpui::TouchPhase::Moved);
+        let scrolled = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        assert!(scrolled < px(0.), "the textarea scrolls first");
+        assert_eq!(outer.offset().y, px(0.), "the area around it does not");
+        // Until the area around it moves, so the textarea stays under the
+        // pointer.
+        for _ in 0..40 {
+            swipe_at_textarea(&mut cx, -40., gpui::TouchPhase::Moved);
+            if outer.offset().y < px(0.) {
+                break;
+            }
+        }
+        assert!(
+            outer.offset().y < px(0.),
+            "at its end the area around it scrolls: {:?}",
+            outer.offset().y
+        );
+        let end = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        let outer_end = outer.offset().y;
+        swipe_at_textarea(&mut cx, 40., gpui::TouchPhase::Moved);
+        let back = cx.update(|_, cx| textarea.read(cx).scroll_handle.offset().y);
+        assert!(back > end, "scrolling back moves the textarea again");
+        assert_eq!(outer.offset().y, outer_end, "and not the area around it");
+    }
+
+    #[gpui::test]
+    fn a_textarea_at_its_end_lets_the_wheel_scroll_a_bouncing_area_around_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let text = (1..=40)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let outer = gpui::ScrollHandle::new();
+        let window = cx.open_window(size(px(240.), px(400.)), |window, cx| {
+            let state =
+                cx.new(|cx| crate::input::TextareaState::new(window, cx).default_value(text));
+            NestedTextarea(state, outer.clone())
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..40 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(100.), px(160.)),
+                delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(
+            outer.offset().y < px(0.),
+            "at its end the area around it scrolls: {:?}",
+            outer.offset().y
+        );
+    }
+
+    #[gpui::test]
+    fn a_bouncing_textarea_keeps_its_gesture_and_hands_on_the_next(cx: &mut TestAppContext) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        let (textarea, outer, mut cx) = nested_textarea(cx, true, NestedTextarea);
+        swipe_at_textarea(&mut cx, -40., Started);
+        for _ in 0..40 {
+            swipe_at_textarea(&mut cx, -40., Moved);
+        }
+        let (end, stretch) = cx.update(|_, cx| {
+            let state = textarea.read(cx);
+            (state.scroll_handle.offset().y, state.overscroll.offset())
+        });
+        assert!(end < px(0.), "the textarea scrolled to its end");
+        assert!(stretch < 0., "the rest of the gesture stretched its edge");
+        assert_eq!(outer.offset().y, px(0.), "the area around it kept still");
+
+        swipe_at_textarea(&mut cx, 0., Ended);
+        for _ in 0..120 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let stretch = cx.update(|_, cx| textarea.read(cx).overscroll.offset());
+        assert_eq!(stretch, 0., "the edge sprang back");
+
+        swipe_at_textarea(&mut cx, -40., Started);
+        swipe_at_textarea(&mut cx, -40., Moved);
+        assert!(
+            outer.offset().y < px(0.),
+            "a new gesture from the end scrolls the area around it: {:?}",
+            outer.offset().y
+        );
+        let stretch = cx.update(|_, cx| textarea.read(cx).overscroll.offset());
+        assert_eq!(stretch, 0., "and does not stretch the textarea");
+    }
+
     #[gpui::test]
     fn set_scroll_offset_past_the_end_is_clamped(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -7251,6 +7742,32 @@ mod tests {
             let furthest = state.input_bounds.size.height - state.scroll_size.height;
             assert!(-furthest > state.input_bounds.size.height);
             assert_eq!(painted.y, furthest);
+        });
+    }
+
+    #[gpui::test]
+    fn scrolling_to_the_end_after_folding_keeps_the_last_line_in_view(cx: &mut TestAppContext) {
+        let text = (0..80)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (editor, window) = decoration_editor(cx, &text, false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.set_scroll_beyond_last_line(Some(0), window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 61)], cx);
+                assert!(state.set_folded(0, true, cx));
+                state.set_scroll_offset(point(px(0.), px(-10_000.)), cx);
+            });
+            window.draw(cx).clear(cx);
+
+            let state = editor.read(cx);
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            assert_eq!(state.scroll_size.height, line_height * 20);
+            let last_row = state.row_bounds(79).expect("last line is laid out");
+            assert!(state.input_bounds.contains(&last_row.center()));
         });
     }
 
@@ -10514,5 +11031,633 @@ mod tests {
         assert!(offset >= 8, "{hit:?}");
         assert_eq!(selected, offset..offset);
         cx.update(|_, cx| assert_eq!(editor.read(cx).context_menu_offset(), Some(offset)));
+    }
+
+    mod wheel_input_boundaries {
+        use crate::{
+            ScrollBounce,
+            input::{InlineToken, InlineTokenPresentation, TextareaState},
+        };
+        use gpui::{
+            AppContext as _, Bounds, Context, Edges, Entity, InteractiveElement as _, IntoElement,
+            ParentElement as _, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent,
+            ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, TouchPhase,
+            VisualTestContext, Window, div, point, px, size,
+        };
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        struct PaddedInput(Entity<TextareaState>, Option<ScrollHandle>);
+
+        impl Render for PaddedInput {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                if let Some(outer) = &self.1 {
+                    ScrollBounce::new(
+                        "input-page-bounce",
+                        outer,
+                        div()
+                            .id("input-page-viewport")
+                            .w(px(240.))
+                            .h(px(300.))
+                            .overflow_y_scroll()
+                            .track_scroll(outer)
+                            .child(div().h(px(100.)))
+                            .child(div().h(px(160.)).child(self.0.clone()))
+                            .child(div().h(px(600.))),
+                    )
+                    .enabled(true)
+                    .into_any_element()
+                } else {
+                    div().size_full().child(self.0.clone()).into_any_element()
+                }
+            }
+        }
+
+        fn paint(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn settle(cx: &mut VisualTestContext) {
+            for _ in 0..120 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                paint(cx);
+            }
+        }
+
+        fn fixture(
+            cx: &mut TestAppContext,
+            bounce: bool,
+            stopped: Option<Rc<Cell<usize>>>,
+        ) -> (Entity<TextareaState>, VisualTestContext) {
+            fixture_in_page(cx, bounce, stopped, None)
+        }
+
+        fn fixture_in_page(
+            cx: &mut TestAppContext,
+            bounce: bool,
+            stopped: Option<Rc<Cell<usize>>>,
+            outer: Option<ScrollHandle>,
+        ) -> (Entity<TextareaState>, VisualTestContext) {
+            cx.update(crate::init);
+            let wide = "a long unwrapped row ".repeat(32);
+            let text = format!("@a {wide}\n{}", format!("{wide}\n").repeat(39));
+            let mut input = None;
+            let height = if outer.is_some() { 400. } else { 160. };
+            let window = cx.open_window(size(px(240.), px(height)), |window, cx| {
+                let state = cx.new(|cx| {
+                    let mut state = TextareaState::new(window, cx)
+                        .soft_wrap(false)
+                        .scroll_bounce(bounce)
+                        .default_value(text);
+                    state.set_editor_paddings(Edges {
+                        top: px(16.),
+                        right: px(16.),
+                        bottom: px(16.),
+                        left: px(16.),
+                    });
+                    state
+                });
+                if let Some(stopped) = stopped {
+                    state.update(cx, |state, cx| {
+                        state
+                            .replace_range_with_token(
+                                0..2,
+                                InlineToken::new("wheel-blocker", "@a"),
+                                window,
+                                cx,
+                            )
+                            .unwrap();
+                        state.set_token_presentation(InlineTokenPresentation::default().token(
+                            move |_, _, _| {
+                                let stopped = stopped.clone();
+                                div().id("wheel-blocker").w(px(60.)).h(px(16.)).on_scroll(
+                                    move |_, _, cx| {
+                                        stopped.set(stopped.get() + 1);
+                                        cx.stop_propagation();
+                                    },
+                                )
+                            },
+                        ));
+                    });
+                }
+                input = Some(state.clone());
+                PaddedInput(state, outer)
+            });
+            let input = input.unwrap();
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            paint(&mut cx);
+            input.read_with(&cx, |state, _| {
+                assert!(
+                    state.content_height_f64()
+                        > f64::from(state.input_bounds().size.height.as_f32()) + 100.,
+                    "the fixture must have vertical room"
+                );
+                assert_eq!(state.scroll_offset(), Point::default());
+                assert_eq!(
+                    state.text_bounds().unwrap().origin.y - state.input_bounds().origin.y,
+                    px(0.)
+                );
+            });
+            (input, cx)
+        }
+
+        fn positions(
+            input: &Entity<TextareaState>,
+            cx: &VisualTestContext,
+        ) -> (Point<Pixels>, Point<Pixels>) {
+            input.read_with(cx, |state, _| {
+                let viewport = state.input_bounds();
+                let text = viewport.center();
+                let padding = point(px(8.), text.y);
+                let frame = Bounds::new(Point::default(), size(px(240.), px(160.)));
+                assert!(viewport.contains(&text));
+                assert!(frame.contains(&padding));
+                assert!(
+                    !viewport.contains(&padding),
+                    "the fallback probe must miss TextElement's hitbox"
+                );
+                (text, padding)
+            })
+        }
+
+        fn packets(
+            cx: &mut VisualTestContext,
+            packets: &[(Point<Pixels>, Point<Pixels>, TouchPhase)],
+        ) {
+            cx.update(|window, cx| {
+                for &(position, delta, touch_phase) in packets {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(delta),
+                            touch_phase,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }
+
+        fn offset(input: &Entity<TextareaState>, cx: &VisualTestContext) -> Point<Pixels> {
+            input.read_with(cx, |state, _| state.scroll_offset())
+        }
+
+        fn stretch(input: &Entity<TextareaState>, cx: &VisualTestContext) -> Pixels {
+            input.read_with(cx, |state, _| {
+                state.text_bounds().unwrap().origin.y - state.input_bounds().origin.y
+            })
+        }
+
+        #[gpui::test]
+        fn a_horizontal_delta_moves_text_once_during_an_acquired_vertical_gesture(
+            cx: &mut TestAppContext,
+        ) {
+            for (name, phase, dy, on_padding) in [
+                ("ended on text", TouchPhase::Ended, 0., false),
+                ("ended on padding", TouchPhase::Ended, 0., true),
+                ("cancelled on text", TouchPhase::Cancelled, 0., false),
+                ("cancelled on padding", TouchPhase::Cancelled, 0., true),
+                (
+                    "vertical edge absorbs a diagonal move",
+                    TouchPhase::Moved,
+                    -40.,
+                    false,
+                ),
+            ] {
+                eprintln!("case: {name}");
+                let mut app = cx.new_app();
+                let (input, mut cx) = fixture(&mut app, true, None);
+                let bottom = input.read_with(&cx, |state, _| {
+                    -(state.content_height_f64()
+                        - f64::from(state.input_bounds().size.height.as_f32()))
+                });
+                input.update(&mut cx, |state, cx| {
+                    state.set_scroll_offset(point(px(-100.), px(bottom as f32)), cx);
+                });
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx).x, px(-100.), "horizontal room exists");
+                input.update(&mut cx, |state, cx| {
+                    state.set_scroll_offset(point(px(0.), px(bottom as f32)), cx);
+                });
+                paint(&mut cx);
+                let at_end = offset(&input, &cx);
+                assert_eq!(at_end, point(px(0.), px(bottom as f32)));
+                let (text, padding) = positions(&input, &cx);
+                packets(
+                    &mut cx,
+                    &[(text, point(px(0.), px(-30.)), TouchPhase::Started)],
+                );
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx), at_end);
+                assert!(stretch(&input, &cx) < px(0.), "vertical drag was acquired");
+                let at = if on_padding { padding } else { text };
+                packets(&mut cx, &[(at, point(px(-30.), px(dy)), phase)]);
+                paint(&mut cx);
+                assert_eq!(offset(&input, &cx), point(px(-30.), at_end.y));
+                if phase == TouchPhase::Moved {
+                    // The y-dominant packet was absorbed entirely by the elastic
+                    // edge; its independent x movement still happened once.
+                    assert!(stretch(&input, &cx) < px(0.));
+                    packets(&mut cx, &[(text, Point::default(), TouchPhase::Ended)]);
+                    paint(&mut cx);
+                }
+                settle(&mut cx);
+                assert_eq!(offset(&input, &cx), point(px(-30.), at_end.y));
+                assert_eq!(stretch(&input, &cx), px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn the_input_frame_scrolls_outside_the_text_hitbox(cx: &mut TestAppContext) {
+            let (input, mut cx) = fixture(cx, true, None);
+            let (_, padding) = positions(&input, &cx);
+            packets(
+                &mut cx,
+                &[
+                    (padding, point(px(0.), px(-30.)), TouchPhase::Started),
+                    (padding, Point::default(), TouchPhase::Ended),
+                ],
+            );
+            paint(&mut cx);
+            assert_eq!(offset(&input, &cx), point(px(0.), px(-30.)));
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn an_unmoved_touch_can_end_on_the_input_padding(cx: &mut TestAppContext) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for start_on_padding in [false, true] {
+                    for paint_between in [false, true] {
+                        eprintln!(
+                            "terminal={terminal:?}, start_on_padding={start_on_padding}, paint_between={paint_between}"
+                        );
+                        let mut app = cx.new_app();
+                        let (input, mut cx) = fixture(&mut app, true, None);
+                        let (text, padding) = positions(&input, &cx);
+                        let start = if start_on_padding { padding } else { text };
+                        let first = (start, Point::default(), TouchPhase::Started);
+                        let last = (padding, point(px(0.), px(30.)), terminal);
+                        if paint_between {
+                            packets(&mut cx, &[first]);
+                            paint(&mut cx);
+                            packets(&mut cx, &[last]);
+                        } else {
+                            packets(&mut cx, &[first, last]);
+                        }
+                        paint(&mut cx);
+                        assert_eq!(offset(&input, &cx), Point::default());
+                        assert!(
+                            stretch(&input, &cx) > px(0.),
+                            "the last displacement belongs to the pending touch"
+                        );
+                        settle(&mut cx);
+                        assert_eq!(offset(&input, &cx), Point::default());
+                        assert_eq!(stretch(&input, &cx), px(0.), "the same packet released it");
+                    }
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_token_stopping_bubble_does_not_suppress_the_next_padding_packet(
+            cx: &mut TestAppContext,
+        ) {
+            for paint_between in [false, true] {
+                eprintln!("paint_between={paint_between}");
+                let mut app = cx.new_app();
+                let stopped = Rc::new(Cell::new(0));
+                let (input, mut cx) = fixture(&mut app, false, Some(stopped.clone()));
+                let (_, padding) = positions(&input, &cx);
+                let token = input.read_with(&cx, |state, _| {
+                    let token = state.range_to_bounds(&(0..2)).unwrap().center();
+                    assert!(state.input_bounds().contains(&token));
+                    token
+                });
+                // At the upper edge a non-bouncing input declines this outward
+                // packet in Capture; its token then stops Bubble before the
+                // enclosing Input can consume that dispatch's cached decision.
+                packets(
+                    &mut cx,
+                    &[(token, point(px(0.), px(30.)), TouchPhase::Started)],
+                );
+                assert_eq!(stopped.get(), 1, "the real token child stopped Bubble");
+                assert_eq!(offset(&input, &cx), Point::default());
+                if paint_between {
+                    paint(&mut cx);
+                }
+                // The padding is part of the Input frame but misses TextElement.
+                // Its inward delta must make a fresh decision for this dispatch.
+                packets(
+                    &mut cx,
+                    &[(padding, point(px(0.), px(-30.)), TouchPhase::Moved)],
+                );
+                paint(&mut cx);
+                assert_eq!(stopped.get(), 1, "the padding packet did not hit the token");
+                assert_eq!(offset(&input, &cx), point(px(0.), px(-30.)));
+                assert_eq!(stretch(&input, &cx), px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn a_new_page_gesture_releases_the_previous_input_edge(cx: &mut TestAppContext) {
+            let outer = ScrollHandle::new();
+            let (input, mut cx) = fixture_in_page(cx, true, None, Some(outer.clone()));
+            let bottom = input.read_with(&cx, |state, _| {
+                -(state.content_height_f64() - f64::from(state.input_bounds().size.height.as_f32()))
+            });
+            input.update(&mut cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), px(bottom as f32 + 20.)), cx);
+            });
+            paint(&mut cx);
+            let text = input.read_with(&cx, |state, _| state.input_bounds().center());
+            let page = point(px(120.), px(20.));
+            assert!(!input.read_with(&cx, |state, _| state.input_bounds().contains(&page)));
+            let origin = outer.bounds().origin.y;
+            packets(
+                &mut cx,
+                &[(text, point(px(0.), px(-30.)), TouchPhase::Started)],
+            );
+            paint(&mut cx);
+            assert!(stretch(&input, &cx) < px(0.));
+            packets(
+                &mut cx,
+                &[(page, point(px(0.), px(30.)), TouchPhase::Started)],
+            );
+            paint(&mut cx);
+            assert!(outer.bounds().origin.y > origin);
+            packets(&mut cx, &[(page, Point::default(), TouchPhase::Ended)]);
+            settle(&mut cx);
+            assert_eq!(outer.bounds().origin.y, origin);
+            assert_eq!(outer.offset(), Point::default());
+            assert_eq!(offset(&input, &cx), point(px(0.), px(bottom as f32)));
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn a_token_stopping_bubble_does_not_leave_a_claim_against_its_parent(
+            cx: &mut TestAppContext,
+        ) {
+            let outer = ScrollHandle::new();
+            let stopped = Rc::new(Cell::new(0));
+            let (input, mut cx) =
+                fixture_in_page(cx, true, Some(stopped.clone()), Some(outer.clone()));
+            assert!(outer.max_offset().y > px(0.));
+            let outer_origin = outer.bounds().origin.y;
+            let (token, text, relative_origin) = input.read_with(&cx, |state, _| {
+                let viewport = state.input_bounds();
+                let token = state.range_to_bounds(&(0..2)).unwrap();
+                let text = viewport.center();
+                assert!(viewport.contains(&token.center()));
+                assert!(viewport.contains(&text));
+                assert!(!token.contains(&text), "the new start must miss the token");
+                (token.center(), text, viewport.origin.y - outer_origin)
+            });
+            cx.update(|window, cx| {
+                for (index, (position, dy)) in [(token, -30.), (text, 30.)].into_iter().enumerate()
+                {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                            touch_phase: TouchPhase::Started,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    if index == 0 {
+                        assert_eq!(stopped.get(), 1, "the claimed packet reached the token");
+                        assert_eq!(input.read(cx).scroll_offset(), Point::default());
+                        assert_eq!(outer.offset(), Point::default());
+                    }
+                }
+            });
+            paint(&mut cx);
+            assert_eq!(stopped.get(), 1);
+            assert_eq!(offset(&input, &cx), Point::default());
+            assert_eq!(outer.offset(), Point::default());
+            assert!(
+                outer.bounds().origin.y > outer_origin,
+                "the new outward gesture belongs to the parent"
+            );
+            input.read_with(&cx, |state, _| {
+                assert_eq!(
+                    state.input_bounds().origin.y - outer.bounds().origin.y,
+                    relative_origin,
+                    "the Input follows the parent's stretch"
+                );
+            });
+            assert_eq!(
+                stretch(&input, &cx),
+                px(0.),
+                "the Input did not stretch separately"
+            );
+            packets(&mut cx, &[(text, Point::default(), TouchPhase::Ended)]);
+            settle(&mut cx);
+            assert_eq!(outer.bounds().origin.y, outer_origin);
+            assert_eq!(outer.offset(), Point::default());
+            assert_eq!(offset(&input, &cx), Point::default());
+            assert_eq!(stretch(&input, &cx), px(0.));
+        }
+
+        #[gpui::test]
+        fn a_token_can_stop_a_terminal_delta_without_holding_the_input_drag(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for terminal_dy in [0., 5.] {
+                    eprintln!("terminal={terminal:?}, terminal_dy={terminal_dy}");
+                    let mut app = cx.new_app();
+                    let outer = ScrollHandle::new();
+                    let stopped = Rc::new(Cell::new(0));
+                    let (input, mut cx) =
+                        fixture_in_page(&mut app, true, Some(stopped.clone()), Some(outer.clone()));
+                    assert!(outer.max_offset().y > px(40.));
+                    outer.set_offset(point(px(0.), px(-40.)));
+                    paint(&mut cx);
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let outer_origin = outer.bounds().origin.y;
+                    let pointer = input.read_with(&cx, |state, _| {
+                        let token = state.range_to_bounds(&(0..2)).unwrap();
+                        let pointer = token.center();
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(outer.bounds().contains(&pointer));
+                        pointer
+                    });
+
+                    input.update(&mut cx, |state, cx| {
+                        state.set_scroll_offset(point(px(0.), px(-20.)), cx);
+                    });
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), point(px(0.), px(-20.)));
+                    assert_eq!(stretch(&input, &cx), px(0.));
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            !state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the acquisition packet must miss the scrolled token"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(20.)), TouchPhase::Started)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 0, "ordinary text acquired the movement");
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "the drag reached the exact edge"
+                    );
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let (text, input_origin) = input.read_with(&cx, |state, _| {
+                        let viewport = state.input_bounds();
+                        let token = state.range_to_bounds(&(0..2)).unwrap();
+                        assert!(
+                            token.contains(&pointer),
+                            "the token moved beneath the fixed pointer"
+                        );
+                        assert!(viewport.contains(&pointer));
+                        let text = viewport.center();
+                        assert!(
+                            !token.contains(&text),
+                            "the later wheel must miss the token"
+                        );
+                        (text, viewport.origin.y)
+                    });
+
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(terminal_dy)), terminal)],
+                    );
+                    assert_eq!(stopped.get(), 1, "the token consumed the terminal packet");
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "a child-consumed terminal delta must not also stretch the Input"
+                    );
+                    cx.executor().advance_clock(Duration::from_millis(300));
+                    paint(&mut cx);
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin
+                    );
+
+                    packets(
+                        &mut cx,
+                        &[(text, point(px(0.), px(10.)), TouchPhase::Moved)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 1, "the fresh wheel did not hit the token");
+                    assert_eq!(
+                        outer.offset(),
+                        point(px(0.), px(-30.)),
+                        "the released Input must yield a fresh outward wheel to its parent"
+                    );
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(stretch(&input, &cx), px(0.));
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin + px(10.),
+                        "the Input follows only its parent's logical scrolling"
+                    );
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_token_consuming_a_terminal_releases_the_visible_input_edge_without_more_input(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for terminal_dy in [0., 5.] {
+                    eprintln!("terminal={terminal:?}, terminal_dy={terminal_dy}");
+                    let mut app = cx.new_app();
+                    let outer = ScrollHandle::new();
+                    let stopped = Rc::new(Cell::new(0));
+                    let (input, mut cx) =
+                        fixture_in_page(&mut app, true, Some(stopped.clone()), Some(outer.clone()));
+                    assert!(outer.max_offset().y > px(40.));
+                    outer.set_offset(point(px(0.), px(-40.)));
+                    paint(&mut cx);
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let outer_origin = outer.bounds().origin.y;
+                    let (pointer, input_origin) = input.read_with(&cx, |state, _| {
+                        let pointer = state.range_to_bounds(&(0..2)).unwrap().center();
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(outer.bounds().contains(&pointer));
+                        (pointer, state.input_bounds().origin.y)
+                    });
+                    input.update(&mut cx, |state, cx| {
+                        state.set_scroll_offset(point(px(0.), px(-20.)), cx);
+                    });
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), point(px(0.), px(-20.)));
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            !state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the acquisition packet must miss the scrolled token"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(30.)), TouchPhase::Started)],
+                    );
+                    paint(&mut cx);
+                    assert_eq!(stopped.get(), 0, "ordinary text acquired the movement");
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    let held = stretch(&input, &cx);
+                    assert!(
+                        held > px(0.),
+                        "the remaining 10 px visibly stretched the Input"
+                    );
+                    input.read_with(&cx, |state, _| {
+                        assert!(state.input_bounds().contains(&pointer));
+                        assert!(
+                            state.range_to_bounds(&(0..2)).unwrap().contains(&pointer),
+                            "the token moved beneath the fixed pointer"
+                        );
+                    });
+                    packets(
+                        &mut cx,
+                        &[(pointer, point(px(0.), px(terminal_dy)), terminal)],
+                    );
+                    assert_eq!(stopped.get(), 1, "the token consumed the terminal packet");
+                    paint(&mut cx);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert!(
+                        (stretch(&input, &cx) - held).abs() < px(0.01),
+                        "the child-consumed terminal delta must not also pull the Input edge"
+                    );
+
+                    // No further input events: only the spring's prepaint path can finish.
+                    settle(&mut cx);
+                    assert_eq!(stopped.get(), 1);
+                    assert_eq!(offset(&input, &cx), Point::default());
+                    assert_eq!(outer.offset(), point(px(0.), px(-40.)));
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        input.read_with(&cx, |state, _| state.input_bounds().origin.y),
+                        input_origin
+                    );
+                    assert_eq!(
+                        stretch(&input, &cx),
+                        px(0.),
+                        "the intercepted terminal must release the visible edge without another event"
+                    );
+                }
+            }
+        }
     }
 }

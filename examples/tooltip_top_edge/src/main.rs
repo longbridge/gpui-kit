@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{ActiveTheme as _, Placement, button::*};
 use gpui_kit::*;
 
@@ -47,6 +48,6 @@ fn main() {
         gpui_kit::open_window(window_options, cx, |_, cx| {
             cx.new(|_| TooltipTopEdgeExample)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

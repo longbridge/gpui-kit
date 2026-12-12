@@ -271,6 +271,59 @@ Revealing is best effort. `Ok(())` means the range is valid for the current
 text and the request was taken, not that the view has scrolled, and a dropped
 request is not reported.
 
+### Points and source positions
+
+An application that draws a selection of its own, or shows a card for the word
+under the pointer, turns a window point into a position in the Markdown source
+with `source_offset_for_point`, and finds where a source position showed with
+`bounds_for_source_offset`. A selection kept as source offsets outlives the
+view: a chat transcript can keep one across messages whose rows scroll out of a
+virtualized list, and paint it back with `range_for_source` and
+`set_range_highlights`. Both read where the view last painted its text, which
+it keeps once it is `hit_testable`:
+
+```rust
+use gpui_kit::component::text::{TextView, TextViewState};
+
+// The application draws the selection, so the view's own is turned off.
+let state = cx.new(|cx| TextViewState::markdown(source, cx).hit_testable(true));
+TextView::new(&state).selectable(false);
+
+/// Where a press at `position` lands in the source, and the caret to draw.
+fn caret_at(
+    state: &TextViewState,
+    position: Point<Pixels>,
+) -> Option<(usize, Bounds<Pixels>)> {
+    let hit = state.source_offset_for_point(position)?;
+    let caret = state.bounds_for_source_offset(hit.offset(), hit.affinity())?;
+    Some((hit.offset(), caret))
+}
+```
+
+The hit is the caret position nearest the point: past the end of a line it is
+the end of that line, and between blocks it is in the nearer block. A
+`CaretAffinity` comes with it, because one offset can name two places. At a
+soft wrap it is both the end of the upper row (`Upstream`) and the start of the
+lower one (`Downstream`); in source that renders nothing, such as emphasis
+delimiters, a link destination or the blank line between blocks, it is both
+after the text before it and before the text after it. Pass a hit's affinity
+back to `bounds_for_source_offset` to draw the caret where it was hit.
+
+Images, inline plugin objects such as math, and custom blocks such as diagrams
+have no caret positions inside them. Over one of them, `atom()` gives the
+source it was drawn from, so a selection can take it as one unit, and the
+offset is at whichever of its edges is nearer the point. A caret at the edge of
+such an object is as tall as the object.
+
+Nothing is laid out for a query, so the answers are those of the last paint,
+in its window coordinates. Both return `None` until the view has painted as
+`hit_testable`, while it is not painted, as when it leaves the window or its
+row of a virtualized list scrolls away, and between new content and the paint
+that shows it. They also return `None` for a point outside the part of the
+view that showed and for HTML views. Offsets index `rendered_text().source()`,
+so compare it with the source your offsets index, as for `range_for_source`. A
+view that is not `hit_testable` keeps nothing for these.
+
 ## Touch Selection
 
 On a touch screen, a long press selects the word under the finger and keeps

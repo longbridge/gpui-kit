@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -623,6 +624,6 @@ fn main() {
 
             cx.new(|cx| SystemMonitor::new(window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

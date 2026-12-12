@@ -1,4 +1,4 @@
-use crate::input::InputState;
+use crate::{a11y_disabled::A11yDisabledExt as _, input::InputState};
 use std::rc::Rc;
 
 use gpui::{
@@ -596,6 +596,7 @@ impl RenderOnce for ColorPicker {
             })
             .children(self.children)
             .refine_style(&self.style)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -621,6 +622,7 @@ pub struct ColorSwatch {
     on_hover: Option<SwatchHoverHandler>,
     tab_index: isize,
     tab_stop: bool,
+    focus_handle: Option<FocusHandle>,
     role: RoleOverride,
 }
 
@@ -640,6 +642,7 @@ impl ColorSwatch {
             on_hover: None,
             tab_index: 0,
             tab_stop: true,
+            focus_handle: None,
             role: RoleOverride::Implicit,
         }
     }
@@ -702,6 +705,13 @@ impl ColorSwatch {
         self.tab_stop = tab_stop;
         self
     }
+
+    /// Supplies the focus handle for this swatch, in place of the one it keeps
+    /// by its id, so that a picker can move focus between its swatches.
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
+    }
 }
 
 impl Styled for ColorSwatch {
@@ -732,10 +742,12 @@ impl RenderOnce for ColorSwatch {
         let label = self
             .accessibility_label
             .unwrap_or_else(|| hex_string(color).into());
-        let focus_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let focus_handle = self.focus_handle.unwrap_or_else(|| {
+            window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
 
         self.base
             .when_some(self.role.resolve(|| Role::RadioButton), |this, role| {
@@ -771,14 +783,103 @@ impl RenderOnce for ColorSwatch {
             )
             .children(self.children)
             .refine_style(&self.style)
+            .a11y_disabled(disabled)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, hsla, px};
+    use gpui::{Element as _, TestAppContext, accesskit, hsla, px};
     use std::{cell::RefCell, rc::Rc};
+
+    struct DisabledProbe {
+        nodes: Rc<RefCell<Vec<(bool, Role, accesskit::Node)>>>,
+    }
+
+    impl Render for DisabledProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let nodes = self.nodes.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let mut nodes = nodes.borrow_mut();
+                    nodes.clear();
+                    for disabled in [false, true] {
+                        let picker = ColorPicker::new("picker")
+                            .disabled(disabled)
+                            .render(window, cx)
+                            .into_element();
+                        let mut node =
+                            accesskit::Node::new(picker.a11y_role().unwrap_or(Role::Unknown));
+                        picker.write_a11y_info(&mut node);
+                        nodes.push((disabled, Role::Button, node));
+
+                        let swatch = ColorSwatch::new("swatch", hsla(0., 1., 0.5, 1.))
+                            .disabled(disabled)
+                            .render(window, cx)
+                            .into_element();
+                        let mut node =
+                            accesskit::Node::new(swatch.a11y_role().unwrap_or(Role::Unknown));
+                        swatch.write_a11y_info(&mut node);
+                        nodes.push((disabled, Role::RadioButton, node));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn disabled_controls_mark_their_nodes_disabled(cx: &mut TestAppContext) {
+        let nodes = Rc::default();
+        let (_, cx) = cx.add_window_view({
+            let nodes = Rc::clone(&nodes);
+            move |_, _| DisabledProbe { nodes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        assert_eq!(nodes.len(), 4);
+        let states = nodes
+            .iter()
+            .map(|(disabled, _, node)| (*disabled, node.is_disabled()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [(false, false), (false, false), (true, true), (true, true)]
+        );
+        for (disabled, role, node) in nodes.iter() {
+            assert_eq!(node.role(), *role, "disabled {disabled}");
+        }
+    }
+
+    struct SwatchRow {
+        red: FocusHandle,
+        blue: FocusHandle,
+    }
+
+    impl Render for SwatchRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(ColorSwatch::new("red", hsla(0., 1., 0.5, 1.)).track_focus(&self.red))
+                .child(ColorSwatch::new("blue", hsla(0.6, 1., 0.5, 1.)).track_focus(&self.blue))
+        }
+    }
+
+    #[gpui::test]
+    fn a_swatch_tracks_the_focus_handle_it_is_given(cx: &mut TestAppContext) {
+        let (row, cx) = cx.add_window_view(|_, cx| SwatchRow {
+            red: cx.focus_handle(),
+            blue: cx.focus_handle(),
+        });
+        cx.update(|window, cx| {
+            let red = row.read(cx).red.clone();
+            red.focus(window, cx);
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(row.read(cx).blue.is_focused(window));
+        });
+    }
 
     #[test]
     fn parses_every_supported_hex_width() {

@@ -96,7 +96,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(Workspace::new)
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -145,7 +145,7 @@ fn main() {
    gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
        cx.new(|cx| Workspace::new(window, cx))
    })
-   .expect("failed to open window");
+   .detach_and_log_err(cx);
    ```
 
 再次运行 `cargo run`。当 Workspace 区域拥有 Focus 时按 **Enter**，再点击 **Send**。两种输入都会把同一个 `SendMessage` Action 派发给 `Workspace::on_send_message`；该 handler 更新 `Chat`，`Chat::send` 增加 `sent` 并发出 `MessageSent`，保留的订阅再更新 `Workspace::shown_total`。可见计数应随每次输入增加一次。作为核对，可暂时删去 `Chat::send` 中的 `cx.emit(...)`：内部 `sent` 仍增加，但由于 `Workspace` 订阅的是 Event，可见计数不再变化。继续下一练习前恢复 `emit`。若 Enter 无效，检查焦点句柄是否挂在渲染出的容器上，以及 `Chat` Key Context 是否存在；若按钮无效，检查 Action handler 与派发路径。

@@ -603,6 +603,24 @@ fn focus_query_diagnoses_observation_after_track_focus(cx: &mut TestAppContext) 
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn try_focused_reports_a_missed_binding_without_panicking(cx: &mut TestAppContext) {
+    let (handle, _) = common::open_window(cx, None, |_, cx| {
+        cx.new(|cx| LateObservation {
+            focus: cx.focus_handle(),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let error = window
+            .find("late-focus")
+            .try_focused()
+            .expect_err("the binding was missed");
+        assert!(error.contains("focus binding was not observed"), "{error}");
+    })
+    .unwrap();
+}
+
 struct FocusParts {
     handles: Vec<gpui_kit::FocusHandle>,
 }

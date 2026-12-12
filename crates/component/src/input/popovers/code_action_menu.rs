@@ -12,6 +12,7 @@ pub(crate) use gpui_base::input::CodeActionItem;
 const MAX_MENU_WIDTH: Pixels = px(320.);
 const MAX_MENU_HEIGHT: Pixels = px(480.);
 
+use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
 use crate::{
     ActiveTheme, IndexPath, Selectable, actions, h_flex,
     input::{
@@ -215,7 +216,6 @@ impl CodeActionMenu {
             return false;
         }
 
-        cx.propagate();
         if input::Enter::is_primary(&*action) {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
@@ -225,6 +225,7 @@ impl CodeActionMenu {
         } else if action.partial_eq(&input::MoveDown) {
             self.on_action_down(window, cx);
         } else {
+            cx.propagate();
             return false;
         }
 
@@ -303,7 +304,9 @@ impl Render for CodeActionMenu {
         deferred(CaretAnchoredPopup::new(
             self.state.clone(),
             move |anchor, window, cx| {
-                let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - anchor.x);
+                let right = beyond_window_area(window)
+                    .map_or(window.bounds().size.width, |area| area.right());
+                let max_width = MAX_MENU_WIDTH.min(right - anchor.x);
 
                 // A flex root measures to its contents; a block root would
                 // stretch its outside-click hitbox across the viewport.
@@ -328,6 +331,7 @@ impl Render for CodeActionMenu {
             },
         ))
         .with_priority(gpui_base::POPUP_PRIORITY)
+        .extend_beyond_window(cx)
         .into_any_element()
     }
 }

@@ -1,16 +1,16 @@
 [package]
 name = "text_max_lines"
 description = "Clamp rendered Markdown to N whole lines with TextView::max_lines."
-version = "0.12.0"
+version = "0.13.0"
 publish = false
 edition.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
-reqwest_client.workspace = true
+gpui-kit-native-http = { path = "../../crates/native-http" }
 
 [lints]
 workspace = true
 
 [features]
-gpui-fast = ["gpui-kit/gpui-fast"]
+gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit-native-http/gpui-fast"]

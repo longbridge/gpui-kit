@@ -66,8 +66,9 @@ pub struct RenderSnapshot {
 }
 
 struct SnapshotInner {
-    /// Identifies the callbacks registered while this snapshot was built.
-    generation: u64,
+    /// Identifies the callbacks registered while this snapshot was built, if
+    /// any were published.
+    generation: Option<u64>,
     root: SpecId,
     arena: SpecArena,
     /// Weak so a snapshot never keeps the VM alive; a snapshot outliving its
@@ -80,7 +81,7 @@ struct SnapshotInner {
 impl RenderSnapshot {
     pub(crate) fn new(
         runtime: &Rc<ShellRuntime>,
-        generation: u64,
+        generation: Option<u64>,
         root: SpecId,
         arena: SpecArena,
         application: Option<Rc<crate::runtime::ApplicationGeneration>>,
@@ -155,8 +156,10 @@ impl RenderSnapshot {
 /// rather than to a frame or to a global render counter.
 impl Drop for SnapshotInner {
     fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.upgrade() {
-            runtime.retire_callbacks(self.generation);
+        if let Some(generation) = self.generation
+            && let Some(runtime) = self.runtime.upgrade()
+        {
+            runtime.retire_callbacks(generation);
         }
     }
 }

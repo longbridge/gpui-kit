@@ -9,7 +9,7 @@ use std::{
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent,
     Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, SystemNotification,
     SystemNotificationResponse, WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px,
     relative, rems,
@@ -399,6 +399,13 @@ impl Styled for Notification {
     }
 }
 
+/// Line height of the title and message. The icon sits in a box of the same height so it
+/// stays centred on the first line at any `Theme::font_size`. Set on the title and message
+/// only, so custom `content` keeps the line height it inherits.
+fn first_line_height() -> Rems {
+    rems(1.25)
+}
+
 impl Render for Notification {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self
@@ -416,7 +423,6 @@ impl Render for Notification {
             None => self.icon.clone(),
             Some(type_) => Some(type_.icon(cx)),
         };
-        let has_icon = icon.is_some();
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
 
         BaseToast::new("notification")
@@ -439,9 +445,11 @@ impl Render for Notification {
             .when_some(icon, |this, icon| {
                 this.child(
                     div()
-                        .absolute()
-                        .top(px(18.))
-                        .inset_s(rems(1.), cx)
+                        .flex_none()
+                        .self_start()
+                        .h(first_line_height())
+                        .flex()
+                        .items_center()
                         .child(icon),
                 )
             })
@@ -449,12 +457,22 @@ impl Render for Notification {
                 v_flex()
                     .flex_1()
                     .overflow_hidden()
-                    .when(has_icon, |this| this.ps(rems(1.5), cx))
                     .when_some(self.title.clone(), |this, title| {
-                        this.child(div().text_sm().font_semibold().child(title))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .font_semibold()
+                                .child(title),
+                        )
                     })
                     .when_some(self.message.clone(), |this, message| {
-                        this.child(div().text_sm().child(message))
+                        this.child(
+                            div()
+                                .text_sm()
+                                .line_height(first_line_height())
+                                .child(message),
+                        )
                     })
                     .when_some(content, |this, content| this.child(content)),
             )
@@ -932,7 +950,12 @@ impl NotificationList {
         for (id, note) in changes.removed {
             self._subscriptions.remove(&id);
             self.autohide_ids.remove(&id);
-            note.update(cx, |note, cx| note.complete_close(window, cx));
+            // `complete_close` runs the application's `on_close` callback,
+            // which may push or remove notifications itself. Defer it past
+            // this update so the list is not leased when the callback runs.
+            window.defer(cx, move |window, cx| {
+                note.update(cx, |note, cx| note.complete_close(window, cx));
+            });
         }
         if changes.changed {
             cx.notify();
@@ -1818,5 +1841,54 @@ mod tests {
             cx.dismissed_system_notifications(),
             vec![NotificationId::Id(TypeId::of::<BarKind>()).system_tag()]
         );
+    }
+
+    /// `on_close` runs while the list advances its lifecycle. An application
+    /// may push or remove notifications from that callback, so it must not be
+    /// invoked while the list is leased by the update that runs it.
+    #[gpui::test]
+    fn on_close_may_reenter_the_notification_api(cx: &mut TestAppContext) {
+        use crate::window_ext::WindowExt as _;
+
+        struct Content;
+        impl Render for Content {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Content);
+            crate::Root::new(view, window, cx)
+        });
+
+        cx.update(|window, cx| {
+            window.push_notification(
+                Notification::info("first")
+                    .id::<FooKind>()
+                    .autohide(false)
+                    .on_close(|window, cx| {
+                        window.push_notification(Notification::info("second").id::<BarKind>(), cx);
+                    }),
+                cx,
+            );
+            window.remove_notification::<FooKind>(cx);
+        });
+        cx.background_executor
+            .advance_clock(NOTIFICATION_EXIT_DURATION + Duration::from_millis(50));
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let remaining: Vec<_> = window
+                .notifications(cx)
+                .iter()
+                .map(|note| note.read(cx).id.clone())
+                .collect();
+            assert!(
+                remaining.contains(&NotificationId::from(TypeId::of::<BarKind>())),
+                "the notification pushed from on_close should be mounted: {remaining:?}"
+            );
+        });
     }
 }

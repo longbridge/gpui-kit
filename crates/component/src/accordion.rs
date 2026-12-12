@@ -2,11 +2,14 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    percentage, prelude::FluentBuilder as _, rems,
+    SharedString, StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder as _,
+    rems,
 };
 
-use crate::{ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex};
+use crate::{
+    ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex,
+    styled::{focus_ring_inside, is_focus_visible},
+};
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::{
     Accordion as BaseAccordion, AccordionHeader as BaseAccordionHeader,
@@ -100,6 +103,11 @@ impl RenderOnce for Accordion {
         let open_indices = Rc::new(RefCell::new(HashSet::new()));
         let multiple = self.multiple;
         let last_ix = self.children.len().saturating_sub(1);
+        // The group reports a toggle here, from the item that toggled, rather
+        // than from a click handler on the group: a keyboard activation is
+        // dispatched straight to the focused trigger and never bubbles to the
+        // group, so a group-level handler would miss it.
+        let on_toggle_click = self.on_toggle_click.filter(|_| !self.disabled);
 
         BaseAccordion::new(self.id)
             .v_flex()
@@ -130,7 +138,8 @@ impl RenderOnce for Accordion {
                             .disabled(disabled)
                             .on_toggle_click({
                                 let open_indices = open_indices.clone();
-                                move |open, _, _| {
+                                let on_toggle_click = on_toggle_click.clone();
+                                move |open, window, cx| {
                                     let mut open_indices = open_indices.borrow_mut();
                                     if *open {
                                         if !multiple {
@@ -140,19 +149,18 @@ impl RenderOnce for Accordion {
                                     } else {
                                         open_indices.remove(&ix);
                                     }
+                                    let mut indices =
+                                        open_indices.iter().copied().collect::<Vec<_>>();
+                                    drop(open_indices);
+                                    // A set has no order, so sort the indices
+                                    // before handing them to the application.
+                                    indices.sort_unstable();
+                                    if let Some(on_toggle_click) = &on_toggle_click {
+                                        on_toggle_click(&indices, window, cx);
+                                    }
                                 }
                             })
                     }),
-            )
-            .when_some(
-                self.on_toggle_click.filter(|_| !self.disabled),
-                |this, on_toggle| {
-                    this.on_click(move |_, window, cx| {
-                        let open_indices =
-                            open_indices.borrow().iter().copied().collect::<Vec<_>>();
-                        on_toggle(&open_indices, window, cx)
-                    })
-                },
             )
     }
 }
@@ -291,9 +299,24 @@ impl RenderOnce for AccordionItem {
             window,
             cx,
         );
+        // The header trigger is the item's one interactive part, so it is the
+        // item's keyboard focus stop. The handle is kept in window state, like
+        // `Button`'s, so a redraw keeps the same focus identity.
+        let focus_handle = window
+            .use_keyed_state(("accordion-trigger-focus", self.index), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let focus_visible = is_focus_visible(&focus_handle, window);
         let trigger = AccordionTrigger::new(("trigger", self.index))
             .open(self.open)
             .disabled(self.disabled)
+            // Keep a focused trigger in the dispatch tree when it becomes
+            // disabled, so Tab can still leave it in either direction.
+            .when(!self.disabled || focus_handle.is_focused(window), |this| {
+                this.track_focus(&focus_handle.clone().tab_index(0).tab_stop(!self.disabled))
+            })
             .h_flex()
             .flex_row_dir(cx)
             .justify_between()
@@ -338,7 +361,10 @@ impl RenderOnce for AccordionItem {
                         on_toggle_click(&open, window, cx);
                     })
                 })
-            });
+            })
+            // The card clips its items, so the ring is drawn inside the
+            // header; the outside band would be cut off on every edge.
+            .when(focus_visible, |this| focus_ring_inside(this, window, cx));
 
         div().flex_1().child(
             BaseAccordionItem::new()
@@ -391,7 +417,7 @@ impl RenderOnce for AccordionItem {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use gpui::{Context, Render, TestAppContext, div, px};
 
@@ -483,6 +509,178 @@ mod tests {
         assert!(
             closing_frames > 1,
             "content unmounted before the reveal ran"
+        );
+    }
+
+    struct KeyboardHarness {
+        disabled: bool,
+        toggled: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for KeyboardHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggled = self.toggled.clone();
+            Accordion::new("accordion-keyboard")
+                .w(px(240.))
+                .item(|item| {
+                    item.title("Section")
+                        .disabled(self.disabled)
+                        .child(div().debug_selector(|| "section-panel".into()).h(px(40.)))
+                })
+                .on_toggle_click(move |open_ixs, _, _| {
+                    *toggled.borrow_mut() = open_ixs.to_vec();
+                })
+        }
+    }
+
+    fn keyboard_harness(
+        cx: &mut TestAppContext,
+        disabled: bool,
+    ) -> (Rc<RefCell<Vec<usize>>>, &mut gpui::VisualTestContext) {
+        cx.update(crate::theme::init);
+        let toggled = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let toggled = toggled.clone();
+            move |_, _| KeyboardHarness { disabled, toggled }
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        (toggled, cx)
+    }
+
+    /// Press and release `key` on the focused element. `dispatch_keystroke`
+    /// only sends the key down event, and a button-like element activates on
+    /// the release.
+    fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
+
+    /// The header is the item's interactive part, so Tab has to reach it and
+    /// Enter or Space then toggles it exactly like a click.
+    #[gpui::test]
+    fn a_header_is_a_keyboard_focus_stop_and_toggles(cx: &mut TestAppContext) {
+        let (toggled, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            assert!(
+                window.focused(cx).is_some(),
+                "Tab must reach the accordion header"
+            );
+            crate::test_redraw(window, cx);
+        });
+
+        press(cx, "enter");
+        assert_eq!(*toggled.borrow(), vec![0]);
+    }
+
+    /// A disabled item's header is skipped by Tab and stays inert.
+    #[gpui::test]
+    fn a_disabled_header_is_not_a_keyboard_focus_stop(cx: &mut TestAppContext) {
+        let (toggled, cx) = keyboard_harness(cx, true);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| assert!(window.focused(cx).is_none()));
+
+        press(cx, "enter");
+        assert!(toggled.borrow().is_empty());
+    }
+
+    /// Keyboard focus is visible, while focus handed over programmatically
+    /// draws no ring.
+    #[gpui::test]
+    fn a_keyboard_focused_header_shows_a_focus_ring(cx: &mut TestAppContext) {
+        let (_, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "programmatic focus must not draw a ring"
+        );
+
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_some(),
+            "keyboard focus must be visible"
+        );
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    fn same_color(left: gpui::Hsla, right: gpui::Hsla) -> bool {
+        (left.h - right.h).abs() < 0.001
+            && (left.s - right.s).abs() < 0.001
+            && (left.l - right.l).abs() < 0.001
+            && (left.a - right.a).abs() < 0.001
+    }
+
+    /// The header's ring must survive the clipping of the accordion card and
+    /// of the item, so every edge of it is painted.
+    ///
+    /// GPUI Fast composites the clipped card into a layer of its own, whose
+    /// quads `Window::painted_quads` does not list, so this reads the scene
+    /// on the default backend only.
+    #[cfg(not(feature = "gpui-fast"))]
+    #[gpui::test]
+    fn a_keyboard_focused_header_paints_its_whole_focus_ring(cx: &mut TestAppContext) {
+        let (_, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let ring_color =
+            cx.update(|_, cx| cx.theme().ring.alpha(crate::styled::FOCUS_RING_OPACITY));
+        let (ring, mask) = cx.update(|window, _| {
+            let mut ring: Option<(f32, f32, f32, f32)> = None;
+            let mut mask: Option<(f32, f32, f32, f32)> = None;
+            for quad in window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| same_color(quad.border_color, ring_color))
+            {
+                let bounds = quad.bounds;
+                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                ring = Some(match ring {
+                    None => (left, top, right, bottom),
+                    Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
+                });
+
+                let clip = quad.content_mask.bounds;
+                let (clip_left, clip_top) = (clip.origin.x.0, clip.origin.y.0);
+                let (clip_right, clip_bottom) =
+                    (clip_left + clip.size.width.0, clip_top + clip.size.height.0);
+                mask = Some(match mask {
+                    None => (clip_left, clip_top, clip_right, clip_bottom),
+                    Some((l, t, r, b)) => (
+                        l.min(clip_left),
+                        t.min(clip_top),
+                        r.max(clip_right),
+                        b.max(clip_bottom),
+                    ),
+                });
+            }
+            (
+                ring.expect("the focused header paints a focus ring"),
+                mask.unwrap(),
+            )
+        });
+        let (left, top, right, bottom) = ring;
+        let (clip_left, clip_top, clip_right, clip_bottom) = mask;
+        assert!(
+            clip_left <= left + 0.5
+                && clip_top <= top + 0.5
+                && clip_right >= right - 0.5
+                && clip_bottom >= bottom - 0.5,
+            "the focus ring ({left},{top})-({right},{bottom}) is clipped to \
+             ({clip_left},{clip_top})-({clip_right},{clip_bottom})"
         );
     }
 }

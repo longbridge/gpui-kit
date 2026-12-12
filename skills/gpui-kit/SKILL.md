@@ -1,6 +1,6 @@
 ---
 name: gpui-kit
-description: 'How to build desktop applications with GPUI Kit, the Rust framework published as the gpui-kit crate (GPUI plus gpui_kit::component, gpui_kit::base, gpui_kit::assets). Use when setting up a gpui-kit app, choosing or using a component (Button, Input, Select, Dialog, Sheet, Tabs, Sidebar, List, DataTable, Tree, Chart, etc.), handling component state, theming, or window overlays, and for GPUI mechanics: actions and keybindings, async tasks, contexts, custom elements, entities, events, focus, global state, layout and styling, ElementId, and tests including UI integration testing. Holds the normative Coding Guides: read them before any architecture, state-ownership, public API, naming, or testing decision. Pairs with the gpui-kit-design-guides skill for the Design Guides.'
+description: 'How to build desktop applications with GPUI Kit, the Rust framework published as the gpui-kit crate (GPUI plus gpui_kit::component, gpui_kit::base, gpui_kit::assets). Use when setting up a gpui-kit app, choosing or using a component (Button, Input, Select, Dialog, Sheet, Tabs, Sidebar, List, DataTable, Tree, Chart, etc.), handling component state, theming, or window overlays, and for GPUI mechanics: actions and keybindings, async tasks, contexts, custom elements, entities, events, focus, global state, layout and styling, ElementId, and tests including UI integration testing and driving the running app for screenshots. Holds the normative Coding Guides: read them before any architecture, state-ownership, public API, naming, or testing decision. Pairs with the gpui-kit-design-guides skill for the Design Guides.'
 ---
 
 # GPUI Kit
@@ -105,7 +105,7 @@ gpui_kit::application()
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| AppView::new(window, cx))
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 ```
 
@@ -244,6 +244,31 @@ For unit tests, GPUI context tests or UI integration tests, read
 runnable UI flow, scoped native interactions, frame/async handling and the
 limits of accessibility and geometry assertions. Use the production view and
 verify the action's outcome through normal Rust assertions.
+
+## Checking a UI change in the running app
+
+After changing a visible surface, look at it in the real application with
+`gpui_kit::driver` instead of reasoning from the code alone. Give the
+application a `driver = ["gpui-kit/driver"]` feature, write a short script,
+and read the screenshots back:
+
+```sh
+cat > /tmp/check.txt <<'EOF'
+click label:Settings
+appearance dark
+screenshot /tmp/settings-dark.png
+appearance light
+screenshot /tmp/settings-light.png
+EOF
+GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1200x800 cargo run --features driver < /tmp/check.txt
+```
+
+Each line gets a one-line JSON reply; `find role:button` lists what selectors
+can reach, and failures list the visible labels. The driver needs a debug
+build, does not move the user's pointer (nor take the foreground on macOS), and saves
+screenshots on macOS and Linux only. Use it to see the result; keep behavior
+that must stay correct in a UI integration test. The full protocol is at
+`https://gpui-kit.com/docs/driver.md`.
 
 ## GPUI References
 

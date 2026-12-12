@@ -155,6 +155,10 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
         )
     }
 
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        self.delegate.item(ix).map(|item| item.title())
+    }
+
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         let saved = self.selected_index;
         (self.on_cancel)(saved, window, cx);

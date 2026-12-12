@@ -183,14 +183,13 @@ fn activating_a_submenu_enters_it_without_dismissing_its_parent(cx: &mut TestApp
             assert!(window.try_find("popup-menu").is_none());
             assert_eq!(window.find("workspace").focused(), Some(true));
 
+            // A disabled submenu neither opens on hover nor on Enter.
             window.click("commands", cx);
             window.within("popup-menu").hover(3usize, cx);
             window.press("enter", cx);
-            assert_eq!(window.find_all("popup-menu").len(), 2);
-            assert_eq!(
-                window.within("submenu").find("popup-menu").focused(),
-                Some(false)
-            );
+            assert_eq!(window.find_all("popup-menu").len(), 1);
+            assert!(window.try_find("submenu").is_none());
+            assert_eq!(window.find("popup-menu").focused(), Some(true));
         })
         .unwrap();
         press_context_menu_key(handle.into(), "escape", cx);
@@ -206,23 +205,40 @@ fn activating_a_submenu_enters_it_without_dismissing_its_parent(cx: &mut TestApp
 #[gpui_kit::test]
 fn submenu_activation_skips_disabled_items(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (handle, commands) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
-        cx.new(|cx| Commands {
-            saved: false,
-            focus: cx.focus_handle(),
-        })
-    });
+    let (handle, commands) =
+        common::open_window(cx, Some(size(px(640.), px(480.))), |window, cx| {
+            let view = cx.new(|cx| Commands {
+                saved: false,
+                focus: cx.focus_handle(),
+            });
+            view.read(cx).focus.clone().focus(window, cx);
+            view
+        });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("commands", cx);
-        // Hover can select a disabled row, but confirmation must not execute it.
+        // Hover does not select a disabled row, and Enter executes nothing.
         window.within("popup-menu").hover(0usize, cx);
+        assert_eq!(
+            window.within("popup-menu").find(0usize).selected(),
+            Some(false)
+        );
         window.press("enter", cx);
         assert!(window.try_find("popup-menu").is_some());
         assert!(!commands.read(cx).saved);
         window.within("popup-menu").click(4usize, cx);
         assert_eq!(window.within("submenu").find(1usize).selected(), Some(true));
+        // Pointing at a disabled row drops the selection the submenu opened
+        // with, so Enter cannot run "Save copy" from under another row.
         window.within("submenu").hover(0usize, cx);
+        assert_eq!(
+            window.within("submenu").find(0usize).selected(),
+            Some(false)
+        );
+        assert_eq!(
+            window.within("submenu").find(1usize).selected(),
+            Some(false)
+        );
         window.press("enter", cx);
         assert_eq!(window.find_all("popup-menu").len(), 2);
         assert!(!commands.read(cx).saved);

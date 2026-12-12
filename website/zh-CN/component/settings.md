@@ -107,6 +107,14 @@ Settings::new("app-settings")
 
 在搜索框中按 Escape 会清空非空查询；查询为空时，Escape 会继续传给外层的 Dialog 或窗口。
 
+页面很少的设置界面可能不需要搜索框，可以用 `searchable(false)` 去掉它：
+
+```rust
+Settings::new("settings")
+    .searchable(false)
+    .pages(pages)
+```
+
 ### 由应用控制
 
 设置界面自己保存当前页面和搜索内容。若要在显示之后打开到某个页面（例如从菜单项或快捷键）、
@@ -140,6 +148,26 @@ window.focus(&settings.focus_handle(cx), cx);
 
 索引按页面和分组的添加顺序计算，与搜索结果无关。
 使用 state 时不会使用 `default_selected_index`，请改为在 state 上选择页面。
+
+### 定位到设置项
+
+若要从链接、命令或通知打开设置并定位到某个设置项，可以给该设置项一个 id，再通过 state 定位：
+
+```rust
+SettingItem::new("Font Size", SettingField::number_input(...))
+    .id("font-size")
+
+settings.update(cx, |state, cx| state.reveal_item("font-size", cx));
+```
+
+设置界面会选中该设置项所在的页面，把它滚动到可见位置，并加上底色。用户在设置界面内点击、滚动或按键后，底色淡出；否则最多保留 10 秒。
+这 10 秒从窗口激活时才开始计算，因此在其他窗口后面打开的设置界面，会一直保留底色，直到用户切换过来。
+
+若当前搜索隐藏了该设置项，搜索会被清空。键盘焦点保持不变，不会打断用户在其他控件中的输入；辅助技术会改为播报该设置项的标题。
+请求在下一次渲染之后执行，因此创建 state 后即可调用。没有设置项使用的 id 会被忽略。
+
+id 不依赖设置项的位置，因此只在某个平台或某个功能开关下加入的设置项，不会改变一个 id 定位到的设置项。
+请在整个设置界面内保持 id 唯一。id 也是设置项元素的标识，前面的设置项增删时，它的悬停和焦点状态会随之保留。
 
 ### 分组样式
 

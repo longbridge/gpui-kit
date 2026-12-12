@@ -1499,6 +1499,24 @@ function adaptAccessKitRelease(staging: string, crates: Crate[], zedSha: string)
 }
 
 function runSelfTest() {
+  const sha = "344bcda0123456789abcdef0123456789abcdef0";
+  const plans: [number, string | undefined, string, boolean][] = [
+    // 2026-12-07: gpui_d3d11 is new, 0.3.15 was cut from an older zed
+    [1, "5b055fa", "0.3.16", false],
+    // a run stopped by the rate limit, re-run on the same zed
+    [3, "344bcda", "0.3.15", true],
+    // nothing missing: next patch
+    [0, "344bcda", "0.3.16", false],
+    // revision unknown: never resume blindly
+    [2, undefined, "0.3.16", false],
+  ];
+  for (const [missing, rev, version, resuming] of plans) {
+    const plan = planVersion("0.3", 15, missing, rev, sha);
+    if (plan.version !== version || plan.resuming !== resuming)
+      throw new BumpError(
+        `self-test planned ${JSON.stringify(plan)} for ${missing} missing at zed@${rev}`,
+      );
+  }
   const accesskitFixture = "accesskit::TreeUpdate { tree: Some(accesskit::Tree::new(root)), tree_id: accesskit::TreeId::ROOT }";
   const accesskitExpected = "accesskit::TreeUpdate { tree: Some(accesskit::TreeInfo::new(root)), tree_id: accesskit::TreeId::ROOT }";
   if (rewriteAccessKitSource(accesskitFixture) !== accesskitExpected ||
@@ -1939,12 +1957,16 @@ async function cratesIoGet(path: string): Promise<Toml | undefined> {
  *
  * The patch number continues from the highest one any of the crates has; if
  * a previous run stopped part-way (the rate limit, a crash) some crates lack
- * that number, and the run resumes at it instead of starting a new one.
- * Yanked versions still occupy their number.
+ * that number, and the run resumes at it instead of starting a new one — but
+ * only when it is still cutting the same Zed revision that version was cut
+ * from. A crate Zed added since (one the snapshot never had) also lacks the
+ * number, and resuming then would publish just that crate and leave every
+ * other one on the old snapshot. Yanked versions still occupy their number.
  */
 async function nextVersion(
   base: string,
   crates: Crate[],
+  zedSha: string,
 ): Promise<{ version: string; resuming: boolean }> {
   const pattern = new RegExp(`^${base.replaceAll(".", "\\.")}\\.(\\d+)$`);
   const numbers = new Map<Crate, Set<number>>();
@@ -1964,12 +1986,47 @@ async function nextVersion(
   const incomplete = crates.filter(
     (crate) => !numbers.get(crate)!.has(highest),
   );
+  let snapshotOf: string | undefined;
   if (incomplete.length > 0) {
-    logInfo(
-      `Resuming ${base}.${highest}: ${incomplete.length} crates are still missing it`,
-    );
-    return { version: `${base}.${highest}`, resuming: true };
+    // gpui itself is in every snapshot, so its description names the
+    // revision the version was cut from even when a run mixed revisions.
+    const holder =
+      crates.find((c) => c.name === "gpui" && numbers.get(c)!.has(highest)) ??
+      crates.find((c) => numbers.get(c)!.has(highest))!;
+    const detail = await cratesIoGet(`${holder.publishedName}/${base}.${highest}`);
+    snapshotOf = snapshotRev(String(detail?.version?.description ?? ""));
   }
+  const plan = planVersion(base, highest, incomplete.length, snapshotOf, zedSha);
+  if (plan.resuming)
+    logInfo(
+      `Resuming ${plan.version}: ${incomplete.length} crates are still missing it`,
+    );
+  else if (incomplete.length > 0)
+    logInfo(
+      `${base}.${highest} was cut from zed@${snapshotOf ?? "unknown"}, not ` +
+        `zed@${zedSha.slice(0, 7)}; ${incomplete.length} crates missing it ` +
+        `start ${plan.version} with the rest`,
+    );
+  return plan;
+}
+
+/**
+ * Whether to resume `<base>.<highest>` or start the next patch. Resuming is
+ * right only when crates lack that version and it was cut from the Zed
+ * revision being published now (`snapshotOf` is the abbreviated revision the
+ * published description names).
+ */
+function planVersion(
+  base: string,
+  highest: number,
+  missing: number,
+  snapshotOf: string | undefined,
+  zedSha: string,
+): { version: string; resuming: boolean } {
+  const sameRev =
+    snapshotOf !== undefined && snapshotOf.length >= 7 && zedSha.startsWith(snapshotOf);
+  if (missing > 0 && sameRev)
+    return { version: `${base}.${highest}`, resuming: true };
   return { version: `${base}.${highest + 1}`, resuming: false };
 }
 
@@ -2332,7 +2389,7 @@ async function main(argv: string[]): Promise<number> {
   const crates = selectCrates(ws);
   const next =
     args.version === undefined
-      ? await nextVersion(VERSION, crates)
+      ? await nextVersion(VERSION, crates, zedSha)
       : { version: args.version, resuming: false };
   const version = next.version;
   const width = Math.max(...crates.map((c) => c.name.length));

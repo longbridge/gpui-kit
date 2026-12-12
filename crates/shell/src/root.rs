@@ -43,7 +43,9 @@ const CONTEXT: &str = "ShellRoot";
 ///
 /// Toast timeouts are wall-clock, not frame-driven, so they have to be sampled;
 /// 50ms is below the threshold where a dismissal reads as late and far above
-/// the cost of one comparison per mounted toast.
+/// the cost of one comparison per mounted toast. The clock only runs while a
+/// toast is mounted: an app hosting dozens of roots must not wake each of them
+/// twenty times a second to find nothing to advance.
 const TOAST_TICK: Duration = Duration::from_millis(50);
 
 /// How many active toasts are mounted at once. Older toasts stay in the manager
@@ -149,6 +151,13 @@ pub struct ShellRoot {
     /// Source of ids for toasts pushed without one. Monotonic so that a
     /// replaced id can never collide with a live toast.
     next_toast_ordinal: u64,
+    /// Whether the toast lifecycle clock is running. It starts with the first
+    /// toast and stops once the last one has finished its exit.
+    toast_clock_running: bool,
+    /// How many times the toast clock has woken this root, for tests that
+    /// check an idle root is left alone.
+    #[cfg(test)]
+    toast_clock_ticks: usize,
     /// The window's one tooltip layer. Base owns the delay, the grace period
     /// between two triggers and the paint priority; the root owns only the
     /// decision to have one, and what an appearing tooltip looks like.
@@ -156,6 +165,9 @@ pub struct ShellRoot {
     /// The performance HUD, while a script has asked for one. See
     /// [`ShellRoot::show_fps_monitor`].
     fps_hud: Option<FpsHudRequest>,
+    /// Size to the content and draw no background. See
+    /// [`ShellRoot::set_fit_content`].
+    fit_content: bool,
 }
 
 /// Where the performance HUD sits over the window and how it behaves.
@@ -217,9 +229,8 @@ impl ShellRoot {
     /// Takes an [`AnyView`] rather than an `Entity<ScriptView>` so the host can
     /// mount a Rust view too — the error screen a failed script load falls back
     /// to is not a `ScriptView`, and the root must be able to carry it.
-    pub fn new(content: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(content: AnyView, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         install_key_bindings(cx);
-        Self::spawn_toast_clock(window, cx);
 
         Self {
             content,
@@ -232,9 +243,43 @@ impl ShellRoot {
             toast_state: ToastStackState::default(),
             toast_focus_handle: cx.focus_handle().tab_stop(true),
             next_toast_ordinal: 0,
+            toast_clock_running: false,
+            #[cfg(test)]
+            toast_clock_ticks: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
+            fit_content: false,
         }
+    }
+
+    /// Lays the root out at its content's size instead of filling the window,
+    /// and leaves its background to whatever is behind it.
+    ///
+    /// For a view that floats over host UI and sizes itself — a popover, a
+    /// HUD, a panel with rounded corners — the way CSS `width: fit-content`
+    /// sizes a box by what is in it. The two go together: a fitted root does
+    /// not cover the window, so a background of its own would only paint a
+    /// rectangle behind content that may want transparent corners; a host
+    /// that wants one draws it around the root.
+    ///
+    /// A fitted root is a column with `min-height: 0`: in a column container it
+    /// stops at the container's height, so content that is itself a scroll
+    /// area keeps scrolling. Its content is not drawn through a cached view,
+    /// because a cached view needs its size before its content is laid out.
+    ///
+    /// The overlay layers (sheet, dialogs, toasts) are positioned inside the
+    /// root, so in a fitted root they are confined to its box. A floating view
+    /// that needs a window-wide dialog should open it from a full-size root.
+    pub fn set_fit_content(&mut self, fit: bool, cx: &mut Context<Self>) {
+        if self.fit_content != fit {
+            self.fit_content = fit;
+            cx.notify();
+        }
+    }
+
+    /// Whether [`Self::set_fit_content`] asked for a content-sized root.
+    pub fn fits_content(&self) -> bool {
+        self.fit_content
     }
 
     pub(crate) fn with_application(
@@ -510,16 +555,10 @@ impl ShellRoot {
     ///
     /// Toasts never take focus: they report what already happened, so stealing
     /// focus from the work that caused them would be a regression, not a
-    /// notification. `_window` is unused but kept in the signature because a
-    /// `&mut Window` is what makes this operation legal at all — it can only be
-    /// reached from an `Event` or `Task` call scope (`docs/gpui-shell.md`
-    /// §16.2).
-    pub fn push_toast(
-        &mut self,
-        toast: ToastRequest,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// notification. The `&mut Window` is what makes this operation legal at
+    /// all — it can only be reached from an `Event` or `Task` call scope
+    /// (`docs/gpui-shell.md` §16.2) — and what the toast clock runs in.
+    pub fn push_toast(&mut self, toast: ToastRequest, window: &mut Window, cx: &mut Context<Self>) {
         if !overlay_mutation_allowed("push_toast") {
             return;
         }
@@ -533,6 +572,7 @@ impl ShellRoot {
         };
         self.toasts
             .push(id, toast, options, cx.background_executor().now());
+        self.start_toast_clock(window, cx);
         cx.notify();
     }
 
@@ -563,15 +603,36 @@ impl ShellRoot {
         }
     }
 
-    /// Samples the toast lifecycle clock forever, until the root is dropped.
+    /// Whether the toast lifecycle clock is running, which it does only while a
+    /// toast is mounted.
+    pub fn toast_clock_running(&self) -> bool {
+        self.toast_clock_running
+    }
+
+    /// Samples the toast lifecycle clock until the last toast has left.
     ///
     /// Toast timeouts are the one part of this host that advances without any
-    /// input, so nothing else would wake the view to retire them.
-    fn spawn_toast_clock(window: &mut Window, cx: &mut Context<Self>) {
+    /// input, so nothing else would wake the view to retire them; with no toast
+    /// mounted there is nothing to retire, and the clock stops rather than
+    /// waking the root for nothing.
+    fn start_toast_clock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toast_clock_running {
+            return;
+        }
+        self.toast_clock_running = true;
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TOAST_TICK).await;
-                if this.update(cx, |this, cx| this.advance_toasts(cx)).is_err() {
+                let more = this.update(cx, |this, cx| {
+                    #[cfg(test)]
+                    {
+                        this.toast_clock_ticks += 1;
+                    }
+                    this.advance_toasts(cx);
+                    this.toast_clock_running = !this.toasts.is_empty();
+                    this.toast_clock_running
+                });
+                if !matches!(more, Ok(true)) {
                     break;
                 }
             }
@@ -769,6 +830,7 @@ impl ShellRoot {
 
 impl Drop for ShellRoot {
     fn drop(&mut self) {
+        crate::materialize::forget_spins(self.content.entity_id());
         if let Some(application) = self.application_generation.take() {
             crate::engine::quickjs::cancel_application_tasks(&application);
         }
@@ -857,16 +919,29 @@ impl Render for ShellRoot {
                 cx.listener(Self::blur_on_background_press),
             )
             .relative()
-            .size_full()
-            .bg(colors.background)
+            .map(|root| {
+                if self.fit_content {
+                    root.flex().flex_col().min_h_0()
+                } else {
+                    root.size_full().bg(colors.background)
+                }
+            })
             .text_color(colors.foreground)
             // Painted back to front; see the stacking order on `ShellRoot`.
             .child(TextSelectionLayer)
-            .child(
+            .child(if self.fit_content {
+                self.content.clone().into_any_element()
+            } else {
                 self.content
                     .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            )
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element()
+            })
+            // Its content's spinners, so a step does not rebuild the content.
+            .child({
+                crate::materialize::show_spins_of(self.content.entity_id());
+                crate::materialize::spin_layer(self.content.entity_id())
+            })
             .children(self.sheet_layer(&colors, &spacing, cx))
             .children(self.dialog_layer(&colors, &radius, &spacing, cx))
             .child(self.toast_layer(&colors, &radius, &spacing, cx))
@@ -1241,6 +1316,65 @@ mod tests {
         })
     }
 
+    /// Content-sized: a fitted root takes its content's height in its parent,
+    /// where a default root fills the parent.
+    #[gpui::test]
+    fn a_fitted_root_takes_its_contents_size(cx: &mut TestAppContext) {
+        struct Sized;
+        impl Render for Sized {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(120.)).h(px(40.))
+            }
+        }
+        struct Host {
+            root: Entity<ShellRoot>,
+            below: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let below = self.below.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(400.))
+                    .h(px(300.))
+                    .child(self.root.clone())
+                    .child(
+                        gpui::canvas(move |bounds, _, _| below.set(Some(bounds)), |_, _, _, _| {})
+                            .flex_shrink_0()
+                            .w(px(10.))
+                            .h(px(10.)),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let below = Rc::new(std::cell::Cell::new(None));
+        let below_for_host = below.clone();
+        let (host, cx) = cx.add_window_view(move |window, cx| {
+            let root = cx.new(|cx| {
+                let content = cx.new(|_| Sized).into();
+                ShellRoot::new(content, window, cx)
+            });
+            Host {
+                root,
+                below: below_for_host,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let filled = below.get().expect("painted").origin.y;
+        // The 10px marker shares the 300px column, so a filling root gets the
+        // rest of it.
+        assert_eq!(filled, px(290.), "a default root fills its parent");
+
+        let root = host.read_with(cx, |host, _| host.root.clone());
+        root.update(cx, |root, cx| root.set_fit_content(true, cx));
+        assert!(root.read_with(cx, |root, _| root.fits_content()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fitted = below.get().expect("painted").origin.y;
+        assert_eq!(fitted, px(40.), "a fitted root is as tall as its content");
+    }
+
     fn view(cx: &mut VisualTestContext) -> AnyView {
         cx.update(|_, cx| cx.new(|_| Content).into())
     }
@@ -1519,6 +1653,52 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
+    }
+
+    #[gpui::test]
+    fn the_toast_clock_runs_only_while_a_toast_is_mounted(cx: &mut TestAppContext) {
+        let (root, cx) = shell_root(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // An idle root is never woken: no toast, no clock.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!root.read_with(cx, |root, _| root.toast_clock_running()));
+        assert_eq!(root.read_with(cx, |root, _| root.toast_clock_ticks), 0);
+
+        root.update_in(cx, |root, window, cx| {
+            root.push_toast(
+                ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))),
+                window,
+                cx,
+            );
+            // A second toast does not start a second clock.
+            root.push_toast(
+                ToastRequest::new("Copied").with_timeout(Some(Duration::from_secs(1))),
+                window,
+                cx,
+            );
+        });
+        assert!(root.read_with(cx, |root, _| root.toast_clock_running()));
+
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
+        assert!(!root.read_with(cx, |root, _| root.toast_clock_running()));
+        let ticks = root.read_with(cx, |root, _| root.toast_clock_ticks);
+        assert!(ticks > 0);
+
+        // Once the stack is empty the clock stays stopped.
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |root, _| root.toast_clock_ticks), ticks);
+
+        // A later toast starts it again.
+        root.update_in(cx, |root, window, cx| {
+            root.push_toast(ToastRequest::new("Again"), window, cx)
+        });
+        assert!(root.read_with(cx, |root, _| root.toast_clock_running()));
     }
 
     #[gpui::test]

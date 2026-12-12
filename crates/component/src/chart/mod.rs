@@ -188,7 +188,9 @@ impl ValueExtent {
 /// the top `padding`.
 ///
 /// A pinned `domain` maps its ends onto that range; otherwise the scale fits
-/// `values` from zero.
+/// `values` from zero. Non-finite values have no place on the axis and are left
+/// out, so one NaN does not flatten every point; nothing finite is a flat zero
+/// axis.
 pub(crate) fn point_value_scale<Y>(
     values: impl IntoIterator<Item = Y>,
     domain: Option<(Y, Y)>,
@@ -198,10 +200,16 @@ pub(crate) fn point_value_scale<Y>(
 where
     Y: PlotValue,
 {
-    let domain: Vec<Y> = match domain {
+    let mut domain: Vec<Y> = match domain {
         Some((min, max)) => vec![min, max],
         None => values.into_iter().chain(Some(Y::zero())).collect(),
     };
+    // A NaN or infinite value has no position on the axis, and a NaN first in
+    // the domain wins the scale's min/max, flattening every point on it.
+    domain.retain(|v| v.to_f64().is_some_and(f64::is_finite));
+    if domain.is_empty() {
+        domain.push(Y::zero());
+    }
     let (lo, hi) = domain
         .iter()
         .filter_map(|v| v.to_f64())
@@ -257,6 +265,7 @@ pub(crate) fn format_tick(value: f64) -> SharedString {
 
 /// Which of `len` items carry a category label: `label_count` of them evenly
 /// spread from the first to the last when set, otherwise every `tick_margin`-th.
+/// A `tick_margin` below one labels every item rather than dividing by zero.
 pub(crate) fn labeled_items(
     len: usize,
     label_count: Option<usize>,
@@ -279,7 +288,9 @@ pub(crate) fn labeled_items(
             }
             labeled
         }
-        None => (0..len).map(|i| (i + 1) % tick_margin == 0).collect(),
+        None => (0..len)
+            .map(|i| (i + 1) % tick_margin.max(1) == 0)
+            .collect(),
     }
 }
 
@@ -663,6 +674,11 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_tick_margin_labels_every_item_instead_of_panicking() {
+        assert_eq!(super::labeled_items(3, None, 0), vec![true, true, true]);
+    }
+
+    #[test]
     fn a_labelled_chart_is_an_image_named_by_its_label() {
         use gpui::{Element as _, IntoElement as _, Role, accesskit};
 
@@ -817,6 +833,27 @@ mod tests {
         let (_, extent) = point_value_scale([0.], Some((100., 200.)), 100., (0., 0.));
         assert_eq!(extent.value_at(0.), 200.);
         assert_eq!(extent.position_of(150.), Some(50.));
+    }
+
+    /// A NaN or infinite value has no place on the axis: one must not take
+    /// the scale's min/max with it, which would flatten every point.
+    #[test]
+    fn a_non_finite_value_does_not_poison_the_value_axis() {
+        use super::point_value_scale;
+        use crate::plot::scale::Scale;
+
+        let (scale, extent) =
+            point_value_scale([f64::NAN, f64::INFINITY, 10., 20.], None, 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), Some(100.));
+        assert_eq!(scale.tick(&10.), Some(50.));
+        assert_eq!(scale.tick(&20.), Some(0.));
+        assert_eq!(extent.value_at(100.), 0.);
+        assert_eq!(extent.value_at(0.), 20.);
+
+        // Nothing finite to fit: a flat zero axis rather than an inverted one.
+        let (scale, extent) = point_value_scale([f64::NAN], None, 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), None);
+        assert_eq!(extent.value_at(0.), 0.);
     }
 
     /// Unset, the tooltip reads the chart's own title and the raw number;

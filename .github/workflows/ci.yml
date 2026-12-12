@@ -10,8 +10,13 @@ on:
       # binaries were built from; that commit has been tested already.
       - "!shell-*"
 
+# A newer push to the same branch, pull request or tag supersedes the run in
+# progress, on main too: only the latest commit's result matters, and every
+# superseded run holds Longbridge organization runners other repositories wait
+# for. `github.ref` keeps each pull request (`refs/pull/<n>/merge`), branch and
+# tag in its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.ref_name == 'main' && github.sha || 'anysha' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -32,14 +37,36 @@ jobs:
   checks:
     name: Checks
     runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
     steps:
       - uses: actions/checkout@v4
+      # A pull request that only touches the documentation site, internal
+      # specifications or the vendored skills cannot change what any Rust job
+      # builds (the root README is compiled in, so it is not listed). Those
+      # jobs are skipped; this job still checks spelling and the published
+      # recipe fragments. Pushes always run everything.
+      - name: Detect Rust-relevant changes
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          rust=true
+          if [ -n "$PR" ]; then
+            files=$(gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only)
+            if [ -n "$files" ] && ! grep -qvE '^(website|docs|skills)/' <<<"$files"; then
+              rust=false
+            fi
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "Rust jobs run: $rust"
       - name: Typo check
         uses: crate-ci/typos@v1.40.0
       - name: Verify published recipe fragments
         run: python3 script/check-ai docs
       - uses: oven-sh/setup-bun@v2
-      - name: gpui-pre is pinned exactly
+      - name: GPUI release families are pinned exactly
         run: bun script/check-gpui-pin.ts
       - uses: taiki-e/install-action@v2
         with:
@@ -49,24 +76,46 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: macos-latest
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
+    # macOS on main; Linux on pull requests, where macOS runners are the
+    # scarcest. `main` still lints the macOS-only code after every merge.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           components: clippy
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: rui314/setup-mold@v1
+      - name: Install system dependencies
+        if: ${{ runner.os == 'Linux' }}
+        run: script/bootstrap
       # Lints every member and, as a side effect, type-checks the example
       # crates that the `test` job leaves out. The WebView example enables
       # `gpui-kit/gpui-fast`, which feature unification would spread to every
-      # member, so it is linted on its own.
+      # member, so it is linted on its own. `gpui-component-story/driver`
+      # brings `gpui_kit::driver` into the same build.
       - name: Lint
-        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --locked -- --deny warnings
+        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --features gpui-component-story/driver --locked -- --deny warnings
       - name: Lint WebView (GPUI Fast)
         run: cargo clippy -p gpui-webview -p webview --features gpui-kit/gpui-fast,gpui-webview/gpui-fast --locked -- --deny warnings
+      # The `driver` feature's dependencies must not reach applications that
+      # leave it off.
+      - name: Driver adds no dependencies when off
+        run: |
+          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol) v'; then
+            exit 1
+          fi
 
   no-default-features:
     name: No default features
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,16 +135,18 @@ jobs:
 
   test:
     name: Test
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            run_on: macos-latest
-          - target: x86_64-linux-gnu
-            run_on: ubuntu-latest
-          - target: x86_64-windows-msvc
-            run_on: windows-latest
+        # Pull requests build on Linux only; macOS and Windows run on main
+        # after the merge, so a platform-specific break shows up there.
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"target":"x86_64-linux-gnu","run_on":"ubuntu-latest"}]'
+          || '[{"target":"aarch64-apple-darwin","run_on":"macos-latest"},{"target":"x86_64-linux-gnu","run_on":"ubuntu-latest"},{"target":"x86_64-windows-msvc","run_on":"windows-latest"}]') }}
     runs-on: ${{ matrix.run_on }}
     defaults:
       run:
@@ -130,21 +181,26 @@ jobs:
           echo "TEST_EXCLUDES=$excludes" >> "$GITHUB_ENV"
       # `gpui-component-story/test-support` turns on `gpui-kit/test-support`, so
       # this single run also covers the headless UI integration tests in
-      # `crates/kit/tests`.
+      # `crates/kit/tests`; `gpui-component-story/driver` adds the driver's.
       - name: Test
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
           $TEST_EXCLUDES
+      - name: Test the standalone Kit-only consumer
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cp Cargo.lock tests/fixtures/kit-only/Cargo.lock
+          cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml
       - name: Doc tests
-        if: ${{ matrix.run_on == 'macos-latest' }}
+        if: ${{ matrix.run_on == 'macos-latest' || github.event_name == 'pull_request' }}
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
           $TEST_EXCLUDES --doc
-      # `crates/kit/tests/rendering.rs` needs a real renderer and is opted
-      # out of the default test set; select it with the same feature set so it
-      # reuses the build above.
+      # `crates/kit/tests/rendering.rs` and `driver_rendering.rs` need a real
+      # renderer and are opted out of the default test set; select them with
+      # the same feature set so they reuse the build above.
       - name: Install Linux offscreen renderer
         if: ${{ matrix.run_on == 'ubuntu-latest' }}
         run: sudo apt-get install -y mesa-vulkan-drivers
@@ -152,15 +208,34 @@ jobs:
         if: ${{ matrix.run_on != 'windows-latest' }}
         run: >-
           cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support --locked
-          $TEST_EXCLUDES --test rendering
+          --features gpui-component-story/test-support,gpui-component-story/driver --locked
+          $TEST_EXCLUDES --test rendering --test driver_rendering
+      # Outside debug builds the driver must ignore `GPUI_KIT_DRIVER`: no
+      # socket, and the application runs and quits normally. Turning debug
+      # assertions off for `gpui-kit` alone is the condition a release build
+      # sets, without a release build of every dependency.
+      - name: Driver stays off without debug assertions
+        if: ${{ matrix.run_on == 'macos-latest' }}
+        run: |
+          socket="$RUNNER_TEMP/driver.sock"
+          GPUI_KIT_DRIVER="socket:$socket" cargo run -p gpui-kit --example driver_smoke \
+            --features driver --locked \
+            --config 'profile.dev.package.gpui-kit.debug-assertions=false'
+          test ! -e "$socket"
 
   gpui-fast:
     name: GPUI Fast (${{ matrix.run_on }})
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        run_on: [ubuntu-latest, macos-latest, windows-latest]
+        # Pull requests build on Linux only; see the `test` job.
+        run_on: ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-latest"]'
+          || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.run_on }}
     defaults:
       run:
@@ -176,7 +251,12 @@ jobs:
         if: ${{ matrix.run_on != 'windows-latest' }}
         run: script/bootstrap
       - name: Test GPUI Fast facade and UI integration
-        run: cargo test -p gpui-kit --features gpui-fast,test-support --locked
+        run: cargo test -p gpui-kit --features gpui-fast,test-support,driver --locked
+      - name: Test the standalone Fast Kit-only consumer
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cp Cargo.lock tests/fixtures/kit-only/Cargo.lock
+          cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml --no-default-features --features fast
       - name: Test Component with GPUI Fast
         run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
       - name: Test WebView
@@ -186,10 +266,17 @@ jobs:
   # the window directly; this keeps that build compiling on every platform.
   webview-gpui-pre:
     name: WebView on gpui-pre (${{ matrix.run_on }})
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        run_on: [ubuntu-latest, macos-latest, windows-latest]
+        # Pull requests build on Linux only; see the `test` job.
+        run_on: ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-latest"]'
+          || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.run_on }}
     steps:
       - uses: actions/checkout@v4
@@ -207,6 +294,10 @@ jobs:
 
   gpui-fast-web:
     name: GPUI Fast (WebAssembly)
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -225,6 +316,10 @@ jobs:
 
   tree-sitter-web:
     name: Tree-sitter (WebAssembly)
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -243,6 +338,10 @@ jobs:
 
   gpui-shell-core:
     name: GPUI Shell Core
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -274,6 +373,10 @@ jobs:
 
   gpui-shell-components:
     name: GPUI Shell Components
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -304,16 +407,18 @@ jobs:
 
   gpui-shell-standard-runtime:
     name: GPUI Shell Standard Runtime (${{ matrix.target }})
+    needs: checks
+    # Runs unless Checks found a documentation-only pull request; a failing
+    # spell check does not hold back the build feedback.
+    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            run_on: macos-latest
-          - target: x86_64-linux-gnu
-            run_on: ubuntu-latest
-          - target: x86_64-windows-msvc
-            run_on: windows-latest
+        # Pull requests build on Linux only; macOS and Windows run on main
+        # after the merge, so a platform-specific break shows up there.
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"target":"x86_64-linux-gnu","run_on":"ubuntu-latest"}]'
+          || '[{"target":"aarch64-apple-darwin","run_on":"macos-latest"},{"target":"x86_64-linux-gnu","run_on":"ubuntu-latest"},{"target":"x86_64-windows-msvc","run_on":"windows-latest"}]') }}
     runs-on: ${{ matrix.run_on }}
     steps:
       - uses: actions/checkout@v4

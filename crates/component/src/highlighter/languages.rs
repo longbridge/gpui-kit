@@ -111,6 +111,26 @@ fn cpp_highlights_query() -> &'static str {
     })
 }
 
+/// TSX's highlight query. tree-sitter-typescript's own query covers only the
+/// TypeScript-specific nodes: it is written to run after JavaScript's, so
+/// alone it leaves keywords, strings, functions and JSX uncoloured. The TSX
+/// grammar is TypeScript's with JSX, so it takes the TypeScript query this
+/// crate already chains (JavaScript's rules included) and then
+/// tree-sitter-javascript's JSX rules, which name only JSX nodes.
+#[cfg(feature = "tree-sitter-tsx")]
+fn tsx_highlights_query() -> &'static str {
+    use std::sync::OnceLock;
+
+    static CHAINED: OnceLock<String> = OnceLock::new();
+    CHAINED.get_or_init(|| {
+        format!(
+            "{}\n{}",
+            include_str!("languages/typescript/highlights.scm"),
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+        )
+    })
+}
+
 impl Language {
     pub fn all() -> impl Iterator<Item = Self> {
         enum_iterator::all::<Language>()
@@ -517,7 +537,12 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
-            Self::Swift => (tree_sitter_swift::LANGUAGE, "", "", ""),
+            Self::Swift => (
+                tree_sitter_swift::LANGUAGE,
+                tree_sitter_swift::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-scala")]
             Self::Scala => (
                 tree_sitter_scala::LANGUAGE,
@@ -533,11 +558,21 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
-            Self::CSharp => (tree_sitter_c_sharp::LANGUAGE, "", "", ""),
+            Self::CSharp => (
+                tree_sitter_c_sharp::LANGUAGE,
+                tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-graphql")]
             Self::GraphQL => (tree_sitter_graphql::LANGUAGE, "", "", ""),
             #[cfg(feature = "tree-sitter-proto")]
-            Self::Proto => (tree_sitter_proto::LANGUAGE, "", "", ""),
+            Self::Proto => (
+                tree_sitter_proto::LANGUAGE,
+                include_str!("languages/proto/highlights.scm"),
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-make")]
             Self::Make => (
                 tree_sitter_make::LANGUAGE,
@@ -546,7 +581,12 @@ impl Language {
                 "",
             ),
             #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
-            Self::CMake => (tree_sitter_cmake::LANGUAGE, "", "", ""),
+            Self::CMake => (
+                tree_sitter_cmake::LANGUAGE,
+                tree_sitter_cmake::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-typescript")]
             Self::TypeScript => (
                 tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -557,8 +597,8 @@ impl Language {
             #[cfg(feature = "tree-sitter-tsx")]
             Self::Tsx => (
                 tree_sitter_typescript::LANGUAGE_TSX,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                "",
+                tsx_highlights_query(),
+                include_str!("languages/javascript/injections.scm"),
                 tree_sitter_typescript::LOCALS_QUERY,
             ),
             #[cfg(feature = "tree-sitter-diff")]
@@ -706,6 +746,71 @@ mod tests {
             highlights.ends_with(cpp_query),
             "the C++-specific query is appended after the C one"
         );
+    }
+
+    /// TSX colours what TypeScript colours, and its JSX: its query used to be
+    /// tree-sitter-typescript's alone, which names only TypeScript-specific
+    /// nodes, so a component's keywords, strings and tags went uncoloured.
+    #[test]
+    #[cfg(feature = "tree-sitter-tsx")]
+    fn test_tsx_highlights_its_code_and_jsx() {
+        let config = Language::Tsx.config();
+        let grammar = config.language.expect("a grammar");
+        let query = tree_sitter::Query::new(&grammar, &config.highlights)
+            .unwrap_or_else(|err| panic!("tsx highlights don't compile: {err}"));
+        let code = "export function Card({ title }: { title: string }) {\n    return <div className=\"card\">{title}</div>;\n}\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let names = query.capture_names();
+        let mut captured = std::collections::BTreeSet::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), code.as_bytes());
+        use tree_sitter::StreamingIterator as _;
+        while let Some(m) = matches.next() {
+            for capture in m.captures() {
+                captured.insert(names[capture.index as usize].to_string());
+            }
+        }
+        for name in [
+            "keyword",
+            "string",
+            "function",
+            "type.builtin",
+            "tag",
+            "attribute",
+        ] {
+            assert!(captured.contains(name), "no {name} in {captured:?}");
+        }
+    }
+
+    /// Swift, C#, Protocol Buffers and CMake used to be registered with
+    /// empty highlights, so their files parsed but were never coloured.
+    #[test]
+    fn test_highlights_compile_for_grammars_that_had_none() {
+        let languages = [
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
+            Language::Swift,
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
+            Language::CSharp,
+            #[cfg(feature = "tree-sitter-proto")]
+            Language::Proto,
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
+            Language::CMake,
+        ];
+        for language in languages {
+            let config = language.config();
+            let grammar = config.language.expect("a grammar");
+            let query =
+                tree_sitter::Query::new(&grammar, &config.highlights).unwrap_or_else(|err| {
+                    panic!("{} highlights don't compile: {err}", language.name())
+                });
+            assert!(
+                query.pattern_count() > 0,
+                "{} has no highlights",
+                language.name()
+            );
+        }
     }
 
     #[test]

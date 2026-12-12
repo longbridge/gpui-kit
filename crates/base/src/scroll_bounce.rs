@@ -3,13 +3,18 @@
 use crate::overscroll::Overscroll;
 use crate::{OngoingScrollExt as _, ScrollbarHandle};
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Global,
+    AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, EntityId, Global,
     GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId,
-    OngoingScroll, Pixels, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
+    OngoingScroll, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, WindowId, point,
+    px,
 };
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    time::Duration,
+};
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
@@ -135,11 +140,12 @@ impl ScrollBounceMotion {
 /// focus remain owned by the child. No colors, padding, or dimensions are
 /// imposed.
 ///
-/// Nested scroll areas follow the platform: the innermost one under the
-/// pointer takes the whole gesture, at its ends too, and bounces there
-/// rather than handing the rest to the area around it. A disabled
-/// `ScrollBounce` still scrolls its child and keeps the gesture from the
-/// areas around it; it only stops at the ends instead of stretching.
+/// A fresh gesture goes to the innermost area that can scroll in its
+/// direction. At an edge it can reach an area around it. Once a bouncing
+/// area acquires movement, it keeps the gesture through its release and
+/// momentum, stretching at its ends instead of handing the remainder away.
+/// A disabled `ScrollBounce` still scrolls its child, but does not stretch
+/// or retain a gesture at an edge.
 pub struct ScrollBounce {
     id: ElementId,
     handle: Rc<dyn ScrollbarHandle>,
@@ -227,9 +233,25 @@ struct State {
     /// Sign of the stream being suppressed, when it is known to be momentum
     /// that cannot reverse. `None` suppresses both directions.
     suppressed_direction: Option<f32>,
+    wheel_hold: WheelHold,
 }
 
 impl State {
+    /// A terminal consumed elsewhere still releases this area's acquired drag.
+    fn finish_wheel_end(&mut self, extent: f32) -> bool {
+        if let Some((phase, at)) = self.wheel_hold.take_end()
+            && self.overscroll.is_dragging()
+        {
+            let changed = self.overscroll.packet(0., phase, extent, at, |_| 0.);
+            if !self.overscroll.is_dragging() {
+                self.wheel_hold.note_release(at);
+            }
+            changed
+        } else {
+            false
+        }
+    }
+
     /// Release the edge. A stretch made outside a gesture is momentum (or a
     /// phaseless wheel) hitting the edge; that stream only pushes outward,
     /// so an inward packet is a new scroll and ends the suppression. After a
@@ -252,14 +274,150 @@ const CATCH_DRAG_SLOP: f32 = 8.;
 // otherwise ends suppression, and would stay locked after one bounce.
 const MOMENTUM_GAP: Duration = Duration::from_millis(250);
 
-/// Which scroll area under the pointer takes the current wheel event.
-///
-/// Capture runs from the outside in, so every area that could scroll writes
-/// itself here before its child paints, and the innermost one is the last
-/// to write. Each then acts, from the inside out, only if it is still the
-/// one written.
+/// A bouncing area's acquired gesture and its bounded momentum hold.
+/// The weak shared signal preserves starts and releases even when another
+/// area or an interactive child finishes dispatch before this owner.
 #[derive(Default)]
-struct ScrollOwner(Option<(HitboxId, Option<ScrollKey>)>);
+pub(crate) struct WheelHold {
+    at: Option<Instant>,
+    signal: Rc<WheelSignal>,
+}
+
+#[derive(Default)]
+struct WheelSignal {
+    interrupted: Cell<Option<Instant>>,
+    end: Cell<Option<(TouchPhase, Instant)>>,
+}
+
+impl WheelHold {
+    pub(crate) fn begin(&mut self, event: &ScrollEvent) {
+        if event.touch_phase == TouchPhase::Started {
+            self.at = None;
+        }
+    }
+
+    /// Consume retirement before claiming or painting, using its actual time.
+    pub(crate) fn take_interruption(&mut self) -> Option<Instant> {
+        let at = self.signal.interrupted.take();
+        if at.is_some() {
+            self.at = None;
+        }
+        at
+    }
+
+    /// A real consumer clears this before applying its original packet.
+    /// Otherwise prepaint or the next nonterminal packet finishes the release.
+    pub(crate) fn take_end(&mut self) -> Option<(TouchPhase, Instant)> {
+        self.signal.end.take()
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.at.is_some() && self.signal.interrupted.get().is_none()
+    }
+
+    /// A release starts the bounded momentum hold without acquiring again.
+    pub(crate) fn note_release(&mut self, now: Instant) {
+        if self.is_current() {
+            self.at = Some(now);
+        }
+    }
+
+    /// Movement acquires the gesture; a lift preserves its momentum hold.
+    pub(crate) fn hold(
+        &mut self,
+        bounces: bool,
+        moved: bool,
+        now: Instant,
+        window: &Window,
+        view: EntityId,
+        cx: &mut App,
+    ) {
+        self.at = (bounces && (moved || self.at.is_some())).then_some(now);
+        let token = Rc::downgrade(&self.signal);
+        if self.at.is_none() {
+            let owner = cx.default_global::<ScrollOwner>();
+            if owner
+                .held
+                .as_ref()
+                .is_some_and(|held| held.token.ptr_eq(&token))
+            {
+                owner.held = None;
+            }
+            return;
+        }
+        self.signal.interrupted.set(None);
+        let previous = cx.default_global::<ScrollOwner>().held.replace(HeldScroll {
+            token: token.clone(),
+            window: window.window_handle().window_id(),
+            view,
+        });
+        if let Some(previous) = previous
+            && !previous.token.ptr_eq(&token)
+        {
+            previous.interrupt(now, cx);
+        }
+    }
+
+    pub(crate) fn holds(&self, event: &ScrollEvent, now: Instant) -> bool {
+        event.touch_phase != TouchPhase::Started
+            && self.is_current()
+            && self
+                .at
+                .is_some_and(|at| now.saturating_duration_since(at) < MOMENTUM_GAP)
+    }
+}
+
+#[derive(Clone)]
+struct HeldScroll {
+    token: Weak<WheelSignal>,
+    window: WindowId,
+    view: EntityId,
+}
+
+impl HeldScroll {
+    fn interrupt(self, now: Instant, cx: &mut App) {
+        if let Some(signal) = self.token.upgrade() {
+            if signal.interrupted.get().is_none() {
+                signal.interrupted.set(Some(now));
+            }
+            cx.notify(self.view);
+        }
+    }
+
+    fn note_end(&self, phase: TouchPhase, now: Instant, cx: &mut App) {
+        if let Some(signal) = self.token.upgrade() {
+            let pending = signal.end.get();
+            // A real lift supersedes a queued zero rest packet; a later rest
+            // packet must never hide a physical release.
+            if pending.is_none()
+                || (phase != TouchPhase::Moved
+                    && pending.is_some_and(|(phase, _)| phase == TouchPhase::Moved))
+            {
+                signal.end.set(Some((phase, now)));
+                cx.notify(self.view);
+            }
+        }
+    }
+}
+
+/// The current dispatch's claim, a physical start not yet acquired by
+/// movement, and a weak record of its acquired owner. The start belongs to
+/// the active window, not to whichever nested area received its zero packet.
+#[derive(Default)]
+struct ScrollOwner {
+    claim: Option<ScrollClaim>,
+    pending_start: Option<WindowId>,
+    held: Option<HeldScroll>,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollClaim {
+    hitbox: HitboxId,
+    window: WindowId,
+    key: Option<ScrollKey>,
+    held: bool,
+    start: bool,
+}
 
 /// Identifies the scroll state an area scrolls, so that an area can tell
 /// a [`ScrollBounce`] around it that scrolls the area itself.
@@ -268,17 +426,145 @@ pub(crate) struct ScrollKey(pub(crate) *const ());
 
 impl Global for ScrollOwner {}
 
-/// Take the current wheel event from the scroll areas around `hitbox`;
-/// `key` identifies the scroll state the area scrolls, when known.
-/// Call it in the capture phase, from a listener registered before the
-/// children paint, whenever the area would scroll for the event.
-pub(crate) fn claim_scroll(hitbox: HitboxId, key: Option<ScrollKey>, cx: &mut App) {
-    cx.default_global::<ScrollOwner>().0 = Some((hitbox, key));
+/// Observe phases before hit testing, so a release elsewhere in the window
+/// also clears an unacquired start. Repeated observations during capture are
+/// idempotent. A nonzero terminal carries its start in the selected claim;
+/// bubble clears it if no area claimed the packet.
+pub(crate) fn observe_scroll(
+    event: &ScrollEvent,
+    phase: DispatchPhase,
+    window: &Window,
+    cx: &mut App,
+) {
+    let id = window.window_handle().window_id();
+    let previous = {
+        let owner = cx.default_global::<ScrollOwner>();
+        if phase.capture()
+            && (event.touch_phase == TouchPhase::Started
+                || owner.held.as_ref().is_some_and(|held| held.window != id))
+        {
+            owner.held.take()
+        } else {
+            None
+        }
+    };
+    if let Some(previous) = previous {
+        previous.interrupt(cx.background_executor().now(), cx);
+    }
+    if phase.capture()
+        && (matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+            || (event.touch_phase == TouchPhase::Moved
+                && event.delta.pixel_delta(px(1.)) == Point::default()))
+    {
+        // Keep the acquired owner's phase even when the pointer left its
+        // viewport or a child consumes the packet. The real consumer still
+        // applies its delta once; a skipped owner applies only the zero phase.
+        let held = cx.default_global::<ScrollOwner>().held.clone();
+        if let Some(held) = held {
+            held.note_end(event.touch_phase, cx.background_executor().now(), cx);
+        }
+    }
+    let owner = cx.default_global::<ScrollOwner>();
+    if owner.claim.is_some_and(|claim| claim.window != id) {
+        owner.claim = None;
+    }
+    if owner.pending_start.is_some_and(|window| window != id) {
+        owner.pending_start = None;
+    }
+    let terminal = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+    let moved = event.delta.pixel_delta(px(1.)) != Point::default();
+    if phase.capture() {
+        if event.touch_phase == TouchPhase::Started {
+            owner.pending_start = Some(id);
+        } else if !moved {
+            // GPUI also represents an unmoved trackpad cancellation as
+            // Moved(0). It must not turn a later mouse stream into a drag.
+            owner.pending_start = None;
+        }
+    } else if terminal {
+        owner.pending_start = None;
+    }
 }
 
-pub(crate) fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
-    cx.try_global::<ScrollOwner>()
-        .is_some_and(|owner| owner.0.is_some_and(|(id, _)| id == hitbox))
+/// Snapshot a pending start for an Input frame hit outside its text hitbox.
+/// Its bubble fallback can run after the unclaimed-terminal cleanup.
+pub(crate) fn scroll_start_pending(event: &ScrollEvent, window: &Window, cx: &App) -> bool {
+    event.touch_phase != TouchPhase::Started
+        && event.delta.pixel_delta(px(1.)) != Point::default()
+        && cx.try_global::<ScrollOwner>().is_some_and(|owner| {
+            owner.pending_start == Some(window.window_handle().window_id())
+                || owner.claim.is_some_and(|claim| {
+                    claim.window == window.window_handle().window_id() && claim.start
+                })
+        })
+}
+
+/// Take a physical start only when an area acquires a nonzero packet.
+pub(crate) fn take_scroll_start(event: &ScrollEvent, window: &Window, cx: &mut App) -> bool {
+    if event.delta.pixel_delta(px(1.)) == Point::default() {
+        return false;
+    }
+    let pending = cx.default_global::<ScrollOwner>().pending_start.take();
+    pending == Some(window.window_handle().window_id()) && event.touch_phase != TouchPhase::Started
+}
+
+/// Claim in capture, before children paint. An acquired gesture outranks
+/// an idle descendant, including on a zero-distance release. A replacement
+/// claim inherits the physical start already taken by its ancestor.
+pub(crate) fn claim_scroll(
+    hitbox: HitboxId,
+    key: Option<ScrollKey>,
+    held: bool,
+    event: &ScrollEvent,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    let previous = cx.default_global::<ScrollOwner>().claim;
+    if previous.is_some_and(|claim| claim.held) && !held {
+        return false;
+    }
+    let start = take_scroll_start(event, window, cx) || previous.is_some_and(|claim| claim.start);
+    cx.default_global::<ScrollOwner>().claim = Some(ScrollClaim {
+        hitbox,
+        window: window.window_handle().window_id(),
+        key,
+        held,
+        start,
+    });
+    true
+}
+
+/// Finish the selected claim before its consumer can stop propagation or
+/// return early. A zero start remains pending until movement acquires it.
+pub(crate) fn take_scroll(hitbox: HitboxId, event: &ScrollEvent, cx: &mut App) -> Option<bool> {
+    let owner = cx.default_global::<ScrollOwner>();
+    if !owner.claim.is_some_and(|claim| claim.hitbox == hitbox) {
+        return None;
+    }
+    let claim = owner.claim.take().unwrap();
+    if event.delta.pixel_delta(px(1.)) != Point::default()
+        || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+    {
+        owner.pending_start = None;
+    }
+    Some(claim.start)
+}
+
+fn release_scroll(hitbox: HitboxId, cx: &mut App) {
+    let owner = cx.default_global::<ScrollOwner>();
+    if owner.claim.is_some_and(|claim| claim.hitbox == hitbox) {
+        owner.claim = None;
+    }
+}
+
+/// Whether a scroll area around `hitbox` claimed this dispatch. Consumers
+/// finish their claims; clearing this area's own claim is also defensive
+/// against a child that interrupted the previous dispatch.
+pub(crate) fn claimed_around(hitbox: HitboxId, window: &Window, cx: &mut App) -> bool {
+    release_scroll(hitbox, cx);
+    cx.default_global::<ScrollOwner>()
+        .claim
+        .is_some_and(|claim| claim.hitbox.should_handle_scroll(window))
 }
 
 /// Whether the current owner scrolls the state `key` identifies: a
@@ -286,7 +572,7 @@ pub(crate) fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
 /// the wheel.
 pub(crate) fn owner_scrolls(key: ScrollKey, cx: &App) -> bool {
     cx.try_global::<ScrollOwner>()
-        .is_some_and(|owner| owner.0.is_some_and(|(_, k)| k == Some(key)))
+        .is_some_and(|owner| owner.claim.is_some_and(|claim| claim.key == Some(key)))
 }
 
 /// `ScrollbarHandle` has no `max_offset`; recover it from the definition
@@ -294,6 +580,50 @@ pub(crate) fn owner_scrolls(key: ScrollKey, cx: &App) -> bool {
 /// this bound and must agree on it.
 fn max_scroll_extent(handle: &dyn ScrollbarHandle) -> Pixels {
     (handle.content_size().height - handle.viewport_bounds().size.height).max(px(0.))
+}
+
+/// Whether a scroll wheel area at `offset_y`, with `max` to scroll, takes a
+/// wheel event moving by `delta`.
+///
+/// It does while it has room to move that way; at an edge the wheel goes on
+/// to a scroll area around it, as nested scroll views do on the web and on
+/// macOS. A bouncing area keeps its stretched edge and the rest of a gesture
+/// it has taken, so that the gesture bounces at the edge rather than
+/// spilling over. It also takes the wheel to stretch an edge when it
+/// `may_stretch`: it bounces and no area around it takes the wheel.
+fn takes_wheel(
+    state: &State,
+    event: &ScrollEvent,
+    delta: Point<Pixels>,
+    offset_y: Pixels,
+    max: Pixels,
+    may_stretch: bool,
+    now: Instant,
+) -> bool {
+    if max <= px(0.) {
+        return false;
+    }
+    if state.overscroll.offset() != 0.
+        || (event.touch_phase != TouchPhase::Started
+            && state.wheel_hold.is_current()
+            && state.overscroll.is_dragging())
+        || state.wheel_hold.holds(event, now)
+    {
+        return true;
+    }
+    if delta.x.abs() > delta.y.abs() {
+        return false;
+    }
+    // A packet that moves on neither axis, such as a gesture's start or
+    // end, goes to the innermost area that can scroll, which tracks the
+    // gesture.
+    if delta.y == px(0.) {
+        return true;
+    }
+    let precise = matches!(event.delta, ScrollDelta::Pixels(_));
+    (delta.y < px(0.) && offset_y > -max)
+        || (delta.y > px(0.) && offset_y < px(0.))
+        || (may_stretch && precise)
 }
 
 #[doc(hidden)]
@@ -345,6 +675,11 @@ impl Element for ScrollBounce {
                 *state = State::default();
             }
             if self.scroll_wheel {
+                let interrupted = state.wheel_hold.take_interruption();
+                state.finish_wheel_end(bounds.size.height.as_f32());
+                if let Some(at) = interrupted {
+                    state.overscroll.interrupt_drag(at);
+                }
                 state.overscroll.set_motion(self.motion);
                 if max_scroll_extent(self.handle.as_ref()) <= px(0.) {
                     state.overscroll.reset();
@@ -396,15 +731,60 @@ impl Element for ScrollBounce {
         cx: &mut App,
     ) {
         if self.scroll_wheel {
+            let state = prepaint.state.clone();
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
             let key = self.key;
-            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && hitbox.should_handle_scroll(window)
-                    && max_scroll_extent(handle.as_ref()) > px(0.)
-                {
-                    claim_scroll(hitbox, key, cx);
+            let bounces = self.enabled && !cx.reduce_motion();
+            let view = window.current_view();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                observe_scroll(event, phase, window, cx);
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let released = {
+                    let mut state = state.borrow_mut();
+                    let interrupted = state.wheel_hold.take_interruption();
+                    let terminal =
+                        matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+                    let mut changed = false;
+                    if !terminal || interrupted.is_some() {
+                        changed |= state.finish_wheel_end(bounds.size.height.as_f32());
+                    }
+                    state.wheel_hold.begin(event);
+                    if let Some(at) = interrupted.or_else(|| {
+                        (event.touch_phase == TouchPhase::Started)
+                            .then(|| cx.background_executor().now())
+                    }) {
+                        changed |= state.overscroll.interrupt_drag(at);
+                    }
+                    changed
+                };
+                if released {
+                    cx.notify(view);
+                }
+                if !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let claimed_around = claimed_around(hitbox, window, cx);
+                let state = state.borrow();
+                let takes = takes_wheel(
+                    &state,
+                    event,
+                    event.delta.pixel_delta(window.line_height()),
+                    handle.offset().y,
+                    max_scroll_extent(handle.as_ref()),
+                    bounces && !claimed_around,
+                    cx.background_executor().now(),
+                );
+                let held = event.touch_phase != TouchPhase::Started
+                    && ((state.wheel_hold.is_current() && state.overscroll.is_dragging())
+                        || state
+                            .wheel_hold
+                            .holds(event, cx.background_executor().now()));
+                drop(state);
+                if takes {
+                    claim_scroll(hitbox, key, held, event, window, cx);
                 }
             });
         }
@@ -569,14 +949,21 @@ impl Element for ScrollBounce {
             let view = window.current_view();
             let on_scroll = self.on_scroll.clone();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture
-                    || !hitbox.should_handle_scroll(window)
-                    || !owns_scroll(hitbox, cx)
-                {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                     return;
                 }
+                let Some(start) = take_scroll(hitbox, event, cx) else {
+                    return;
+                };
                 let mut delta = event.delta.pixel_delta(window.line_height());
                 let mut state = state.borrow_mut();
+                // This selected consumer applies the original phase and delta.
+                let _ = state.wheel_hold.take_end();
+                if start {
+                    state
+                        .ongoing_scroll
+                        .lock_axis(&mut delta, TouchPhase::Started);
+                }
                 state
                     .ongoing_scroll
                     .lock_axis(&mut delta, event.touch_phase);
@@ -585,26 +972,49 @@ impl Element for ScrollBounce {
                     state.overscroll.reset();
                     return;
                 }
-                if delta.x.abs() > delta.y.abs() {
+                // A terminal can drift sideways after the axis lock clears.
+                // Its final vertical delta and release still belong here.
+                if delta.x.abs() > delta.y.abs()
+                    && !matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                {
                     state
                         .overscroll
                         .touch_phase(event.touch_phase, cx.background_executor().now());
                     return;
                 }
+                let now = cx.background_executor().now();
                 let before = handle.offset();
-                let changed = if !bounces || matches!(event.delta, ScrollDelta::Lines(_)) {
+                let precise = matches!(event.delta, ScrollDelta::Pixels(_));
+                let changed = if !bounces || !precise {
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
                     let mut offset = before;
                     offset.y = (before.y + delta.y).clamp(-max, px(0.));
                     handle.set_offset(offset);
                     displaced
+                } else if event.touch_phase == TouchPhase::Started
+                    && delta.y == px(0.)
+                    && state.overscroll.offset() == 0.
+                {
+                    // Merely observing a touch does not acquire its movement.
+                    // The eventual owner receives Started when it takes it.
+                    state.overscroll.reset();
+                    false
                 } else {
+                    if start {
+                        state.overscroll.packet(
+                            0.,
+                            TouchPhase::Started,
+                            bounds.size.height.as_f32(),
+                            now,
+                            |_| 0.,
+                        );
+                    }
                     state.overscroll.packet(
                         delta.y.as_f32(),
                         event.touch_phase,
                         bounds.size.height.as_f32(),
-                        cx.background_executor().now(),
+                        now,
                         |dy| {
                             let before = handle.offset();
                             let mut offset = before;
@@ -621,6 +1031,10 @@ impl Element for ScrollBounce {
                         },
                     )
                 };
+                let acquired = delta.y != px(0.) || state.overscroll.is_dragging();
+                state
+                    .wheel_hold
+                    .hold(bounces && precise, acquired, now, window, view, cx);
                 let scrolled = handle.offset() != before;
                 drop(state);
                 cx.stop_propagation();
@@ -1570,5 +1984,1075 @@ mod tests {
         assert!(scroll.suppress_momentum);
         scroll.begin(600.);
         assert!(!scroll.suppress_momentum);
+    }
+
+    mod wheel_lifecycle {
+        use super::{Nested, nested};
+        use crate::{
+            ScrollBounce, ScrollbarHandle as _, VirtualListScrollHandle, input::TextareaState,
+        };
+        use gpui::{
+            AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
+            ParentElement as _, Pixels, PlatformInput, Render, ScrollDelta, ScrollEvent,
+            ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, TouchPhase,
+            VisualTestContext, Window, div, point, px, size,
+        };
+        use std::{rc::Rc, time::Duration};
+
+        fn paint(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                // Fast may retain a drawn view unless the test invalidates it.
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn packets(cx: &mut VisualTestContext, y: f32, packets: &[(f32, TouchPhase)]) {
+            // A single update guarantees no intervening paint. simulate_event may
+            // draw after each event and would hide stale claims within a frame.
+            cx.update(|window, cx| {
+                for &(delta, touch_phase) in packets {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(50.), px(y)),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                            touch_phase,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }
+
+        fn swipe(cx: &mut VisualTestContext, delta: f32, phase: TouchPhase) {
+            packets(cx, 150., &[(delta, phase)]);
+            paint(cx);
+        }
+
+        fn settle(cx: &mut VisualTestContext) {
+            for _ in 0..120 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                paint(cx);
+            }
+        }
+
+        fn assert_outer_stretch(areas: &Nested, outer_origin: Pixels, relative_origin: Pixels) {
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.inner.offset().y, px(0.));
+            assert!(areas.outer.bounds().origin.y > outer_origin);
+            assert_eq!(
+                areas.inner.bounds().origin.y - areas.outer.bounds().origin.y,
+                relative_origin,
+                "the inner viewport follows its parent without stretching separately"
+            );
+        }
+
+        #[gpui::test]
+        fn fresh_edge_gestures_choose_the_same_owner_across_paints(cx: &mut TestAppContext) {
+            struct Case {
+                name: &'static str,
+                first_delta: f32,
+                second_phase: TouchPhase,
+                paint_after_start: bool,
+            }
+            for case in [
+                Case {
+                    name: "nonzero start control",
+                    first_delta: 30.,
+                    second_phase: TouchPhase::Moved,
+                    paint_after_start: true,
+                },
+                Case {
+                    name: "zero start then move with paint",
+                    first_delta: 0.,
+                    second_phase: TouchPhase::Moved,
+                    paint_after_start: true,
+                },
+                Case {
+                    name: "zero start then move before paint",
+                    first_delta: 0.,
+                    second_phase: TouchPhase::Moved,
+                    paint_after_start: false,
+                },
+                Case {
+                    name: "MayBegin then Began with paint",
+                    first_delta: 0.,
+                    second_phase: TouchPhase::Started,
+                    paint_after_start: true,
+                },
+                Case {
+                    name: "MayBegin then Began before paint",
+                    first_delta: 0.,
+                    second_phase: TouchPhase::Started,
+                    paint_after_start: false,
+                },
+            ] {
+                eprintln!("case: {}", case.name);
+                let mut app = cx.new_app();
+                let (areas, cx) = nested(&mut app, true);
+                paint(cx);
+                let outer_origin = areas.outer.bounds().origin.y;
+                let relative_origin = areas.inner.bounds().origin.y - outer_origin;
+                if case.paint_after_start {
+                    swipe(cx, case.first_delta, TouchPhase::Started);
+                    swipe(cx, 30., case.second_phase);
+                } else {
+                    packets(
+                        cx,
+                        150.,
+                        &[
+                            (case.first_delta, TouchPhase::Started),
+                            (30., case.second_phase),
+                        ],
+                    );
+                    paint(cx);
+                }
+                assert_outer_stretch(&areas, outer_origin, relative_origin);
+                swipe(cx, 30., TouchPhase::Moved);
+                assert_outer_stretch(&areas, outer_origin, relative_origin);
+            }
+        }
+
+        #[gpui::test]
+        fn an_unmoved_touch_outlives_the_momentum_gap(cx: &mut TestAppContext) {
+            let (areas, cx) = nested(cx, true);
+            paint(cx);
+            let outer_origin = areas.outer.bounds().origin.y;
+            let relative_origin = areas.inner.bounds().origin.y - outer_origin;
+            swipe(cx, 0., TouchPhase::Started);
+            cx.executor().advance_clock(Duration::from_millis(300));
+            paint(cx);
+            swipe(cx, 30., TouchPhase::Moved);
+            assert_outer_stretch(&areas, outer_origin, relative_origin);
+        }
+
+        #[gpui::test]
+        fn terminal_packets_release_the_viewport_that_acquired_the_gesture(
+            cx: &mut TestAppContext,
+        ) {
+            for outer_owns in [true, false] {
+                for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                    for rest_millis in [0, 300] {
+                        eprintln!(
+                            "outer_owns={outer_owns}, terminal={terminal:?}, rest_millis={rest_millis}"
+                        );
+                        let mut app = cx.new_app();
+                        let (areas, cx) = nested(&mut app, true);
+                        paint(cx);
+                        let outer_origin = areas.outer.bounds().origin.y;
+                        let inner_origin = areas.inner.bounds().origin.y;
+                        if outer_owns {
+                            swipe(cx, 30., TouchPhase::Started);
+                            assert!(areas.outer.bounds().origin.y > outer_origin);
+                        } else {
+                            swipe(cx, -200., TouchPhase::Started);
+                            swipe(cx, -200., TouchPhase::Moved);
+                            assert_eq!(areas.inner.offset().y, -areas.inner.max_offset().y);
+                            assert!(areas.inner.bounds().origin.y < inner_origin);
+                        }
+                        let held_outer = areas.outer.bounds().origin.y;
+                        let held_inner = areas.inner.bounds().origin.y;
+                        let logical_inner = areas.inner.offset();
+                        // A zero Moved after real movement is rest, not cancellation.
+                        swipe(cx, 0., TouchPhase::Moved);
+                        cx.executor()
+                            .advance_clock(Duration::from_millis(rest_millis));
+                        paint(cx);
+                        assert_eq!(areas.outer.bounds().origin.y, held_outer);
+                        assert_eq!(areas.inner.bounds().origin.y, held_inner);
+                        swipe(cx, 0., terminal);
+                        settle(cx);
+                        assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                        assert_eq!(areas.inner.bounds().origin.y, inner_origin);
+                        assert_eq!(areas.outer.offset().y, px(0.));
+                        assert_eq!(areas.inner.offset(), logical_inner);
+                    }
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn sideways_terminal_packets_release_an_acquired_vertical_edge(cx: &mut TestAppContext) {
+            for outer_owns in [true, false] {
+                for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                    eprintln!("outer_owns={outer_owns}, sideways terminal={terminal:?}");
+                    let mut app = cx.new_app();
+                    let (areas, cx) = nested(&mut app, true);
+                    paint(cx);
+                    let outer_origin = areas.outer.bounds().origin.y;
+                    let inner_origin = areas.inner.bounds().origin.y;
+                    if outer_owns {
+                        swipe(cx, 30., TouchPhase::Started);
+                        assert!(areas.outer.bounds().origin.y > outer_origin);
+                    } else {
+                        swipe(cx, -200., TouchPhase::Started);
+                        swipe(cx, -200., TouchPhase::Moved);
+                        assert!(areas.inner.bounds().origin.y < inner_origin);
+                    }
+                    let logical_inner = areas.inner.offset();
+                    cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position: point(px(50.), px(150.)),
+                                delta: ScrollDelta::Pixels(point(px(30.), px(0.))),
+                                touch_phase: terminal,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    });
+                    paint(cx);
+                    settle(cx);
+                    assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                    assert_eq!(areas.inner.bounds().origin.y, inner_origin);
+                    assert_eq!(areas.outer.offset().y, px(0.));
+                    assert_eq!(areas.inner.offset(), logical_inner);
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn an_acquired_outer_gesture_keeps_its_inward_reversal(cx: &mut TestAppContext) {
+            let (areas, cx) = nested(cx, true);
+            paint(cx);
+            let outer_origin = areas.outer.bounds().origin.y;
+            swipe(cx, 30., TouchPhase::Started);
+            assert!(areas.outer.bounds().origin.y > outer_origin);
+            swipe(cx, -40., TouchPhase::Moved);
+            assert!(
+                areas.outer.offset().y < px(0.),
+                "the acquired outer gesture scrolls back from its edge"
+            );
+            assert_eq!(
+                areas.inner.offset().y,
+                px(0.),
+                "the child does not steal the reversal"
+            );
+            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+            let outer_offset = areas.outer.offset();
+            swipe(cx, -20., TouchPhase::Started);
+            assert_eq!(
+                areas.inner.offset().y,
+                px(-20.),
+                "a fresh gesture can choose the inner area"
+            );
+            assert_eq!(areas.outer.offset(), outer_offset);
+            swipe(cx, 0., TouchPhase::Ended);
+            cx.executor().advance_clock(Duration::from_millis(300));
+            paint(cx);
+            swipe(cx, -10., TouchPhase::Moved);
+            assert_eq!(areas.outer.offset(), outer_offset);
+            assert_eq!(areas.inner.offset().y, px(-30.));
+        }
+
+        #[gpui::test]
+        fn a_new_child_gesture_releases_the_previous_outer_edge(cx: &mut TestAppContext) {
+            let (areas, cx) = nested(cx, true);
+            paint(cx);
+            let outer_origin = areas.outer.bounds().origin.y;
+            swipe(cx, 30., TouchPhase::Started);
+            assert!(areas.outer.bounds().origin.y > outer_origin);
+            swipe(cx, -20., TouchPhase::Started);
+            assert_eq!(areas.inner.offset().y, px(-20.));
+            swipe(cx, 0., TouchPhase::Ended);
+            settle(cx);
+            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.inner.offset().y, px(-20.));
+        }
+
+        #[gpui::test]
+        fn zero_starts_catch_selected_held_and_returning_edges(cx: &mut TestAppContext) {
+            for returning in [false, true] {
+                eprintln!("returning={returning}");
+                let mut app = cx.new_app();
+                let (areas, cx) = nested(&mut app, true);
+                paint(cx);
+                let origin = areas.outer.bounds().origin.y;
+                packets(cx, 20., &[(30., TouchPhase::Started)]);
+                paint(cx);
+                if returning {
+                    packets(cx, 20., &[(0., TouchPhase::Ended)]);
+                    cx.executor().advance_clock(Duration::from_millis(64));
+                    paint(cx);
+                }
+                let caught = areas.outer.bounds().origin.y;
+                assert!(caught > origin);
+                packets(cx, 20., &[(0., TouchPhase::Started)]);
+                paint(cx);
+                assert!((areas.outer.bounds().origin.y - caught).abs() < px(0.01));
+                cx.executor().advance_clock(Duration::from_millis(300));
+                paint(cx);
+                assert!((areas.outer.bounds().origin.y - caught).abs() < px(0.01));
+                packets(cx, 20., &[(0., TouchPhase::Ended)]);
+                settle(cx);
+                assert_eq!(areas.outer.bounds().origin.y, origin);
+                assert_eq!(areas.outer.offset().y, px(0.));
+                assert_eq!(areas.inner.offset().y, px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn an_unmoved_start_can_finish_with_one_nonzero_terminal_delta(cx: &mut TestAppContext) {
+            for outer_owns in [true, false] {
+                for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                    for paint_after_start in [true, false] {
+                        eprintln!(
+                            "outer_owns={outer_owns}, terminal={terminal:?}, paint_after_start={paint_after_start}"
+                        );
+                        let mut app = cx.new_app();
+                        let (areas, cx) = nested(&mut app, true);
+                        if outer_owns {
+                            areas
+                                .inner
+                                .set_offset(point(px(0.), -areas.inner.max_offset().y));
+                        }
+                        paint(cx);
+                        let inner_before = areas.inner.offset().y;
+                        let outer_origin = areas.outer.bounds().origin.y;
+                        let relative_origin = areas.inner.bounds().origin.y - outer_origin;
+                        if paint_after_start {
+                            swipe(cx, 0., TouchPhase::Started);
+                            swipe(cx, -30., terminal);
+                        } else {
+                            packets(cx, 150., &[(0., TouchPhase::Started), (-30., terminal)]);
+                            paint(cx);
+                        }
+                        let expected_outer = if outer_owns { px(-30.) } else { px(0.) };
+                        let expected_inner = if outer_owns { inner_before } else { px(-30.) };
+                        assert_eq!(areas.outer.offset().y, expected_outer);
+                        assert_eq!(areas.inner.offset().y, expected_inner);
+                        settle(cx);
+                        assert_eq!(areas.outer.offset().y, expected_outer);
+                        assert_eq!(areas.inner.offset().y, expected_inner);
+                        assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                        assert_eq!(
+                            areas.inner.bounds().origin.y - outer_origin,
+                            relative_origin + expected_outer
+                        );
+                        #[cfg(target_os = "macos")]
+                        {
+                            // A pending start must not replace the terminal phase
+                            // and leave an invisible held drag in the middle.
+                            packets(
+                                cx,
+                                if outer_owns { 20. } else { 150. },
+                                &[(60., TouchPhase::Moved)],
+                            );
+                            paint(cx);
+                            cx.executor().advance_clock(Duration::from_millis(16));
+                            paint(cx);
+                            assert_eq!(areas.outer.offset().y, px(0.));
+                            assert_eq!(
+                                areas.inner.offset().y,
+                                if outer_owns { inner_before } else { px(0.) }
+                            );
+                            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                            assert_eq!(
+                                areas.inner.bounds().origin.y - outer_origin,
+                                relative_origin
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_terminal_delta_scrolls_its_owner_once_before_releasing(cx: &mut TestAppContext) {
+            for outer_owns in [true, false] {
+                for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                    eprintln!("outer_owns={outer_owns}, terminal={terminal:?}");
+                    let mut app = cx.new_app();
+                    let (areas, cx) = nested(&mut app, true);
+                    if outer_owns {
+                        areas
+                            .inner
+                            .set_offset(point(px(0.), -areas.inner.max_offset().y));
+                    }
+                    paint(cx);
+                    let inner_before = areas.inner.offset().y;
+                    packets(cx, 150., &[(-20., TouchPhase::Started), (-30., terminal)]);
+                    paint(cx);
+                    let expected_outer = if outer_owns { px(-50.) } else { px(0.) };
+                    let expected_inner = if outer_owns { inner_before } else { px(-50.) };
+                    assert_eq!(areas.outer.offset().y, expected_outer);
+                    assert_eq!(areas.inner.offset().y, expected_inner);
+                    settle(cx);
+                    assert_eq!(areas.outer.offset().y, expected_outer);
+                    assert_eq!(areas.inner.offset().y, expected_inner);
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[gpui::test]
+        fn cancelled_unmoved_touches_do_not_turn_later_mouse_packets_into_drags(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Moved, TouchPhase::Ended, TouchPhase::Cancelled] {
+                for terminal_y in [150., 20.] {
+                    eprintln!("terminal={terminal:?}, terminal_y={terminal_y}");
+                    let mut app = cx.new_app();
+                    let (areas, cx) = nested(&mut app, true);
+                    paint(cx);
+                    let outer_origin = areas.outer.bounds().origin;
+                    let inner_origin = areas.inner.bounds().origin;
+                    swipe(cx, 0., TouchPhase::Started);
+                    // Pinned macOS backends represent an unmoved native Cancelled
+                    // as Moved(0). Also terminate outside the original child.
+                    packets(cx, terminal_y, &[(0., terminal)]);
+                    paint(cx);
+                    cx.executor().advance_clock(Duration::from_millis(300));
+                    paint(cx);
+                    swipe(cx, 30., TouchPhase::Moved);
+                    swipe(cx, 30., TouchPhase::Moved);
+                    cx.executor().advance_clock(Duration::from_millis(16));
+                    paint(cx);
+                    assert_eq!(areas.outer.offset().y, px(0.));
+                    assert_eq!(areas.inner.offset().y, px(0.));
+                    assert_eq!(areas.outer.bounds().origin, outer_origin);
+                    assert_eq!(areas.inner.bounds().origin, inner_origin);
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Participant {
+            Input,
+            List,
+            WrappedList,
+        }
+
+        #[derive(Clone)]
+        enum Child {
+            Input(Entity<TextareaState>),
+            List(VirtualListScrollHandle, bool),
+        }
+
+        struct Page {
+            outer: ScrollHandle,
+            child: Child,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let child = match &self.child {
+                    Child::Input(state) => {
+                        div().h(px(120.)).child(state.clone()).into_any_element()
+                    }
+                    Child::List(handle, wrapped) => {
+                        let list = crate::virtual_list(
+                            cx.entity(),
+                            "nested-list",
+                            Axis::Vertical,
+                            Rc::new(vec![size(px(20.), px(20.)); 40]),
+                            |_, range, _, _| {
+                                range
+                                    .map(|_| div().w(px(20.)).h(px(20.)))
+                                    .collect::<Vec<_>>()
+                            },
+                        )
+                        .track_scroll(handle)
+                        .w(px(200.))
+                        .h(px(100.));
+                        if *wrapped {
+                            ScrollBounce::new("list-bounce", handle, list)
+                                .enabled(true)
+                                .into_any_element()
+                        } else {
+                            list.into_any_element()
+                        }
+                    }
+                };
+                ScrollBounce::new(
+                    "page-bounce",
+                    &self.outer,
+                    div()
+                        .id("page")
+                        .w(px(200.))
+                        .h(px(300.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.outer)
+                        .child(div().h(px(100.)))
+                        .child(child)
+                        .child(div().h(px(600.))),
+                )
+                .enabled(true)
+            }
+        }
+
+        fn participant(
+            cx: &mut TestAppContext,
+            kind: Participant,
+        ) -> (ScrollHandle, Child, &mut VisualTestContext) {
+            cx.update(crate::init);
+            let outer = ScrollHandle::new();
+            let (view, cx) = cx.add_window_view({
+                let outer = outer.clone();
+                move |window, cx| {
+                    let child = match kind {
+                        Participant::Input => {
+                            let text = (1..=40)
+                                .map(|line| format!("line {line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            Child::Input(cx.new(|cx| {
+                                TextareaState::new(window, cx)
+                                    .scroll_bounce(true)
+                                    .default_value(text)
+                            }))
+                        }
+                        Participant::List | Participant::WrappedList => Child::List(
+                            VirtualListScrollHandle::new(),
+                            matches!(kind, Participant::WrappedList),
+                        ),
+                    };
+                    Page { outer, child }
+                }
+            });
+            paint(cx);
+            let child = view.read_with(cx, |view, _| view.child.clone());
+            assert!(outer.max_offset().y > px(0.));
+            cx.update(|_, cx| {
+                let bounds = match &child {
+                    Child::Input(state) => {
+                        let state = state.read(cx);
+                        assert!(
+                            state.content_height_f64()
+                                > f64::from(state.input_bounds().size.height.as_f32())
+                        );
+                        state.input_bounds()
+                    }
+                    Child::List(handle, _) => {
+                        assert!(handle.max_offset().y > px(0.));
+                        handle.viewport_bounds()
+                    }
+                };
+                assert!(
+                    bounds.contains(&point(px(50.), px(150.))),
+                    "the packet must hit the intended participant"
+                );
+            });
+            (outer, child, cx)
+        }
+
+        fn child_geometry(child: &Child, cx: &mut VisualTestContext) -> (Pixels, Pixels, Pixels) {
+            cx.update(|_, cx| match child {
+                Child::Input(state) => {
+                    let state = state.read(cx);
+                    let viewport = state.input_bounds();
+                    let text = state.text_bounds().expect("rendered textarea");
+                    (
+                        state.scroll_offset().y,
+                        viewport.origin.y,
+                        text.origin.y - viewport.origin.y,
+                    )
+                }
+                Child::List(handle, _) => {
+                    (handle.offset().y, handle.viewport_bounds().origin.y, px(0.))
+                }
+            })
+        }
+
+        #[gpui::test]
+        fn input_and_list_claims_do_not_leak_into_the_next_dispatch(cx: &mut TestAppContext) {
+            for kind in [
+                Participant::Input,
+                Participant::List,
+                Participant::WrappedList,
+            ] {
+                eprintln!("participant: {kind:?}");
+                let mut app = cx.new_app();
+                let (outer, child, cx) = participant(&mut app, kind);
+                let outer_origin = outer.bounds().origin.y;
+                let (_, child_origin, stretch) = child_geometry(&child, cx);
+                assert_eq!(stretch, px(0.));
+                packets(
+                    cx,
+                    150.,
+                    &[(0., TouchPhase::Started), (30., TouchPhase::Moved)],
+                );
+                paint(cx);
+                let (offset, child_top, stretch) = child_geometry(&child, cx);
+                assert_eq!(outer.offset().y, px(0.));
+                assert_eq!(offset, px(0.));
+                assert!(outer.bounds().origin.y > outer_origin);
+                assert_eq!(
+                    child_top - outer.bounds().origin.y,
+                    child_origin - outer_origin
+                );
+                assert_eq!(stretch, px(0.));
+            }
+        }
+
+        #[gpui::test]
+        fn input_and_list_deliver_terminal_packets_to_the_outer_owner(cx: &mut TestAppContext) {
+            for kind in [
+                Participant::Input,
+                Participant::List,
+                Participant::WrappedList,
+            ] {
+                for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                    eprintln!("participant: {kind:?}, terminal={terminal:?}");
+                    let mut app = cx.new_app();
+                    let (outer, child, cx) = participant(&mut app, kind);
+                    let outer_origin = outer.bounds().origin.y;
+                    let (_, child_origin, _) = child_geometry(&child, cx);
+                    swipe(cx, 30., TouchPhase::Started);
+                    assert!(outer.bounds().origin.y > outer_origin);
+                    swipe(cx, 0., terminal);
+                    settle(cx);
+                    let (offset, child_top, stretch) = child_geometry(&child, cx);
+                    assert_eq!(outer.bounds().origin.y, outer_origin);
+                    assert_eq!(outer.offset().y, px(0.));
+                    assert_eq!(child_top, child_origin);
+                    assert_eq!(offset, px(0.));
+                    assert_eq!(stretch, px(0.));
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_list_and_its_wrapper_consume_terminal_deltas_once(cx: &mut TestAppContext) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                eprintln!("terminal={terminal:?}");
+                let mut app = cx.new_app();
+                let (outer, child, cx) = participant(&mut app, Participant::WrappedList);
+                packets(cx, 150., &[(-20., TouchPhase::Started), (-30., terminal)]);
+                paint(cx);
+                assert_eq!(outer.offset().y, px(0.));
+                let (offset, _, stretch) = child_geometry(&child, cx);
+                assert_eq!(offset, px(-50.));
+                assert_eq!(stretch, px(0.));
+                settle(cx);
+                assert_eq!(child_geometry(&child, cx).0, px(-50.));
+                assert_eq!(outer.offset().y, px(0.));
+            }
+        }
+
+        fn exercise_terminal_over_the_page(
+            cx: &mut TestAppContext,
+            terminal: TouchPhase,
+            visible_edge: bool,
+            unclaimed_terminal: bool,
+        ) {
+            let (areas, cx) = nested(cx, true);
+            paint(cx);
+            let bottom = -areas.inner.max_offset().y;
+            assert!(bottom < px(-20.));
+            assert!(areas.outer.max_offset().y > px(10.));
+            areas.inner.set_offset(point(px(0.), bottom + px(20.)));
+            paint(cx);
+            let outer_origin = areas.outer.bounds().origin.y;
+            let inner_origin = areas.inner.bounds().origin.y;
+            let inner = point(px(50.), areas.inner.bounds().center().y);
+            let release = point(
+                px(50.),
+                if unclaimed_terminal {
+                    areas.outer.bounds().bottom() + px(20.)
+                } else {
+                    outer_origin + px(20.)
+                },
+            );
+            let viewport_size = cx.update(|window, _| window.viewport_size());
+            let window_bounds = gpui::Bounds::new(point(px(0.), px(0.)), viewport_size);
+            assert!(
+                window_bounds.contains(&release),
+                "the terminal is inside the test window"
+            );
+            assert!(areas.inner.bounds().contains(&inner));
+            assert!(areas.outer.bounds().contains(&inner));
+            assert_eq!(
+                areas.outer.bounds().contains(&release),
+                !unclaimed_terminal,
+                "the terminal either hits page body or misses every scroll viewport"
+            );
+            assert!(
+                !areas.inner.bounds().contains(&release),
+                "the terminal must miss the acquired inner viewport"
+            );
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.inner.offset().y, bottom + px(20.));
+
+            let start_delta = if visible_edge { -30. } else { -20. };
+            packets(cx, inner.y.as_f32(), &[(start_delta, TouchPhase::Started)]);
+            paint(cx);
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.inner.offset().y, bottom);
+            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+            if visible_edge {
+                assert!(areas.inner.bounds().origin.y < inner_origin);
+            } else {
+                assert_eq!(areas.inner.bounds().origin.y, inner_origin);
+            }
+
+            packets(cx, release.y.as_f32(), &[(0., terminal)]);
+            paint(cx);
+            assert_eq!(
+                areas.outer.offset().y,
+                px(0.),
+                "a zero terminal moves no content"
+            );
+            assert_eq!(areas.inner.offset().y, bottom);
+            if visible_edge {
+                // No later input: the old owner's notified prepaint must release it.
+                settle(cx);
+                assert_eq!(areas.outer.offset().y, px(0.));
+                assert_eq!(areas.inner.offset().y, bottom);
+                assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                assert_eq!(
+                    areas.inner.bounds().origin.y,
+                    inner_origin,
+                    "a terminal outside its viewport must release the old visible edge"
+                );
+            } else {
+                cx.executor().advance_clock(Duration::from_millis(300));
+                paint(cx);
+                packets(cx, inner.y.as_f32(), &[(-10., TouchPhase::Moved)]);
+                paint(cx);
+                assert_eq!(
+                    areas.outer.offset().y,
+                    px(-10.),
+                    "a released inner drag must yield a fresh outward wheel to its parent"
+                );
+                assert_eq!(areas.inner.offset().y, bottom);
+                assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                assert_eq!(
+                    areas.inner.bounds().origin.y,
+                    inner_origin - px(10.),
+                    "the inner viewport follows only its parent's logical scrolling"
+                );
+            }
+        }
+
+        #[gpui::test]
+        fn a_terminal_over_the_page_retires_an_inner_drag_at_its_exact_boundary(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for unclaimed_terminal in [false, true] {
+                    eprintln!("terminal={terminal:?}, unclaimed_terminal={unclaimed_terminal}");
+                    let mut app = cx.new_app();
+                    exercise_terminal_over_the_page(&mut app, terminal, false, unclaimed_terminal);
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_terminal_over_the_page_releases_the_inner_edge_without_more_input(
+            cx: &mut TestAppContext,
+        ) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for unclaimed_terminal in [false, true] {
+                    eprintln!("terminal={terminal:?}, unclaimed_terminal={unclaimed_terminal}");
+                    let mut app = cx.new_app();
+                    exercise_terminal_over_the_page(&mut app, terminal, true, unclaimed_terminal);
+                }
+            }
+        }
+    }
+
+    mod wheel_sibling_interruption {
+        use crate::ScrollBounce;
+        use gpui::{
+            Context, InteractiveElement as _, IntoElement, ParentElement as _, PlatformInput,
+            Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _,
+            Styled as _, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px,
+        };
+        use std::time::Duration;
+
+        #[derive(Clone)]
+        struct Siblings {
+            outer: ScrollHandle,
+            earlier: ScrollHandle,
+            later: ScrollHandle,
+        }
+
+        impl Render for Siblings {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                ScrollBounce::new(
+                    "sibling-lifecycle-page-bounce",
+                    &self.outer,
+                    div()
+                        .id("sibling-lifecycle-page")
+                        .w(px(200.))
+                        .h(px(300.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.outer)
+                        .child(
+                            ScrollBounce::new(
+                                "sibling-lifecycle-earlier-bounce",
+                                &self.earlier,
+                                div()
+                                    .id("sibling-lifecycle-earlier")
+                                    .w(px(200.))
+                                    .h(px(100.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.earlier)
+                                    .child(div().h(px(400.)).w_full()),
+                            )
+                            .enabled(true),
+                        )
+                        .child(
+                            ScrollBounce::new(
+                                "sibling-lifecycle-later-bounce",
+                                &self.later,
+                                div()
+                                    .id("sibling-lifecycle-later")
+                                    .w(px(200.))
+                                    .h(px(100.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.later)
+                                    .child(div().h(px(400.)).w_full()),
+                            )
+                            .enabled(true),
+                        )
+                        .child(div().h(px(600.)).w_full()),
+                )
+                .enabled(true)
+            }
+        }
+
+        fn draw(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn siblings(cx: &mut TestAppContext) -> (Siblings, &mut VisualTestContext) {
+            cx.update(crate::init);
+            let areas = Siblings {
+                outer: ScrollHandle::new(),
+                earlier: ScrollHandle::new(),
+                later: ScrollHandle::new(),
+            };
+            let render_areas = areas.clone();
+            let (_, cx) = cx.add_window_view(move |_, _| render_areas);
+            draw(cx);
+            areas.later.set_offset(point(px(0.), px(-250.)));
+            draw(cx);
+            assert_eq!(areas.outer.bounds().origin.y, px(0.));
+            assert_eq!(areas.earlier.bounds().origin.y, px(0.));
+            assert_eq!(areas.later.bounds().origin.y, px(100.));
+            assert_eq!(areas.outer.max_offset().y, px(500.));
+            assert_eq!(areas.earlier.max_offset().y, px(300.));
+            assert_eq!(areas.later.max_offset().y, px(300.));
+            assert!(areas.earlier.bounds().contains(&point(px(100.), px(50.))));
+            assert!(areas.later.bounds().contains(&point(px(100.), px(150.))));
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.earlier.offset().y, px(0.));
+            assert_eq!(areas.later.offset().y, px(-250.));
+            (areas, cx)
+        }
+
+        fn packets(events: &[(f32, f32, TouchPhase)], cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                for &(y, dy, touch_phase) in events {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(100.), px(y)),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                            touch_phase,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }
+
+        fn trace(stage: &str, areas: &Siblings) {
+            eprintln!(
+                "{stage}: offsets outer={:?} earlier={:?} later={:?}; viewport_y outer={:?} earlier={:?} later={:?}",
+                areas.outer.offset().y,
+                areas.earlier.offset().y,
+                areas.later.offset().y,
+                areas.outer.bounds().origin.y,
+                areas.earlier.bounds().origin.y,
+                areas.later.bounds().origin.y,
+            );
+        }
+
+        fn exercise_interruption(
+            initial_delta: f32,
+            visible_stretch: bool,
+            cx: &mut TestAppContext,
+        ) {
+            let (areas, cx) = siblings(cx);
+            let outer_origin = areas.outer.bounds().origin.y;
+            let earlier_relative = areas.earlier.bounds().origin.y - outer_origin;
+            let later_relative = areas.later.bounds().origin.y - outer_origin;
+
+            packets(&[(150., initial_delta, TouchPhase::Started)], cx);
+            draw(cx);
+            trace("later gesture acquired", &areas);
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.earlier.offset().y, px(0.));
+            assert_eq!(areas.later.offset().y, px(-300.));
+            let later_displacement =
+                areas.later.bounds().origin.y - areas.outer.bounds().origin.y - later_relative;
+            if visible_stretch {
+                assert!(
+                    later_displacement < px(0.),
+                    "the old gesture visibly stretched"
+                );
+            } else {
+                assert_eq!(
+                    later_displacement,
+                    px(0.),
+                    "the old gesture ended exactly at its boundary"
+                );
+            }
+
+            // Both new events are consumed by the earlier sibling, before the later
+            // sibling's ordinary capture listeners can observe them. No paint intervenes.
+            packets(
+                &[
+                    (50., -20., TouchPhase::Started),
+                    (50., 0., TouchPhase::Ended),
+                ],
+                cx,
+            );
+            draw(cx);
+            trace("earlier gesture ended", &areas);
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.earlier.offset().y, px(-20.));
+            assert_eq!(areas.later.offset().y, px(-300.));
+
+            for _ in 0..120 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                draw(cx);
+            }
+            trace("after 1920 ms of refreshed frames", &areas);
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.earlier.offset().y, px(-20.));
+            assert_eq!(areas.later.offset().y, px(-300.));
+            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+            assert_eq!(
+                areas.earlier.bounds().origin.y - outer_origin,
+                earlier_relative
+            );
+            assert_eq!(
+                areas.later.bounds().origin.y - outer_origin,
+                later_relative,
+                "a sibling's fresh start must release the old visible stretch"
+            );
+
+            // No Started: after the momentum gap this packet must use fresh edge
+            // routing, rather than the later area's interrupted physical drag.
+            packets(&[(150., -10., TouchPhase::Moved)], cx);
+            draw(cx);
+            trace("later phaseless packet", &areas);
+            assert_eq!(
+                areas.outer.offset().y,
+                px(-10.),
+                "the parent has room and takes the wheel"
+            );
+            assert_eq!(areas.earlier.offset().y, px(-20.));
+            assert_eq!(areas.later.offset().y, px(-300.));
+            assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+            assert_eq!(
+                areas.earlier.bounds().origin.y - outer_origin,
+                earlier_relative + px(-10.)
+            );
+            assert_eq!(
+                areas.later.bounds().origin.y - outer_origin,
+                later_relative + px(-10.),
+                "the later viewport follows parent scrolling without its own stretch"
+            );
+        }
+
+        #[gpui::test]
+        fn earlier_sibling_retires_later_drag_at_exact_boundary(cx: &mut TestAppContext) {
+            exercise_interruption(-50., false, cx);
+        }
+
+        #[gpui::test]
+        fn earlier_sibling_releases_later_visible_stretch(cx: &mut TestAppContext) {
+            exercise_interruption(-60., true, cx);
+        }
+        #[gpui::test]
+        fn a_sibling_terminal_outweighs_a_queued_zero_rest_packet(cx: &mut TestAppContext) {
+            for terminal in [TouchPhase::Ended, TouchPhase::Cancelled] {
+                for visible_stretch in [false, true] {
+                    eprintln!("terminal={terminal:?}, visible_stretch={visible_stretch}");
+                    let mut app = cx.new_app();
+                    let (areas, cx) = siblings(&mut app);
+                    let outer_origin = areas.outer.bounds().origin.y;
+                    let earlier_relative = areas.earlier.bounds().origin.y - outer_origin;
+                    let later_relative = areas.later.bounds().origin.y - outer_origin;
+                    let initial_delta = if visible_stretch { -60. } else { -50. };
+                    packets(&[(150., initial_delta, TouchPhase::Started)], cx);
+                    draw(cx);
+                    assert_eq!(areas.outer.offset().y, px(0.));
+                    assert_eq!(areas.earlier.offset().y, px(0.));
+                    assert_eq!(areas.later.offset().y, px(-300.));
+                    let displacement =
+                        areas.later.bounds().origin.y - outer_origin - later_relative;
+                    if visible_stretch {
+                        assert!(displacement < px(0.), "the later owner visibly stretched");
+                    } else {
+                        assert_eq!(
+                            displacement,
+                            px(0.),
+                            "the later owner reached its exact edge"
+                        );
+                    }
+
+                    // No new Started and no paint between these packets. The earlier
+                    // sibling consumes Capture before the later owner's listeners.
+                    // A rest packet from an acquired drag must not hide its release.
+                    packets(&[(50., 0., TouchPhase::Moved), (50., 0., terminal)], cx);
+                    assert_eq!(areas.outer.offset().y, px(0.));
+                    assert_eq!(areas.earlier.offset().y, px(0.));
+                    assert_eq!(areas.later.offset().y, px(-300.));
+                    draw(cx);
+                    for _ in 0..120 {
+                        cx.executor().advance_clock(Duration::from_millis(16));
+                        draw(cx);
+                    }
+                    trace(
+                        "after rest and terminal consumed by the earlier sibling",
+                        &areas,
+                    );
+                    assert_eq!(areas.outer.offset().y, px(0.));
+                    assert_eq!(areas.earlier.offset().y, px(0.));
+                    assert_eq!(areas.later.offset().y, px(-300.));
+                    assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        areas.earlier.bounds().origin.y - outer_origin,
+                        earlier_relative
+                    );
+                    assert_eq!(
+                        areas.later.bounds().origin.y - outer_origin,
+                        later_relative,
+                        "the real terminal must release the edge without another input event"
+                    );
+
+                    packets(&[(150., -10., TouchPhase::Moved)], cx);
+                    draw(cx);
+                    assert_eq!(
+                        areas.outer.offset().y,
+                        px(-10.),
+                        "the released later owner must yield a fresh outward wheel"
+                    );
+                    assert_eq!(areas.earlier.offset().y, px(0.));
+                    assert_eq!(areas.later.offset().y, px(-300.));
+                    assert_eq!(areas.outer.bounds().origin.y, outer_origin);
+                    assert_eq!(
+                        areas.earlier.bounds().origin.y - outer_origin,
+                        earlier_relative - px(10.)
+                    );
+                    assert_eq!(
+                        areas.later.bounds().origin.y - outer_origin,
+                        later_relative - px(10.),
+                        "both viewports follow only the parent's logical scrolling"
+                    );
+                }
+            }
+        }
     }
 }

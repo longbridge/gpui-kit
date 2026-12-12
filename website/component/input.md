@@ -598,12 +598,13 @@ At submission time, read a fresh `content()`: `text()` is the message, and
 look up its resource and handle missing resources before sending.
 
 `set_value` clears undo history and does not emit `InputEvent::Change`. Passing
-plain text removes every token, even if the text is unchanged; passing content
+plain text removes every token, even if the text is unchanged. Passing content
 restores its tokens, except in modes that cannot show them. Use `replace_all` for
-an undoable plain-text replacement. Token edits,
+an undoable plain-text replacement in an editable input. Token edits,
 including adding a reference to existing text, emit `InputEvent::Change`.
-Programmatic setters can update readonly or disabled inputs, so check these
-states in application commands that should be unavailable to users.
+Read-only and disabled inputs clear undo and redo history when entering either
+mode. Programmatic updates still work in these modes and record no history.
+Check these states in application commands that should be unavailable to users.
 
 ### Derive tokens from the text
 

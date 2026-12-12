@@ -242,3 +242,103 @@ fn hidden_fields_are_not_rendered(cx: &mut TestAppContext) {
     // The hidden field leaves no grid row behind.
     assert_eq!(cx.debug_bounds("control-2").unwrap().top(), second_row_top);
 }
+
+#[gpui::test]
+fn label_indent_off_keeps_a_set_label_and_still_skips_an_empty_column(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    struct LabelIndentHarness;
+    impl Render for LabelIndentHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Form::horizontal()
+                .label_width(px(80.))
+                .child(
+                    Field::new()
+                        .label_fn(|_, _| {
+                            div()
+                                .debug_selector(|| "indent-off-label".into())
+                                .w(px(40.))
+                                .h(px(20.))
+                        })
+                        .label_indent(false)
+                        .child(
+                            div()
+                                .debug_selector(|| "indent-off-labeled-control".into())
+                                .w(px(40.))
+                                .h(px(20.)),
+                        ),
+                )
+                .child(
+                    Field::new().label_indent(false).child(
+                        div()
+                            .debug_selector(|| "indent-off-unlabeled-control".into())
+                            .w(px(40.))
+                            .h(px(20.)),
+                    ),
+                )
+                .child(
+                    Field::new().child(
+                        div()
+                            .debug_selector(|| "indented-unlabeled-control".into())
+                            .w(px(40.))
+                            .h(px(20.)),
+                    ),
+                )
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| LabelIndentHarness);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let label = cx
+        .debug_bounds("indent-off-label")
+        .expect("label_indent(false) must not hide a label that is set");
+    let unlabeled = cx.debug_bounds("indent-off-unlabeled-control").unwrap();
+    let indented = cx.debug_bounds("indented-unlabeled-control").unwrap();
+    // A labeled field starts at the form edge like an unlabeled one without
+    // the indent, and the default indent still reserves the label column.
+    assert_eq!(label.left(), unlabeled.left());
+    assert!(indented.left() > unlabeled.left());
+}
+
+#[gpui::test]
+fn an_error_takes_the_place_of_the_description(cx: &mut TestAppContext) {
+    struct Harness(bool);
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Form::new().child(
+                Field::new()
+                    .label("Email")
+                    .description_fn(|_, _| {
+                        div()
+                            .debug_selector(|| "description".into())
+                            .child("We only use it for replies.")
+                    })
+                    .when(self.0, |field| field.error("Enter a valid address"))
+                    .child(div().w(px(100.)).h(px(20.))),
+            )
+        }
+    }
+
+    fn shown(invalid: bool, cx: &mut TestAppContext) -> (bool, Vec<String>) {
+        let (_, cx) = cx.add_window_view(move |_, _| Harness(invalid));
+        cx.update(|window, cx| {
+            gpui_base::test_support::begin_frame(window);
+            crate::test_redraw(window, cx);
+        });
+        let description = cx.debug_bounds("description").is_some();
+        let texts = cx.update(|window, _| {
+            gpui_base::test_support::texts(window)
+                .iter()
+                .map(|text| text.text().to_owned())
+                .collect()
+        });
+        (description, texts)
+    }
+
+    cx.update(crate::init);
+    assert_eq!(shown(false, cx), (true, vec![]));
+    assert_eq!(
+        shown(true, cx),
+        (false, vec!["Enter a valid address".to_owned()])
+    );
+}

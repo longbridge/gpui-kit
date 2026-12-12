@@ -18,6 +18,7 @@
 //!
 //! Run: `cargo run -p touch_selection`
 
+extern crate gpui_kit as gpui;
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::assets::Assets;
@@ -197,6 +198,6 @@ fn main() {
         gpui_kit::open_window(window_options, cx, |window, cx| {
             cx.new(|cx| TouchSelectionExample::new(window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

@@ -1922,15 +1922,17 @@ const RUNTIME_MODULE_SPECIFIERS: &[&str] =
 /// `window.root::<Root>()` and panic when it is something else. The runtime
 /// installs its own [`crate::ShellRoot`] and cannot name such a type, so a
 /// catalog that needs one opens the window itself: it is handed the options and
-/// a builder for the runtime's root view, and returns an untyped handle.
+/// a builder for the runtime's root view, and returns a task that resolves to
+/// an untyped handle once the window is open (windows open asynchronously, see
+/// `App::open_window`).
 ///
 /// A catalog that registers none gets the ordinary window, rooted at
 /// `ShellRoot`.
 pub type ComponentWindowOpener = fn(
     &mut App,
     gpui::WindowOptions,
-    &mut dyn FnMut(&mut Window, &mut App) -> gpui::AnyView,
-) -> anyhow::Result<gpui::AnyWindowHandle>;
+    Box<dyn FnOnce(&mut Window, &mut App) -> gpui::AnyView>,
+) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>>;
 
 /// Element methods whose argument the runtime's own prototype checks against a
 /// fixed vocabulary, before the call can reach a registered component.
@@ -1950,7 +1952,10 @@ const PRELUDE_CHECKED_VOCABULARIES: &[(&str, &[&str])] = &[
     ("anchor", &crate::materialize::ANCHOR_NAMES),
     ("axis", &["horizontal", "vertical"]),
     ("mode", &["scrolling", "hover", "always"]),
-    ("mouse_button", &["left", "right", "middle"]),
+    (
+        "mouse_button",
+        &["left", "right", "middle", "back", "forward"],
+    ),
 ];
 
 impl fmt::Display for RegistryError {

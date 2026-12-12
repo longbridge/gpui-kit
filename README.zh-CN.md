@@ -163,7 +163,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| HelloWorld)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -258,3 +258,7 @@ Docs、Base、Component、Shell 各章节（含中文译文）中 GPUI Kit 有�
 - 基于 Zed Industries 的 [GPUI](https://github.com/zed-industries/zed) 构建，GPUI 同样采用 Apache-2.0。`gpui-pre-*` 是它的快照，发布时保留 Zed 的许可证与声明。
 - UI 设计基于 [shadcn/ui](https://ui.shadcn.com)，部分来自 [Reui](https://reui.io)。
 - 图标来自 [Lucide](https://lucide.dev)。
+
+按钮按下样式贡献。[^ai-curated]
+
+[^ai-curated]: `Button::active` 构建方法、按下样式渲染修改、回归测试、Story 示例及中英文文档使用了 AI 辅助整理：原始提案由 Anthropic 辅助，修正实现、扩展测试和文档由 OpenAI 辅助。

@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -164,6 +165,6 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             Example::new(window, cx)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

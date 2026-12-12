@@ -17,7 +17,7 @@ gpui-kit = { version = "0.12", features = ["gpui-fast"] }
 This selects GPUI Fast 0.1.x for the core, platforms, and every enabled Kit layer.
 `gpui_kit::*`, selective macro imports, and `#[gpui_kit::test]` keep working;
 no `[patch]` or `extern crate` alias is needed. The default `gpui-pre` feature
-selects upstream GPUI. To build with Fast alone, turn default features off and
+selects the official standalone GPUI release and keeps its existing name for compatibility. To build with Fast alone, turn default features off and
 explicitly enable the backend and layers you use:
 
 ```toml
@@ -59,7 +59,7 @@ fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
     });
 }
 ```

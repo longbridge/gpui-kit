@@ -108,7 +108,7 @@ SidebarMenuItem::new("Projects")
 
 ### Keyboard Navigation
 
-Each `SidebarMenu` with enabled items has one Tab stop for its rows. Use Up and Down to move between visible, enabled items, or Home and End to jump to either end. Enter and Space run the focused item's click handler.
+A `Sidebar` has one Tab stop for the rows of all its menus, like a source list: Up and Down move between visible, enabled items across its groups, skipping the group headings, and Home and End jump to the first and last item of the sidebar. A `SidebarMenu` on its own has one Tab stop for its rows. Enter and Space run the focused item's click handler. Content in a group's header, such as a `suffix` button, keeps its own place in the Tab order.
 
 Right opens a submenu or moves to its first enabled child. Left closes an open submenu or moves to the parent. The horizontal keys reverse in a right-to-left layout. Tab and Shift+Tab continue through the window's focus order.
 
@@ -277,6 +277,14 @@ Sidebar::new()
             .rounded(cx.theme().radius)
             .child("Custom Styled Sidebar")
     )
+```
+
+A sidebar that is collapsed to its icons is `sidebar::COLLAPSED_WIDTH` wide, whatever width it was given. Read the constant when a layout needs that width before the sidebar is laid out, such as a window's minimum size:
+
+```rust
+use gpui_kit::component::sidebar::COLLAPSED_WIDTH;
+
+let min_width = COLLAPSED_WIDTH + content_min_width;
 ```
 
 ### Interactive Header with Popup Menu

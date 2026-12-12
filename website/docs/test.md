@@ -13,6 +13,7 @@ This guide covers testing GPUI Kit applications and GPUI behavior. Choose the te
 - Use `#[gpui_kit::test]` and `TestAppContext` for [entities](./entity), [actions](./action), [subscriptions](./event) and async [tasks](./task), creating a window when needed.
 - For UI integration tests, render the production application view, dispatch [events](./event) through `gpui_kit::test`, and check control state, layout and the application result.
 - Use the separate offscreen renderer for pixel checks, and retain native-window and platform integration tests for those behaviors.
+- To look at a change in the running application, drive its real windows with [`gpui_kit::driver`](./driver).
 
 GPUI Kit exposes its types and `#[gpui_kit::test]` through the Kit root; applications do not need an additional GPUI dependency. In test modules, import the types you use explicitly: `use gpui_kit::*;` also imports the GPUI `test` macro and can shadow Rust’s ordinary `#[test]`. The complete example below uses explicit imports.
 
@@ -118,6 +119,16 @@ with:
 ```sh
 cargo test -p gpui-kit --features test-support --test ui --locked
 ```
+
+For a test project that sets `default-features = false` and leaves `component`
+disabled, `test-support` can still add `gpui-component` and its dependencies to
+`Cargo.lock`. This is a Cargo limitation with weak optional-dependency features
+([rust-lang/cargo#10801](https://github.com/rust-lang/cargo/issues/10801)), not
+an extra build or link dependency. Run `cargo tree -i gpui-component`; Cargo
+reports `nothing to print` when `gpui-component` is absent from the build graph.
+Lockfile-based tools such as `cargo vendor`, `cargo audit` and `cargo deny`
+still see the unused entries. `cargo audit` and `cargo deny` may therefore need an
+ignore or skip rule for packages that are not built.
 
 ## Choose stable test targets
 

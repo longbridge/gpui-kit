@@ -9,6 +9,7 @@
 //!
 //! Run: `cargo run -p text_max_lines`
 
+extern crate gpui_kit as gpui;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -241,7 +242,7 @@ fn main() {
 
         // The document embeds remote images; without an HTTP client they
         // silently never load.
-        let http_client = reqwest_client::ReqwestClient::user_agent("gpui-component/example")
+        let http_client = gpui_kit_native_http::ReqwestClient::user_agent("gpui-component/example")
             .expect("Failed to create the HTTP client");
         cx.set_http_client(std::sync::Arc::new(http_client));
 
@@ -253,6 +254,6 @@ fn main() {
         gpui_kit::open_window(window_options, cx, |_, cx| {
             cx.new(|cx| MaxLinesExample::new(cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

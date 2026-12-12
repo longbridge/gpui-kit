@@ -28,7 +28,7 @@ gpui-kit = "{{gpui_kit_version}}"
 
 ## 基于同一份 model 打开两个窗口
 
-打开两个窗口前只调用一次 `gpui_kit::init`。每次调用 `gpui_kit::open_window` 都会创建新窗口，并为 builder 返回的 view 包上一层独立的 Base `Root`。返回值是 `(AnyWindowHandle, Entity<V>)`，其中 `V` 是应用传入的内容 view。builder 应返回内容 Entity，不要再包一层 `Root`。`Root` 负责该窗口的浮层、菜单、通知与焦点协调。
+打开两个窗口前只调用一次 `gpui_kit::init`。每次调用 `gpui_kit::open_window` 都会创建新窗口，并为 builder 返回的 view 包上一层独立的 Base `Root`。返回值是一个 Task，完成后得到 `(AnyWindowHandle, Entity<V>)`，其中 `V` 是应用传入的内容 view。builder 应返回内容 Entity，不要再包一层 `Root`。`Root` 负责该窗口的浮层、菜单、通知与焦点协调。
 
 下面的例子让两个窗口共享一个计数器 Entity，同时为每个窗口建立自己的 `Workspace` Entity。observer 让共享数据的变化在两个窗口中显示出来；`local_clicks` 则各自独立。
 
@@ -99,7 +99,7 @@ fn main() {
             open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|cx| Workspace::new(shared, name, cx))
             })
-            .expect("open workspace window");
+            .detach_and_log_err(cx);
         }
     });
 }
@@ -166,7 +166,8 @@ let options = WindowOptions {
     window_bounds: Some(saved_bounds),
     ..Default::default()
 };
-open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(shared, "Restored", cx)))?;
+open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(shared, "Restored", cx)))
+    .detach_and_log_err(cx);
 ```
 
 这里的 `saved_bounds` 是之前窗口取得的 `WindowBounds`；如何持久化、恢复由应用负责。使用前还应检查位置是否仍落在当前连接的显示器内，因为显示器配置和缩放比可能改变。[Window 几何信息](./window#几何信息与缩放)解释全局窗口边界与窗口局部 viewport 的区别。

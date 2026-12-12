@@ -773,29 +773,32 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut editor = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Default::default(),
-                            size: size(px(800.), px(480.)),
-                        })),
-                        ..Default::default()
-                    },
-                    |window, cx| {
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(800.), px(480.)),
+                    })),
+                    ..Default::default()
+                },
+                {
+                    let editor_slot = editor_slot.clone();
+                    move |window, cx| {
                         let state = cx.new(|cx| {
                             crate::input::EditorState::new(window, cx)
                                 .default_value("{\"host\": \"a.test\"}")
                         });
-                        editor = Some(state.clone());
+                        *editor_slot.borrow_mut() = Some(state.clone());
                         let probe = cx.new(|_| SearchProbe { state });
                         cx.new(|cx| crate::Root::new(probe, window, cx))
-                    },
-                )
-            })
-            .unwrap();
+                    }
+                },
+            )
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
 
@@ -849,6 +852,70 @@ mod tests {
         });
     }
 
+    /// A completion that replaces a closed menu must insert over its own word.
+    ///
+    /// The keystroke that closes the old menu also starts the next request, and
+    /// a fast provider answers before the overlay observes the closed frame.
+    /// The menu then keeps the first word's trigger offset, so accepting the
+    /// new item replaces from the old word and deletes the text between them.
+    #[gpui::test]
+    fn a_reopened_completion_inserts_over_the_new_trigger(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (probe, cx) = cx.add_window_view(|window, cx| OverlayProbe {
+            state: cx.new(|cx| crate::input::EditorState::new(window, cx).language("sql")),
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value("foo bar", window, cx);
+                state.set_selected_range(3..3, cx);
+                state.present_completion_items(
+                    0,
+                    "foo",
+                    vec![CompletionItem {
+                        label: "first".into(),
+                        ..Default::default()
+                    }],
+                    cx,
+                );
+            });
+            assert_eq!(render_overlays(&state, window, cx).len(), 1);
+
+            // The old menu closes and the answer for the second word arrives in
+            // the same update, so the overlay never sees the closed frame.
+            state.update(cx, |state, cx| {
+                state.set_selected_range(7..7, cx);
+                state.dismiss_completion_overlay(cx);
+                state.present_completion_items(
+                    4,
+                    "bar",
+                    vec![CompletionItem {
+                        label: "second".into(),
+                        ..Default::default()
+                    }],
+                    cx,
+                );
+            });
+            assert_eq!(render_overlays(&state, window, cx).len(), 1);
+
+            state.update(cx, |state, cx| {
+                assert!(state.route_overlay_action(
+                    Box::new(super::super::Enter {
+                        secondary: false,
+                        shift: false,
+                    }),
+                    window,
+                    cx,
+                ));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(state.read(cx).value().as_ref(), "foo second");
+        });
+    }
+
     /// `ReplaceNext` and `ReplaceAll` replace with the replace field's text
     /// while the panel is in replace mode, and propagate otherwise.
     #[gpui::test]
@@ -863,18 +930,21 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let mut editor = None;
-        let window = cx
-            .update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
+        let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let editor_slot = editor_slot.clone();
+                move |window, cx| {
                     let state =
                         cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true));
-                    editor = Some(state.clone());
+                    *editor_slot.borrow_mut() = Some(state.clone());
                     let probe = cx.new(|_| EditorProbe(state));
                     cx.new(|cx| crate::Root::new(probe, window, cx))
-                })
+                }
             })
-            .unwrap();
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let editor = editor_slot.take();
         let state = editor.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         // Searches "foo" with the panel in `replace_mode`, or closed, and

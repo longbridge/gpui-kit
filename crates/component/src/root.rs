@@ -11,15 +11,70 @@ use crate::{
 };
 use gpui::{
     App, AppContext, Bounds, Context, DefiniteLength, DispatchPhase, ElementId, Entity,
-    FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakFocusHandle, Window,
-    canvas, deferred, div, prelude::FluentBuilder as _,
+    FocusHandle, GlobalElementId, InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakEntity,
+    WeakFocusHandle, Window, canvas, deferred, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{TextSelection, TextSelectionScopeId, motion::Presence};
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
 pub(crate) fn init(cx: &mut App) {
-    gpui_base::Root::register_plugin::<WindowState>(cx, WindowState::new);
+    gpui_base::Root::register_plugin::<WindowStateHost>(cx, WindowStateHost::new);
+}
+
+/// The root plugin that hosts [`WindowState`].
+///
+/// Root updates each plugin entity on every render to run its hooks, and
+/// GPUI Fast counts each update as a change to the entity, even when nothing
+/// in it changed. Views read the window state while they render (whether a
+/// dialog is open, which input is focused), so if the plugin were the window
+/// state itself, any refresh under Root would render them again in full.
+/// The host is what Root updates; it only reads the window state.
+///
+/// For the same reason the window state is found through [`WindowStates`],
+/// not through the host: reading the host would make a view depend on it.
+struct WindowStateHost {
+    state: Entity<WindowState>,
+    _observe: Subscription,
+    _release: Subscription,
+}
+
+impl WindowStateHost {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| WindowState::new(window, cx));
+        // Root renders again when its plugin notifies: keep that for changes
+        // to the window state, such as a dialog changing the selection scope.
+        let _observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let window_id = window.window_handle().window_id();
+        cx.default_global::<WindowStates>()
+            .0
+            .insert(window_id, state.downgrade());
+        let _release = cx.on_release(move |_, cx| {
+            if cx.has_global::<WindowStates>() {
+                cx.global_mut::<WindowStates>().0.remove(&window_id);
+            }
+        });
+        Self {
+            state,
+            _observe,
+            _release,
+        }
+    }
+}
+
+/// The window state of each open window.
+///
+/// Changes only as windows open and close, so a view that reads it while it
+/// renders is not built again for anything else.
+#[derive(Default)]
+struct WindowStates(std::collections::HashMap<gpui::WindowId, WeakEntity<WindowState>>);
+
+impl gpui::Global for WindowStates {}
+
+impl Render for WindowStateHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.state.clone()
+    }
 }
 
 /// Component-owned window state and presentation; Base owns the actual root.
@@ -172,8 +227,11 @@ impl WindowState {
             .or_else(|| self.active_sheet.as_ref().map(|sheet| &sheet.focus_handle))
     }
 
-    fn entity(window: &Window, cx: &App) -> Option<Entity<Self>> {
-        window.root::<gpui_base::Root>()??.read(cx).plugin::<Self>()
+    pub(crate) fn entity(window: &Window, cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<WindowStates>()?
+            .0
+            .get(&window.window_handle().window_id())?
+            .upgrade()
     }
 
     fn allocate_text_selection_scope(&mut self) -> TextSelectionScopeId {
@@ -709,15 +767,24 @@ impl WindowState {
 
     pub fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<'_, WindowState>) {
         self.focused_input = None;
-        if let Some(previous_handle) = self
+        // The trigger may have left the tree while the sheet was open. Focusing
+        // it anyway would leave a handle that is no longer rendered, and every
+        // key event dispatched from it is dropped; fall back to the overlay
+        // that is still open, if any, or to nothing.
+        let previous_handle = self
             .active_sheet
             .as_ref()
             .and_then(|s| s.previous_focused_handle.as_ref())
             .and_then(|h| h.upgrade())
-        {
-            window.focus(&previous_handle, cx);
-        }
+            .filter(|h| h.is_rendered(window));
         self.active_sheet = None;
+        if let Some(previous_handle) = previous_handle {
+            window.focus(&previous_handle, cx);
+        } else if let Some(container) = self.modal_focus_container().cloned() {
+            window.focus(&container, cx);
+        } else {
+            window.blur(cx);
+        }
         gpui_base::TextSelection::clear(window, cx);
         cx.notify();
     }
@@ -798,20 +865,30 @@ impl WindowState {
         })
     }
 
-    fn dismiss_removed_tooltip(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(trigger) = self.tooltip_hovered_trigger.clone() else {
+    /// Hides the tooltip once its hovered trigger has left the tree.
+    ///
+    /// Only reads the window state unless the tooltip has to be hidden:
+    /// this runs on every Root render while a trigger is hovered.
+    fn dismiss_removed_tooltip(state: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let Some(trigger) = state.read(cx).tooltip_hovered_trigger.clone() else {
             return;
         };
-        let state = cx.weak_entity();
+        let state = state.downgrade();
         // Defer until GPUI has retained this frame's element states and dropped
         // absent ones. A reused cached subtree keeps its trigger alive.
         window.defer(cx, move |_, cx| {
-            _ = state.update(cx, |state, cx| {
-                if state.tooltip_hovered_trigger.as_ref() != Some(&trigger)
-                    || state.tooltip_trigger_lifetime.upgrade().is_some()
-                {
-                    return;
-                }
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let removed = {
+                let state = state.read(cx);
+                state.tooltip_hovered_trigger.as_ref() == Some(&trigger)
+                    && state.tooltip_trigger_lifetime.upgrade().is_none()
+            };
+            if !removed {
+                return;
+            }
+            state.update(cx, |state, cx| {
                 state.tooltip_hovered_trigger = None;
                 state.tooltip_trigger_lifetime = std::rc::Weak::new();
                 state
@@ -823,10 +900,13 @@ impl WindowState {
 
     /// Keeps the tooltip of the trigger at `bounds` dismissed until the
     /// pointer moves outside them.
+    ///
+    /// Nothing is drawn from the pressed trigger, so this does not notify:
+    /// a notify would render every view that reads the window state again
+    /// on every press of a button with a tooltip.
     pub(crate) fn press_tooltip_trigger(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        Self::try_update(window, cx, |state, _, cx| {
+        Self::try_update(window, cx, |state, _, _| {
             state.tooltip_pressed_trigger = Some(bounds);
-            cx.notify();
         });
     }
 
@@ -839,28 +919,50 @@ impl WindowState {
             .is_some_and(|state| state.tooltip_pressed_trigger == Some(bounds))
     }
 
-    /// Ends the press on the first pointer move outside the trigger. It is
-    /// window-level because a removed or moved trigger never reports a
-    /// hover-leave.
-    fn tooltip_press_listener(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let bounds = self.tooltip_pressed_trigger?;
+    /// Ends the press on the first pointer move outside the trigger, and
+    /// dismisses the tooltip on any press.
+    ///
+    /// It is window-level because a removed or moved trigger never reports a
+    /// hover-leave, and because a press that lands anywhere else must clear
+    /// the tooltip its trigger left in the grace period: GPUI's native
+    /// tooltip clears on any mouse down too.
+    ///
+    /// The listener is always mounted and reads the pressed trigger on each
+    /// move, so neither a press nor its end has to render the window state
+    /// again to add or remove it.
+    fn tooltip_press_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let state = cx.entity().downgrade();
-        Some(canvas(
+        let press_state = state.clone();
+        canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || bounds.contains(&event.position) {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
-                    _ = state.update(cx, |state, cx| {
-                        if state.tooltip_pressed_trigger == Some(bounds) {
-                            state.tooltip_pressed_trigger = None;
-                            cx.notify();
-                        }
-                    });
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let pressed_elsewhere = state
+                        .read(cx)
+                        .tooltip_pressed_trigger
+                        .is_some_and(|bounds| !bounds.contains(&event.position));
+                    if pressed_elsewhere {
+                        state.update(cx, |state, _| state.tooltip_pressed_trigger = None);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let Some(state) = press_state.upgrade() else {
+                        return;
+                    };
+                    let overlay = state.read(cx).tooltip_overlay.clone();
+                    overlay.update(cx, |overlay, cx| overlay.hide(cx));
                 });
             },
-        ))
+        )
     }
 
     /// Get the fallback native-menu overlay entity for this window.
@@ -873,11 +975,12 @@ impl WindowState {
     }
 }
 
-impl gpui_base::RootPlugin for WindowState {
+impl gpui_base::RootPlugin for WindowStateHost {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_removed_tooltip(window, cx);
+        WindowState::dismiss_removed_tooltip(&self.state, window, cx);
         window.set_rem_size(cx.theme().font_size);
-        TextSelection::activate_scope(self.active_text_selection_scope(), window, cx);
+        let scope = self.state.read(cx).active_text_selection_scope();
+        TextSelection::activate_scope(scope, window, cx);
     }
 
     fn style(&self, surface: &mut gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut App) {
@@ -912,9 +1015,10 @@ impl gpui_base::RootPlugin for WindowState {
     }
 
     fn has_open_layers(&self, cx: &App) -> bool {
-        self.active_sheet.is_some()
-            || !self.active_dialogs.is_empty()
-            || !self.notification.read(cx).notifications().is_empty()
+        let state = self.state.read(cx);
+        state.active_sheet.is_some()
+            || !state.active_dialogs.is_empty()
+            || !state.notification.read(cx).notifications().is_empty()
     }
 }
 
@@ -926,7 +1030,7 @@ impl Render for WindowState {
             .child(WindowStateLayers { root: cx.entity() })
             .child(self.touch_selection_overlay.clone())
             .child(self.tooltip_overlay.clone())
-            .children(self.tooltip_press_listener(cx))
+            .child(self.tooltip_press_listener(cx))
             .child(self.native_menu_overlay.clone())
     }
 }
@@ -1186,5 +1290,73 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let picked = picked.borrow().clone().expect("an element is picked");
         assert!(picked.contains("pick-target"), "picked {picked}");
+    }
+
+    /// Views under Root that read the window state while they render.
+    #[cfg(feature = "gpui-fast")]
+    mod retained {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+            TestAppContext, Window, div,
+        };
+
+        use crate::WindowExt as _;
+
+        struct Ticker(usize);
+
+        impl Render for Ticker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.to_string())
+            }
+        }
+
+        /// A page that asks whether a dialog is open, counting its renders.
+        struct Page {
+            ticker: Entity<Ticker>,
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let dialog_open = window.has_active_dialog(cx);
+                div()
+                    .child(format!("{dialog_open}"))
+                    .child(self.ticker.clone())
+            }
+        }
+
+        /// Root renders again whenever a view under it notifies, and runs its
+        /// plugins as it does. A page that read the window state is not built
+        /// again for a change in a view it only contains.
+        #[gpui::test]
+        fn a_root_render_leaves_views_that_read_the_window_state_retained(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let renders = Rc::new(Cell::new(0));
+            let ticker = cx.new(|_| Ticker(0));
+            let (_, cx) = cx.add_window_view({
+                let renders = renders.clone();
+                let ticker = ticker.clone();
+                move |window, cx| {
+                    let page = cx.new(|_| Page { ticker, renders });
+                    crate::Root::new(page, window, cx)
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let rendered = renders.get();
+            for tick in 1..=3 {
+                cx.update(|window, cx| {
+                    ticker.update(cx, |ticker, cx| {
+                        ticker.0 = tick;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            }
+            assert_eq!(renders.get(), rendered, "the page was built again");
+        }
     }
 }
