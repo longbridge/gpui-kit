@@ -559,116 +559,127 @@ impl RenderOnce for Dialog {
         let confirm_change = self.on_open_change.clone();
         let backdrop_change = self.on_open_change.clone();
         let viewport = window.viewport_size();
+        let layer_base = crate::popup::dialog_layer_base(self.layer);
 
         deferred(
-            anchored().position(point(px(0.), px(0.))).child(
-                div()
-                    .id(("dialog-host", self.layer))
-                    .test_support()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(viewport.width)
-                    .h(viewport.height)
-                    // A popup in normal flow lands centered; `refine_style`
-                    // below lets the caller lay the host out differently.
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .role(self.role)
-                    .when_some(self.accessibility_label.clone(), |this, label| {
-                        this.aria_label(label)
-                    })
-                    .when_some(self.accessibility_description.clone(), |this, text| {
-                        this.aria_description(text)
-                    })
-                    // GPUI has no `aria_modal` setter. Modal tells assistive
-                    // technology that content outside the dialog is inert; only
-                    // the topmost dialog is, so a stacked alert also leaves the
-                    // dialog below it out of reach.
-                    .when(self.topmost, |this| {
-                        this.a11y_synthetic_children(|builder| builder.parent_node().set_modal())
-                    })
-                    .track_focus(&self.focus)
-                    .focus_trap(format!("dialog-{}", self.layer), &self.focus)
-                    .when(self.keyboard, |this| this.key_context(CONTEXT))
-                    .map(|this| {
-                        let request_cancel = request_close.clone();
-                        let request_confirm = request_close.clone();
-                        let closed_cancel = closed.clone();
-                        this.on_action(move |_: &Cancel, window, cx| {
-                            let event = ClickEvent::default();
-                            if cancel(&event, window, cx) {
-                                request_open_change(
-                                    &escape_handle,
-                                    &escape_change,
-                                    false,
-                                    DialogChangeReason::Cancel,
-                                    window,
-                                    cx,
-                                );
-                                request_cancel(false, window, cx);
-                                closed_cancel(&event, window, cx);
-                            }
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(crate::popup::LayerScope {
+                    base: layer_base,
+                    inner: div()
+                        .id(("dialog-host", self.layer))
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        // A popup in normal flow lands centered; `refine_style`
+                        // below lets the caller lay the host out differently.
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .role(self.role)
+                        .when_some(self.accessibility_label.clone(), |this, label| {
+                            this.aria_label(label)
                         })
-                        .on_action(move |_: &Confirm, window, cx| {
-                            let event = ClickEvent::default();
-                            if confirm(&event, window, cx) {
-                                request_open_change(
-                                    &confirm_handle,
-                                    &confirm_change,
-                                    false,
-                                    DialogChangeReason::Confirm,
-                                    window,
-                                    cx,
-                                );
-                                request_confirm(true, window, cx);
-                                closed(&event, window, cx);
-                            }
+                        .when_some(self.accessibility_description.clone(), |this, text| {
+                            this.aria_description(text)
                         })
-                    })
-                    .when_some(self.backdrop, |this, backdrop| {
-                        let cancel = self.on_cancel.clone();
-                        let closed = self.on_close.clone();
-                        let request_close = request_close.clone();
-                        this.child(
-                            div()
-                                // The backdrop covers the host, so a caller's
-                                // `absolute()` surface has a box to fill.
-                                .absolute()
-                                .inset_0()
-                                .on_any_mouse_down(move |event, window, cx| {
-                                    if event.position.y < dismiss_below_y {
-                                        return;
-                                    }
-                                    let button = event.button;
-                                    cx.stop_propagation();
+                        // GPUI has no `aria_modal` setter. Modal tells assistive
+                        // technology that content outside the dialog is inert; only
+                        // the topmost dialog is, so a stacked alert also leaves the
+                        // dialog below it out of reach.
+                        .when(self.topmost, |this| {
+                            this.a11y_synthetic_children(|builder| {
+                                builder.parent_node().set_modal()
+                            })
+                        })
+                        .track_focus(&self.focus)
+                        .focus_trap(format!("dialog-{}", self.layer), &self.focus)
+                        .when(self.keyboard, |this| this.key_context(CONTEXT))
+                        .map(|this| {
+                            let request_cancel = request_close.clone();
+                            let request_confirm = request_close.clone();
+                            let closed_cancel = closed.clone();
+                            this.on_action(move |_: &Cancel, window, cx| {
+                                let event = ClickEvent::default();
+                                if cancel(&event, window, cx) {
+                                    request_open_change(
+                                        &escape_handle,
+                                        &escape_change,
+                                        false,
+                                        DialogChangeReason::Cancel,
+                                        window,
+                                        cx,
+                                    );
+                                    request_cancel(false, window, cx);
+                                    closed_cancel(&event, window, cx);
+                                }
+                            })
+                            .on_action(
+                                move |_: &Confirm, window, cx| {
                                     let event = ClickEvent::default();
-                                    if button == MouseButton::Left
-                                        && overlay_closable
-                                        && cancel(&event, window, cx)
-                                    {
+                                    if confirm(&event, window, cx) {
                                         request_open_change(
-                                            &backdrop_handle,
-                                            &backdrop_change,
+                                            &confirm_handle,
+                                            &confirm_change,
                                             false,
-                                            DialogChangeReason::BackdropPress,
+                                            DialogChangeReason::Confirm,
                                             window,
                                             cx,
                                         );
-                                        request_close(false, window, cx);
+                                        request_confirm(true, window, cx);
                                         closed(&event, window, cx);
                                     }
-                                })
-                                .child(backdrop),
-                        )
-                    })
-                    .children(self.popup)
-                    .children(self.children)
-                    .refine_style(&self.style),
-            ),
+                                },
+                            )
+                        })
+                        .when_some(self.backdrop, |this, backdrop| {
+                            let cancel = self.on_cancel.clone();
+                            let closed = self.on_close.clone();
+                            let request_close = request_close.clone();
+                            this.child(
+                                div()
+                                    // The backdrop covers the host, so a caller's
+                                    // `absolute()` surface has a box to fill.
+                                    .absolute()
+                                    .inset_0()
+                                    .on_any_mouse_down(move |event, window, cx| {
+                                        if event.position.y < dismiss_below_y {
+                                            return;
+                                        }
+                                        let button = event.button;
+                                        cx.stop_propagation();
+                                        let event = ClickEvent::default();
+                                        if button == MouseButton::Left
+                                            && overlay_closable
+                                            && cancel(&event, window, cx)
+                                        {
+                                            request_open_change(
+                                                &backdrop_handle,
+                                                &backdrop_change,
+                                                false,
+                                                DialogChangeReason::BackdropPress,
+                                                window,
+                                                cx,
+                                            );
+                                            request_close(false, window, cx);
+                                            closed(&event, window, cx);
+                                        }
+                                    })
+                                    .child(backdrop),
+                            )
+                        })
+                        .children(self.popup)
+                        .children(self.children)
+                        .refine_style(&self.style)
+                        .into_any_element(),
+                }),
         )
-        .with_priority(10 + self.layer)
+        // Above every popup of the window content and of the dialogs below
+        // it; the popups rendered inside resolve their priority above this.
+        .with_priority(layer_base + 10)
         .into_any_element()
     }
 }
@@ -678,6 +689,125 @@ mod tests {
     use super::*;
     use gpui::{Context, Render, point};
     use std::{cell::RefCell, rc::Rc};
+
+    struct LayeredPopovers {
+        dialog: DialogHandle,
+        background_clicks: Rc<Cell<usize>>,
+        inner_clicks: Rc<Cell<usize>>,
+    }
+
+    fn clicking_popover(
+        id: &'static str,
+        selector: &'static str,
+        color: gpui::Hsla,
+        clicks: Rc<Cell<usize>>,
+    ) -> crate::Popover {
+        crate::Popover::new(id)
+            .overlay_closable(false)
+            .trigger_with(move |_, _, _| {
+                div()
+                    .debug_selector(move || format!("{selector}-trigger"))
+                    .size(px(40.))
+                    .into_any_element()
+            })
+            .content(move |_, _, _| {
+                let clicks = clicks.clone();
+                div()
+                    .debug_selector(move || selector.into())
+                    .size(px(80.))
+                    .bg(color)
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        clicks.set(clicks.get() + 1);
+                    })
+            })
+    }
+
+    impl Render for LayeredPopovers {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(clicking_popover(
+                    "background",
+                    "background-popover",
+                    gpui::red(),
+                    self.background_clicks.clone(),
+                ))
+                .child(
+                    Dialog::new(cx)
+                        .handle(self.dialog.clone())
+                        .backdrop(
+                            div()
+                                .debug_selector(|| "backdrop".into())
+                                .absolute()
+                                .size_full()
+                                .bg(gpui::blue())
+                                .occlude(),
+                        )
+                        .popup(DialogPopup::new().size(px(200.)).child(clicking_popover(
+                            "inner",
+                            "inner-popover",
+                            gpui::green(),
+                            self.inner_clicks.clone(),
+                        ))),
+                )
+        }
+    }
+
+    fn quad_index(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) -> usize {
+        let quads = cx.update(|window, _| window.painted_quads());
+        quads
+            .iter()
+            .position(|quad| quad.background.as_solid() == Some(color))
+            .expect("the surface is painted")
+    }
+
+    #[gpui::test]
+    fn modal_dialog_covers_a_popover_opened_before_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let dialog = DialogHandle::new(false);
+        let background_clicks = Rc::new(Cell::new(0));
+        let inner_clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let dialog = dialog.clone();
+            let background_clicks = background_clicks.clone();
+            let inner_clicks = inner_clicks.clone();
+            move |_, _| LayeredPopovers {
+                dialog,
+                background_clicks,
+                inner_clicks,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let background = cx
+            .debug_bounds("background-popover")
+            .expect("the background popover opens");
+
+        cx.update(|window, cx| dialog.open(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(dialog.is_open());
+        let backdrop = cx.debug_bounds("backdrop").unwrap();
+        assert!(backdrop.contains(&background.center()));
+        assert!(quad_index(cx, gpui::red()) < quad_index(cx, gpui::blue()));
+
+        cx.simulate_click(background.center(), Default::default());
+        assert_eq!(background_clicks.get(), 0, "the backdrop blocks it");
+
+        // A popover the dialog opens itself still paints and takes input
+        // above the dialog.
+        let trigger = cx.debug_bounds("inner-popover-trigger").unwrap();
+        cx.simulate_click(trigger.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let inner = cx
+            .debug_bounds("inner-popover")
+            .expect("the dialog's popover opens");
+        assert!(quad_index(cx, gpui::green()) > quad_index(cx, gpui::blue()));
+        cx.simulate_click(inner.center(), Default::default());
+        assert_eq!(inner_clicks.get(), 1);
+        assert_eq!(background_clicks.get(), 0);
+    }
 
     #[gpui::test]
     fn a_dialog_takes_an_accessible_name(cx: &mut gpui::TestAppContext) {

@@ -217,6 +217,6 @@ impl RenderOnce for SelectionHandles {
             .absolute()
             .size_0(),
         )
-        .with_priority(gpui_base::POPUP_PRIORITY)
+        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
     }
 }

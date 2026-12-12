@@ -248,7 +248,7 @@ impl DeferredMenu {
     #[cfg(not(feature = "gpui-fast"))]
     fn build_menu(&self, window: &mut Window, _: &App) -> AnyElement {
         deferred(anchored().child(self.scroll_blocker(window).child(self.menu())))
-            .with_priority(gpui_base::POPUP_PRIORITY)
+            .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
             .into_any()
     }
 
@@ -261,11 +261,11 @@ impl DeferredMenu {
         div()
             .child(
                 deferred(anchored().child(self.scroll_blocker(window)))
-                    .with_priority(gpui_base::POPUP_PRIORITY),
+                    .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY)),
             )
             .child(
                 deferred(self.menu())
-                    .with_priority(gpui_base::POPUP_PRIORITY)
+                    .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
                     .extend_beyond_window(cx),
             )
             .into_any_element()

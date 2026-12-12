@@ -14,8 +14,112 @@ use crate::{
 /// Distance kept between a popup and the window edge.
 const WINDOW_MARGIN: Pixels = px(8.);
 
-/// Deferred paint priority for interactive surfaces that must appear above dialogs.
+/// Deferred paint priority for interactive surfaces, relative to the layer
+/// they are rendered in: pass it through [`layer_priority`] so a popup inside a
+/// dialog paints above that dialog, and one outside stays below it.
 pub const POPUP_PRIORITY: usize = 100;
+
+/// Priority distance between stacked dialog layers. Everything a layer paints
+/// (its popups, nested menus) stays within one stride.
+const LAYER_STRIDE: usize = 1000;
+
+/// Priority above every dialog layer, for surfaces that are never covered
+/// (tooltips, toasts).
+#[doc(hidden)]
+pub const TOP_PRIORITY: usize = usize::MAX / 2;
+
+thread_local! {
+    /// Priority base of the dialog whose content is being laid out.
+    static LAYER_BASE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The priority base of dialog layer `layer`.
+pub(crate) fn dialog_layer_base(layer: usize) -> usize {
+    (layer + 1).saturating_mul(LAYER_STRIDE)
+}
+
+/// Runs `f` with `base` as the current layer's priority base.
+pub(crate) fn with_layer_base<R>(base: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LAYER_BASE.set(self.0);
+        }
+    }
+    let _restore = Restore(LAYER_BASE.replace(base));
+    f()
+}
+
+/// Resolves a deferred paint priority against the layer being laid out.
+///
+/// Call it while rendering or prepainting the popup's host: a popup
+/// rendered inside a dialog then paints above that dialog and below any dialog
+/// opened after it, while one rendered in the window content stays below
+/// every dialog, so a modal backdrop covers and blocks it.
+#[doc(hidden)]
+pub fn layer_priority(priority: usize) -> usize {
+    LAYER_BASE.get().saturating_add(priority)
+}
+
+/// Lays its child out as the content of a dialog layer, so popups rendered
+/// inside it resolve [`layer_priority`] above that dialog.
+pub(crate) struct LayerScope {
+    pub(crate) base: usize,
+    pub(crate) inner: AnyElement,
+}
+
+impl gpui::Element for LayerScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let inner = &mut self.inner;
+        let layout_id = with_layer_base(self.base, || inner.request_layout(window, cx));
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Cached views and submenus render while prepainting, so the layer
+        // stays current here too.
+        let inner = &mut self.inner;
+        with_layer_base(self.base, || inner.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
+}
 
 #[derive(Default)]
 struct PopupAnchorState {
@@ -234,7 +338,7 @@ impl RenderOnce for Popup {
                     .occlude()
                     .child(content),
             )
-            .with_priority(POPUP_PRIORITY)
+            .with_priority(layer_priority(POPUP_PRIORITY))
             .extend_beyond_window(cx),
         )
     }
