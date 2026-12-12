@@ -18,7 +18,7 @@ doctest = false
 default = ["gpui-pre"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
 # features off and enable `gpui-fast` instead to build without it.
-gpui-pre = ["dep:gpui", "gpui-base/gpui-pre", "gpui-kit-assets/gpui-pre"]
+gpui-pre = ["dep:gpui", "gpui-fast?/windows-manifest-provided-by-host", "gpui-base/gpui-pre", "gpui-kit-assets/gpui-pre"]
 gpui-fast = ["dep:gpui-fast", "gpui-base/gpui-fast", "gpui-kit-assets/gpui-fast"]
 test-support = ["gpui?/test-support", "gpui-base/test-support", "gpui-fast?/test-support"]
 decimal = ["gpui-base/decimal"]
@@ -274,7 +274,7 @@ windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
-gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "windows-manifest-provided-by-host", "bench-support"] }
 # Unit tests observe rendered windows through `gpui_base::test_support`, and the
 # Kit's impls for its `Observed` wrapper sit behind this crate's `test-support`,
 # so turn the feature on for every test build, `--no-default-features` included.
