@@ -114,7 +114,8 @@ Escape in the search box clears a non-empty query. With an empty query, Escape
 reaches the enclosing dialog or window.
 
 A settings view with a handful of pages may not need the search field. Leave it
-out with `searchable(false)`:
+out with `searchable(false)`; focusing the settings' state then focuses the
+page list:
 
 ```rust
 Settings::new("settings")
