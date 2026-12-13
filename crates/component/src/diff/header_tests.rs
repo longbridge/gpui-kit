@@ -1,9 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, px,
 };
+
+use gpui_base::TestTextExt as _;
 
 use super::{
     Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide, DiffState, document::fixture,
@@ -23,6 +25,7 @@ fn test_diff_builder(cx: &mut TestAppContext) {
     assert!(defaults.syntax_highlight);
     assert!(defaults.annotations.items.is_empty());
     assert!(defaults.header.content.is_none());
+    assert!(defaults.notice.is_none());
     assert!(defaults.annotation_content.is_none());
 
     let header_calls = Rc::new(RefCell::new(Vec::new()));
@@ -69,11 +72,13 @@ fn test_diff_builder(cx: &mut TestAppContext) {
         .header_prefix(|_, _, _| div().child("prefix"))
         .header_title_suffix(|_, _, _| div().child("title suffix"))
         .header_suffix(|_, _, _| div().child("suffix"))
+        .notice(|_, _, _| Some(div().child("notice")))
         .annotation_content(|_, _, _| div().child("annotation"));
     assert!(compatibility.header.content.is_some());
     assert!(compatibility.header.prefix.is_some());
     assert!(compatibility.header.title_suffix.is_some());
     assert!(compatibility.header.suffix.is_some());
+    assert!(compatibility.notice.is_some());
     assert!(compatibility.annotation_content.is_some());
 
     let window = cx.add_empty_window();
@@ -162,5 +167,90 @@ fn a_file_without_rows_hides_its_change_statistics(cx: &mut TestAppContext) {
     assert!(
         texts.iter().any(|text| text == "+1 −1"),
         "a changed file shows its statistics: {texts:?}"
+    );
+}
+
+type NoticeRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement>>;
+
+struct NoticeHost {
+    state: Entity<DiffState>,
+    notice: NoticeRenderer,
+}
+
+impl Render for NoticeHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let notice = self.notice.clone();
+        div().w(px(600.)).h(px(400.)).child(
+            Diff::new(&self.state)
+                .size_full()
+                .notice(move |file, window, cx| notice(file, window, cx)),
+        )
+    }
+}
+
+fn painted_texts_with_notice(
+    cx: &mut TestAppContext,
+    state: Entity<DiffState>,
+    notice: NoticeRenderer,
+) -> Vec<String> {
+    let (_, cx): (_, &mut VisualTestContext) =
+        cx.add_window_view(move |_, _| NoticeHost { state, notice });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+    cx.update(|window, _| {
+        gpui_base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_file_notice_can_replace_the_default_message(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let metadata_only =
+        || single_file("diff --git a/mode.txt b/mode.txt\nold mode 100644\nnew mode 100755\n");
+    let default = rust_i18n::t!("Diff.NoTextChanges").to_string();
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let notice: NoticeRenderer = {
+        let seen = seen.clone();
+        Rc::new(move |file, _, _| {
+            seen.borrow_mut().push(file.path().clone());
+            Some(
+                div()
+                    .child("Too large to show here")
+                    .test_text("Too large to show here")
+                    .into_any_element(),
+            )
+        })
+    };
+    let state = cx.new(|cx| DiffState::new([metadata_only()], cx));
+    let texts = painted_texts_with_notice(cx, state, notice);
+    assert!(
+        texts.iter().any(|text| text == "Too large to show here"),
+        "the custom notice is painted: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == &default),
+        "the custom notice replaces the default: {texts:?}"
+    );
+    assert!(
+        !seen.borrow().is_empty() && seen.borrow().iter().all(|path| path.ends_with("mode.txt")),
+        "the callback receives the file: {:?}",
+        seen.borrow()
+    );
+
+    // Returning `None` keeps the default message.
+    let fallback: NoticeRenderer = Rc::new(|_, _, _| None);
+    let state = cx.new(|cx| DiffState::new([metadata_only()], cx));
+    let texts = painted_texts_with_notice(cx, state, fallback);
+    assert!(
+        texts.iter().any(|text| text == &default),
+        "returning None keeps the default notice: {texts:?}"
     );
 }
