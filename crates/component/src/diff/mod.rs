@@ -29,7 +29,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
     point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_base::{ElementExt as _, TestSupportExt as _, TestTextExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -1507,7 +1507,10 @@ fn file_header_bar(
             DiffFileStatus::Conflicted => Some(t!("Diff.ConflictedFile")),
             _ => None,
         };
-        let statistics = !document.is_single_column();
+        // A file without rows (binary, metadata-only or empty) already
+        // explains itself in its notice: `+0 −0` would only repeat that it
+        // has no lines.
+        let statistics = change_statistics(document);
         h_flex()
             .w_full()
             .min_w_0()
@@ -1523,12 +1526,14 @@ fn file_header_bar(
                         this.child(div().flex_shrink_0().child(suffix))
                     }),
             )
-            .when(statistics, |this| {
-                this.child(div().text_xs().text_color(foreground).child(format!(
-                    "+{} −{}",
-                    document.additions(),
-                    document.deletions()
-                )))
+            .when_some(statistics, |this, statistics| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(statistics.clone())
+                        .test_text(statistics),
+                )
             })
             .when_some(status, |this, status| {
                 this.child(
@@ -1610,6 +1615,13 @@ fn file_annotations(
     // No placement: file cards already sit inside the pinned header bar,
     // which takes the viewport's width and cancels the offset itself.
     annotation_elements(&ixs, code, None, window, cx)
+}
+
+/// The change statistics shown in a file header, or `None` when there is
+/// nothing to count: a file without rows, or one with a single column.
+fn change_statistics(document: &DiffFile) -> Option<SharedString> {
+    (!document.is_single_column() && !document.pairs().is_empty())
+        .then(|| format!("+{} −{}", document.additions(), document.deletions()).into())
 }
 
 /// Summarizes a file without source rows: binary, metadata-only or empty.
@@ -1922,10 +1934,11 @@ fn add_annotation_button(
 ) -> Option<AnyElement> {
     let handler = code.on_add_annotation.clone()?;
     let position = code.position(file, side, ix);
+    let selected = code.is_selected(file, side, ix);
     let range = code
         .selected_lines
         .clone()
-        .filter(|_| code.is_selected(file, side, ix))
+        .filter(|_| selected)
         .unwrap_or_else(|| {
             DiffLineRange::new(
                 position.path().clone(),
@@ -1955,6 +1968,10 @@ fn add_annotation_button(
             .when(!at_selection_end, |this| {
                 this.opacity(0.)
                     .group_hover("diff-line", |this| this.opacity(1.))
+            })
+            // A press here must not clear the selection this click acts on.
+            .when(selected, |this| {
+                this.keep_text_selection("keep-text-selection")
             })
             .role(gpui::accesskit::Role::Button)
             .aria_label(t!("Diff.AddAnnotation", line = position.line()).to_string())

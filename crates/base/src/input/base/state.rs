@@ -2770,7 +2770,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Android delivers its back button as escape, and back leaves a field's
         // text alone: it closes what is open or navigates.
-        if self.clean_on_escape && !cfg!(target_os = "android") {
+        if self.clean_on_escape && !cfg!(target_os = "android") && self.text.len() > 0 {
             return self.clean(window, cx);
         }
 
@@ -3753,7 +3753,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
         if !self.is_multi_line() {
-            new_text = new_text.replace('\n', "");
+            // Each line break in pasted text becomes one space, as browsers do
+            // for a one-line field, so `12\n34` stays two words. A number field
+            // keeps dropping them: a space is not a digit. Tabs are still
+            // dropped by `normalize_input`. See issue #4718.
+            if !matches!(self.mask_pattern, MaskPattern::Number { .. }) {
+                new_text = new_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            } else {
+                new_text = new_text.replace('\n', "");
+            }
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             return;
         }
@@ -10526,8 +10534,23 @@ mod tests {
             input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.paste(&Paste, window, cx);
-                assert_eq!(state.value(), "abcd");
+                assert_eq!(state.value(), "a b c d");
             });
+
+            // Issue #4718: a pasted line break separates words; a tab is still dropped.
+            for (clip, expected) in [
+                ("12\n34", "12 34"),
+                ("12\r\n34", "12 34"),
+                ("12\r34", "12 34"),
+                ("12\t34", "1234"),
+            ] {
+                cx.write_to_clipboard(ClipboardItem::new_string(clip.to_string()));
+                input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                    state.paste(&Paste, window, cx);
+                    assert_eq!(state.value(), expected, "{clip:?}");
+                });
+            }
         });
 
         cx.run_until_parked();
@@ -15172,6 +15195,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_rtl_layout_keeps_arrows_logical_in_ltr_runs(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let place = |cx: &mut VisualTestContext, text: &str, offset: usize| {
+            let text = text.to_string();
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value(text.clone(), window, cx);
+                    let id = state.selections.generate_id();
+                    state
+                        .selections
+                        .replace_all(vec![CursorSelection::new(id, offset, offset)]);
+                });
+            });
+        };
+        let selection = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| {
+                let sel = state.active_selection();
+                (sel.start, sel.end, sel.cursor_offset())
+            })
+        };
+        cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
+
+        // Pure left-to-right content: digits.
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        assert_eq!(selection(&mut cx).2, 3);
+        place(&mut cx, "1234", 4);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.left(&MoveLeft, window, cx)));
+        assert_eq!(selection(&mut cx).2, 3);
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.select_right(&SelectRight, window, cx)));
+        assert_eq!(selection(&mut cx), (2, 3, 3));
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.select_left(&SelectLeft, window, cx)));
+        assert_eq!(selection(&mut cx), (1, 2, 1));
+
+        // Pure Latin words: word movement keeps the logical direction.
+        place(&mut cx, "hello world", 0);
+        cx.update(|window, cx| {
+            input.update(cx, |s, cx| s.move_to_next_word(&MoveToNextWord, window, cx))
+        });
+        assert_eq!(selection(&mut cx).2, 5);
+
+        // Mixed content follows the line's paragraph direction (first strong
+        // character), and repeated presses keep crossing run boundaries.
+        let latin_first = "abc مرحبا";
+        place(&mut cx, latin_first, 0);
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                input.update(cx, |s, cx| s.select_right(&SelectRight, window, cx))
+            });
+        }
+        assert_eq!(selection(&mut cx), (0, 3, 3));
+        place(&mut cx, latin_first, 3);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, 8);
+
+        // A right-to-left paragraph with a Latin word stays mirrored, and Left
+        // walks out of the Latin word without bouncing back.
+        let arabic_first = "مرحبا abc";
+        let latin = arabic_first.find('a').unwrap();
+        place(&mut cx, arabic_first, latin + 1);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.left(&MoveLeft, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, arabic_first.len());
+        place(&mut cx, arabic_first, latin);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, latin - 5);
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_selection_commands(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -15590,6 +15691,77 @@ mod tests {
                 assert_eq!(state.indent_of_next_line_at(offset), "\t");
             });
         });
+    }
+
+    // Android maps Back to Escape and deliberately keeps the input text.
+    #[cfg(not(target_os = "android"))]
+    #[gpui::test]
+    fn escape_propagates_to_dialog_when_input_is_empty(cx: &mut TestAppContext) {
+        use crate::{
+            dialog::{Dialog, DialogHandle},
+            input::InputState,
+        };
+
+        struct Harness {
+            focus: FocusHandle,
+            handle: DialogHandle,
+            input: Entity<InputState>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                Dialog::new(cx)
+                    .handle(self.handle.clone())
+                    .focus_handle(self.focus.clone())
+                    .popup(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+
+        let handle = DialogHandle::new(false);
+        let (view, vcx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |window, cx| Harness {
+                focus: cx.focus_handle(),
+                handle,
+                input: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .clean_on_escape()
+                        .default_value("hello")
+                }),
+            }
+        });
+        let input = view.read_with(vcx, |view, _| view.input.clone());
+        let open_and_focus_input = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                handle.open(window, cx);
+                window.draw(cx).clear(cx);
+                input.update(cx, |state, cx| state.focus(window, cx));
+                window.draw(cx).clear(cx);
+            });
+        };
+        open_and_focus_input(vcx);
+
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(input.read_with(vcx, |state, _| state.value()), "");
+        assert!(handle.is_open(), "clearing text should consume Escape");
+
+        vcx.simulate_keystrokes("escape");
+        assert!(
+            !handle.is_open(),
+            "second Escape on the cleared input should close the dialog"
+        );
+
+        // Already empty: the first Escape closes the dialog.
+        open_and_focus_input(vcx);
+        assert!(handle.is_open());
+
+        vcx.simulate_keystrokes("escape");
+        assert!(
+            !handle.is_open(),
+            "first Escape on an empty input should close the dialog"
+        );
     }
 }
 

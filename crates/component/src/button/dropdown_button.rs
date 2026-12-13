@@ -346,4 +346,76 @@ mod tests {
             "an open menu trigger reports an expanded menu"
         );
     }
+
+    /// A long dropdown menu must stay capped to the window and scroll to its
+    /// last item.
+    ///
+    /// The height cap and the scroll container only applied to menus that
+    /// went through `with_menu_items`, so a menu assembled item by item -
+    /// every `DropdownButton` menu - grew past the window, and its trailing
+    /// items could be reached by neither pointer nor keyboard.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_long_dropdown_menu_stays_on_screen_and_scrolls(cx: &mut gpui::TestAppContext) {
+        use crate::menu::PopupMenuItem;
+        use gpui::{Context, Modifiers, MouseButton, Render, px};
+
+        const ITEMS: usize = 24;
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DropdownButton::new("long-dropdown")
+                    .button(Button::new("action").label("Action"))
+                    .dropdown_menu(|mut menu, _, _| {
+                        for ix in 0..ITEMS {
+                            menu = menu.item(PopupMenuItem::new(format!("Item {ix}")));
+                        }
+                        menu
+                    })
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let trigger = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from("popup"))
+                .expect("the menu trigger is painted")
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(trigger, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (menu, viewport) = cx.update(|window, _| {
+            (
+                gpui_base::test_support::find(window, &[], &ElementId::from("popup-menu"))
+                    .expect("the menu is open")
+                    .bounds(),
+                window.viewport_size(),
+            )
+        });
+        // The menu caps itself to half the window, or 450px, plus its padding.
+        let cap = (viewport.height * 0.5).min(px(450.)) + px(10.);
+        assert!(
+            menu.size.height <= cap,
+            "a long menu is capped instead of running off the window, got {menu:?}"
+        );
+
+        let downs = vec!["down"; ITEMS].join(" ");
+        cx.simulate_keystrokes(&downs);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let last = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from(ITEMS - 1))
+                .expect("the last item is drawn")
+                .visible()
+        });
+        assert!(last, "the last item scrolled into view");
+    }
 }

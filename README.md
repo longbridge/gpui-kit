@@ -286,3 +286,7 @@ Documentation prose and original illustrations in the Docs, Base, Component, and
 - Built on [GPUI](https://github.com/zed-industries/gpui), the UI framework from Zed Industries, also Apache-2.0. The `gpui-pre-*` crates are snapshots of it, published with Zed's license and notices intact.
 - UI design based on [shadcn/ui](https://ui.shadcn.com), some from [Reui](https://reui.io).
 - Icons from [Lucide](https://lucide.dev).
+
+Button pressed-style contribution.[^ai-curated]
+
+[^ai-curated]: The `Button::active` builder, its pressed-style rendering changes, regression tests, story example, and English/Chinese documentation were curated with AI assistance: Anthropic for the original proposal, and OpenAI for the corrected implementation, expanded tests, and documentation.

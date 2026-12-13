@@ -151,6 +151,18 @@ field()
     .child(Input::new(&bio_input))
 ```
 
+### 校验错误
+
+在值无效时传入错误信息。错误会取代描述，并以危险色加图标显示：
+
+```rust
+field()
+    .label("Email")
+    .description("We only use it for replies.")
+    .when_some(email_error.clone(), |field, error| field.error(error))
+    .child(Input::new(&email_input))
+```
+
 ### 字段可见性
 
 ```rust

@@ -18,6 +18,7 @@ use gpui::{
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
 };
@@ -76,11 +77,107 @@ fn remember_item(focus: &Entity<MenuFocus>, id: &ElementId, cx: &mut App) {
     }
 }
 
+/// The menus of one [`super::Sidebar`]. They share one Tab stop, and the
+/// arrow keys, Home and End move through the rows of all of them.
+#[derive(Default)]
+pub(super) struct SidebarKeyboard {
+    /// The rows of each menu as last drawn, by the sidebar item it is in and
+    /// its order within that item.
+    menus: RefCell<BTreeMap<(usize, usize), (Entity<MenuFocus>, Rc<[Rc<MenuRow>]>)>>,
+    /// The menu the keyboard focus was last in.
+    current: Cell<Option<(usize, usize)>>,
+    /// The menus drawn in this frame, and the one that took the Tab stop.
+    drawn: RefCell<Vec<(usize, usize)>>,
+    tab_stop: Cell<Option<(usize, usize)>>,
+}
+
+thread_local! {
+    /// The sidebar item being drawn, which the menus drawn in it join.
+    static DRAWING: RefCell<Option<(Rc<SidebarKeyboard>, usize)>> = const { RefCell::new(None) };
+}
+
+impl SidebarKeyboard {
+    /// Start a frame of a sidebar with `len` items.
+    pub(super) fn begin_frame(&self, len: usize) {
+        self.menus.borrow_mut().retain(|&(ix, _), _| ix < len);
+        self.drawn.borrow_mut().clear();
+        self.tab_stop.set(None);
+    }
+
+    /// Draw the sidebar item at `ix`, so that the menus in it join the sidebar.
+    pub(super) fn draw_item<R>(
+        self: &Rc<Self>,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut App,
+        draw: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        self.menus.borrow_mut().retain(|&(item, _), _| item != ix);
+        self.drawn.borrow_mut().retain(|&(item, _)| item != ix);
+        let outer = DRAWING.replace(Some((self.clone(), ix)));
+        let element = draw(window, cx);
+        DRAWING.set(outer);
+
+        // A menu drawn before this item changed may have taken the Tab stop
+        // that now belongs to another, or left one that now belongs to it.
+        let tab_stop = self.find_tab_stop(window, cx);
+        if tab_stop != self.tab_stop.get()
+            && (self.tab_stop.get().is_some()
+                || tab_stop.is_some_and(|key| self.drawn.borrow().contains(&key)))
+        {
+            window.on_next_frame(|window, _| window.refresh());
+        }
+        element
+    }
+
+    /// The sidebar the menu being drawn joins, and the key it is ordered by.
+    fn join() -> Option<(Rc<Self>, (usize, usize))> {
+        DRAWING.with_borrow(|drawing| {
+            drawing.as_ref().map(|(sidebar, ix)| {
+                let mut drawn = sidebar.drawn.borrow_mut();
+                let order = drawn.iter().filter(|(item, _)| item == ix).count();
+                drawn.push((*ix, order));
+                (sidebar.clone(), (*ix, order))
+            })
+        })
+    }
+
+    /// The menu with the sidebar's Tab stop: the focused menu, else the one
+    /// the focus was last in, else the first with an active item, else the
+    /// first with an enabled item.
+    fn find_tab_stop(&self, window: &Window, cx: &App) -> Option<(usize, usize)> {
+        let menus = self.menus.borrow();
+        let enabled = || {
+            menus
+                .iter()
+                .filter(|(_, (_, rows))| rows.iter().any(|row| !row.disabled))
+        };
+        enabled()
+            .find(|(_, (focus, _))| focus.read(cx).handle.is_focused(window))
+            .or_else(|| enabled().find(|(key, _)| Some(**key) == self.current.get()))
+            .or_else(|| {
+                enabled().find(|(_, (_, rows))| rows.iter().any(|row| !row.disabled && row.active))
+            })
+            .or_else(|| enabled().next())
+            .map(|(key, _)| *key)
+    }
+
+    /// Whether the menu at `key`, drawn now, takes the sidebar's Tab stop.
+    fn take_tab_stop(&self, key: (usize, usize), window: &Window, cx: &App) -> bool {
+        let take = self.find_tab_stop(window, cx) == Some(key);
+        if take {
+            self.tab_stop.set(Some(key));
+        }
+        take
+    }
+}
+
 fn navigate_menu(
     event: &KeyDownEvent,
     focus: &Entity<MenuFocus>,
-    rows: &[Rc<MenuRow>],
+    rows: &Rc<[Rc<MenuRow>]>,
     current: usize,
+    sidebar: Option<&SidebarKeyboard>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -101,10 +198,41 @@ fn navigate_menu(
     let close_key = if rtl { "right" } else { "left" };
     let key = event.keystroke.key.as_str();
     let target = match key {
-        "up" => (0..current).rev().find(|&ix| !rows[ix].disabled),
-        "down" => (current + 1..rows.len()).find(|&ix| !rows[ix].disabled),
-        "home" => rows.iter().position(|row| !row.disabled),
-        "end" => rows.iter().rposition(|row| !row.disabled),
+        "up" | "down" | "home" | "end" => {
+            // The enabled rows of every menu in the sidebar, or of this menu
+            // alone, in order.
+            let menus: Vec<_> = sidebar
+                .map(|sidebar| sidebar.menus.borrow().values().cloned().collect::<Vec<_>>())
+                .filter(|menus| menus.iter().any(|(menu, _)| menu == focus))
+                .unwrap_or_else(|| vec![(focus.clone(), rows.clone())]);
+            let enabled: Vec<_> = menus
+                .iter()
+                .flat_map(|(menu, rows)| {
+                    rows.iter()
+                        .filter(|row| !row.disabled)
+                        .map(move |row| (menu, &row.id))
+                })
+                .collect();
+            let ix = enabled
+                .iter()
+                .position(|&(menu, id)| menu == focus && *id == row.id);
+            let target = match key {
+                "up" => ix.and_then(|ix| ix.checked_sub(1)),
+                "down" => ix.map(|ix| ix + 1),
+                "home" => Some(0),
+                _ => enabled.len().checked_sub(1),
+            };
+            window.prevent_default();
+            cx.stop_propagation();
+            if let Some(&(menu, id)) = target.and_then(|ix| enabled.get(ix)) {
+                remember_item(menu, id, cx);
+                if menu != focus {
+                    let handle = menu.read(cx).handle.clone();
+                    window.focus(&handle, cx);
+                }
+            }
+            return;
+        }
         key if key == open_key && !row.collapsed => {
             if row.expanded {
                 (current + 1..rows.len())
@@ -231,14 +359,30 @@ impl SidebarItem for SidebarMenu {
                     .prepare(row_id, None, &mut rows, window, cx)
             })
             .collect();
+        let rows: Rc<[Rc<MenuRow>]> = rows.into();
         let remembered = focus.read(cx).item.as_ref();
         let current = rows
             .iter()
             .position(|row| !row.disabled && Some(&row.id) == remembered)
             .or_else(|| rows.iter().position(|row| !row.disabled && row.active))
             .or_else(|| rows.iter().position(|row| !row.disabled));
-        let handle = focus.read(cx).handle.clone().tab_stop(current.is_some());
+        let handle = focus.read(cx).handle.clone();
         let focused = handle.is_focused(window);
+        // In a sidebar, the menus share one Tab stop.
+        let sidebar = SidebarKeyboard::join();
+        let tab_stop = current.is_some()
+            && sidebar.as_ref().is_none_or(|(sidebar, key)| {
+                sidebar
+                    .menus
+                    .borrow_mut()
+                    .insert(*key, (focus.clone(), rows.clone()));
+                if focused {
+                    sidebar.current.set(Some(*key));
+                }
+                sidebar.take_tab_stop(*key, window, cx)
+            });
+        let handle = handle.tab_stop(tab_stop);
+        let sidebar = sidebar.map(|(sidebar, _)| sidebar);
         if !focused {
             focus.read(cx).revealed_item.take();
         }
@@ -267,7 +411,15 @@ impl SidebarItem for SidebarMenu {
             })
             .when_some(current, |this, (current, _)| {
                 this.on_key_down(move |event, window, cx| {
-                    navigate_menu(event, &focus, &rows, current, window, cx);
+                    navigate_menu(
+                        event,
+                        &focus,
+                        &rows,
+                        current,
+                        sidebar.as_deref(),
+                        window,
+                        cx,
+                    );
                 })
             })
             .children(children)

@@ -66,7 +66,10 @@ gpui_web = { package = "gpui_platform_web", version = "=0.3.0", default-features
 # Fast is optional; existing crates select it through their gpui-fast feature.
 # Explicit package fields make Cargo use these dependency keys as Rust crate names;
 # the packages declare the same library names as the pre backend.
-gpui-fast = { package = "gpui-fast", version = "0.1.22", features = ["windows-manifest-provided-by-host"] }
+# No `windows-manifest-provided-by-host` here: an app built on Fast alone needs
+# Fast to embed the Windows manifest (Common Controls v6, DPI awareness).
+# Crates turn it on from their `gpui-pre` feature, where official GPUI embeds it.
+gpui-fast = { package = "gpui-fast", version = "0.1.22" }
 gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.22", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
 gpui-fast-web = { package = "gpui-fast-web", version = "0.1.22", default-features = false }
 # The Kit re-exports GPUI's macros from this snapshot instead of official

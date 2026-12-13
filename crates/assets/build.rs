@@ -65,11 +65,13 @@ fn main() {
         writeln!(code, "            Self::{variant} => {path:?},").unwrap();
     }
     code.push_str("        }.into()\n    }\n}\n");
-    code.push_str("#[doc(hidden)]\n#[allow(non_upper_case_globals)]\npub mod embedded {\n");
-    for (variant, path) in &icons {
-        writeln!(code, "pub const {variant}: (&str, &[u8]) = ({path:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{path}\")));").unwrap();
+    if env::var_os("CARGO_FEATURE_BUNDLED").is_some() {
+        code.push_str("#[doc(hidden)]\n#[allow(non_upper_case_globals)]\npub mod embedded {\n");
+        for (variant, path) in &icons {
+            writeln!(code, "pub const {variant}: (&str, &[u8]) = ({path:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{path}\")));").unwrap();
+        }
+        code.push_str("}\n");
     }
-    code.push_str("}\n");
     let default_paths: BTreeSet<_> = fs::read_to_string("default-icons.txt")
         .expect("default component icon list")
         .lines()

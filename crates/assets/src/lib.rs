@@ -1,8 +1,11 @@
 //! Bundled Lucide icons shared by GPUI Kit presentation and behavior layers.
 //!
 //! [`IconName`] and [`IconNamed`] do not depend on GPUI Component. Register
-//! [`Assets`] for the default component bundle, or [`AllAssets`] for the full
+//! `Assets` for the default component bundle, or `AllAssets` for the full
 //! catalog. Applications can provide their own source for additional icons.
+//!
+//! `Assets`, `AllAssets` and `icon_assets!` need the `bundled` feature, on
+//! by default. Without it, the crate provides only the icon names.
 
 #[cfg(feature = "gpui-fast")]
 extern crate gpui_fast as gpui;
@@ -31,24 +34,25 @@ pub use icon::{IconName, IconNamed};
 ///   - This significantly reduces WASM bundle size
 ///   - Icons are downloaded on-demand when first used
 ///   - Downloaded icons are cached in memory
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(feature = "bundled", not(target_family = "wasm")))]
 mod native_assets;
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "bundled", target_family = "wasm"))]
 mod wasm_assets;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(feature = "bundled", not(target_family = "wasm")))]
 pub use native_assets::{AllAssets, Assets};
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "bundled", target_family = "wasm"))]
 pub use wasm_assets::Assets;
 
 /// On WASM, the complete catalog uses the same on-demand CDN source.
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "bundled", target_family = "wasm"))]
 pub use wasm_assets::Assets as AllAssets;
 
 // Public only so exported macros can resolve dependencies in downstream crates,
 // including applications that depend solely on the gpui-kit umbrella crate.
+#[cfg(feature = "bundled")]
 #[doc(hidden)]
 pub mod __private {
     pub use crate::icon::embedded::*;
@@ -67,6 +71,7 @@ pub mod __private {
 /// static storage; loading them does not copy them or build a runtime cache.
 /// This source contains only the selected icons. Applications using components
 /// can compose it with `Assets` to retain their default icons.
+#[cfg(feature = "bundled")]
 #[macro_export]
 macro_rules! icon_assets {
     ($vis:vis $name:ident, [$($icon:ident),* $(,)?]) => {

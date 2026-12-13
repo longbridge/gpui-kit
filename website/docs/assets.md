@@ -104,9 +104,16 @@ fn main() {
 
 ## Turning off the `assets` feature
 
-`gpui-kit` with `default-features = false, features = ["gpui-pre", "component"]` builds without its `assets` feature. This only removes the `gpui_kit::assets` re-export; `gpui-component` still depends on `gpui-kit-assets` (it defines `IconName` and `IconNamed`), so the crate is still compiled. No feature flag removes it today (#4261).
+`gpui-kit` with `default-features = false, features = ["gpui-pre", "component"]` builds without its `assets` feature. `gpui-kit-assets` is still compiled because `gpui-component` uses its `IconName` and `IconNamed`, but without `rust-embed` or any icon data, and `gpui_kit::assets` is not exported.
 
 Icons come from the `AssetSource` your app registers with `with_assets`. Register your own source to serve only the icons you ship; without a source, icons render blank.
+
+`Assets`, `AllAssets` and `icon_assets!` sit behind the `bundled` feature of `gpui-kit-assets`, which is on by default and enabled by the `assets` feature of `gpui-kit`. A crate that depends on `gpui-kit-assets` directly with `default-features = false` must enable `bundled` to use them:
+
+```toml
+[dependencies]
+gpui-kit-assets = { version = "{{gpui_kit_version}}", default-features = false, features = ["gpui-pre", "bundled"] }
+```
 
 ## Pick additional catalog icons with `icon_assets!`
 

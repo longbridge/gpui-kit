@@ -113,6 +113,15 @@ is retained for when results return.
 Escape in the search box clears a non-empty query. With an empty query, Escape
 reaches the enclosing dialog or window.
 
+A settings view with a handful of pages may not need the search field. Leave it
+out with `searchable(false)`:
+
+```rust
+Settings::new("settings")
+    .searchable(false)
+    .pages(pages)
+```
+
 ### Control from the Application
 
 The settings keep the page on display and the search to themselves. To open

@@ -90,6 +90,8 @@ h_virtual_list(
 .track_scroll(&scroll_handle)
 ```
 
+Items are laid out independently. For full-width rows, set `.w_full()` on each row root in `v_virtual_list`. For full-height columns, set `.h_full()` on each column root in `h_virtual_list`.
+
 ### Variable Item Sizes
 
 VirtualList excels at handling items with different sizes:

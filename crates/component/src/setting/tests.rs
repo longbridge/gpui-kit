@@ -647,6 +647,58 @@ fn sections_head_the_pages_after_them_and_hide_without_results(cx: &mut TestAppC
     assert_eq!(sections("proxy", cx), vec![(Some(2), vec![3])]);
 }
 
+/// Settings with sections, as [`StateHost`] without them.
+struct SectionsHost {
+    state: Entity<SettingsState>,
+}
+
+impl Render for SectionsHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let page =
+            |keyword| SettingPage::new(keyword).group(SettingGroup::new().item(item(keyword)));
+        div().size_full().child(
+            Settings::new("sections-keyboard-test")
+                .state(&self.state)
+                .page(page("general"))
+                .section(SettingSection::new("Editor").pages([page("font"), page("theme")])),
+        )
+    }
+}
+
+#[gpui::test]
+fn the_arrow_keys_move_across_the_sidebar_sections(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let mut state = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|cx| SectionsHost {
+            state: cx.new(|cx| SettingsState::new(window, cx)),
+        });
+        state = Some(host.read(cx).state.clone());
+        Root::new(host, window, cx)
+    });
+    let state = state.unwrap();
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+    cx.update(|window, cx| {
+        let handle = state.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    draw(cx);
+
+    // From the search box, one Tab reaches the pages, and the arrow keys
+    // move on from the page outside a section to the pages in it.
+    let page_after = |keys: &[&str], cx: &mut VisualTestContext| {
+        for keys in keys {
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+        }
+        cx.update(|_, cx| state.read(cx).selected_index().page_ix)
+    };
+    assert_eq!(page_after(&["tab", "down", "enter"], cx), 1);
+    assert_eq!(page_after(&["end", "enter"], cx), 2);
+    assert_eq!(page_after(&["home", "enter"], cx), 0);
+}
+
 #[gpui::test]
 fn the_state_observer_follows_the_search_box(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};
@@ -1173,4 +1225,38 @@ fn a_reveal_before_the_first_frame_unfolds_its_page(cx: &mut TestAppContext) {
     next_frame(cx);
     assert_eq!(sidebar_row("Editor", cx).map(|row| row.0), Some(Some(true)));
     assert_eq!(sidebar_row("Cursor", cx).map(|row| row.1), Some(Some(true)));
+}
+
+#[gpui::test]
+fn searchable_false_leaves_out_the_search_field(cx: &mut TestAppContext) {
+    struct Host(bool);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Settings::new("settings").searchable(self.0).pages([
+                SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+                SettingPage::new("Appearance").group(SettingGroup::new().item(item("theme"))),
+            ])
+        }
+    }
+
+    fn text_inputs(searchable: bool, cx: &mut TestAppContext) -> usize {
+        let (_, cx) = cx.add_window_view(move |_, _| Host(searchable));
+        cx.simulate_accessibility_activation();
+        draw(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "TextInput")
+            .count()
+    }
+
+    cx.update(crate::init);
+    assert_eq!(text_inputs(true, cx), 1);
+    assert_eq!(text_inputs(false, cx), 0);
 }

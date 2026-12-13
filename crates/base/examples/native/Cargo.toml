@@ -7,7 +7,7 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
-gpui-fast = { workspace = true, optional = true }
+gpui-fast = { workspace = true, optional = true, features = ["windows-manifest-provided-by-host"] }
 gpui-base = { path = "../.." }
 gpui_platform = { workspace = true, features = ["multithreaded", "x11"] }
 gpui-fast-platform = { workspace = true, optional = true, features = ["multithreaded", "x11"] }
@@ -17,7 +17,7 @@ syntect.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-gpui-fast = { workspace = true, features = ["test-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "windows-manifest-provided-by-host"] }
 
 [lints]
 workspace = true

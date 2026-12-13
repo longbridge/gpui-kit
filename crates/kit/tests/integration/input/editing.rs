@@ -250,7 +250,13 @@ fn copy_and_cut_without_selection_preserve_clipboard_and_text(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn multiline_clipboard_normalization_preserves_surrounding_text(cx: &mut TestAppContext) {
     let (handle, form) = editing_form(cx);
-    for payload in ["one\ntwo", "one\r\ntwo", "one\rtwo", "\none\r\ntwo\n"] {
+    // Each line break becomes one space, whichever form it takes.
+    for (payload, value) in [
+        ("one\ntwo", "[one two]"),
+        ("one\r\ntwo", "[one two]"),
+        ("one\rtwo", "[one two]"),
+        ("\none\r\ntwo\n", "[ one two ]"),
+    ] {
         cx.update_window(handle.into(), |_, window, cx| {
             let input = form.read(cx).first.clone();
             window.click("editing-first", cx);
@@ -263,8 +269,9 @@ fn multiline_clipboard_normalization_preserves_surrounding_text(cx: &mut TestApp
             assert_edit(&input, "[old]", 1..4, 1, cx);
             cx.write_to_clipboard(ClipboardItem::new_string(payload.into()));
             window.press("secondary-v", cx);
-            assert_edit(&input, "[onetwo]", 7..7, 7, cx);
-            assert_eq!(window.find("editing-first").value(), Some("[onetwo]"));
+            let end = value.len() - 1;
+            assert_edit(&input, value, end..end, end, cx);
+            assert_eq!(window.find("editing-first").value(), Some(value));
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().as_deref(),
                 Some(payload)
@@ -503,23 +510,29 @@ fn clipboard_normalization_strips_tabs_and_preserves_unicode_graphemes(cx: &mut 
         let payload = "e\u{301}\r\n\t👩‍💻\r中\n";
         cx.write_to_clipboard(ClipboardItem::new_string(payload.into()));
         window.press("secondary-v", cx);
-        let value = "[e\u{301}👩‍💻中]";
+        // Line breaks become spaces and the tab is dropped.
+        let value = "[e\u{301} 👩‍💻 中 ]";
         let end = value.len() - 1;
         assert_edit(&input, value, end..end, end, cx);
-        window.press("left", cx);
+        for _ in 0..3 {
+            window.press("left", cx);
+        }
         // Arrow selection advances by grapheme cluster, so one step selects
         // the whole woman, joiner and laptop sequence.
         window.press("shift-left", cx);
         assert_eq!(input.read(cx).selected_value(), "👩‍💻");
         window.input("X", cx);
-        assert_eq!(window.find("editing-first").value(), Some("[e\u{301}X中]"));
+        assert_eq!(
+            window.find("editing-first").value(),
+            Some("[e\u{301} X 中 ]")
+        );
         window.press("home", cx);
         window.press("right", cx);
         // The base letter and combining accent are one grapheme step.
         window.press("shift-right", cx);
         assert_eq!(input.read(cx).selected_value(), "e\u{301}");
         window.press("delete", cx);
-        assert_eq!(window.find("editing-first").value(), Some("[X中]"));
+        assert_eq!(window.find("editing-first").value(), Some("[ X 中 ]"));
     })
     .unwrap();
 }

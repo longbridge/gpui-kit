@@ -107,6 +107,14 @@ Settings::new("app-settings")
 
 在搜索框中按 Escape 会清空非空查询；查询为空时，Escape 会继续传给外层的 Dialog 或窗口。
 
+页面很少的设置界面可能不需要搜索框，可以用 `searchable(false)` 去掉它：
+
+```rust
+Settings::new("settings")
+    .searchable(false)
+    .pages(pages)
+```
+
 ### 由应用控制
 
 设置界面自己保存当前页面和搜索内容。若要在显示之后打开到某个页面（例如从菜单项或快捷键）、

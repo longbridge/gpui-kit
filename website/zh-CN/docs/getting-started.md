@@ -127,7 +127,7 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 - 如需跳过上游 GPUI 的编译，请设置 `default-features = false`，再显式开启 `gpui-fast` 和所需的层。也可与 `assets`、`test-support`、`inspector`、`profiler` 配合使用。
 - GPUI Fast 依赖采用 `0.1.0` 版本要求，`cargo update` 可以更新到兼容的 `0.1.x` 版本。
 - Cargo features 是累加的：如果依赖图中的任一 crate 启用了 `gpui-pre`，上游包仍会参与编译。不要将 Kit 的 Fast 类型与直接依赖上游 GPUI 得到的类型混用。
-- 单独使用 Base、Component、资源、FPS、WebView 或 Shell 时，显式选择后端也要启用各自的 `gpui-fast` feature。
+- 单独使用 Base、Component、资源、FPS、WebView 或 Shell 时，显式选择后端也要启用各自的 `gpui-fast` feature。`gpui-kit-assets` 还需开启 `bundled` 才能使用 `Assets`、`AllAssets` 和 `icon_assets!`。
 
 在此仓库中，可以分别运行 `cargo run` 和 `cargo run --features gpui-fast` 对比组件展厅。WebAssembly 构建使用 [WebAssembly](./webassembly.md) 中说明的 nightly 工具链。
 

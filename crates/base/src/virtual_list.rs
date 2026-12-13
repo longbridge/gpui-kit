@@ -148,6 +148,9 @@ impl VirtualListScrollHandle {
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
 ///
+/// Rows are laid out independently. Set `.w_full()` on the row root to
+/// fill the viewport width.
+///
 /// See also [`h_virtual_list`]
 #[inline]
 pub fn v_virtual_list<R, V>(
@@ -168,6 +171,9 @@ where
 /// The `item_sizes` is the size of each column. Only the `width` is used; `height` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
+///
+/// Columns are laid out independently. Set `.h_full()` on the column root
+/// to fill the viewport height.
 ///
 /// See also [`v_virtual_list`]
 #[inline]

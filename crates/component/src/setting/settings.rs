@@ -48,6 +48,7 @@ pub struct Settings {
     sidebar_style: StyleRefinement,
     default_selected_index: SelectIndex,
     header_style: StyleRefinement,
+    searchable: bool,
     state: Option<Entity<SettingsState>>,
 }
 
@@ -65,8 +66,19 @@ impl Settings {
             sidebar_style: StyleRefinement::default(),
             default_selected_index: SelectIndex::default(),
             header_style: StyleRefinement::default(),
+            searchable: true,
             state: None,
         }
+    }
+
+    /// Set whether the sidebar shows the search field, default is `true`.
+    ///
+    /// A settings view with a handful of pages may not need one. With `false`
+    /// the header with the search field is left out; a query set through
+    /// [`SettingsState`] still filters the pages.
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
     }
 
     /// Set the width of the sidebar, default is `250px`.
@@ -312,28 +324,30 @@ impl Settings {
             .refine_style(&self.sidebar_style)
             .collapsible(false)
             .collapsed(false)
-            .header(
-                div()
-                    .w_full()
-                    .refine_style(&self.header_style)
-                    // The input passes on an Escape it has no use for. Clear a
-                    // non-empty query with it; otherwise let it reach an enclosing
-                    // dialog or window. On Android, Escape is the back button,
-                    // which never edits a field.
-                    .on_action({
-                        let search_input = search_input.clone();
-                        move |_: &Escape, window, cx| {
-                            if search_input.read(cx).value().is_empty()
-                                || cfg!(target_os = "android")
-                            {
-                                cx.propagate();
-                                return;
+            .when(self.searchable, |this| {
+                this.header(
+                    div()
+                        .w_full()
+                        .refine_style(&self.header_style)
+                        // The input passes on an Escape it has no use for. Clear a
+                        // non-empty query with it; otherwise let it reach an enclosing
+                        // dialog or window. On Android, Escape is the back button,
+                        // which never edits a field.
+                        .on_action({
+                            let search_input = search_input.clone();
+                            move |_: &Escape, window, cx| {
+                                if search_input.read(cx).value().is_empty()
+                                    || cfg!(target_os = "android")
+                                {
+                                    cx.propagate();
+                                    return;
+                                }
+                                search_input.update(cx, |input, cx| input.clean(window, cx));
                             }
-                            search_input.update(cx, |input, cx| input.clean(window, cx));
-                        }
-                    })
-                    .child(Input::new(&search_input).prefix(IconName::Search)),
-            )
+                        })
+                        .child(Input::new(&search_input).prefix(IconName::Search)),
+                )
+            })
             .children(
                 self.sidebar_sections(filter)
                     .into_iter()
