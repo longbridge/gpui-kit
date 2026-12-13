@@ -316,11 +316,37 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
-    /// Whether Left and Right arrows are mirrored: a right-to-left paragraph
-    /// reads from the right, so Right moves back toward its start. Source code
-    /// stays left to right in any layout direction.
+    /// Whether Left and Right arrows are mirrored for the active caret: in a
+    /// right-to-left paragraph Right moves back toward the start of the text.
+    /// The paragraph direction comes from the first strongly directional
+    /// character on the caret's line (Unicode bidi rules P2 and P3), so a line
+    /// of numbers, dates or Latin words keeps the logical meaning even in a
+    /// right-to-left layout. Deciding per line rather than per run keeps a
+    /// repeated arrow moving across a run boundary instead of bouncing back.
+    /// Source code stays left to right in any layout direction.
     pub(super) fn arrows_mirrored(&self, cx: &App) -> bool {
-        crate::LayoutDirection::global(cx).is_rtl() && !self.is_code_editor()
+        crate::LayoutDirection::global(cx).is_rtl()
+            && !self.is_code_editor()
+            && self.line_is_rtl_at(self.active_selection().cursor_offset())
+    }
+
+    /// Whether the line containing `offset` is a right-to-left paragraph.
+    fn line_is_rtl_at(&self, offset: usize) -> bool {
+        use unicode_bidi::{BidiClass, bidi_class};
+        let offset = offset.min(self.text.len());
+        let row = self.text.offset_to_point(offset).row;
+        let start = self.text.line_start_offset(row);
+        let end = self.text.line_end_offset(row).max(offset);
+        self.text
+            .slice(start..end)
+            .to_string()
+            .chars()
+            .find_map(|c| match bidi_class(c) {
+                BidiClass::R | BidiClass::AL => Some(true),
+                BidiClass::L => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {

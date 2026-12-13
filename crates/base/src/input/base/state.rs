@@ -15195,6 +15195,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_rtl_layout_keeps_arrows_logical_in_ltr_runs(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let place = |cx: &mut VisualTestContext, text: &str, offset: usize| {
+            let text = text.to_string();
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value(text.clone(), window, cx);
+                    let id = state.selections.generate_id();
+                    state
+                        .selections
+                        .replace_all(vec![CursorSelection::new(id, offset, offset)]);
+                });
+            });
+        };
+        let selection = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| {
+                let sel = state.active_selection();
+                (sel.start, sel.end, sel.cursor_offset())
+            })
+        };
+        cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
+
+        // Pure left-to-right content: digits.
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        assert_eq!(selection(&mut cx).2, 3);
+        place(&mut cx, "1234", 4);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.left(&MoveLeft, window, cx)));
+        assert_eq!(selection(&mut cx).2, 3);
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.select_right(&SelectRight, window, cx)));
+        assert_eq!(selection(&mut cx), (2, 3, 3));
+        place(&mut cx, "1234", 2);
+        cx.update(|window, cx| input.update(cx, |s, cx| s.select_left(&SelectLeft, window, cx)));
+        assert_eq!(selection(&mut cx), (1, 2, 1));
+
+        // Pure Latin words: word movement keeps the logical direction.
+        place(&mut cx, "hello world", 0);
+        cx.update(|window, cx| {
+            input.update(cx, |s, cx| s.move_to_next_word(&MoveToNextWord, window, cx))
+        });
+        assert_eq!(selection(&mut cx).2, 5);
+
+        // Mixed content follows the line's paragraph direction (first strong
+        // character), and repeated presses keep crossing run boundaries.
+        let latin_first = "abc مرحبا";
+        place(&mut cx, latin_first, 0);
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                input.update(cx, |s, cx| s.select_right(&SelectRight, window, cx))
+            });
+        }
+        assert_eq!(selection(&mut cx), (0, 3, 3));
+        place(&mut cx, latin_first, 3);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, 8);
+
+        // A right-to-left paragraph with a Latin word stays mirrored, and Left
+        // walks out of the Latin word without bouncing back.
+        let arabic_first = "مرحبا abc";
+        let latin = arabic_first.find('a').unwrap();
+        place(&mut cx, arabic_first, latin + 1);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.left(&MoveLeft, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, arabic_first.len());
+        place(&mut cx, arabic_first, latin);
+        for _ in 0..3 {
+            cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+        }
+        assert_eq!(selection(&mut cx).2, latin - 5);
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_selection_commands(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
