@@ -84,6 +84,7 @@ pub mod shimmer;
 pub mod sidebar;
 pub mod skeleton;
 pub mod slider;
+pub mod sortable;
 pub mod speech;
 pub mod spinner;
 pub mod status_bar;
