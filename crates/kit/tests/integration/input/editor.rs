@@ -1070,7 +1070,7 @@ fn search_whole_word_replace_all_uses_only_filtered_matches(cx: &mut TestAppCont
             &[0..3, 12..15, 22..25]
         );
         window.within("search-panel").click("replace-all", cx);
-        assert_eq!(state.read(cx).value(), "fox catalog fox fox_2 fox");
+        assert_eq!(state.read(cx).value(), "fox catalog fox cat_2 fox");
         assert!(state.read(cx).search_session().matcher.is_empty());
     })
     .unwrap();
