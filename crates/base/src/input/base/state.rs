@@ -3471,10 +3471,10 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Inserts the clipboard text the way `Paste` does: one atomic edit,
-    /// newlines dropped on a single-line input, one line per selection when
-    /// the counts match on a multi-line one. A clipboard without text (an
-    /// image, say) is left alone rather than replacing the selection with
-    /// nothing.
+    /// line breaks pasted as spaces on a single-line input, one line per
+    /// selection when the counts match on a multi-line one. A clipboard
+    /// without text (an image, say) is left alone rather than replacing the
+    /// selection with nothing.
     fn insert_clipboard(
         &mut self,
         clipboard: ClipboardItem,
@@ -3488,7 +3488,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
         if !self.is_multi_line() {
-            new_text = new_text.replace('\n', "");
+            // Each line break in pasted text becomes one space, as browsers do
+            // for a one-line field, so `12\n34` stays two words. A number field
+            // keeps dropping them: a space is not a digit. Tabs are still
+            // dropped by `normalize_input`. See issue #4718.
+            new_text = if matches!(self.mask_pattern, MaskPattern::Number { .. }) {
+                new_text.replace('\n', "")
+            } else {
+                new_text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+            };
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             return;
         }
@@ -9570,7 +9578,32 @@ mod tests {
             input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.paste(&Paste, window, cx);
-                assert_eq!(state.value(), "abcd");
+                assert_eq!(state.value(), "a b c d");
+            });
+        });
+
+        cx.run_until_parked();
+    }
+
+    /// A number field keeps dropping pasted line breaks: a space is not a
+    /// digit, so `12\n34` still pastes as `1234`. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_number_paste_still_drops_line_breaks(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::Number {
+                separator: None,
+                fraction: None,
+            })
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string("12\n34".to_string()));
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "1234");
             });
         });
 
@@ -9602,6 +9635,34 @@ mod tests {
                 assert_eq!(state.value(), "cde");
             });
         });
+    }
+
+    /// Pasting text with line breaks into a single-line input keeps the
+    /// tokens apart: each `\n`, `\r\n` or `\r` becomes one space, as a
+    /// browser does, while tabs are still dropped. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_paste_turns_line_breaks_into_spaces(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                for (clip, expected) in [
+                    ("12\n34", "12 34"),
+                    ("12\r\n34", "12 34"),
+                    ("12\r34", "12 34"),
+                    ("12\t34", "1234"),
+                ] {
+                    state.set_value("", window, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(clip.to_string()));
+                    state.paste(&Paste, window, cx);
+                    assert_eq!(state.value(), expected, "pasting {clip:?}");
+                }
+            });
+        });
+
+        cx.run_until_parked();
     }
 
     /// `replace_all` on a multi-line (non-code-editor) input clears the
