@@ -411,7 +411,29 @@ element, and `src` decides where the bytes come from:
   through as a URI. `TextView` never reads the filesystem or the asset bundle
   on a document's behalf.
 
-To resolve those other sources, or to change how any image is loaded, wrap the
+When you set `image_source`, the default policy, `ImageSourcePolicy::ResolverOnly`,
+sends every image to your callback. Choose `ImageSourcePolicy::PreferDataUrl`
+to let `TextView` extract embedded images first. The callback still handles
+all other sources. Without a callback, neither policy changes how images load.
+
+Here the application displays embedded images and rejects everything else.
+
+```rust
+use gpui_kit::{ImageCacheError, ImageSource, component::text::{ImageSourcePolicy, markdown}};
+use std::sync::Arc;
+
+markdown(source)
+    .image_source_policy(ImageSourcePolicy::PreferDataUrl)
+    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| {
+        Some(Err(ImageCacheError::Asset("Image blocked".into())))
+    })))
+```
+
+The callback still receives data URLs with unsupported media types or invalid Base64.
+If the selected source is pending or fails, the view never retries the
+original URL. Use `ResolverOnly` if your callback must inspect every image, including embedded SVGs.
+
+To apply a loading policy across a subtree, wrap the
 `TextView` in an element that installs a GPUI `ImageCache`. Every `img` inside
 it, including the ones the document produces, asks that cache for its
 `Resource` before falling back to the default loader:

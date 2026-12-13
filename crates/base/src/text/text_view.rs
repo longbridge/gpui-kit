@@ -16,7 +16,7 @@ use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin
 use crate::text::node::{CodeBlock, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
 use crate::text::selection_adapter::PaintedHitTest;
-use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
+use crate::text::state::{ImageSourcePolicy, LineSpan, SelectionFormat, TextViewState};
 use crate::text::stream_fade::TextViewMotion;
 use crate::{GlobalState, TextSelection, text::TextViewStyle};
 
@@ -296,6 +296,7 @@ pub struct TextView {
     link_tooltip: Option<Arc<LinkTooltipFn>>,
     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     image_source: Option<Arc<ImageSourceFn>>,
+    image_source_policy: ImageSourcePolicy,
     reveal_handler: Option<Rc<RevealHandlerFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
     motion: Option<TextViewMotion>,
@@ -350,6 +351,7 @@ impl TextView {
             link_tooltip: None,
             task_toggle_handler: None,
             image_source: None,
+            image_source_policy: ImageSourcePolicy::default(),
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -381,6 +383,7 @@ impl TextView {
             link_tooltip: None,
             task_toggle_handler: None,
             image_source: None,
+            image_source_policy: ImageSourcePolicy::default(),
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -412,6 +415,7 @@ impl TextView {
             link_tooltip: None,
             task_toggle_handler: None,
             image_source: None,
+            image_source_policy: ImageSourcePolicy::default(),
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -419,16 +423,30 @@ impl TextView {
         }
     }
 
-    /// Overrides the source of every document image, including embedded data URLs.
+    /// Resolves document images using the supplied callback.
     ///
-    /// Used for both rendering and intrinsic-size measurement. The returned source
-    /// is authoritative: pending or failed loads never fall back to the document URL.
-    /// Without this override, images use Base's default URI and data URL handling.
+    /// The callback supplies the source for rendering and intrinsic-size measurement.
+    /// By default it receives every document URL, including embedded data URLs.
+    /// Use [`Self::image_source_policy`] to let Base handle supported embedded images.
+    /// A pending or failed source never falls back to the original URL. With no
+    /// callback, the default URI and data URL handling applies.
     pub fn image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
     {
         self.image_source = Some(Arc::new(resolver));
+        self
+    }
+
+    /// Sets which images [`Self::image_source`] resolves. Defaults to
+    /// [`ImageSourcePolicy::ResolverOnly`].
+    ///
+    /// [`ImageSourcePolicy::PreferDataUrl`] lets supported embedded images,
+    /// including SVG, bypass the callback. Keep the default if the callback
+    /// must inspect every image. Without a callback this setting has no effect
+    /// and remote images may still load.
+    pub fn image_source_policy(mut self, policy: ImageSourcePolicy) -> Self {
+        self.image_source_policy = policy;
         self
     }
 
@@ -991,6 +1009,7 @@ impl Element for TextView {
             state.link_tooltip = self.link_tooltip.clone();
             state.task_toggle_handler = self.task_toggle_handler.clone();
             state.image_source = self.image_source.clone();
+            state.image_source_policy = self.image_source_policy;
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
             if let Some(motion) = &self.motion {
                 state.set_motion(motion.clone());
@@ -1266,7 +1285,9 @@ mod tests {
     };
 
     use super::{TaskToggleEvent, TextView, TextViewPlugin};
-    use crate::text::{SelectionFormat, TableData, TextViewState, TextViewStyle};
+    use crate::text::{
+        ImageSourcePolicy, SelectionFormat, TableData, TextViewState, TextViewStyle,
+    };
     use gpui::{
         AppContext as _, Bounds, ClickEvent, Context, CursorStyle, Entity, InteractiveElement as _,
         IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Overflow,
@@ -1984,26 +2005,17 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn markdown_data_url_image_is_decoded_inline(cx: &mut TestAppContext) {
+    // A 1x1 red PNG.
+    const PNG_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+    fn assert_embedded_png_cached(cx: &mut VisualTestContext) {
         use gpui::{Image, ImageFormat, ImageSource};
-
-        // A 1x1 red PNG.
-        const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-
-        cx.update(crate::init);
-        let markdown = format!("Inline ![dot](data:image/png;base64,{PNG_BASE64}) image");
-        let (_, cx) = cx.add_window_view(|_, cx| TextViewTestRoot::new(&markdown, cx));
-        let cx: &mut VisualTestContext = cx;
-
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // `Image` keys the asset system by a hash of its bytes, so rebuilding it
         // from the same body finds the entry the text view's `img` registered
         // when it rendered — proof the body was decoded in place instead of
         // being fetched over HTTP.
-        let bytes = data_url::DataUrl::process(&format!("data:image/png;base64,{PNG_BASE64}"))
+        let bytes = data_url::DataUrl::process(PNG_URL)
             .unwrap()
             .decode_to_vec()
             .unwrap()
@@ -2013,6 +2025,18 @@ mod tests {
             cx.update(|_, cx| ImageSource::Image(image).is_asset_cached(cx)),
             "the data URL image must be handed to GPUI as decoded bytes",
         );
+    }
+
+    #[gpui::test]
+    fn markdown_data_url_image_is_decoded_inline(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let markdown = format!("Inline ![dot]({PNG_URL}) image");
+        let (_, cx) = cx.add_window_view(|_, cx| TextViewTestRoot::new(&markdown, cx));
+        let cx: &mut VisualTestContext = cx;
+
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_embedded_png_cached(cx);
     }
 
     #[gpui::test]
@@ -2628,6 +2652,7 @@ mod tests {
 
     struct ImageSourceTestRoot {
         text_view: Entity<TextViewState>,
+        image_source_policy: ImageSourcePolicy,
         image_source: Arc<dyn Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync>,
     }
 
@@ -2639,6 +2664,7 @@ mod tests {
         ) -> Self {
             Self {
                 text_view: cx.new(|cx| TextViewState::markdown(markdown, cx)),
+                image_source_policy: ImageSourcePolicy::default(),
                 image_source,
             }
         }
@@ -2650,9 +2676,87 @@ mod tests {
             div().w(px(420.)).child(
                 TextView::new(&self.text_view)
                     .selectable(true)
-                    .image_source(move |uri| image_source(uri)),
+                    .image_source(move |uri| image_source(uri))
+                    .image_source_policy(self.image_source_policy),
             )
         }
+    }
+
+    const PENDING_URL: &str = "https://example.invalid/pending.png";
+    const BLOCKED_URL: &str = "https://example.invalid/blocked.png";
+
+    #[gpui::test]
+    fn image_source_policy_in_markdown(cx: &mut TestAppContext) {
+        let markdown = format!(
+            "Inline ![dot]({PNG_URL}) ![waiting]({PENDING_URL})\n\n![blocked]({BLOCKED_URL})"
+        );
+        check_image_policy(cx, |cx| TextViewState::markdown(&markdown, cx));
+    }
+
+    #[gpui::test]
+    fn image_source_policy_in_html(cx: &mut TestAppContext) {
+        let html = format!(
+            r#"<p><img src="{PNG_URL}"></p>
+               <p>Inline <img src="{BLOCKED_URL}"></p>
+               <p><img src="{PENDING_URL}"></p>"#
+        );
+        check_image_policy(cx, |cx| TextViewState::html(&html, cx));
+    }
+
+    fn check_image_policy(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Context<TextViewState>) -> TextViewState,
+    ) {
+        use gpui::{ImageCacheError, ImageSource, http_client::FakeHttpClient};
+        use std::{collections::HashSet, sync::Mutex};
+
+        cx.update(crate::init);
+        let requests = Arc::new(AtomicUsize::new(0));
+        cx.update(|cx| {
+            let requests = requests.clone();
+            cx.set_http_client(FakeHttpClient::create(move |_| {
+                requests.fetch_add(1, Ordering::Relaxed);
+                async { anyhow::bail!("unexpected image request") }
+            }));
+        });
+
+        let resolved = Arc::new(Mutex::new(HashSet::new()));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let resolved = resolved.clone();
+            ImageSourceTestRoot {
+                text_view: cx.new(build),
+                image_source_policy: ImageSourcePolicy::PreferDataUrl,
+                image_source: Arc::new(move |uri| {
+                    resolved.lock().unwrap().insert(uri.to_string());
+                    if uri.as_ref() == PENDING_URL {
+                        return ImageSource::Custom(Arc::new(|_, _| None));
+                    }
+                    ImageSource::Custom(Arc::new(|_, _| {
+                        Some(Err(ImageCacheError::Asset("blocked".into())))
+                    }))
+                }),
+            }
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_embedded_png_cached(cx);
+        assert_eq!(
+            *resolved.lock().unwrap(),
+            HashSet::from([PENDING_URL.to_string(), BLOCKED_URL.to_string()])
+        );
+
+        // The same view must honor a stricter policy even after caching the image.
+        root.update(cx, |root, cx| {
+            root.image_source_policy = ImageSourcePolicy::ResolverOnly;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(resolved.lock().unwrap().contains(PNG_URL));
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
     }
 
     /// An image without a size shares its paragraph with text and is drawn at

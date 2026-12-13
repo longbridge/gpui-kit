@@ -37,7 +37,7 @@ use crate::{
 };
 
 use super::{
-    SelectionFormat, TextViewStyle,
+    ImageSourcePolicy, SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -1004,10 +1004,15 @@ impl ImageNode {
     /// Every other document-provided value remains URI-backed, including
     /// `file://` and scheme-less strings.
     pub(super) fn source(&self) -> ImageSource {
-        match self.embedded.get_or_init(|| data_url_image(&self.url)) {
-            Some(image) => ImageSource::Image(image.clone()),
-            None => self.url.clone().into(),
-        }
+        self.data_url_source()
+            .unwrap_or_else(|| self.url.clone().into())
+    }
+
+    fn data_url_source(&self) -> Option<ImageSource> {
+        self.embedded
+            .get_or_init(|| data_url_image(&self.url))
+            .as_ref()
+            .map(|image| ImageSource::Image(image.clone()))
     }
 }
 
@@ -2987,6 +2992,7 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
+    pub(crate) image_source_policy: ImageSourcePolicy,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     /// Replaces each link before it is drawn; links are kept as written when
     /// `None`.
@@ -3042,10 +3048,15 @@ impl NodeContext {
     }
 
     fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.image_source {
-            Some(resolve) => resolve(&image.url),
-            None => image.source(),
+        let Some(resolve) = &self.image_source else {
+            return image.source();
+        };
+        if self.image_source_policy == ImageSourcePolicy::PreferDataUrl
+            && let Some(source) = image.data_url_source()
+        {
+            return source;
         }
+        resolve(&image.url)
     }
 
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
@@ -7175,6 +7186,59 @@ mod tests {
             panic!("expected an embedded image");
         };
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn image_source_prefers_supported_data_urls() {
+        use gpui::Resource;
+
+        let mut context = NodeContext {
+            image_source: Some(Arc::new(|uri| SharedUri::from(format!("app:{uri}")).into())),
+            ..NodeContext::default()
+        };
+        let embedded = ImageNode {
+            url: "data:image/svg+xml,%3Csvg%3E%3C/svg%3E".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            context.image_source(&embedded),
+            ImageSource::Resource(Resource::Uri(uri)) if uri.starts_with("app:")
+        ));
+
+        context.image_source_policy = ImageSourcePolicy::PreferDataUrl;
+        let ImageSource::Image(image) = context.image_source(&embedded) else {
+            panic!("expected an embedded image");
+        };
+        let ImageSource::Image(default) = embedded.source() else {
+            panic!("expected the default source to share the cached image");
+        };
+        assert!(Arc::ptr_eq(&image, &default));
+
+        let without_resolver = NodeContext {
+            image_source_policy: ImageSourcePolicy::PreferDataUrl,
+            ..NodeContext::default()
+        };
+        for url in [
+            "https://example.com/logo.png",
+            "./images/a.png",
+            "file:///images/a.png",
+            "data:text/plain;base64,aGVsbG8=",
+            "data:image/unsupported;base64,aGVsbG8=",
+            "data:image/png;base64,not*base64",
+        ] {
+            let node = ImageNode {
+                url: url.into(),
+                ..Default::default()
+            };
+            assert!(matches!(
+                context.image_source(&node),
+                ImageSource::Resource(Resource::Uri(uri)) if uri.as_ref() == format!("app:{url}")
+            ));
+            assert!(matches!(
+                without_resolver.image_source(&node),
+                ImageSource::Resource(Resource::Uri(uri)) if uri.as_ref() == url
+            ));
+        }
     }
 
     /// Images with nothing between them share a line, as a browser draws

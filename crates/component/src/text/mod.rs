@@ -9,7 +9,7 @@ pub use compat::{
 };
 pub use frontmatter::FrontmatterPlugin;
 pub use gpui_base::text::{
-    CaretAffinity, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
+    CaretAffinity, ImageSourcePolicy, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
     MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
     RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, SourceHit, TableData,
     TaskToggleEvent, TextViewMotion, TextViewState, markdown_ast,
@@ -414,6 +414,8 @@ mod tests {
 
     #[test]
     fn test_text_view_builder() {
+        use super::ImageSourcePolicy;
+
         let mut style = super::TextViewStyle::default();
         style.highlight_theme = crate::highlighter::HighlightTheme::default_dark();
 
@@ -421,8 +423,16 @@ mod tests {
             .style(style)
             .selectable(true)
             .scrollable(true)
-            .image_source(|uri| gpui::ImageSource::from(std::path::PathBuf::from(uri.as_ref())))
+            .image_source_policy(ImageSourcePolicy::PreferDataUrl)
+            .image_source(|uri| uri.clone().into())
             .on_task_toggle(|_event, _, _| {});
+
+        let _: super::TextView = super::TextView::html("builder", "<img src='example.png'>")
+            .image_source(|uri| std::path::PathBuf::from(uri.as_ref()).into())
+            .image_source_policy(ImageSourcePolicy::ResolverOnly);
+        let _: gpui_base::TextView = gpui_base::TextView::markdown("base-builder", "# compatible")
+            .image_source_policy(gpui_base::ImageSourcePolicy::PreferDataUrl)
+            .image_source(|uri| uri.clone().into());
     }
 
     #[test]

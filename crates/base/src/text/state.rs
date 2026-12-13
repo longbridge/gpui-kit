@@ -71,6 +71,23 @@ pub(super) enum TextViewFormat {
     Html,
 }
 
+/// How a text view selects an image source when it has an
+/// [image resolver](crate::TextView::image_source).
+///
+/// Without a resolver, the view uses its usual data URL and URI handling
+/// regardless of this policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImageSourcePolicy {
+    /// Ask the resolver about every image, including embedded data URLs.
+    #[default]
+    ResolverOnly,
+    /// Use the cached image when Base can extract it from a data URL.
+    /// Other URLs, including unsupported media types and malformed Base64,
+    /// go to the resolver. A later decoding failure does not change the source.
+    PreferDataUrl,
+}
+
 /// The format of the text returned by
 /// [`TextViewState::selected_text`], which is also what copy writes to the
 /// clipboard.
@@ -138,6 +155,7 @@ pub struct TextViewState {
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
+    pub(super) image_source_policy: ImageSourcePolicy,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     // Only views with a selection handler build reports.
     reports_selection: bool,
@@ -273,6 +291,7 @@ impl TextViewState {
             link_tooltip_target: None,
             task_toggle_handler: None,
             image_source: None,
+            image_source_policy: ImageSourcePolicy::default(),
             markdown_extensions: Arc::default(),
             is_selecting: false,
             preserve_inline_selection: false,
@@ -1420,6 +1439,7 @@ impl Render for TextViewState {
             link_hook: self.link_hook.clone(),
             task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
+            image_source_policy: self.image_source_policy,
             markdown_extensions: self.markdown_extensions.clone(),
             stream_fade,
             range_highlights: self.range_highlights.clone(),

@@ -7,8 +7,8 @@ use gpui::{
 use std::time::Duration;
 
 use super::{
-    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat,
-    TableData, TaskToggleEvent, TextViewMotion, TextViewState, TextViewStyle,
+    ImageSourcePolicy, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    SelectionFormat, TableData, TaskToggleEvent, TextViewMotion, TextViewState, TextViewStyle,
 };
 use gpui_base::{Easing, text::CodeBlock};
 
@@ -78,11 +78,13 @@ impl TextView {
             stream_fade: None,
         }
     }
-    /// Overrides the source of every document image, including embedded data URLs.
+    /// Resolves document images using the supplied callback.
     ///
-    /// Used for both rendering and intrinsic-size measurement. The returned source
-    /// is authoritative: pending or failed loads never fall back to the document URL.
-    /// Without this override, images use Base's default URI and data URL handling.
+    /// The callback supplies the source for rendering and intrinsic-size measurement.
+    /// By default it receives every document URL, including embedded data URLs.
+    /// Use [`Self::image_source_policy`] to let Base handle supported embedded images.
+    /// A pending or failed source never falls back to the original URL. With no
+    /// callback, the default URI and data URL handling applies.
     pub fn image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
@@ -90,6 +92,18 @@ impl TextView {
         self.inner = self.inner.image_source(resolver);
         self
     }
+    /// Sets which images [`Self::image_source`] resolves. Defaults to
+    /// [`ImageSourcePolicy::ResolverOnly`].
+    ///
+    /// [`ImageSourcePolicy::PreferDataUrl`] lets supported embedded images,
+    /// including SVG, bypass the callback. Keep the default if the callback
+    /// must inspect every image. Without a callback this setting has no effect
+    /// and remote images may still load.
+    pub fn image_source_policy(mut self, policy: ImageSourcePolicy) -> Self {
+        self.inner = self.inner.image_source_policy(policy);
+        self
+    }
+
     /// Sets the style, folded onto the one derived from the active theme.
     pub fn style(mut self, style: TextViewStyle) -> Self {
         self.text_style = Some(style);

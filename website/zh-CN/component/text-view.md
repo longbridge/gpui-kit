@@ -238,7 +238,28 @@ Markdown 的 `![alt](src)` 和 HTML 的 `<img src>` 都通过 GPUI 的 `img` 元
 - 其余的值——相对路径、`file://`、自定义 scheme——原样作为 URI 传下去。
   `TextView` 不会替文档读文件系统或 asset bundle。
 
-要解析这些来源，或者改变任意图片的加载方式，把 `TextView` 包在一个安装了 GPUI
+设置 `image_source` 后，默认策略 `ImageSourcePolicy::ResolverOnly` 会把所有图片交给回调。
+选择 `ImageSourcePolicy::PreferDataUrl` 时，`TextView` 优先提取内嵌图片，其余来源仍由回调处理。
+没有设置回调时，两种策略都沿用默认加载方式。
+
+下面的例子由应用拒绝内嵌图片以外的所有来源。
+
+```rust
+use gpui_kit::{ImageCacheError, ImageSource, component::text::{ImageSourcePolicy, markdown}};
+use std::sync::Arc;
+
+markdown(source)
+    .image_source_policy(ImageSourcePolicy::PreferDataUrl)
+    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| {
+        Some(Err(ImageCacheError::Asset("Image blocked".into())))
+    })))
+```
+
+媒体类型不受支持或数据无法提取时，`data:` URL 仍交给回调处理。
+选定的来源还在加载或加载失败时，视图不会重试原地址。
+如果应用需要逐张检查图片，包括内嵌 SVG，请使用 `ResolverOnly`。
+
+要为整个子树设置加载策略，把 `TextView` 包在一个安装了 GPUI
 `ImageCache` 的元素里。它内部的每个 `img`（包括文档生成的）都会先向这个 cache
 请求自己的 `Resource`，再回退到默认加载器：
 
