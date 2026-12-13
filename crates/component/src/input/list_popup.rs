@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_base::{DeferredPopover, GlobalState};
 
-use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
+use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp, TogglePopup};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
@@ -363,6 +363,25 @@ impl ListPopup {
                         if !showing(cx) {
                             return;
                         }
+                    }
+                    cx.stop_propagation();
+                }
+            })
+            .capture_action({
+                let (menu, input) = (menu.clone(), input.clone());
+                let showing = showing.clone();
+                move |_: &TogglePopup, window, cx| {
+                    if !editable {
+                        return;
+                    }
+                    if showing(cx) {
+                        menu.update(cx, |menu, cx| {
+                            menu.close(cx);
+                            cx.notify();
+                        });
+                    } else {
+                        let query = input.read(cx).value().trim().to_string();
+                        menu.update(cx, |menu, cx| menu.open_with(query, window, cx));
                     }
                     cx.stop_propagation();
                 }
@@ -746,13 +765,13 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[gpui::test]
-    fn the_input_is_a_combo_box_that_reports_the_open_popup(cx: &mut TestAppContext) {
+    fn the_input_is_an_editable_combo_box_that_reports_the_open_popup(cx: &mut TestAppContext) {
         let mut f = mount(cx, Mode::default());
         let expanded = |f: &mut Fixture| {
             f.cx.update(|window, _| {
                 let combo_boxes = gpui_base::test_support::snapshots(window)
                     .into_iter()
-                    .filter(|node| node.role() == Some(gpui::Role::ComboBox))
+                    .filter(|node| node.role() == Some(gpui::Role::EditableComboBox))
                     .collect::<Vec<_>>();
                 assert_eq!(combo_boxes.len(), 1, "{combo_boxes:?}");
                 combo_boxes[0].expanded()

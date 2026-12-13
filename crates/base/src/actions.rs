@@ -23,7 +23,8 @@ actions!(
         SelectPrevColumn,
         SelectNextColumn,
         SelectPageUp,
-        SelectPageDown
+        SelectPageDown,
+        TogglePopup
     ]
 );
 

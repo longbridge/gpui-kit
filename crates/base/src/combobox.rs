@@ -52,6 +52,7 @@ pub struct Combobox {
     on_open_change: Option<OpenChangeHandler>,
     on_confirm: Option<ActionHandler>,
     on_dismiss: Option<ActionHandler>,
+    semantics_on_editor: bool,
 }
 
 impl Combobox {
@@ -69,6 +70,7 @@ impl Combobox {
             on_open_change: None,
             on_confirm: None,
             on_dismiss: None,
+            semantics_on_editor: false,
         }
     }
 
@@ -89,6 +91,19 @@ impl Combobox {
 
     pub fn content_focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
         self.content_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Lets an editable trigger own the combo box role and popup activation.
+    ///
+    /// The root keeps keyboard opening and dismissal, but exposes no role,
+    /// expanded state or accessible click action, so the editor inside the
+    /// trigger is the one control assistive technology sees. Give the editor
+    /// the role (for example [`gpui::Role::EditableComboBox`]) and the popup's
+    /// expanded state; its accessible click dispatches
+    /// [`crate::actions::TogglePopup`], which this root handles.
+    pub fn semantics_on_editor(mut self, on: bool) -> Self {
+        self.semantics_on_editor = on;
         self
     }
 
@@ -148,6 +163,7 @@ impl RenderOnce for Combobox {
         Select::new(self.id)
             .open(self.open)
             .disabled(self.disabled)
+            .semantics_on_content(self.semantics_on_editor)
             .key_context(CONTEXT)
             .when_some(self.focus_handle, |this, handle| this.focus_handle(&handle))
             .when_some(self.content_focus_handle, |this, handle| {

@@ -6219,6 +6219,17 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .when_some(accessibility.expanded, |this, expanded| {
                         this.aria_expanded(expanded)
                     })
+                    .when(accessibility.expanded.is_some(), |this| {
+                        this.on_a11y_action(gpui::AccessibleAction::Click, {
+                            let entity = entity.clone();
+                            move |_, window, cx| {
+                                entity.update(cx, |state, cx| {
+                                    state.handle_accessibility_focus(window, cx);
+                                    cx.dispatch_action(&crate::actions::TogglePopup);
+                                })
+                            }
+                        })
+                    })
                     .when_some(exposed_text, |this, text| this.aria_value(text))
                     .when_some(text_runs, |this, runs| {
                         this.a11y_synthetic_children(move |builder| runs.push(builder))

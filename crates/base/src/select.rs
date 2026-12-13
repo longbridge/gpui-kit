@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
+use crate::actions::{Cancel, Confirm, SelectDown, SelectUp, TogglePopup};
 use crate::{StyledExt as _, TestSupportExt as _, a11y_disabled::A11yDisabledExt as _};
 
 const CONTEXT: &str = "Select";
@@ -64,6 +64,7 @@ pub struct Select {
     key_context: &'static str,
     on_dismiss: Option<ActionHandler>,
     on_confirm: Option<ActionHandler>,
+    semantics_on_content: bool,
 }
 
 impl Select {
@@ -82,6 +83,7 @@ impl Select {
             key_context: CONTEXT,
             on_dismiss: None,
             on_confirm: None,
+            semantics_on_content: false,
         }
     }
 
@@ -106,6 +108,19 @@ impl Select {
     /// Supplies the focus handle that receives keyboard navigation while open.
     pub fn content_focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
         self.content_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Hands the combo box role and popup activation to the trigger content.
+    ///
+    /// The root keeps keyboard opening, dismissal and focus transfer, but
+    /// exposes no role, expanded state or accessible click action of its own,
+    /// so an editable trigger is the one control assistive technology sees.
+    /// The content carries the role (for example [`Role::EditableComboBox`])
+    /// and the popup's expanded state; activating it dispatches
+    /// [`TogglePopup`], which this root handles.
+    pub fn semantics_on_content(mut self, on: bool) -> Self {
+        self.semantics_on_content = on;
         self
     }
 
@@ -180,6 +195,7 @@ impl RenderOnce for Select {
         let on_open_change = self.on_open_change;
         let on_dismiss = self.on_dismiss;
         let on_confirm = self.on_confirm;
+        let semantics_on_content = self.semantics_on_content;
 
         // Every way of closing runs the same steps. A caller that tracks
         // dismissal has to see one however the popup was closed, and the
@@ -208,19 +224,21 @@ impl RenderOnce for Select {
         let focus_handle = focus_handle.clone().filter(|_| !disabled);
 
         self.base
-            .role(Role::ComboBox)
-            .aria_expanded(open)
-            .when_some(self.accessibility_label, |this, label| {
-                this.aria_label(label)
-            })
-            .when_some(self.accessibility_value, |this, value| {
-                this.aria_value(value)
+            .when(!semantics_on_content, |this| {
+                this.role(Role::ComboBox)
+                    .aria_expanded(open)
+                    .when_some(self.accessibility_label, |this, label| {
+                        this.aria_label(label)
+                    })
+                    .when_some(self.accessibility_value, |this, value| {
+                        this.aria_value(value)
+                    })
             })
             .key_context(self.key_context)
             .when_some(focus_handle, |this, handle| {
                 this.track_focus(&handle.tab_stop(true))
             })
-            .when(!disabled, |this| {
+            .when(!disabled && !semantics_on_content, |this| {
                 let on_open_change = on_open_change.clone();
                 let content_focus_handle = content_focus_handle.clone();
                 let close = close.clone();
@@ -238,6 +256,29 @@ impl RenderOnce for Select {
                     }
                     if let Some(handle) = content_focus_handle.as_ref() {
                         handle.focus(window, cx);
+                    }
+                })
+            })
+            .when(semantics_on_content, |this| {
+                this.on_action({
+                    let on_open_change = on_open_change.clone();
+                    let content_focus_handle = content_focus_handle.clone();
+                    let close = close.clone();
+                    move |_: &TogglePopup, window, cx| {
+                        if disabled {
+                            cx.propagate();
+                            return;
+                        }
+                        if open {
+                            close(window, cx);
+                            return;
+                        }
+                        if let Some(handler) = on_open_change.as_ref() {
+                            handler(true, window, cx);
+                        }
+                        if let Some(handle) = content_focus_handle.as_ref() {
+                            handle.focus(window, cx);
+                        }
                     }
                 })
             })
