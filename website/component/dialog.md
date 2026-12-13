@@ -235,6 +235,14 @@ Button::new("submit")
     })
 ```
 
+`open_dialog` returns a `DialogId`. Keep it to close that dialog later, even when another dialog has been opened above it, for example when its own work finishes. Focus stays in the dialog above.
+
+```rust
+let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals"));
+// Later, when the last approval is resolved:
+window.close_dialog_by_id(id, cx);
+```
+
 ## Declarative API
 
 The Dialog component now supports a declarative API that provides a more React-like component composition pattern using dedicated header, title, description, and footer components.

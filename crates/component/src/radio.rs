@@ -1,8 +1,12 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::{
-    ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt, checkbox::checkbox_check_icon,
-    h_flex, text::Text, tooltip::ComponentTooltip, v_flex,
+    ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt,
+    checkbox::{checkbox_check_icon, unchecked_border_color},
+    styled::is_focus_visible,
+    text::Text,
+    tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, ThemeStyled as _};
 use gpui::{
@@ -173,17 +177,25 @@ impl RenderOnce for Radio {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
         let has_content = self.label.is_some() || !self.children.is_empty();
-        let indicator_size = rems(match self.size {
-            Size::XSmall => 0.75,
-            Size::Small => 0.875,
-            Size::Large => 1.125,
-            _ => 1.,
-        });
+        // The indicator and the label text come from different ladders: at
+        // Medium a 1rem indicator sits beside 0.875rem text. Center the
+        // indicator on the label's first 1.25em line from both sizes instead
+        // of assuming the indicator is one em of text.
+        let (indicator_rem, label_rem) = match self.size {
+            Size::XSmall => (0.75, 0.75),
+            Size::Small => (0.875, 0.875),
+            Size::Medium => (1., 0.875),
+            Size::Large => (1.125, 1.),
+            // A custom size sets no text size, so keep its previous gap.
+            Size::Size(_) => (1., 1.),
+        };
+        let indicator_size = rems(indicator_rem);
+        let indicator_offset = rems(((label_rem * 1.25 - indicator_rem) * 0.5).max(0.));
         let focus_handle = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        let focus_visible = is_focus_visible(&focus_handle, window);
         let disabled = self.disabled;
         let accessibility_label = self
             .accessibility_label
@@ -193,7 +205,10 @@ impl RenderOnce for Radio {
         let (border_color, bg) = if checked {
             (cx.theme().primary, cx.theme().primary)
         } else {
-            (cx.theme().input, cx.theme().input.opacity(0.5))
+            (
+                unchecked_border_color(cx.theme()),
+                cx.theme().input.opacity(0.5),
+            )
         };
         let (border_color, bg) = if disabled {
             (border_color.opacity(0.5), bg.opacity(0.5))
@@ -223,7 +238,7 @@ impl RenderOnce for Radio {
             .items_start()
             .line_height(relative(1.))
             .rounded(cx.theme().radius * 0.5)
-            .when(is_focused && self.focus_ring_enabled, |this| {
+            .when(focus_visible && self.focus_ring_enabled, |this| {
                 this.focus_ring_style(window, cx)
             })
             .map(|this| match self.size {
@@ -236,7 +251,7 @@ impl RenderOnce for Radio {
                     .relative()
                     .size(indicator_size)
                     // Center on the first 1.25em line, including when the label wraps.
-                    .when(has_content, |this| this.mt(indicator_size * 0.125))
+                    .when(has_content, |this| this.mt(indicator_offset))
                     .flex_shrink_0()
                     .rounded_full_style(cx)
                     .border_1()
@@ -400,33 +415,30 @@ impl RenderOnce for RadioGroup {
         let disabled = self.disabled;
         let selected_ix = self.selected_index;
 
-        let base = if self.layout.is_vertical() {
-            v_flex()
+        let group = BaseRadioGroup::new(self.id).axis(self.layout);
+        let group = if self.layout.is_vertical() {
+            group.flex().flex_col()
         } else {
-            h_flex().flex_row_dir(cx).w_full().flex_wrap()
+            group.flex_row_dir(cx).items_center().flex_wrap()
         };
 
         let total = self.radios.len();
-        BaseRadioGroup::new(self.id)
-            .axis(self.layout)
+        group
+            .gap_3()
             .refine_style(&self.style)
-            .child(
-                base.gap_3()
-                    .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
-                        let checked = selected_ix == Some(ix);
+            .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
+                let checked = selected_ix == Some(ix);
 
-                        radio.id = ix.into();
-                        radio.position_in_set = Some(ix + 1);
-                        radio.size_of_set = Some(total);
-                        let item_disabled = radio.disabled;
-                        radio
-                            .disabled(disabled || item_disabled)
-                            .checked(checked)
-                            .when_some(on_click.clone(), |this, on_click| {
-                                this.on_click(move |_, window, cx| on_click(&ix, window, cx))
-                            })
-                    })),
-            )
+                radio.position_in_set = Some(ix + 1);
+                radio.size_of_set = Some(total);
+                let item_disabled = radio.disabled;
+                radio
+                    .disabled(disabled || item_disabled)
+                    .checked(checked)
+                    .when_some(on_click.clone(), |this, on_click| {
+                        this.on_click(move |_, window, cx| on_click(&ix, window, cx))
+                    })
+            }))
     }
 }
 
@@ -458,5 +470,136 @@ mod tests {
             ),
             "and must not change what is drawn"
         );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn radios_in_a_group_keep_their_ids(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::vertical("delivery")
+                    .selected_index(Some(1))
+                    .child(Radio::new("standard").label("Standard"))
+                    .child(Radio::new("express").label("Express"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let find = |id: &'static str| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id))
+                    .expect("the radio keeps the id it was given")
+            };
+            assert_eq!(find("standard").checked(), Some(false));
+            assert_eq!(find("express").checked(), Some(true));
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_radio_row_is_no_taller_than_its_label_line(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(
+                        div()
+                            .debug_selector(|| "line-xs".into())
+                            .text_xs()
+                            .line_height(relative(1.25))
+                            .child("Choose one"),
+                    )
+                    .child(Radio::new("xs").label("Choose one").with_size(Size::XSmall))
+                    .child(
+                        div()
+                            .debug_selector(|| "line-sm".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Choose one"),
+                    )
+                    .child(Radio::new("sm").label("Choose one").with_size(Size::Small))
+                    .child(
+                        div()
+                            .debug_selector(|| "line-md".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Choose one"),
+                    )
+                    .child(Radio::new("md").label("Choose one"))
+                    .child(
+                        div()
+                            .debug_selector(|| "line-lg".into())
+                            .text_base()
+                            .line_height(relative(1.25))
+                            .child("Choose one"),
+                    )
+                    .child(Radio::new("lg").label("Choose one").with_size(Size::Large))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The indicator centers on the first line of the label, so a one-line
+        // row must be exactly that line tall.
+        for (control, line) in [
+            ("xs", "line-xs"),
+            ("sm", "line-sm"),
+            ("md", "line-md"),
+            ("lg", "line-lg"),
+        ] {
+            let row = cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(control))
+                    .expect("the radio is observed")
+                    .bounds()
+            });
+            let line = cx
+                .debug_bounds(line)
+                .expect("the reference line is laid out");
+            assert_eq!(row.size.height, line.size.height, "{control} row height");
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_horizontal_group_lays_out_its_radios_with_its_own_styles(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, px};
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::horizontal("billing")
+                    .w(px(300.))
+                    .justify_between()
+                    .child(Radio::new("monthly").label("Monthly"))
+                    .child(Radio::new("yearly").label("Yearly"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let last = gpui_base::test_support::find(window, &[], &ElementId::from("yearly"))
+                .expect("the last radio renders");
+            assert!(
+                last.bounds().right() >= px(299.),
+                "justify_between must spread the radios to the group end edge, got {:?}",
+                last.bounds()
+            );
+        });
     }
 }

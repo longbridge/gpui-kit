@@ -19,8 +19,8 @@ To render GPUI overlays above the page on macOS and Linux, run the application o
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.7", features = ["gpui-fast"] }
-gpui-webview = { version = "0.7", features = ["gpui-fast"] }
+gpui-kit = { version = "0.12", features = ["gpui-fast"] }
+gpui-webview = { version = "0.12", features = ["gpui-fast"] }
 ```
 
 - `gpui-kit` selects the GPUI backend, and this crate's `gpui-fast` feature follows it. The two must agree: enabling only one of them fails to compile, with an error that names the feature to enable.

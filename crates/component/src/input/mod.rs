@@ -32,7 +32,7 @@ pub use gpui_base::input::{
     DisplayMap, DisplayPoint, DocumentColorProvider, DocumentRangeSemanticTokensProvider,
     EditorState, Enter, Escape, FoldRange, GoToDefinition, GutterColumn, GutterDecoration,
     GutterDecorationCollection, HighlightStyleResolver, HoverPopoverState, HoverProvider, Indent,
-    IndentInline, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
+    IndentInline, InlayHintProvider, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
     InputHighlighterFactory, InputHit, InputHitArea, InputState, LineDecoration,
     LineDecorationCollection, LineDecorationProvider, Lsp, MaskPattern, MoveDown, MoveEnd,
     MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveToEnd, MoveToEndOfLine,
@@ -42,9 +42,9 @@ pub use gpui_base::input::{
     RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
-    Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection, TextareaState,
-    ToggleCodeActions, Undo, WrappingIndent, highlight_characters, highlight_contains,
-    highlight_prefix,
+    ShowHover, Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection,
+    TextareaState, ToggleCodeActions, Undo, WrappingIndent, highlight_characters,
+    highlight_contains, highlight_prefix,
 };
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};

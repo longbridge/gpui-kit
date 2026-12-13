@@ -318,6 +318,8 @@ Diff::new(&self.diff)
   application lets users drag. Without soft wrap, each column keeps its share
   and clips its long lines, and the code of both columns scrolls horizontally
   together while the line numbers stay in place.
+- `horizontal_scrollbar_mode` sets when the horizontal scrollbar shows
+  (`ScrollbarMode::Always`, for example); unset, it follows the theme.
 
 Syntax language is detected from each file's path; `DiffFile::with_language`
 overrides it with a highlighter language name such as `rust`. Enable the

@@ -87,8 +87,9 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                 ),
             },
         )
+        .with_methods(gpui_shell::editor_state_methods())
         .with_documentation(
-            "Retained source-editor state initialized with local text and a syntax language.",
+            "Retained source-editor state initialized with local text and a syntax language. Selection ranges use UTF-16 offsets; `set_tab_size` takes 1 to 16 columns (default 2, spaces) and `hard_tabs` makes Tab insert a tab character.",
         ),
     )?;
     registry.register(ComponentDescriptor::new("Editor", Arc::new(Materializer))

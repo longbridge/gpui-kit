@@ -5,40 +5,46 @@ use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Background, ClickEvent, Edges, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
+    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point, Rems, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, relative,
+    rems,
 };
 use gpui_base::LogicalStyledExt as _;
 
 /// Room between two [`TabVariant::Folder`] tabs, holding their separator.
-pub(super) const FOLDER_TAB_GAP: Pixels = px(4.);
+pub(super) const FOLDER_TAB_GAP: Rems = Rems(0.25);
 
 /// Geometry of [`TabVariant::Folder`].
 #[derive(Clone, Copy)]
 pub(super) struct FolderTabMetrics {
     /// Bar space above the tabs. The content sits this much above the tab's
     /// center so that it centers on the whole bar.
-    pub(super) top_padding: Pixels,
+    pub(super) top_padding: Rems,
     /// Radius of the top corners and of the curves joining the selected tab
     /// to the content below.
     pub(super) radius: Pixels,
-    pub(super) padding_x: Pixels,
-    pub(super) separator_height: Pixels,
+    pub(super) padding_x: Rems,
+    pub(super) separator_height: Rems,
 }
 
 impl FolderTabMetrics {
     pub(super) fn new(size: Size, cx: &App) -> Self {
         let (top_padding, padding_x, separator_height, radius) = match size {
-            Size::XSmall => (px(2.), px(8.), px(12.), cx.theme().radius),
-            Size::Small => (px(4.), px(8.), px(12.), cx.theme().radius),
-            Size::Large => (px(8.), px(16.), px(16.), cx.theme().radius_lg),
-            _ => (px(4.), px(12.), px(16.), cx.theme().radius_lg),
+            Size::XSmall => (rems(0.125), rems(0.5), rems(0.75), cx.theme().radius),
+            Size::Small => (rems(0.25), rems(0.5), rems(0.75), cx.theme().radius),
+            Size::Large => (rems(0.5), rems(1.), rems(1.), cx.theme().radius_lg),
+            _ => (rems(0.25), rems(0.75), rems(1.), cx.theme().radius_lg),
         };
         Self {
             top_padding,
             // Past a third of the height a curve reaches under its neighbor's
             // hover fill.
-            radius: radius.min(TabVariant::Folder.height(size) / 3.),
+            radius: radius.min(
+                TabVariant::Folder
+                    .height(size)
+                    .to_pixels(cx.theme().font_size)
+                    / 3.,
+            ),
             padding_x,
             separator_height,
         }
@@ -61,65 +67,65 @@ pub enum TabVariant {
 }
 
 impl TabVariant {
-    fn height(&self, size: Size) -> Pixels {
+    fn height(&self, size: Size) -> Rems {
         match size {
             Size::XSmall => match self {
-                TabVariant::Underline => px(26.),
-                _ => px(20.),
+                TabVariant::Underline => rems(1.625),
+                _ => rems(1.25),
             },
             Size::Small => match self {
-                TabVariant::Underline => px(30.),
-                _ => px(24.),
+                TabVariant::Underline => rems(1.875),
+                _ => rems(1.5),
             },
             Size::Large => match self {
-                TabVariant::Underline => px(44.),
-                _ => px(36.),
+                TabVariant::Underline => rems(2.75),
+                _ => rems(2.25),
             },
             _ => match self {
-                TabVariant::Underline => px(36.),
-                _ => px(32.),
+                TabVariant::Underline => rems(2.25),
+                _ => rems(2.),
             },
         }
     }
 
-    pub(super) fn inner_height(&self, size: Size) -> Pixels {
+    pub(super) fn inner_height(&self, size: Size) -> Rems {
         match size {
             Size::XSmall => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(18.),
-                TabVariant::Segmented | TabVariant::Folder => px(16.),
-                TabVariant::Underline => px(20.),
+                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => rems(1.125),
+                TabVariant::Segmented | TabVariant::Folder => rems(1.),
+                TabVariant::Underline => rems(1.25),
             },
             Size::Small => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(22.),
-                TabVariant::Segmented | TabVariant::Folder => px(18.),
-                TabVariant::Underline => px(22.),
+                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => rems(1.375),
+                TabVariant::Segmented | TabVariant::Folder => rems(1.125),
+                TabVariant::Underline => rems(1.375),
             },
             Size::Large => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(36.),
-                TabVariant::Segmented | TabVariant::Folder => px(28.),
-                TabVariant::Underline => px(32.),
+                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => rems(2.25),
+                TabVariant::Segmented | TabVariant::Folder => rems(1.75),
+                TabVariant::Underline => rems(2.),
             },
             _ => match self {
-                TabVariant::Tab => px(30.),
-                TabVariant::Outline | TabVariant::Pill => px(26.),
-                TabVariant::Segmented | TabVariant::Folder => px(24.),
-                TabVariant::Underline => px(26.),
+                TabVariant::Tab => rems(1.875),
+                TabVariant::Outline | TabVariant::Pill => rems(1.625),
+                TabVariant::Segmented | TabVariant::Folder => rems(1.5),
+                TabVariant::Underline => rems(1.625),
             },
         }
     }
 
-    /// Default px(12) to match a dock tab bar's px_3
-    fn inner_paddings(&self, size: Size) -> Edges<Pixels> {
+    /// Default 0.75rem to match a dock tab bar's px_3
+    fn inner_paddings(&self, size: Size) -> Edges<Rems> {
         let mut padding_x = match size {
-            Size::XSmall => px(8.),
-            Size::Small => px(10.),
-            Size::Large => px(16.),
-            _ => px(12.),
+            Size::XSmall => rems(0.5),
+            Size::Small => rems(0.625),
+            Size::Large => rems(1.),
+            _ => rems(0.75),
         };
 
         // A folder tab pads its content itself, see `FolderTabMetrics`.
         if matches!(self, TabVariant::Underline | TabVariant::Folder) {
-            padding_x = px(0.);
+            padding_x = Rems::ZERO;
         }
 
         Edges {
@@ -129,39 +135,39 @@ impl TabVariant {
         }
     }
 
-    fn inner_margins(&self, size: Size) -> Edges<Pixels> {
+    fn inner_margins(&self, size: Size) -> Edges<Rems> {
         match size {
             Size::XSmall => match self {
                 TabVariant::Underline => Edges {
-                    top: px(1.),
-                    bottom: px(2.),
+                    top: rems(0.0625),
+                    bottom: rems(0.125),
                     ..Default::default()
                 },
-                _ => Edges::all(px(0.)),
+                _ => Edges::all(Rems::ZERO),
             },
             Size::Small => match self {
                 TabVariant::Underline => Edges {
-                    top: px(2.),
-                    bottom: px(3.),
+                    top: rems(0.125),
+                    bottom: rems(0.1875),
                     ..Default::default()
                 },
-                _ => Edges::all(px(0.)),
+                _ => Edges::all(Rems::ZERO),
             },
             Size::Large => match self {
                 TabVariant::Underline => Edges {
-                    top: px(5.),
-                    bottom: px(6.),
+                    top: rems(0.3125),
+                    bottom: rems(0.375),
                     ..Default::default()
                 },
-                _ => Edges::all(px(0.)),
+                _ => Edges::all(Rems::ZERO),
             },
             _ => match self {
                 TabVariant::Underline => Edges {
-                    top: px(3.),
-                    bottom: px(4.),
+                    top: rems(0.1875),
+                    bottom: rems(0.25),
                     ..Default::default()
                 },
-                _ => Edges::all(px(0.)),
+                _ => Edges::all(Rems::ZERO),
             },
         }
     }
@@ -1298,7 +1304,7 @@ mod tests {
                 .expect("tab not rendered")
                 .size
                 .width;
-            let content = variant.inner_height(Size::default()) * 1.25;
+            let content = variant.inner_height(Size::default()).to_pixels(px(16.)) * 1.25;
             assert!(
                 width >= content,
                 "{variant:?}: icon-only tab is {width:?}, narrower than its {content:?} content"

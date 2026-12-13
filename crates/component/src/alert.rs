@@ -8,7 +8,9 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme as _, Colorize, Icon, IconName, Sizable, Size, StyledExt, h_flex,
+    ActiveTheme as _, Colorize, Icon, IconName, Sizable, Size, StyledExt,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     text::{Text, TextViewStyle},
 };
 
@@ -224,34 +226,125 @@ impl RenderOnce for Alert {
                             .when(!self.banner, |this| {
                                 this.when_some(self.title, |this, title| {
                                     this.child(
-                                        div().w_full().truncate().font_semibold().child(title),
+                                        div()
+                                            .id("title")
+                                            .w_full()
+                                            .truncate()
+                                            .font_semibold()
+                                            // Drawn as a bare string, which GPUI keeps
+                                            // out of the accessibility tree.
+                                            .when(!title.is_empty(), |this| {
+                                                this.role(Role::Label).aria_value(title.clone())
+                                            })
+                                            .child(title),
                                     )
                                 })
                             })
-                            .child(
-                                self.message
-                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2))),
-                            ),
+                            .child(match self.message {
+                                // Drawn as a bare string, which GPUI keeps out of the
+                                // accessibility tree; a rich text view carries its own.
+                                Text::String(text) if !text.is_empty() => div()
+                                    .id("message")
+                                    .role(Role::Label)
+                                    .aria_value(text.clone())
+                                    .child(text)
+                                    .into_any_element(),
+                                message => message
+                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2)))
+                                    .into_any_element(),
+                            }),
                     ),
             )
             .when_some(self.on_close, |this, on_close| {
                 this.child(
-                    div()
-                        .id("close")
-                        .p_0p5()
-                        .rounded(cx.theme().radius)
-                        .hover(|this| this.bg(bg.opacity(0.8)))
-                        .active(|this| this.bg(bg.opacity(0.9)))
+                    Button::new("close")
+                        .icon(IconName::Close)
+                        .accessibility_label("Close")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
                         .on_click(move |ev, window, cx| {
                             on_close(ev, window, cx);
-                        })
-                        .child(
-                            Icon::new(IconName::Close)
-                                .with_size(self.size.max(Size::Medium))
-                                .flex_shrink_0(),
-                        ),
+                        }),
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Context, Render, TestAppContext, div, px, size};
+
+    use super::*;
+
+    struct Harness {
+        closed: Rc<Cell<usize>>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let closed = self.closed.clone();
+            div().tab_group().size_full().child(
+                Alert::info("alert", "Maintenance starts Friday at 22:00 UTC.")
+                    .title("Scheduled maintenance")
+                    .on_close(move |_, _, _| closed.set(closed.get() + 1)),
+            )
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (&mut gpui::VisualTestContext, Rc<Cell<usize>>) {
+        cx.update(crate::init);
+        let closed = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let closed = closed.clone();
+            move |_, _| Harness { closed }
+        });
+        cx.simulate_resize(size(px(400.), px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, closed)
+    }
+
+    /// The close control is an icon-only dismiss: it must be a named button a
+    /// keyboard user can reach and activate, not a bare clickable glyph.
+    #[gpui::test]
+    fn the_close_control_is_a_named_keyboard_button(cx: &mut TestAppContext) {
+        let (cx, closed) = open(cx);
+
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let close = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .find(|aria| aria["label"] == "Close")
+            .expect("a close control named for assistive technology");
+        assert_eq!(close["role"], "Button");
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_some(),
+                "the close control must be a keyboard focus stop"
+            );
+            window.draw(cx).clear(cx);
+        });
+        for key in ["enter", "space"] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+        assert_eq!(closed.get(), 2, "Enter and Space must close the alert");
     }
 }

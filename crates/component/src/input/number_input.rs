@@ -144,6 +144,11 @@ impl RenderOnce for NumberInput {
         let button_foreground = cx.theme().secondary_foreground;
         let button_hover = cx.theme().input.opacity(0.4);
         let button_active = cx.theme().input.opacity(0.6);
+        // A step button at the `min`/`max` bound is disabled on its own, and
+        // takes the ghost Button's disabled foreground. A disabled input dims
+        // the whole frame instead, so the buttons keep their color there.
+        let button_disabled_foreground = cx.theme().muted_foreground.opacity(0.5);
+        let input_disabled = self.disabled;
         let button_size = self.size;
         // The buttons sit inside the 1px frame, so their corners are a pixel
         // tighter than the frame's, or they paint over its inner curve.
@@ -169,6 +174,12 @@ impl RenderOnce for NumberInput {
                         .text_color(button_foreground)
                         .hover(move |this| this.bg(button_hover))
                         .active(move |this| this.bg(button_active))
+                        .when(!input_disabled, |this| {
+                            this.styles(|styles| {
+                                styles
+                                    .disabled(|style| style.text_color(button_disabled_foreground))
+                            })
+                        })
                         // The frame owns the control height, so the buttons fill it
                         // rather than setting their own and outgrowing the border.
                         .h_full()
@@ -204,6 +215,12 @@ impl RenderOnce for NumberInput {
                         .text_color(button_foreground)
                         .hover(move |this| this.bg(button_hover))
                         .active(move |this| this.bg(button_active))
+                        .when(!input_disabled, |this| {
+                            this.styles(|styles| {
+                                styles
+                                    .disabled(|style| style.text_color(button_disabled_foreground))
+                            })
+                        })
                         .h_full()
                         .map(|this| match button_size {
                             Size::XSmall | Size::Small => this.min_w_6(),
@@ -293,14 +310,24 @@ mod tests {
             some("2.25")
         );
 
-        // Step from empty value always steps into the range
+        // Incrementing an empty value steps into the range
         assert_eq!(
             step_value("", StepAction::Increment, 1., Some(10.), None),
             some("10")
         );
+        // With a `min`, an empty or intermediate value has nothing to
+        // decrement, so it stays as it is instead of being filled in
         assert_eq!(
             step_value("", StepAction::Decrement, 1., Some(10.), None),
-            some("10")
+            None
+        );
+        assert_eq!(
+            step_value("", StepAction::Decrement, 1., Some(-10.), None),
+            None
+        );
+        assert_eq!(
+            step_value("-", StepAction::Decrement, 1., Some(0.), None),
+            None
         );
         // Clamp to min/max
         assert_eq!(
@@ -409,6 +436,158 @@ mod interaction_tests {
             state.read_with(cx, |state, _| state.value().to_string()),
             "4"
         );
+    }
+
+    /// A step button that cannot move the value is disabled, and follows the
+    /// value and the range as they change.
+    #[gpui::test]
+    fn step_buttons_disable_at_bounds(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Modifiers, MouseButton};
+        use std::{cell::Cell, rc::Rc};
+
+        fn disabled(cx: &mut VisualTestContext, id: &'static str) -> bool {
+            button(cx, id).unwrap().disabled() == Some(true)
+        }
+        fn click(cx: &mut VisualTestContext, id: &'static str) {
+            let center = button(cx, id).unwrap().bounds().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+
+        cx.update(crate::init);
+        let (probe, mut cx) = cx.add_window_view(|window, cx| Probe {
+            state: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("10")
+                    .min(0.)
+                    .max(10.)
+            }),
+            show_stepper: true,
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+        draw(&mut cx);
+
+        // At `max`, only the increment button is disabled, and pressing it
+        // does nothing.
+        assert!(disabled(&mut cx, "increment"));
+        assert!(!disabled(&mut cx, "decrement"));
+        click(&mut cx, "increment");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.value().to_string()),
+            "10"
+        );
+
+        // Stepping down leaves the bound.
+        click(&mut cx, "decrement");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.value().to_string()),
+            "9"
+        );
+        assert!(!disabled(&mut cx, "increment"));
+        assert!(!disabled(&mut cx, "decrement"));
+
+        // A value set from outside reaches `min`.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value("0", window, cx));
+        });
+        draw(&mut cx);
+        assert!(disabled(&mut cx, "decrement"));
+        assert!(!disabled(&mut cx, "increment"));
+
+        // Moving the bounds notifies, so the buttons re-render.
+        let notified = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_min(Some(-5.), window, cx);
+                state.set_max(Some(0.), window, cx);
+            });
+        });
+        draw(&mut cx);
+        assert!(notified.get() > 0);
+        assert!(!disabled(&mut cx, "decrement"));
+        assert!(disabled(&mut cx, "increment"));
+
+        // Keyboard stepping updates them as well.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.simulate_keystrokes("down down down down down");
+        draw(&mut cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.value().to_string()),
+            "-5"
+        );
+        assert!(disabled(&mut cx, "decrement"));
+        assert!(!disabled(&mut cx, "increment"));
+    }
+
+    /// With a `min`, an empty value has nothing to decrement: the decrement
+    /// button is disabled and neither it nor the down arrow fills in a value.
+    /// Incrementing still starts the value, and without a `min` an empty value
+    /// steps down as before.
+    #[gpui::test]
+    fn empty_value_with_min_cannot_be_decremented(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Modifiers, MouseButton};
+
+        fn disabled(cx: &mut VisualTestContext, id: &'static str) -> bool {
+            button(cx, id).unwrap().disabled() == Some(true)
+        }
+        fn click(cx: &mut VisualTestContext, id: &'static str) {
+            let center = button(cx, id).unwrap().bounds().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        fn value(cx: &mut VisualTestContext, state: &Entity<InputState>) -> String {
+            state.read_with(cx, |state, _| state.value().to_string())
+        }
+
+        cx.update(crate::init);
+        let (probe, mut cx) = cx.add_window_view(|window, cx| Probe {
+            state: cx.new(|cx| InputState::new(window, cx).min(0.)),
+            show_stepper: true,
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+        draw(&mut cx);
+
+        assert!(disabled(&mut cx, "decrement"));
+        assert!(!disabled(&mut cx, "increment"));
+        click(&mut cx, "decrement");
+        assert_eq!(value(&mut cx, &state), "");
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.simulate_keystrokes("down");
+        draw(&mut cx);
+        assert_eq!(value(&mut cx, &state), "");
+
+        click(&mut cx, "increment");
+        assert_eq!(value(&mut cx, &state), "1");
+        assert!(!disabled(&mut cx, "decrement"));
+
+        // Clearing the value disables the decrement button again.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value("", window, cx));
+        });
+        draw(&mut cx);
+        assert!(disabled(&mut cx, "decrement"));
+
+        // Without a `min`, an empty value steps down as before.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_min(None, window, cx));
+        });
+        draw(&mut cx);
+        assert!(!disabled(&mut cx, "decrement"));
+        click(&mut cx, "decrement");
+        assert_eq!(value(&mut cx, &state), "-1");
     }
 
     /// The frame does not track the editor's focus handle (#3873: two painted

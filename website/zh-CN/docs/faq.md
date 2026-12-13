@@ -15,7 +15,7 @@ Longbridge 开发，不是 Zed 官方项目。
 ## `gpui-pre-*` 包是什么？
 
 它们是 Zed GPUI crate 的原样快照。由于 Zed 不定期向 crates.io 发布 GPUI，这些快照以
-`gpui-pre` 名称发布。[Release GPUI](https://github.com/longbridge/gpui-kit/blob/main/.github/workflows/release-gpui.yml)
+`gpui-pre` 名称发布。[Release GPUI](https://github.com/native-shell/publisher/blob/main/.github/workflows/gpui-pre.yml)
 工作流每周从 Zed 仓库发布一次新快照，并保留 Zed 的许可证与声明。GPUI Kit 固定使用其中一个快照作为默认后端，
 所以 `gpui-pre` 只是上游 GPUI 的包名，不是另一个框架。
 

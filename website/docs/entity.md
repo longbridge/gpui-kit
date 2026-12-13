@@ -124,7 +124,7 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(MessagePanel::new)
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

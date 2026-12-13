@@ -159,6 +159,21 @@ impl InputModeKind for EditorMode {
             .extras
             .overview_ruler_decorations
             .adjust_for_edit(range, new_len);
+        state.extras.lsp.inlay_hints.adjust(range, new_len);
+    }
+
+    fn adjust_annotations_batch(
+        state: &mut InputBaseState<Self>,
+        edits: &[(std::ops::Range<usize>, usize)],
+    ) {
+        state.extras.decorations.adjust_for_edits(edits);
+        state.extras.range_decorations.adjust_for_edits(edits);
+        state.extras.gutter_decorations.adjust_for_edits(edits);
+        state
+            .extras
+            .overview_ruler_decorations
+            .adjust_for_edits(edits);
+        state.extras.lsp.inlay_hints.adjust_batch(edits);
     }
 
     fn refresh_language_features(
@@ -221,6 +236,9 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.hide_context_menu(cx);
+        // The popover belongs to the text and caret it was asked about, so the
+        // edits, caret moves and blur that close the menus close it too.
+        state.dismiss_hover_popover(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -293,7 +311,22 @@ impl InputModeKind for EditorMode {
             .key_context("Input mode=editor")
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+    }
+}
+
+impl crate::input::kind::sealed::Sealed for EditorMode {
+    fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
+        &state.extras.lsp.inlay_hints.inlays
+    }
+
+    fn sync_inlay_hint_widths(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_inlay_hint_widths(window, cx);
     }
 }
 

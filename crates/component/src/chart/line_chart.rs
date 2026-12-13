@@ -386,6 +386,12 @@ where
     }
 }
 
+/// The y position of `value` on `y`, or `None` when the value has no finite
+/// position on the scale, such as a NaN or an infinity.
+fn finite_tick<Y: PlotValue>(y: &ScaleLinear<Y>, value: Y) -> Option<f32> {
+    y.tick(&value).filter(|tick| tick.is_finite())
+}
+
 impl<T, X, Y> Plot for LineChart<T, X, Y>
 where
     X: PartialEq + Into<SharedString> + 'static,
@@ -461,7 +467,7 @@ where
         let mut line = Line::new()
             .data(self.data.iter().enumerate())
             .x(move |(i, _)| x.tick_at(*i))
-            .y(move |(_, d)| y.tick(&y_fn(d)))
+            .y(move |(_, d)| finite_tick(&y, y_fn(d)))
             .stroke(stroke)
             .curve(self.curve)
             .stroke_width(2.);
@@ -531,7 +537,7 @@ where
         let index = x.nearest_index(position.x.as_f32());
         let d = self.data.get(index)?;
         let x_tick = x.tick_at(index)?;
-        let y_tick = y.tick(&y_fn(d))?;
+        let y_tick = finite_tick(&y, y_fn(d))?;
 
         Some(TooltipState::new(
             index,
@@ -608,5 +614,20 @@ mod tests {
             .1;
         assert_eq!(y.tick(&4.), y64.tick(&4.));
         assert_eq!(y.tick(&0.), y64.tick(&0.));
+    }
+
+    /// A NaN or infinite value has no finite position on the scale: it is
+    /// skipped instead of breaking the line's path.
+    #[test]
+    fn a_non_finite_value_has_no_position() {
+        use crate::plot::scale::ScaleLinear;
+
+        use super::finite_tick;
+
+        let y = ScaleLinear::new([0., 20.], [100., 0.]);
+        assert_eq!(finite_tick(&y, 10.), Some(50.));
+        assert_eq!(finite_tick(&y, f64::NAN), None);
+        assert_eq!(finite_tick(&y, f64::INFINITY), None);
+        assert_eq!(finite_tick(&y, f64::NEG_INFINITY), None);
     }
 }

@@ -147,6 +147,19 @@ Column::new("modified", "Modified")
     .descending() // Default descending
 ```
 
+### Freeze leading rows
+
+Build the state with `.frozen_rows(2)` to keep the first two data rows under
+the header. A short viewport may freeze fewer rows to leave room for scrolling.
+Read the current count with `frozen_row_count(cx)` after a viewport
+or row-height change. Use `set_frozen_rows(count, cx)` to change the requested count. Sorting and filtering can change which rows are
+at the top. Both the pinned rows and the scrolling rows follow column widths,
+fixed columns, and horizontal scrolling.
+
+`scroll_to_row` and selection events use table row indices. The range from
+`visible_range().rows()` or `visible_rows_changed` excludes the frozen prefix.
+The frozen rows are at indices `0..state.frozen_row_count(cx)`.
+
 ### Virtual Scrolling for Large Datasets
 
 The table automatically handles virtual scrolling for optimal performance:
@@ -210,6 +223,18 @@ impl TableDelegate for MyTableDelegate {
     }
 }
 ```
+
+### Multi-column sorting
+
+Build the state with `.multi_sort(true)` and implement
+`TableDelegate::perform_multi_sort` to order your rows. The callback receives
+column keys and directions in descending order of priority. An empty slice
+restores your default ordering. Sort indicators show priority next to the arrow.
+Click a sort control to use that column alone, or Shift-click to change that
+column while preserving the others. On a focused sort control, Enter replaces
+the ordering and Shift+Enter extends it. Directions cycle descending, ascending,
+and unsorted. Use unique `Column::key` values so the order follows column
+reordering. When fitting a column, leave room for its priority number.
 
 ### ContextMenu
 
@@ -521,7 +546,29 @@ DataTable::new(&state)
     .scrollbar_mode(ScrollbarMode::Always)
 ```
 
+#### Per-Column Header Backgrounds
+
+Implement `TableDelegate::th_bg` to fill a whole column header, including its padding and the areas behind its sort control and resize handles. Return `None` to use the table header's background.
+
+```rust
+// In your TableDelegate implementation
+fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
+    (col_ix == 0).then(|| cx.theme().tokens.secondary.into())
+}
+```
+
+`render_th` supplies the content of the header cell.
+
 ## Examples
+
+### Filtering, row groups, and inline editing
+
+Run `cargo run -p gpui-kit --example data_table_workflows` for an order table
+with two column filters, collapsible warehouse groups, and editable quantities.
+It keeps application records separate from the visible rows returned by
+`TableDelegate`. Changing a filter or collapsing a group reconciles selection by
+row identity. The inline editor commits by order ID, so a display index never
+acts as the write target.
 
 ### Financial Data Table
 

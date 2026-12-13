@@ -126,6 +126,11 @@ fn semantic_owner_follows_the_keyboard_editor(cx: &mut TestAppContext) {
         press(handle, key, cx);
         assert_focus(handle, &view, expected, cx);
         cx.update_window(handle.into(), |_, window, _cx| {
+            assert_eq!(
+                window.find_all_by_role(gpui_kit::Role::TextInput).len(),
+                INPUT_IDS.len(),
+                "delegated input frames must not emit duplicate TextInput nodes",
+            );
             for (ix, id) in INPUT_IDS.into_iter().enumerate() {
                 // A text node reports editor focus, not focus in an independent
                 // prefix/suffix control inside the enclosing input frame.

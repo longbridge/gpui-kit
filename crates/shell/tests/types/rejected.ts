@@ -1,6 +1,6 @@
 import { div, Background } from 'gpui-kit';
 import { Button, Spinner, Empty, EmptyHeader, EmptyMedia } from 'gpui-component';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, TextareaState } from 'gpui-component';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, TextareaState, EditorState } from 'gpui-component';
 
 // @ts-expect-error Group sizing uses the standard control tiers.
 new InputGroup('group').size('icon-small');
@@ -14,6 +14,11 @@ new InputGroupButton('button').icon(123);
 new InputGroupButton('button').variant('custom');
 // @ts-expect-error A single-line part requires InputState.
 new InputGroupInput(TextareaState());
+// @ts-expect-error An editor's tab size is a number of columns.
+EditorState('x').set_tab_size('4');
+// @ts-expect-error Soft wrap is switched with a boolean.
+EditorState('x').set_soft_wrap('on');
+
 // @ts-expect-error Buttons size through the standard control tiers, not icon variants.
 new InputGroupButton('button').size('icon-small');
 

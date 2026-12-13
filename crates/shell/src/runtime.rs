@@ -24,6 +24,7 @@ use gpui::{
 use gpui_base::{
     Button, ColorTokens, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
+use smallvec::SmallVec;
 
 use crate::{spec::CallbackId, view::ScriptView};
 
@@ -224,6 +225,10 @@ impl ApplicationGeneration {
         self.active.get()
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn retire(&self) {
         tracing::trace!(
             application_generation = self.id,
@@ -293,11 +298,15 @@ pub(crate) struct CallbackArena<T> {
     next_generation: u64,
     next_callback: CallbackId,
     /// The generation currently being recorded, if a build is open.
-    building: Option<(u64, Vec<(CallbackId, CallbackEntry<T>)>)>,
-    /// Committed callbacks, indexed by their runtime-unique id. The generation
-    /// remains beside each entry so dropping a snapshot can retire its whole
-    /// group without making callback lookup linear in the number of handlers.
-    live: HashMap<CallbackId, (u64, CallbackEntry<T>)>,
+    building: Option<u64>,
+    /// Reusable staging buffer for the open generation so single-callback rows
+    /// do not allocate a fresh `Vec` per frame.
+    staged: Vec<(CallbackId, CallbackEntry<T>)>,
+    /// Committed callbacks, indexed by their runtime-unique id.
+    live: HashMap<CallbackId, CallbackEntry<T>>,
+    /// Committed callback ids grouped by generation so dropping a snapshot
+    /// retires only its own handlers in O(k) without scanning `live`.
+    by_generation: HashMap<u64, SmallVec<[CallbackId; 4]>>,
 }
 
 impl<T> Default for CallbackArena<T> {
@@ -306,7 +315,9 @@ impl<T> Default for CallbackArena<T> {
             next_generation: 0,
             next_callback: 0,
             building: None,
+            staged: Vec::new(),
             live: HashMap::new(),
+            by_generation: HashMap::new(),
         }
     }
 }
@@ -317,14 +328,16 @@ impl<T: Clone> CallbackArena<T> {
     }
 
     pub(crate) fn checkpoint(&self) -> usize {
-        self.building
-            .as_ref()
-            .map_or(0, |(_, entries)| entries.len())
+        if self.building.is_some() {
+            self.staged.len()
+        } else {
+            0
+        }
     }
 
     pub(crate) fn rollback_to(&mut self, checkpoint: usize) {
-        if let Some((_, entries)) = self.building.as_mut() {
-            entries.truncate(checkpoint);
+        if self.building.is_some() {
+            self.staged.truncate(checkpoint);
         }
     }
 
@@ -336,32 +349,42 @@ impl<T: Clone> CallbackArena<T> {
             .next_generation
             .checked_add(1)
             .expect("a shell runtime exhausted its callback generations");
-        self.building = Some((generation, Vec::new()));
+        self.staged.clear();
+        self.building = Some(generation);
         generation
     }
 
     /// Publishes the open generation, so its handlers become callable.
-    pub(crate) fn commit(&mut self) {
-        if let Some((generation, entries)) = self.building.take() {
-            self.live.extend(
-                entries
-                    .into_iter()
-                    .map(|(id, entry)| (id, (generation, entry))),
-            );
+    ///
+    /// Returns `true` if at least one handler was published; empty generations
+    /// are omitted from `by_generation` so retiring them is a no-op.
+    pub(crate) fn commit(&mut self) -> bool {
+        let Some(generation) = self.building.take() else {
+            return false;
+        };
+        if self.staged.is_empty() {
+            return false;
         }
+        let mut ids = SmallVec::with_capacity(self.staged.len());
+        self.live.reserve(self.staged.len());
+        for (id, entry) in self.staged.drain(..) {
+            ids.push(id);
+            self.live.insert(id, entry);
+        }
+        self.by_generation.insert(generation, ids);
+        true
     }
 
     /// Whether the open generation has registered any handler yet.
     pub(crate) fn has_staged(&self) -> bool {
-        self.building
-            .as_ref()
-            .is_some_and(|(_, entries)| !entries.is_empty())
+        self.building.is_some() && !self.staged.is_empty()
     }
 
     /// Drops the open generation. A failed script render must not leave
     /// callable handlers behind.
     pub(crate) fn abort(&mut self) {
         self.building = None;
+        self.staged.clear();
     }
 
     /// Empties the open generation without closing it.
@@ -371,42 +394,52 @@ impl<T: Clone> CallbackArena<T> {
     /// rather than stack its handlers on the abandoned ones. The generation
     /// number survives, because the caller is already holding it.
     pub(crate) fn rollback(&mut self) {
-        if let Some((_, entries)) = self.building.as_mut() {
-            entries.clear();
+        if self.building.is_some() {
+            self.staged.clear();
         }
     }
 
     /// Releases the handlers of one committed generation, called when the
     /// snapshot that owns them is dropped.
     pub(crate) fn retire(&mut self, generation: u64) {
-        self.live
-            .retain(|_, (live_generation, _)| *live_generation != generation);
+        if let Some(ids) = self.by_generation.remove(&generation) {
+            for id in ids {
+                self.live.remove(&id);
+            }
+        }
     }
 
     /// Retains only callbacks accepted by `keep`, including a generation still
     /// being staged. Release uses this to retire an owner's current and
     /// previous generations even when a GPUI frame still retains the entity.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&CallbackEntry<T>) -> bool) {
-        if let Some((_, entries)) = self.building.as_mut() {
-            entries.retain(|(_, entry)| keep(entry));
+        if self.building.is_some() {
+            self.staged.retain(|(_, entry)| keep(entry));
         }
-        self.live.retain(|_, (_, entry)| keep(entry));
+        let before = self.live.len();
+        self.live.retain(|_, entry| keep(entry));
+        if self.live.len() != before {
+            self.by_generation.retain(|_, ids| {
+                ids.retain(|id| self.live.contains_key(id));
+                !ids.is_empty()
+            });
+        }
     }
 
     pub(crate) fn push(&mut self, entry: CallbackEntry<T>) -> CallbackId {
-        let Some((_, entries)) = self.building.as_mut() else {
+        if self.building.is_none() {
             // Reached only if a handler is registered outside a script render,
             // which is a host bug. An id no lookup can match is the harmless
             // answer.
             tracing::error!("a callback was registered outside a snapshot build");
             return CallbackId::MAX;
-        };
+        }
         let id = self.next_callback;
         self.next_callback = self
             .next_callback
             .checked_add(1)
             .expect("a shell runtime exhausted its callback ids");
-        entries.push((id, entry));
+        self.staged.push((id, entry));
         id
     }
 
@@ -426,8 +459,13 @@ impl<T: Clone> CallbackArena<T> {
         self.live.keys().copied().collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn generation_count(&self) -> usize {
+        self.by_generation.len()
+    }
+
     pub(crate) fn get(&self, id: CallbackId) -> Option<CallbackEntry<T>> {
-        self.live.get(&id).map(|(_, entry)| entry.clone())
+        self.live.get(&id).cloned()
     }
 
     /// Releases every stored handler.
@@ -437,7 +475,9 @@ impl<T: Clone> CallbackArena<T> {
     /// released after its runtime aborts the process.
     pub(crate) fn clear(&mut self) {
         self.building = None;
+        self.staged.clear();
         self.live.clear();
+        self.by_generation.clear();
     }
 }
 
@@ -1252,6 +1292,55 @@ mod identity_tests {
         arena.retire(later_generation);
         assert_eq!(arena.get(first).map(|entry| entry.value), Some(1));
         assert!(arena.get(later).is_none());
+        assert_eq!(arena.generation_count(), 1);
+    }
+
+    #[test]
+    fn callback_arena_generation_index_skips_empty_commits_and_stays_in_sync_with_retain() {
+        let mut arena = CallbackArena::default();
+
+        // Empty generation commit publishes nothing and adds no index bucket.
+        let empty = arena.begin();
+        assert!(!arena.commit());
+        assert_eq!(arena.len(), 0);
+        assert_eq!(arena.generation_count(), 0);
+        arena.retire(empty);
+
+        // Two populated generations: gen_a has callbacks 1 & 2, gen_b has callback 3.
+        let gen_a = arena.begin();
+        let cb_1 = arena.push(callback(1));
+        let cb_2 = arena.push(callback(2));
+        assert!(arena.commit());
+
+        let gen_b = arena.begin();
+        let cb_3 = arena.push(callback(3));
+        assert!(arena.commit());
+
+        assert_eq!(arena.len(), 3);
+        assert_eq!(arena.generation_count(), 2);
+
+        // Retain drops callback 1 (partial prune of gen_a) and callback 3 (full prune of gen_b).
+        arena.retain(|entry| entry.value == 2);
+        assert_eq!(arena.len(), 1);
+        assert_eq!(arena.generation_count(), 1);
+        assert!(arena.get(cb_1).is_none());
+        assert_eq!(arena.get(cb_2).map(|entry| entry.value), Some(2));
+        assert!(arena.get(cb_3).is_none());
+
+        // Retiring the already-pruned gen_b is a harmless no-op; retiring gen_a clears cb_2.
+        arena.retire(gen_b);
+        assert_eq!(arena.len(), 1);
+        arena.retire(gen_a);
+        assert_eq!(arena.len(), 0);
+        assert_eq!(arena.generation_count(), 0);
+
+        // Clear resets staged, live, and generation index together.
+        let _staged = arena.begin();
+        arena.push(callback(9));
+        arena.clear();
+        assert!(!arena.is_building());
+        assert_eq!(arena.len(), 0);
+        assert_eq!(arena.generation_count(), 0);
     }
 
     /// The id is joined onto the user's data directory, so an unchecked one

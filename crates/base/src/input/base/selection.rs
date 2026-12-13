@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use ropey::Rope;
 use sum_tree::Bias;
 
-use super::{InputBaseState, RopeExt as _};
+use super::{InputBaseState, RopeExt as _, cursor::CursorSelection};
 use crate::text_boundary::word_range_from_chars;
 
 /// Unique identifier for a cursor/selection.
@@ -16,6 +16,21 @@ impl CursorId {
     pub(super) fn new(id: usize) -> Self {
         Self(id)
     }
+}
+
+/// Whether a double or triple click selected a word or a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionUnitKind {
+    Word,
+    Line,
+}
+
+/// The word or line a double or triple click selected. A drag from the click
+/// keeps it selected and extends the selection by whole units.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SelectionUnit {
+    pub(super) range: CursorSelection,
+    pub(super) kind: SelectionUnitKind,
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
@@ -38,7 +53,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(range.start, range.end);
-        self.selected_word_range = Some(*self.active_selection());
+        self.selected_unit = Some(SelectionUnit {
+            range: *self.active_selection(),
+            kind: SelectionUnitKind::Word,
+        });
         cx.notify()
     }
 
@@ -50,8 +68,39 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(range.start, range.end);
-        self.selected_word_range = None;
+        self.selected_unit = Some(SelectionUnit {
+            range: *self.active_selection(),
+            kind: SelectionUnitKind::Line,
+        });
         cx.notify()
+    }
+
+    /// Moves `offset` past the unit a double or triple click selected out to
+    /// the far edge of the word or line there, so a drag extends by whole units.
+    pub(super) fn snap_to_selected_unit(&self, offset: usize) -> usize {
+        let Some(selected) = self.selected_unit else {
+            return offset;
+        };
+        let forward = offset > selected.range.end;
+        if !forward && offset >= selected.range.start {
+            return offset;
+        }
+        match selected.kind {
+            SelectionUnitKind::Word => {
+                // Going forward, the pointer has passed the character before it.
+                let at = if forward {
+                    self.text.clip_offset(offset - 1, Bias::Left)
+                } else {
+                    offset
+                };
+                TextSelector::word_range(&self.text, at)
+                    .map_or(offset, |word| if forward { word.end } else { word.start })
+            }
+            SelectionUnitKind::Line => {
+                let line = TextSelector::line_range(&self.text, offset);
+                if forward { line.end } else { line.start }
+            }
+        }
     }
 }
 
@@ -77,10 +126,18 @@ impl TextSelector {
     ///
     /// Returns the start and end offsets of the selected word.
     pub(crate) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
-        let offset = text.clip_offset(offset, Bias::Left);
-        let Some(char) = text.char_at(offset) else {
-            return None;
-        };
+        let mut offset = text.clip_offset(offset, Bias::Left);
+        if offset == text.len() {
+            // A click past the last character, as on a Latin word or number that
+            // ends a right-to-left paragraph, selects the word ending there.
+            let last = text
+                .chars_at(offset)
+                .reversed()
+                .next()
+                .filter(|c| !matches!(c, '\n' | '\r'))?;
+            offset -= last.len_utf8();
+        }
+        let char = text.char_at(offset)?;
 
         let end = offset + char.len_utf8();
         let prev_chars = text.chars_at(offset).reversed().take(128);
@@ -140,6 +197,16 @@ mod tests {
             let actual = range.map(|r| rope.slice(r).to_string());
             let expect = expected.map(|s| s.to_string());
             assert_eq!(actual, expect, "line {}, column {}", line, column);
+        }
+    }
+
+    #[test]
+    fn test_word_range_rtl() {
+        for &(text, clicked, expected) in crate::text_boundary::tests::RTL_WORD_CASES {
+            let rope = Rope::from(text);
+            let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
+            let actual = TextSelector::word_range(&rope, offset).map(|r| rope.slice(r).to_string());
+            assert_eq!(actual.as_deref(), expected, "{text:?} at {offset}");
         }
     }
 

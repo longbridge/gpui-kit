@@ -122,6 +122,10 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["syntect"] }
 
 With both enabled, `tree-sitter` is used.
 
+Both build for WebAssembly. There the `tree-sitter` grammars need a C toolchain
+that targets wasm32, and eight of them are not available yet; see
+[WebAssembly](../docs/webassembly.md#syntax-highlighting).
+
 ## Editor options
 
 ```rust
@@ -216,6 +220,27 @@ If the completion menu is already open, the command preserves its selection.
 Otherwise it cancels the previous overlay request and inline suggestion and
 closes code actions before requesting completions. Late results cannot reopen
 suggestions after editing, moving the caret, dismissing, or losing focus.
+
+## Hover from the keyboard
+
+`ShowHover` asks the `HoverProvider` about the caret and opens the same hover
+popover that resting the mouse on the text shows, so keyboard and screen-reader
+users can reach it. Like `ShowCompletions`, it has **no default shortcut**.
+
+```rust
+use gpui_kit::component::input::ShowHover;
+
+// Dispatch to the focused editor from an application command.
+window.dispatch_action(Box::new(ShowHover), cx);
+
+// Or address a specific editor; this also focuses it.
+editor.update(cx, |state, cx| state.show_hover(window, cx));
+```
+
+The popover opens without the mouse delay and is anchored to the word at the
+caret, or to the range the provider returns. Escape, editing, moving the caret
+and losing focus close it; a late answer is dropped once any of those happened.
+Disabled editors, editors without a provider, and IME preedit issue no request.
 
 ## Keyboard shortcuts and column selection
 
@@ -723,6 +748,10 @@ To preserve selection direction across editor views, save `selected_range()`
 and `is_selection_reversed()` together. Restore them with
 `set_selected_range_with_direction(range, reversed, cx)`. The range uses UTF-8
 byte offsets; `set_selected_range` continues to treat an empty range as a caret.
+
+With multiple cursors, save `selections()` instead and restore it with
+`set_selections(selections, cx)`. Each entry pairs a range with whether it is
+reversed, and the active selection comes first.
 
 ## Sizing to content
 

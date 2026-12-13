@@ -22,6 +22,7 @@ pub mod animation;
 pub mod async_util;
 mod auto_scroll;
 mod avatar;
+mod beyond_window;
 mod button;
 mod calendar;
 mod checkbox;
@@ -125,6 +126,9 @@ pub use element_ext::ElementExt;
 // public API.
 #[doc(hidden)]
 pub use a11y_disabled::A11yDisabledExt;
+#[doc(hidden)]
+pub use beyond_window::popups_beyond_window;
+pub use beyond_window::set_popups_beyond_window;
 pub use event::{InteractiveElementExt, OngoingScrollExt};
 pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
@@ -203,10 +207,11 @@ pub use switch::{
 pub use table::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 pub use tabs::{Tab, TabStyles, Tabs};
 pub use text::{
-    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, TableData,
-    TaskToggleEvent, Text, TextView, TextViewDefaults, TextViewMotion, TextViewPlugin,
-    TextViewState, TextViewStyle, html, markdown, markdown_ast,
+    CaretAffinity, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode,
+    MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
+    SelectionFormat, SourceHit, TableData, TaskToggleEvent, Text, TextView, TextViewDefaults,
+    TextViewMotion, TextViewPlugin, TextViewSelection, TextViewState, TextViewStyle, html,
+    markdown, markdown_ast,
 };
 pub use text_selection::{
     TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,

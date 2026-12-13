@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::text_boundary::is_word_character;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CharType {
     /// a-z, A-Z, 0-9, _
@@ -12,26 +14,10 @@ pub(crate) enum CharType {
     Other,
 }
 
-/// Implementation based on <https://github.com/zed-industries/zed/blob/main/crates/gpui/src/text_system/line_wrapper.rs>
-fn is_word_char(c: char) -> bool {
-    matches!(c, '_')
-        // ASCII alphanumeric characters, for English, numbers: `Hello123`, etc.
-        || c.is_ascii_alphanumeric()
-        // Latin script in Unicode for French, German, Spanish, etc.
-        || matches!(c, '\u{00C0}'..='\u{00FF}')
-        || matches!(c, '\u{0100}'..='\u{017F}')
-        || matches!(c, '\u{0180}'..='\u{024F}')
-        // Cyrillic for Russian, Ukrainian, etc.
-        || matches!(c, '\u{0400}'..='\u{04FF}')
-        // Vietnamese
-        || matches!(c, '\u{1E00}'..='\u{1EFF}')
-        || matches!(c, '\u{0300}'..='\u{036F}')
-}
-
 impl From<char> for CharType {
     fn from(c: char) -> Self {
         match c {
-            c if is_word_char(c) => CharType::Word,
+            c if is_word_character(c) => CharType::Word,
             c if c == '\n' || c == '\r' => CharType::Newline,
             c if c.is_whitespace() => CharType::Whitespace,
             _ => CharType::Other,
@@ -137,6 +123,14 @@ mod tests {
         assert_eq!(CharType::from('ö'), CharType::Word);
         assert_eq!(CharType::from('ü'), CharType::Word);
         assert_eq!(CharType::from('д'), CharType::Word);
+        assert_eq!(CharType::from('م'), CharType::Word);
+        assert_eq!(CharType::from('\u{064E}'), CharType::Word);
+        assert_eq!(CharType::from('٢'), CharType::Word);
+        assert_eq!(CharType::from('ש'), CharType::Word);
+        assert_eq!(CharType::from('\u{05B8}'), CharType::Word);
+        assert_eq!(CharType::from('،'), CharType::Other);
+        assert_eq!(CharType::from('؟'), CharType::Other);
+        assert_eq!(CharType::from('\u{05BE}'), CharType::Other);
     }
 
     #[test]
@@ -168,5 +162,17 @@ mod tests {
             let actual = word_range_at(text, offset).map(|range| text[range].to_string());
             assert_eq!(actual.as_deref(), expected, "offset {offset}");
         }
+
+        let text = "قَالَ مُحَمَّدٌ، שָׁלוֹם GPUI";
+        for (clicked, expected) in [("قَالَ", "قَالَ"), ("حَمَّدٌ", "مُحَمَّدٌ"), ("،", "،"), ("לוֹם", "שָׁלוֹם")]
+        {
+            let offset = text.find(clicked).unwrap();
+            let actual = word_range_at(text, offset).map(|range| &text[range]);
+            assert_eq!(actual, Some(expected), "offset {offset}");
+        }
+        assert_eq!(
+            word_range_at(text, text.len()).map(|range| &text[range]),
+            Some("GPUI")
+        );
     }
 }

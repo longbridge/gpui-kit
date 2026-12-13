@@ -27,21 +27,24 @@ Keep application state in an [Entity](./entity). Use `Window` when an operation 
 
 ## Open and own a window
 
-Call `gpui_kit::init(cx)` before opening windows. `gpui_kit::open_window` creates a GPUI window with a Base `Root` around the view returned by the builder. It returns both a window handle and the application content Entity, so the app can retain the part it owns:
+Call `gpui_kit::init(cx)` before opening windows. `gpui_kit::open_window` creates a GPUI window with a Base `Root` around the view returned by the builder. The window opens asynchronously: it returns a task that resolves to both a window handle and the application content Entity, so the app can retain the part it owns. Dropping the task before it finishes cancels the request.
 
 ```rust
 use gpui_kit::*;
 
 application().run(|cx| {
     init(cx);
-    let (window_handle, workspace) = open_window(
+    let opening = open_window(
         WindowOptions::default(),
         cx,
         |window, cx| cx.new(|cx| Workspace::new(window, cx)),
-    )
-    .expect("open workspace window");
-
-    // Retain the handles in an application owner if later work needs them.
+    );
+    cx.spawn(async move |_| {
+        let (window_handle, workspace) = opening.await?;
+        // Retain the handles in an application owner if later work needs them.
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
 });
 ```
 
@@ -115,7 +118,7 @@ fn main() {
             window.set_window_title("First title");
             cx.new(|_| WindowPractice { renamed: false })
         })
-        .expect("open practice window");
+        .detach_and_log_err(cx);
     });
 }
 ```

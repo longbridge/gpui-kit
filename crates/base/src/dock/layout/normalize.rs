@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::Pixels;
 
 use super::node::{NodeKind, PaneNode};
@@ -42,7 +44,10 @@ impl PaneTree {
     /// snapshot of the previous tree has to be kept to reach it.
     pub(crate) fn normalize_reporting(&mut self) -> bool {
         let changed = self.run_normalize_passes().1;
-        debug_assert!(self.is_normalized(), "normalize did not reach a fixpoint");
+        debug_assert!(
+            self.is_normalized(),
+            "normalize did not reach a fixpoint, or a panel appears twice"
+        );
         changed
     }
 
@@ -91,9 +96,12 @@ impl PaneTree {
         self.run_normalize_passes().0
     }
 
-    /// Whether the tree satisfies every structural invariant.
+    /// Whether the tree satisfies every structural invariant, and holds each
+    /// panel once. `normalize` cannot repair a duplicate, so edits and builders
+    /// must never create one.
     pub(crate) fn is_normalized(&self) -> bool {
         let mut ok = true;
+        let mut seen = HashSet::new();
         let root_id = self.root().id();
         self.root().walk(&mut |node| match node.kind_ref() {
             NodeKind::Split {
@@ -112,6 +120,7 @@ impl PaneTree {
             }
             NodeKind::Tabs { panels, active_ix } => {
                 ok &= panels.is_empty() || *active_ix < panels.len();
+                ok &= panels.iter().all(|panel| seen.insert(*panel));
                 if node.id() != root_id {
                     ok &= !panels.is_empty();
                 }
@@ -511,5 +520,13 @@ mod tests {
             vec![panel(1), panel(2)],
             "every panel survives the collapse, in order"
         );
+    }
+
+    #[test]
+    fn a_tree_holding_a_panel_twice_is_not_normalized() {
+        let mut tree = PaneTree::new(RootKind::Any);
+        tree.set_root_tabs_for_test(vec![panel(1), panel(2), panel(1)], 0);
+
+        assert!(!tree.is_normalized());
     }
 }

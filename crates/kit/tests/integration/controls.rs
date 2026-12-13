@@ -463,7 +463,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     let selected = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.selected);
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.within("plan").click(1usize, cx)
+        window.within("plan").click("pro", cx)
     })
     .unwrap();
     assert_eq!(
@@ -473,7 +473,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     );
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.within("plan").click(0usize, cx)
+        window.within("plan").click("free", cx)
     })
     .unwrap();
     assert_eq!(selected(cx), Some(0));
@@ -486,7 +486,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("plan").click(0usize, cx);
+        window.within("plan").click("free", cx);
     })
     .unwrap();
     assert_eq!(

@@ -17,7 +17,7 @@ Zed project.
 
 They are unmodified snapshots of Zed's GPUI crates, published to crates.io under
 the `gpui-pre` name because Zed does not publish GPUI there regularly. The
-[Release GPUI](https://github.com/longbridge/gpui-kit/blob/main/.github/workflows/release-gpui.yml)
+[Release GPUI](https://github.com/native-shell/publisher/blob/main/.github/workflows/gpui-pre.yml)
 workflow publishes a fresh snapshot from Zed's repository every week, with Zed's
 license and notices intact. GPUI Kit pins one snapshot as its default backend,
 so `gpui-pre` is a package name for upstream GPUI, not a separate framework.

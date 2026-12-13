@@ -125,45 +125,42 @@ impl Label {
         }
     }
 
-    fn highlight_ranges(&self, total_length: usize) -> Vec<Range<usize>> {
+    fn highlight_ranges(&self, full_text: &str) -> Vec<Range<usize>> {
         let mut ranges = Vec::new();
-        let full_text = self.full_text();
 
         if self.secondary.is_some() {
             ranges.push(0..self.label.len());
-            ranges.push(self.label.len()..total_length);
+            ranges.push(self.label.len()..full_text.len());
         }
 
         if let Some(matched) = &self.highlights_text {
             let matched_str = matched.as_str();
             if !matched_str.is_empty() {
                 let search_lower = matched_str.to_lowercase();
-                let full_text_lower = full_text.to_lowercase();
+                let (full_text_lower, offsets) = lowercase_with_offsets(full_text);
 
                 if matched.is_prefix() {
                     // For prefix matching, only check if the text starts with the search term
                     if full_text_lower.starts_with(&search_lower) {
-                        ranges.push(0..matched_str.len());
+                        ranges.push(0..offsets[search_lower.len() - 1].end);
                     }
                 } else {
                     // For full matching, find all occurrences
                     let mut search_start = 0;
                     while let Some(pos) = full_text_lower[search_start..].find(&search_lower) {
                         let match_start = search_start + pos;
-                        let match_end = match_start + matched_str.len();
+                        let match_end = match_start + search_lower.len();
 
-                        if match_end <= full_text.len() {
-                            ranges.push(match_start..match_end);
-                        }
+                        ranges.push(offsets[match_start].start..offsets[match_end - 1].end);
 
                         search_start = match_start + 1;
-                        while !full_text.is_char_boundary(search_start)
-                            && search_start < full_text.len()
+                        while search_start < full_text_lower.len()
+                            && !full_text_lower.is_char_boundary(search_start)
                         {
                             search_start += 1;
                         }
 
-                        if search_start >= full_text.len() {
+                        if search_start >= full_text_lower.len() {
                             break;
                         }
                     }
@@ -176,14 +173,14 @@ impl Label {
 
     fn measure_highlights(
         &self,
-        length: usize,
+        text: &str,
         cx: &mut App,
     ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
         if self.masked {
             return None;
         }
 
-        let ranges = self.highlight_ranges(length);
+        let ranges = self.highlight_ranges(text);
         if ranges.is_empty() {
             return None;
         }
@@ -226,13 +223,12 @@ impl Styled for Label {
 impl RenderOnce for Label {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut text = self.full_text();
-        let chars_count = text.chars().count();
 
         if self.masked {
-            text = SharedString::from(MASKED.repeat(chars_count))
+            text = SharedString::from(MASKED.repeat(text.chars().count()))
         };
 
-        let highlights = self.measure_highlights(text.len(), cx);
+        let highlights = self.measure_highlights(&text, cx);
         // Plain text is not in the accessibility tree, so the label carries
         // it. A masked label keeps its text out of the tree.
         let accessible_text = (!self.masked && !text.is_empty()).then(|| text.clone());
@@ -274,49 +270,52 @@ pub(crate) fn highlight_matches(text: SharedString, query: &str, cx: &App) -> St
     StyledText::new(text).with_highlights(highlights)
 }
 
-/// The byte ranges of `text` that case-insensitively equal `query`, without
-/// overlaps.
+/// `text` lowercased, with the byte range in `text` of the character behind
+/// every byte of the lowercase form.
+///
+/// Lowercasing is not byte-for-byte: `İ` becomes two characters and `ẞ` a
+/// shorter one. Mapping the lowercased offsets back keeps a match range on
+/// character boundaries.
+fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
+    let lower = text.to_lowercase();
+    let mut offsets = Vec::with_capacity(lower.len());
+    for (start, ch) in text.char_indices() {
+        let range = start..start + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            for _ in 0..lower_ch.len_utf8() {
+                offsets.push(range.clone());
+            }
+        }
+    }
+    debug_assert_eq!(offsets.len(), lower.len());
+    (lower, offsets)
+}
+
+/// The byte ranges of `text` covering each case-insensitive occurrence of
+/// `query`, at whole characters and without overlaps.
 fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .collect::<Vec<_>>();
+    let query = query.to_lowercase();
     let mut ranges = Vec::new();
     if query.is_empty() {
         return ranges;
     }
 
-    let mut next_start = 0;
-    for (start, _) in text.char_indices() {
-        if start < next_start {
-            continue;
-        }
-        if let Some(len) = match_len(&text[start..], &query) {
-            ranges.push(start..start + len);
-            next_start = start + len;
+    let (lower, offsets) = lowercase_with_offsets(text);
+    let mut search_start = 0;
+    while let Some(pos) = lower[search_start..].find(&query) {
+        let start = search_start + pos;
+        let end = start + query.len();
+        ranges.push(offsets[start].start..offsets[end - 1].end);
+
+        // A match can end inside a character whose lowercase expands, so skip
+        // the rest of that character and keep the ranges apart.
+        search_start = end.max(start + 1);
+        while search_start < lower.len() && offsets[search_start] == offsets[search_start - 1] {
+            search_start += 1;
         }
     }
 
     ranges
-}
-
-/// The byte length of the start of `text` whose lowercase form is `query`.
-fn match_len(text: &str, query: &[char]) -> Option<usize> {
-    let mut rest = query;
-    for (offset, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
-            let (first, tail) = rest.split_first()?;
-            if *first != lower {
-                return None;
-            }
-            rest = tail;
-        }
-        if rest.is_empty() {
-            return Some(offset + ch.len_utf8());
-        }
-    }
-
-    None
 }
 
 #[cfg(test)]
@@ -332,7 +331,36 @@ mod tests {
         assert_eq!(match_ranges("Rust", ""), Vec::<Range<usize>>::new());
         assert_eq!(match_ranges("Café Crème", "CRÈ"), vec![6..10]);
         assert_eq!(match_ranges("İstanbul", "i̇s"), vec![0..3]);
-        assert_eq!(match_ranges("İstanbul", "i"), Vec::<Range<usize>>::new());
+        // Lowercasing expands `İ`, so `i` matches the whole character, as the
+        // searchable lists' `to_lowercase().contains` filter already does.
+        assert_eq!(match_ranges("İstanbul", "i"), vec![0..2]);
+        // `Σ` at the end of a word lowercases to `ς`, so only `ς` matches there.
+        assert_eq!(match_ranges("ΟΣ", "ς"), vec![2..4]);
+        assert_eq!(match_ranges("ΟΣ", "σ"), Vec::<Range<usize>>::new());
+    }
+
+    /// Lowercasing can change a character's byte length (`İ` becomes two
+    /// characters and `ẞ` a shorter one), so a range found in the lowercased
+    /// copy cannot be reused as an offset into the original text.
+    #[test]
+    fn highlights_stay_on_character_boundaries_when_lowercasing_changes_length() {
+        let text = "İstanbul";
+        let label = Label::new(text).highlights("i");
+        assert_eq!(label.highlight_ranges(text), vec![0..2]);
+
+        let label = Label::new(text).highlights(HighlightsMatch::Prefix("i".into()));
+        assert_eq!(label.highlight_ranges(text), vec![0..2]);
+
+        // `ẞ` lowercases to the shorter `ß`, which used to shift the range
+        // inside the `ẞ`.
+        let text = "ẞx";
+        let label = Label::new(text).highlights("x");
+        assert_eq!(label.highlight_ranges(text), vec![3..4]);
+
+        // An expanding match is found at every occurrence, not only the first.
+        let text = "İİ";
+        let label = Label::new(text).highlights("İ");
+        assert_eq!(label.highlight_ranges(text), vec![0..2, 2..4]);
     }
 
     struct MaskedLabels;
@@ -359,11 +387,7 @@ mod tests {
                 .secondary("世界")
                 .highlights("🙂 世")
                 .masked(true);
-            assert!(
-                label
-                    .measure_highlights(label.full_text().len(), cx)
-                    .is_none()
-            );
+            assert!(label.measure_highlights(&label.full_text(), cx).is_none());
         });
         let (_, cx) = cx.add_window_view(|_, _| MaskedLabels);
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -381,6 +405,14 @@ mod tests {
                     .id("box")
                     .child(Label::new("Hello"))
                     .child(Label::new("secret").masked(true))
+                    .child(Label::new("é🙂").secondary("世界").highlights("🙂 世"))
+                    .child(
+                        Label::new("é🙂")
+                            .secondary("世界")
+                            .highlights("🙂 世")
+                            .masked(true),
+                    )
+                    .child(Label::new("").masked(true))
             }
         }
         cx.update(crate::init);
@@ -398,8 +430,19 @@ mod tests {
                     text.text().to_owned()
                 })
                 .collect();
-            assert_eq!(texts, ["Hello", "••••••"]);
+            assert_eq!(texts, ["Hello", "••••••", "é🙂 世界", "•••••", ""]);
         });
+    }
+
+    #[test]
+    fn highlights_use_byte_ranges_in_composed_unicode_text() {
+        let label = Label::new("é🙂").secondary("世界").highlights("🙂 世");
+        let text = label.full_text();
+        assert_eq!(text, "é🙂 世界");
+        assert_eq!(label.highlight_ranges(&text), vec![0..6, 6..13, 2..10]);
+
+        let label = label.highlights(HighlightsMatch::Prefix("É".into()));
+        assert_eq!(label.highlight_ranges(&text), vec![0..6, 6..13, 0..2]);
     }
 
     #[test]
@@ -408,13 +451,12 @@ mod tests {
 
         // No highlights
         let label = Label::new("Hello World");
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result, Vec::<Range<usize>>::new());
 
         // Secondary text ranges only
         let label = Label::new("Hello").secondary("World");
-        let total_length = "Hello World".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 2);
         assert_eq!(result[0], 0..5); // "Hello"
         assert_eq!(result[1], 5..11); // " World"
@@ -423,13 +465,13 @@ mod tests {
 
         // Single match with case insensitive
         let label = Label::new("Hello World").highlights("WORLD");
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], 6..11); // "World"
 
         // Multiple matches
         let label = Label::new("Hello Hello Hello").highlights("Hello");
-        let result = label.highlight_ranges("Hello Hello Hello".len());
+        let result = label.highlight_ranges("Hello Hello Hello");
         assert_eq!(result.len(), 3);
         assert_eq!(result[0], 0..5); // First "Hello"
         assert_eq!(result[1], 6..11); // Second "Hello"
@@ -437,19 +479,18 @@ mod tests {
 
         // No match and empty search
         let label = Label::new("Hello World").highlights("xyz");
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result, Vec::<Range<usize>>::new());
 
         let label = Label::new("Hello World").highlights("");
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result, Vec::<Range<usize>>::new());
 
         // Combined functionality
 
         // Secondary + highlights in main text
         let label = Label::new("Hello").secondary("World").highlights("llo");
-        let total_length = "Hello World".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 3);
         assert_eq!(result[0], 0..5); // Main text range
         assert_eq!(result[1], 5..11); // Secondary text range
@@ -457,8 +498,7 @@ mod tests {
 
         // Highlight in secondary text
         let label = Label::new("Hello").secondary("World").highlights("World");
-        let total_length = "Hello World".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 3);
         assert_eq!(result[0], 0..5); // Main text range
         assert_eq!(result[1], 5..11); // Secondary text range
@@ -466,8 +506,7 @@ mod tests {
 
         // Cross-boundary highlight
         let label = Label::new("Hello").secondary("World").highlights("o W");
-        let total_length = "Hello World".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 3);
         assert_eq!(result[0], 0..5); // Main text range
         assert_eq!(result[1], 5..11); // Secondary text range
@@ -477,14 +516,14 @@ mod tests {
 
         // Overlapping matches
         let label = Label::new("aaaa").highlights("aa");
-        let result = label.highlight_ranges("aaaa".len());
+        let result = label.highlight_ranges("aaaa");
         assert!(result.len() >= 2);
         assert_eq!(result[0], 0..2); // First "aa"
         assert_eq!(result[1], 1..3); // Overlapping "aa"
 
         // Unicode text
         let label = Label::new("你好世界，Hello World").highlights("世界");
-        let result = label.highlight_ranges("你好世界，Hello World".len());
+        let result = label.highlight_ranges("你好世界，Hello World");
         assert_eq!(result.len(), 1);
         let text = "你好世界，Hello World";
         let start = text.find("世界").unwrap();
@@ -496,45 +535,44 @@ mod tests {
     fn test_highlight_ranges_prefix() {
         // Test prefix match - should only match the first occurrence
         let label = Label::new("aaaa").highlights(HighlightsMatch::Prefix("aa".into()));
-        let result = label.highlight_ranges("aaaa".len());
+        let result = label.highlight_ranges("aaaa");
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], 0..2); // Only first "aa"
 
         // Test prefix vs full match behavior
         let label_full =
             Label::new("Hello Hello").highlights(HighlightsMatch::Full("Hello".into()));
-        let result_full = label_full.highlight_ranges("Hello Hello".len());
+        let result_full = label_full.highlight_ranges("Hello Hello");
         assert_eq!(result_full.len(), 2); // Both "Hello" matches
 
         let label_prefix =
             Label::new("Hello Hello").highlights(HighlightsMatch::Prefix("Hello".into()));
-        let result_prefix = label_prefix.highlight_ranges("Hello Hello".len());
+        let result_prefix = label_prefix.highlight_ranges("Hello Hello");
         assert_eq!(result_prefix.len(), 1); // Only first "Hello"
         assert_eq!(result_prefix[0], 0..5);
 
         // Test prefix with case insensitive matching
         let label =
             Label::new("Hello hello HELLO").highlights(HighlightsMatch::Prefix("hello".into()));
-        let result = label.highlight_ranges("Hello hello HELLO".len());
+        let result = label.highlight_ranges("Hello hello HELLO");
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], 0..5); // First "Hello" (case insensitive)
 
         // Test prefix with no match
         let label = Label::new("Hello World").highlights(HighlightsMatch::Prefix("xyz".into()));
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 0);
 
         // Test prefix with empty string
         let label = Label::new("Hello World").highlights(HighlightsMatch::Prefix("".into()));
-        let result = label.highlight_ranges("Hello World".len());
+        let result = label.highlight_ranges("Hello World");
         assert_eq!(result.len(), 0);
 
         // Test prefix with secondary text - match in main text
         let label = Label::new("Hello")
             .secondary("Hello World")
             .highlights(HighlightsMatch::Prefix("Hello".into()));
-        let total_length = "Hello Hello World".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("Hello Hello World");
         assert_eq!(result.len(), 3); // 2 for secondary + 1 for prefix match
         assert_eq!(result[0], 0..5); // Main text range
         assert_eq!(result[1], 5..17); // Secondary text range
@@ -544,8 +582,7 @@ mod tests {
         let label = Label::new("abc")
             .secondary("def abc def")
             .highlights(HighlightsMatch::Prefix("abc".into()));
-        let total_length = "abc def abc def".len();
-        let result = label.highlight_ranges(total_length);
+        let result = label.highlight_ranges("abc def abc def");
         assert_eq!(result.len(), 3); // 2 for secondary + 1 for prefix match
         assert_eq!(result[0], 0..3); // Main text range
         assert_eq!(result[1], 3..15); // Secondary text range
@@ -553,20 +590,20 @@ mod tests {
 
         // Test prefix with Unicode characters
         let label = Label::new("你好世界你好").highlights(HighlightsMatch::Prefix("你好".into()));
-        let result = label.highlight_ranges("你好世界你好".len());
+        let result = label.highlight_ranges("你好世界你好");
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], 0..6); // First "你好" (6 bytes in UTF-8)
 
         // Test prefix with overlapping pattern
         let label = Label::new("abababab").highlights(HighlightsMatch::Prefix("abab".into()));
-        let result = label.highlight_ranges("abababab".len());
+        let result = label.highlight_ranges("abababab");
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], 0..4); // First "abab" only
 
         // Test prefix match at different positions (now no match since "Hello" is not at start)
         let label =
             Label::new("xyz Hello abc Hello").highlights(HighlightsMatch::Prefix("Hello".into()));
-        let result = label.highlight_ranges("xyz Hello abc Hello".len());
+        let result = label.highlight_ranges("xyz Hello abc Hello");
         assert_eq!(result.len(), 0); // No match since "Hello" is not at the beginning
 
         // Test is_prefix method

@@ -29,7 +29,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
     point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_base::{ElementExt as _, TestSupportExt as _, TestTextExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Copy, SelectAll},
-    scroll::{ScrollableMask, Scrollbar},
+    scroll::{ScrollableMask, Scrollbar, ScrollbarMode},
     v_flex,
 };
 use actions::*;
@@ -237,6 +237,7 @@ pub struct Diff {
     change_indicator: DiffChangeIndicator,
     change_background: bool,
     soft_wrap: bool,
+    horizontal_scrollbar_mode: Option<ScrollbarMode>,
     split_ratio: f32,
     header: HeaderSlots,
     annotations: Rc<Annotations>,
@@ -275,6 +276,7 @@ impl Diff {
             change_indicator: DiffChangeIndicator::default(),
             change_background: true,
             soft_wrap: false,
+            horizontal_scrollbar_mode: None,
             split_ratio: 0.5,
             header: HeaderSlots::default(),
             annotations: Rc::default(),
@@ -336,6 +338,11 @@ impl Diff {
     /// Default is false.
     pub fn soft_wrap(mut self, value: bool) -> Self {
         self.soft_wrap = value;
+        self
+    }
+    /// When the horizontal scrollbar shows. Default follows the theme.
+    pub fn horizontal_scrollbar_mode(mut self, mode: ScrollbarMode) -> Self {
+        self.horizontal_scrollbar_mode = Some(mode);
         self
     }
     /// Gives the original column this share of the width in split mode,
@@ -601,6 +608,7 @@ fn render_diff(
     };
     let mode = state.mode();
     let soft_wrap = props.soft_wrap;
+    let horizontal_scrollbar_mode = props.horizontal_scrollbar_mode;
     let marker_lane = !props.gutter_markers.is_empty() && props.gutter_marker_content.is_some();
     let lane_width = if marker_lane { row_height } else { px(0.) };
     let layout = LayoutKey::new(
@@ -745,20 +753,31 @@ fn render_diff(
                 // single-axis wheel remapping. The sibling mask owns X input.
                 .when(!soft_wrap, |this| this.overflow_x_hidden())
                 .track_scroll(&horizontal)
-                .child(gpui_base::ScrollBounce::new(
-                    "diff-bounce",
-                    &scrollbar,
-                    list(scrollbar.clone(), move |ix, window, cx| {
-                        let row = &rows[ix];
-                        div()
-                            .id(("diff-file", row.file()))
-                            .w_full()
-                            .child(render_row(row, code.clone(), window, cx))
-                            .into_any_element()
+                .child({
+                    // The bounce wrapper owns the wheel input for the list
+                    // (it claims the gesture in the capture phase and moves
+                    // the offset itself), so a wheel scroll reaches the owner
+                    // only as the render the wrapper asks for. Observers of
+                    // the state are told here, with [`DiffEvent::Scrolled`].
+                    let entity = cx.entity();
+                    gpui_base::ScrollBounce::new(
+                        "diff-bounce",
+                        &scrollbar,
+                        list(scrollbar.clone(), move |ix, window, cx| {
+                            let row = &rows[ix];
+                            div()
+                                .id(("diff-file", row.file()))
+                                .w_full()
+                                .child(render_row(row, code.clone(), window, cx))
+                                .into_any_element()
+                        })
+                        .w(content_width)
+                        .h_full(),
+                    )
+                    .on_scroll(move |_, cx| {
+                        entity.update(cx, |_, cx| cx.emit(DiffEvent::Scrolled));
                     })
-                    .w(content_width)
-                    .h_full(),
-                ))
+                })
                 .children(pinned)
                 .into_any_element(),
             scrollbar.clone(),
@@ -780,7 +799,10 @@ fn render_diff(
                     .child(Scrollbar::vertical(&scrollbar).viewport_from_layout()),
             )
             .when(!soft_wrap, |this| {
-                this.child(Scrollbar::horizontal(&horizontal))
+                this.child(
+                    Scrollbar::horizontal(&horizontal)
+                        .when_some(horizontal_scrollbar_mode, Scrollbar::mode),
+                )
             })
         })
         // A line-number drag may finish anywhere, including outside the body.
@@ -1485,7 +1507,10 @@ fn file_header_bar(
             DiffFileStatus::Conflicted => Some(t!("Diff.ConflictedFile")),
             _ => None,
         };
-        let statistics = !document.is_single_column();
+        // A file without rows (binary, metadata-only or empty) already
+        // explains itself in its notice: `+0 −0` would only repeat that it
+        // has no lines.
+        let statistics = change_statistics(document);
         h_flex()
             .w_full()
             .min_w_0()
@@ -1501,12 +1526,14 @@ fn file_header_bar(
                         this.child(div().flex_shrink_0().child(suffix))
                     }),
             )
-            .when(statistics, |this| {
-                this.child(div().text_xs().text_color(foreground).child(format!(
-                    "+{} −{}",
-                    document.additions(),
-                    document.deletions()
-                )))
+            .when_some(statistics, |this, statistics| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(statistics.clone())
+                        .test_text(statistics),
+                )
             })
             .when_some(status, |this, status| {
                 this.child(
@@ -1588,6 +1615,13 @@ fn file_annotations(
     // No placement: file cards already sit inside the pinned header bar,
     // which takes the viewport's width and cancels the offset itself.
     annotation_elements(&ixs, code, None, window, cx)
+}
+
+/// The change statistics shown in a file header, or `None` when there is
+/// nothing to count: a file without rows, or one with a single column.
+fn change_statistics(document: &DiffFile) -> Option<SharedString> {
+    (!document.is_single_column() && !document.pairs().is_empty())
+        .then(|| format!("+{} −{}", document.additions(), document.deletions()).into())
 }
 
 /// Summarizes a file without source rows: binary, metadata-only or empty.
@@ -1900,10 +1934,11 @@ fn add_annotation_button(
 ) -> Option<AnyElement> {
     let handler = code.on_add_annotation.clone()?;
     let position = code.position(file, side, ix);
+    let selected = code.is_selected(file, side, ix);
     let range = code
         .selected_lines
         .clone()
-        .filter(|_| code.is_selected(file, side, ix))
+        .filter(|_| selected)
         .unwrap_or_else(|| {
             DiffLineRange::new(
                 position.path().clone(),
@@ -1933,6 +1968,10 @@ fn add_annotation_button(
             .when(!at_selection_end, |this| {
                 this.opacity(0.)
                     .group_hover("diff-line", |this| this.opacity(1.))
+            })
+            // A press here must not clear the selection this click acts on.
+            .when(selected, |this| {
+                this.keep_text_selection("keep-text-selection")
             })
             .role(gpui::accesskit::Role::Button)
             .aria_label(t!("Diff.AddAnnotation", line = position.line()).to_string())

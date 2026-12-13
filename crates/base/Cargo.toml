@@ -9,7 +9,7 @@ exclude = ["examples/"]
 repository = "https://github.com/longbridge/gpui-kit"
 homepage = "https://gpui-kit.com"
 documentation = "https://docs.rs/gpui-base"
-version = "0.11.0"
+version = "0.13.0"
 publish = true
 edition.workspace = true
 
@@ -28,7 +28,7 @@ harness = false
 default = ["gpui-pre"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
 # features off and enable `gpui-fast` instead to build without it.
-gpui-pre = ["dep:gpui"]
+gpui-pre = ["dep:gpui", "gpui-fast?/windows-manifest-provided-by-host"]
 gpui-fast = ["dep:gpui-fast"]
 decimal = ["dep:rust_decimal"]
 test-support = ["gpui?/test-support", "gpui-fast?/test-support", "dep:image"]
@@ -45,8 +45,7 @@ gpui-fast = { workspace = true, optional = true }
 # default formats would add an AV1 encoder (rav1e) to every test-support build.
 image = { version = "0.25", default-features = false, optional = true }
 gpui_macros.workspace = true
-instant.workspace = true
-itertools = "0.13.0"
+itertools = "0.14.0"
 jiff = "1.0"
 lsp-types.workspace = true
 markdown = { version = "1.0.0", features = ["serde"] }
@@ -66,7 +65,7 @@ sys-locale = "0.3"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12.0"
-web-time = "1"
+web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 smol.workspace = true
@@ -79,7 +78,7 @@ jiff = { version = "1.0", features = ["js"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle.workspace = true
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSEvent", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -95,14 +94,13 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 criterion = "0.8"
 gpui-base = { path = ".", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
-gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "windows-manifest-provided-by-host", "bench-support"] }
 gpui_platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
 gpui-fast-platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
 # Same minor version as `gpui`'s own, so the crate is shared instead of
 # compiled twice: the test-support image helpers build `Frame`s.
 image = "0.25"
 indoc = "2"
-reqwest_client.workspace = true
 
 [lints]
 workspace = true

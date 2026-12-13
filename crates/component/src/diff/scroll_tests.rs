@@ -3,7 +3,7 @@ use gpui::{
     ScrollEvent, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Diff, DiffLinePosition, DiffSide, DiffState, document::fixture};
+use super::{Diff, DiffEvent, DiffLinePosition, DiffSide, DiffState, document::fixture};
 
 /// Every line changed, so the unified patch is two rows per line.
 const LINES: usize = 300;
@@ -106,6 +106,77 @@ fn a_revealed_line_lands_below_the_pinned_header(cx: &mut TestAppContext) {
         gap >= row_height,
         "line {gap:?} below the viewport top, rows {row_height:?} tall"
     );
+}
+
+#[gpui::test]
+fn the_top_visible_line_skips_the_rows_without_the_side(cx: &mut TestAppContext) {
+    let (state, cx) = long_patch(cx);
+    // Every pair changed, so the rows are the file header, all 300
+    // deletions, then all 300 additions.
+    let line =
+        |cx: &mut VisualTestContext, side| cx.update(|_, cx| state.read(cx).top_visible_line(side));
+    // At rest the viewport holds the file header and the first deletions:
+    // the original side reads its first line (the header row is skipped),
+    // and the modified side has no row on screen and none above.
+    assert_eq!(
+        line(cx, DiffSide::Original),
+        Some(DiffLinePosition::new("long.txt", DiffSide::Original, 1)),
+    );
+    assert_eq!(line(cx, DiffSide::Modified), None);
+
+    // Into the additions: the modified side reads around the revealed
+    // line (the pinned header lifts it a row or two), and the original
+    // side, with no row on screen, reads the last deletion above.
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let modified = line(cx, DiffSide::Modified).expect("the revealed line is visible");
+    assert!(
+        (146..=150).contains(&modified.line()),
+        "top modified line {}",
+        modified.line()
+    );
+    assert_eq!(
+        line(cx, DiffSide::Original),
+        Some(DiffLinePosition::new("long.txt", DiffSide::Original, 300)),
+    );
+}
+
+#[gpui::test]
+fn a_wheel_scroll_emits_scrolled(cx: &mut TestAppContext) {
+    let (state, cx) = long_patch(cx);
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&state, move |_, event: &DiffEvent, _| {
+            record.borrow_mut().push(event.clone());
+        })
+    });
+    for _ in 0..50 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(120.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+    let scrolled = events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, DiffEvent::Scrolled))
+        .count();
+    assert_eq!(scrolled, 50, "one Scrolled event per wheel scroll");
+    // The event carries no payload; the observer reads the viewport
+    // itself, which the wheel has moved.
+    let top = cx.update(|_, cx| {
+        state
+            .read(cx)
+            .top_visible_line(DiffSide::Original)
+            .expect("a deletion row is visible")
+    });
+    assert!(top.line() > 40, "top original line {}", top.line());
 }
 
 /// Wraps its lines, so rows are taller than the height the list estimates.
@@ -346,4 +417,46 @@ fn collapsing_the_scrolled_file_shows_its_header(cx: &mut TestAppContext) {
         )
     });
     assert_eq!(top, header, "the collapsed file's header tops the viewport");
+}
+
+/// A split diff whose horizontal scrollbar always shows.
+struct AlwaysHost {
+    state: Entity<DiffState>,
+}
+
+impl Render for AlwaysHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(400.)).h(px(200.)).child(
+            Diff::new(&self.state)
+                .horizontal_scrollbar_mode(crate::scroll::ScrollbarMode::Always)
+                .size_full(),
+        )
+    }
+}
+
+#[gpui::test]
+fn an_always_shown_split_scrollbar_takes_a_press_without_a_hover(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    // Three lines that overflow their columns.
+    let wide = |tag: &str, ix: usize| format!("{tag} {ix} {}\n", "x".repeat(200));
+    let original = (0..3).map(|ix| wide("old", ix)).collect::<String>();
+    let modified = (0..3).map(|ix| wide("new", ix)).collect::<String>();
+    let state = cx.new(|cx| {
+        let mut state = DiffState::new([fixture::modified("wide.txt", &original, &modified)], cx);
+        state.set_mode(super::DiffMode::Split, cx);
+        state
+    });
+    let (_, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| AlwaysHost { state }
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    // No hover first: an always-shown scrollbar takes the press on its track,
+    // near the right end, and moves the code there.
+    cx.simulate_click(point(px(380.), px(195.)), Default::default());
+    draw(cx);
+    let offset = cx.update(|_, cx| state.read(cx).horizontal_scroll().offset().x);
+    assert!(offset < px(0.), "offset {offset:?}");
 }

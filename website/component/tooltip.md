@@ -11,6 +11,10 @@ A versatile tooltip component that displays helpful information when hovering ov
 
 On iOS and Android, tooltips managed by the GPUI Base overlay are disabled. Shared components may keep their tooltip configuration, but mobile actions still need visible or accessible labels. Direct GPUI `.tooltip()` calls, including the basic `div()` example below, bypass this overlay and are not disabled by this policy. See [Mobile](../docs/mobile.md) for integration guidance.
 
+## Requires Root
+
+The `tooltip(...)` of GPUI Kit components (Button, Switch, Checkbox, Radio and others) and `managed_tooltip` are drawn by the window's [`Root`](../docs/window.md). In a window whose root view is not a `Root`, such as a test window that opens the view directly, these tooltips never appear and nothing reports it. Wrap the view in `Root`, as [Test](../docs/test.md) shows. Direct GPUI `.tooltip()` calls do not need `Root`.
+
 ## Import
 
 ```rust

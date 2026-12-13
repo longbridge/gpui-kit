@@ -7,7 +7,7 @@ documentation = "https://docs.rs/gpui-component"
 homepage = "https://gpui-kit.com"
 repository = "https://github.com/longbridge/gpui-kit"
 readme = "../../README.md"
-version = "0.11.0"
+version = "0.13.0"
 publish = true
 edition.workspace = true
 
@@ -18,7 +18,7 @@ doctest = false
 default = ["gpui-pre"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
 # features off and enable `gpui-fast` instead to build without it.
-gpui-pre = ["dep:gpui", "gpui-base/gpui-pre", "gpui-kit-assets/gpui-pre"]
+gpui-pre = ["dep:gpui", "gpui-fast?/windows-manifest-provided-by-host", "gpui-base/gpui-pre", "gpui-kit-assets/gpui-pre"]
 gpui-fast = ["dep:gpui-fast", "gpui-base/gpui-fast", "gpui-kit-assets/gpui-fast"]
 test-support = ["gpui?/test-support", "gpui-base/test-support", "gpui-fast?/test-support"]
 decimal = ["gpui-base/decimal"]
@@ -45,7 +45,8 @@ speech = [
     "windows/Foundation_Collections",
     "windows/Globalization",
     "windows/Media_SpeechRecognition",
-    "windows/implement",
+    "dep:windows-collections",
+    "dep:windows-future",
 ]
 
 # For syntax highlighting in Markdown and CodeEditor.
@@ -90,7 +91,9 @@ tree-sitter-astro = ["tree-sitter", "dep:tree-sitter-astro-next"]
 tree-sitter-bash = ["tree-sitter", "dep:tree-sitter-bash"]
 tree-sitter-c = ["tree-sitter", "dep:tree-sitter-c"]
 tree-sitter-cmake = ["tree-sitter", "dep:tree-sitter-cmake"]
-tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp"]
+# The C++ highlight query chains tree-sitter-c's under the C++-specific
+# rules, so the C++ feature pulls the C grammar's query in.
+tree-sitter-cpp = ["tree-sitter", "dep:tree-sitter-cpp", "tree-sitter-c"]
 tree-sitter-csharp = ["tree-sitter", "dep:tree-sitter-c-sharp"]
 tree-sitter-css = ["tree-sitter", "dep:tree-sitter-css"]
 tree-sitter-diff = ["tree-sitter", "dep:tree-sitter-diff"]
@@ -118,7 +121,7 @@ tree-sitter-sql = ["tree-sitter", "dep:tree-sitter-sequel"]
 tree-sitter-svelte = ["tree-sitter", "dep:tree-sitter-svelte-next"]
 tree-sitter-swift = ["tree-sitter", "dep:tree-sitter-swift"]
 tree-sitter-toml = ["tree-sitter", "dep:tree-sitter-toml-ng"]
-tree-sitter-tsx = ["tree-sitter", "dep:tree-sitter-typescript"]
+tree-sitter-tsx = ["tree-sitter", "dep:tree-sitter-typescript", "dep:tree-sitter-javascript"]
 tree-sitter-typescript = ["tree-sitter", "dep:tree-sitter-typescript"]
 tree-sitter-yaml = ["tree-sitter", "dep:tree-sitter-yaml"]
 tree-sitter-zig = ["tree-sitter", "dep:tree-sitter-zig"]
@@ -126,6 +129,7 @@ tree-sitter-zig = ["tree-sitter", "dep:tree-sitter-zig"]
 [dependencies]
 unicode-width = "0.2"
 unicode-segmentation = "1"
+unicode-bidi = "0.3.18"
 similar = { version = "2.7", features = ["unicode"] }
 regex = "1"
 anyhow.workspace = true
@@ -149,7 +153,7 @@ log.workspace = true
 markdown = { version = "1.0.0", features = ["serde"] }
 
 enum-iterator = "2.1.0"
-itertools = "0.13.0"
+itertools = "0.14.0"
 once_cell = "1.19.0"
 paste = "1"
 uuid = "1.10"
@@ -167,19 +171,10 @@ syntect = { workspace = true, optional = true }
 two-face = { workspace = true, optional = true }
 
 # Cross-platform time APIs (zero-cost on native, uses web APIs on WASM)
-instant.workspace = true
+web-time.workspace = true
 
-# Native-only dependencies (not available on WASM)
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-smol.workspace = true
-cpal = { version = "0.15.3", optional = true }
-tree-sitter = { version = "0.26.13", optional = true }
+tree-sitter = { version = "0.27.2", optional = true }
 tree-sitter-astro-next = { version="0.1.1", optional = true }
-tree-sitter-bash = { version = "0.23.3", optional = true }
-tree-sitter-c = { version = "0.24.1", optional = true }
-tree-sitter-c-sharp = { version = "0.23.1", optional = true }
-tree-sitter-cmake = { version = "0.7.1", optional = true }
-tree-sitter-cpp = { version = "0.23.4", optional = true }
 tree-sitter-css = { version = "0.23.2", optional = true }
 tree-sitter-diff = { version = "0.1.0", optional = true }
 tree-sitter-elixir = { version = "0.3", optional = true }
@@ -192,22 +187,32 @@ tree-sitter-javascript = { version = "0.23.1", optional = true }
 tree-sitter-jsdoc = { version = "0.23.2", optional = true }
 tree-sitter-json = { version = "0.24.8", optional = true }
 tree-sitter-kotlin-sg = { version = "0.4.0", optional = true }
-tree-sitter-lua = { version = "0.4.1", optional = true }
 tree-sitter-make = { version = "1.1.1", optional = true }
-tree-sitter-md = { version = "0.5.1", optional = true }
+tree-sitter-md = { version = "0.5.4", optional = true }
 tree-sitter-php = { version = "0.24.2", optional = true }
 tree-sitter-proto = { version = "0.2.0", optional = true }
 tree-sitter-python = { version = "0.23.6", optional = true }
 tree-sitter-ruby = { version = "0.23.1", optional = true }
 tree-sitter-rust = { version = "0.24.0", optional = true }
 tree-sitter-scala = { version = "0.23.4", optional = true }
-tree-sitter-sequel = { version = "0.3.8", optional = true }
 tree-sitter-svelte-next = { version = "0.1.1", optional = true }
-tree-sitter-swift = { version = "0.7.0", optional = true }
 tree-sitter-toml-ng = { version = "0.7.0", optional = true }
 tree-sitter-typescript = { version = "0.23.2", optional = true }
 tree-sitter-yaml = { version = "0.7.1", optional = true }
 tree-sitter-zig = { version = "1.1.2", optional = true }
+
+# Native-only dependencies (not available on WASM)
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+smol.workspace = true
+cpal = { version = "0.15.3", optional = true }
+tree-sitter-bash = { version = "0.23.3", optional = true }
+tree-sitter-c = { version = "0.24.1", optional = true }
+tree-sitter-c-sharp = { version = "0.23.5", optional = true }
+tree-sitter-cmake = { version = "0.7.4", optional = true }
+tree-sitter-cpp = { version = "0.23.4", optional = true }
+tree-sitter-lua = { version = "0.4.1", optional = true }
+tree-sitter-sequel = { version = "0.3.8", optional = true }
+tree-sitter-swift = { version = "0.7.0", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "=21.0.0"
@@ -252,7 +257,7 @@ objc2-speech = { version = "0.3", default-features = false, features = [
 [target.'cfg(target_os = "windows")'.dependencies]
 # Native menu (NativeMenu) — drives Win32 popup menus.
 raw-window-handle = { workspace = true }
-resvg = "0.46.0"
+resvg = "0.49.0"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -264,11 +269,36 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-collections = { version = "0.3", optional = true }
+windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-gpui-fast = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support", "bench-support"] }
+gpui-fast = { workspace = true, features = ["test-support", "windows-manifest-provided-by-host", "bench-support"] }
+# Unit tests observe rendered windows through `gpui_base::test_support`, and the
+# Kit's impls for its `Observed` wrapper sit behind this crate's `test-support`,
+# so turn the feature on for every test build, `--no-default-features` included.
+gpui-component = { path = ".", default-features = false, features = ["test-support"] }
+# The native menu tests resolve icons from the bundled `Assets` source.
+gpui-kit-assets = { workspace = true, features = ["bundled"] }
 indoc = "2"
+
+# The theme font-probe tests borrow the platform's real text system. macOS
+# constructs AppleTextSystem directly, because creating the Mac platform
+# requires the main thread (gpui-base's text_wrapper documents the
+# constraint); runtime_shaders keeps that crate's build script from needing a
+# full Xcode toolchain (the workspace's gpui_platform enables it everywhere
+# else). The other desktops borrow theirs through the platform selector, as
+# the wrap-width and shaping tests in gpui-base do.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dev-dependencies]
+# x11 keeps the Linux platform crate in the configuration gpui-kit itself
+# builds (its default features add x11 to the workspace's wayland): the jobs
+# that compile this dev-dependency without gpui-base's own would otherwise
+# build a wayland-only platform no CI job has built before.
+gpui_platform = { workspace = true, features = ["x11"] }
 
 [lints]
 workspace = true

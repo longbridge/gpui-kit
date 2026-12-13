@@ -39,7 +39,7 @@ sudo apt install -y gcc g++ clang libfontconfig-dev libwayland-dev \
 
 ## Rust 和 Cargo
 
-通过 [Rust 官方安装页面](https://rust-lang.org/tools/install/)安装 Rust 和 Cargo。按本仓库当前锁定的依赖图，请使用 Rust 1.92 或更新版本：其中的 Linux GPUI 平台依赖 `oo7 0.6.0` 明确要求至少 Rust 1.92。然后在准备用来构建应用的同一个终端中检查：
+通过 [Rust 官方安装页面](https://rust-lang.org/tools/install/)安装 Rust 和 Cargo。按本仓库当前锁定的依赖图，请使用 Rust 1.100 或更新版本：`gpui-pre-macros` {{gpui_pre_version}} 调用了 `str::trim_prefix`，它在 Rust 1.100 才稳定，更旧的工具链会报 `E0658` 错误。然后在准备用来构建应用的同一个终端中检查：
 
 ```sh
 rustc --version
@@ -77,6 +77,10 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 及配套的 Web 后端。继续使用原有的 `gpui_kit::*` 导入和启动代码即可，应用无需
 `[patch]` 或 crate 别名。未启用时，Kit 继续使用下文介绍的上游快照。
 Fast 依赖允许通过 `cargo update` 更新到兼容的 `0.1.x` 版本。
+
+使用 GPUI Fast 时，菜单、Popover、Tooltip 和下拉列表可以像原生菜单一样超出窗口边缘，
+前提是平台能在窗口外显示内容：macOS、Windows、带合成管理器的 X11，以及 Wayland。
+Dialog、Sheet 和通知仍留在窗口内。
 
 Cargo features 是累加的，因此选择 Fast 后，上游包仍会参与编译。
 feature 组合和后端对比命令见 [Getting Started](./getting-started.md#使用-gpui-fast)。

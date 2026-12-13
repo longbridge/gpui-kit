@@ -102,6 +102,8 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["syntect"] }
 
 两者同时启用时使用 `tree-sitter`。
 
+两者都可以构建到 WebAssembly。在该目标上，`tree-sitter` 的 grammar 需要支持 wasm32 的 C 工具链，并且其中八种暂时无法使用，详见 [WebAssembly](../docs/webassembly.md#语法高亮)。
+
 ## 编辑器选项
 
 ```rust
@@ -164,6 +166,22 @@ editor.update(cx, |state, cx| state.show_completions(window, cx));
 菜单使用光标前的标识符前缀，沿用编辑器按字母、数字和下划线识别单词的规则；前缀为空时仍会请求建议。手动请求使用 LSP 的 `INVOKED` 类型，不传触发字符。禁用、只读、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。IME 文本提交后，可以再次调用命令。
 
 补全菜单已打开时，命令保留当前选择。否则，它会取消上一轮浮层请求和 inline suggestion，并关闭 code action 菜单，再请求补全。编辑、移动光标、关闭菜单或失去焦点后，迟到的结果不会重新打开补全。
+
+## 用键盘打开悬停提示
+
+`ShowHover` 向 `HoverProvider` 查询光标处的信息，打开与鼠标悬停时相同的悬停浮层，让键盘和读屏用户也能看到。和 `ShowCompletions` 一样，它**没有默认快捷键**。
+
+```rust
+use gpui_kit::component::input::ShowHover;
+
+// 从应用命令分发给当前聚焦的 Editor。
+window.dispatch_action(Box::new(ShowHover), cx);
+
+// 也可以指定 Editor；此方法同时将焦点交给它。
+editor.update(cx, |state, cx| state.show_hover(window, cx));
+```
+
+浮层不等待鼠标悬停的延迟，锚定在光标所在的单词，或 provider 返回的范围上。按 Escape、编辑、移动光标或失去焦点都会关闭它；发生过这些操作后，迟到的结果会被丢弃。禁用、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。
 
 ## 快捷键与矩形列选
 
@@ -592,6 +610,9 @@ editor.update(cx, |state, cx| {
 需要在编辑器视图之间保留选区方向时，请一起保存 `selected_range()` 和
 `is_selection_reversed()`，再通过 `set_selected_range_with_direction(range, reversed, cx)`
 恢复。范围使用 UTF-8 字节偏移；`set_selected_range` 仍将空范围视为光标位置。
+
+有多个光标时，请改为保存 `selections()`，再通过 `set_selections(selections, cx)` 恢复。
+每个选区由范围和是否反向组成，当前活动的选区排在第一个。
 
 ## 按内容定高
 

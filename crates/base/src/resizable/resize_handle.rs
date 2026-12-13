@@ -426,6 +426,20 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         window.with_element_state(id.unwrap(), |state: Option<SharedHandleState>, window| {
             let state = state.unwrap_or_default();
 
+            // Capture prevents a divider press from focusing a tracked ancestor; check the
+            // live top hitbox so overlays and neighbouring controls keep normal focus behavior.
+            window.on_mouse_event({
+                let hitbox = hitbox.clone();
+                move |ev: &MouseDownEvent, phase, window, _| {
+                    if phase.capture()
+                        && ev.button == MouseButton::Left
+                        && hitbox.is_hovered_at(ev.position, window)
+                    {
+                        window.prevent_default();
+                    }
+                }
+            });
+
             window.on_mouse_event({
                 let state = state.clone();
                 let hitbox = hitbox.clone();
@@ -537,7 +551,7 @@ mod tests {
     };
 
     use gpui::{
-        AnyElement, App, AppContext as _, Axis, Bounds, Context, DragMoveEvent, Empty,
+        AnyElement, App, AppContext as _, Axis, Bounds, Context, DragMoveEvent, Empty, FocusHandle,
         InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
         ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
         TestAppContext, VisualTestContext, Window, deferred, div, hsla, point,
@@ -989,6 +1003,169 @@ mod tests {
                 ResizeHandleState::Dragging,
                 ResizeHandleState::Idle,
             ]
+        );
+    }
+
+    struct FocusHarness {
+        workbench_focus: FocusHandle,
+        left_panel_focus: FocusHandle,
+        right_panel_focus: FocusHandle,
+        overlay_focus: FocusHandle,
+        show_overlay: Rc<Cell<bool>>,
+    }
+
+    impl Render for FocusHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut workbench = div()
+                .id("focus-workbench")
+                .relative()
+                .size_full()
+                .track_focus(&self.workbench_focus)
+                .child(
+                    div()
+                        .id("focus-layout")
+                        .flex()
+                        .flex_row()
+                        .w(px(400.))
+                        .h(px(100.))
+                        .child(
+                            div()
+                                .id("left-panel")
+                                .debug_selector(|| "left-panel".into())
+                                .w(px(100.))
+                                .h_full()
+                                .track_focus(&self.left_panel_focus),
+                        )
+                        .child(
+                            div()
+                                .id("resize-dock")
+                                .debug_selector(|| "focus-resize-dock".into())
+                                .relative()
+                                .w(px(200.))
+                                .h_full()
+                                .child(
+                                    resize_handle::<(), NoDrag>(
+                                        "focus-resize-handle",
+                                        Axis::Horizontal,
+                                    )
+                                    .inside(HandleEdge::Leading),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("right-panel")
+                                .w(px(100.))
+                                .h_full()
+                                .track_focus(&self.right_panel_focus),
+                        ),
+                );
+
+            if self.show_overlay.get() {
+                workbench = workbench.child(
+                    div()
+                        .id("focus-overlay")
+                        .debug_selector(|| "focus-overlay".into())
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left(px(50.))
+                        .w(px(300.))
+                        .h(px(100.))
+                        .track_focus(&self.overlay_focus),
+                );
+            }
+
+            workbench
+        }
+    }
+
+    #[gpui::test]
+    fn resize_handle_focus_guard_respects_top_hitbox_and_adjacent_controls(
+        cx: &mut TestAppContext,
+    ) {
+        let (workbench_focus, left_panel_focus, right_panel_focus, overlay_focus) =
+            cx.update(|cx| {
+                (
+                    cx.focus_handle(),
+                    cx.focus_handle(),
+                    cx.focus_handle(),
+                    cx.focus_handle(),
+                )
+            });
+        let show_overlay = Rc::new(Cell::new(false));
+        let (view, cx) = cx.add_window_view({
+            let show_overlay = show_overlay.clone();
+            let workbench_focus = workbench_focus.clone();
+            let left_panel_focus = left_panel_focus.clone();
+            let right_panel_focus = right_panel_focus.clone();
+            let overlay_focus = overlay_focus.clone();
+            move |_, _| FocusHarness {
+                workbench_focus,
+                left_panel_focus,
+                right_panel_focus,
+                overlay_focus,
+                show_overlay,
+            }
+        });
+
+        cx.update(|window, app| window.draw(app).clear(app));
+        let left_bounds = cx.debug_bounds("left-panel").expect("left panel bounds");
+        let dock_bounds = cx
+            .debug_bounds("focus-resize-dock")
+            .expect("resize dock bounds");
+        let handle_point = point(dock_bounds.left() + px(0.5), dock_bounds.center().y);
+
+        cx.update(|window, app| window.focus(&right_panel_focus, app));
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.simulate_mouse_down(handle_point, MouseButton::Left, Modifiers::default());
+        assert!(
+            cx.update(|window, _| right_panel_focus.is_focused(window)),
+            "left-clicking a resize handle must preserve the focused panel"
+        );
+        assert!(cx.update(|window, _| window.default_prevented()));
+        cx.simulate_mouse_up(handle_point, MouseButton::Left, Modifiers::default());
+
+        cx.simulate_mouse_down(handle_point, MouseButton::Right, Modifiers::default());
+        assert!(
+            cx.update(|window, _| !window.default_prevented()),
+            "the focus guard must not claim non-left mouse buttons"
+        );
+        assert!(
+            cx.update(|window, _| right_panel_focus.is_focused(window)),
+            "an occluding divider must leave the existing focus unchanged on right-click"
+        );
+        cx.simulate_mouse_up(handle_point, MouseButton::Right, Modifiers::default());
+
+        cx.update(|window, app| window.focus(&right_panel_focus, app));
+        cx.update(|window, app| window.draw(app).clear(app));
+        let adjacent_point = point(left_bounds.right() - px(1.), left_bounds.center().y);
+        assert!(adjacent_point.x < dock_bounds.left());
+        cx.simulate_click(adjacent_point, Modifiers::default());
+        assert!(
+            cx.update(|window, _| left_panel_focus.is_focused(window)),
+            "a control immediately beside the handle must keep normal focus behavior"
+        );
+
+        cx.update(|window, app| window.focus(&right_panel_focus, app));
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.simulate_mouse_move(handle_point, None::<MouseButton>, Modifiers::default());
+        show_overlay.set(true);
+        cx.update(|window, app| {
+            view.update(app, |_, cx| cx.notify());
+            window.draw(app).clear(app);
+        });
+        let overlay_bounds = cx.debug_bounds("focus-overlay").expect("overlay bounds");
+        assert!(
+            overlay_bounds.left() <= handle_point.x
+                && handle_point.x <= overlay_bounds.right()
+                && overlay_bounds.top() <= handle_point.y
+                && handle_point.y <= overlay_bounds.bottom(),
+            "the overlay must cover the point where the pointer hovered the divider"
+        );
+        cx.simulate_click(handle_point, Modifiers::default());
+        assert!(
+            cx.update(|window, _| overlay_focus.is_focused(window)),
+            "a topmost overlay must receive focus over a previously hovered divider"
         );
     }
 }

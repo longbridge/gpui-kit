@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_fps::fps_monitor;
 use gpui_kit::component::{
     ActiveTheme, IconName, Root, Sizable as _, Size as ComponentSize, StyledExt as _,
@@ -153,11 +154,12 @@ pub fn create_new_window_with_size<F, E>(
             ..TitleBar::window_options()
         };
 
+        let root_title = title.clone();
         let (window, _) = cx
             .update(|cx| {
-                gpui_kit::open_window(options, cx, |window, cx| {
+                gpui_kit::open_window(options, cx, move |window, cx| {
                     let view = crate_view_fn(window, cx);
-                    let story_root = cx.new(|cx| StoryRoot::new(title.clone(), view, window, cx));
+                    let story_root = cx.new(|cx| StoryRoot::new(root_title, view, window, cx));
 
                     // Set focus to the StoryRoot to enable it's actions.
                     let focus_handle = story_root.focus_handle(cx);
@@ -170,6 +172,7 @@ pub fn create_new_window_with_size<F, E>(
                     story_root
                 })
             })
+            .await
             .expect("failed to open window");
 
         window.update(cx, |_, window, _| {
@@ -248,7 +251,7 @@ pub fn init(cx: &mut App) {
     #[cfg(not(target_family = "wasm"))]
     {
         let http_client =
-            reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap();
+            gpui_kit_native_http::ReqwestClient::user_agent("gpui-component/story").unwrap();
         cx.set_http_client(std::sync::Arc::new(http_client));
     }
 

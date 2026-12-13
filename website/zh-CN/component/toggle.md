@@ -226,6 +226,17 @@ impl Render for ReportView {
 
 分组不会自行纠正多项同时 `checked(true)` 的状态，请在视图状态中保证最多只有一项选中。
 
+### 为分组命名
+
+屏幕阅读器会把分组读作工具栏，并按标签读出每个开关。为分组设置一个名称，说明这些开关的用途：
+
+```rust
+ToggleGroup::new("days")
+    .accessibility_label("Working days")
+    .child(Toggle::new(0).label("Mon"))
+    .child(Toggle::new(1).label("Tue"))
+```
+
 ## 最佳实践
 
 1. 需要按钮式反馈时优先使用 Toggle，而不是 Switch。

@@ -20,6 +20,7 @@ pub struct NumberInputStory {
     number_input2: Entity<InputState>,
     number_input3: Entity<InputState>,
     number_input4: Entity<InputState>,
+    range_input: Entity<InputState>,
     disabled_input: Entity<InputState>,
 
     _subscriptions: Vec<Subscription>,
@@ -106,6 +107,15 @@ impl NumberInputStory {
                 .min(0.)
         });
 
+        // At `min` or `max`, the step button for that direction is disabled.
+        let range_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Range")
+                .default_value("10")
+                .min(0.)
+                .max(10.)
+        });
+
         let disabled_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value("100")
@@ -118,6 +128,7 @@ impl NumberInputStory {
             cx.subscribe_in(&number_input2, window, Self::on_input_event),
             cx.subscribe_in(&number_input3, window, Self::on_input_event),
             cx.subscribe_in(&number_input4, window, Self::on_input_event),
+            cx.subscribe_in(&range_input, window, Self::on_input_event),
             cx.subscribe_in(&disabled_input, window, Self::on_input_event),
             cx.subscribe_in(&disabled_input, window, Self::on_number_input_event),
         ];
@@ -128,6 +139,7 @@ impl NumberInputStory {
             number_input2,
             number_input3,
             number_input4,
+            range_input,
             disabled_input,
             _subscriptions,
         }
@@ -227,6 +239,13 @@ impl Render for NumberInputStory {
                             .small()
                             .suffix(Button::new("info").text().icon(IconName::Info).xsmall()),
                     ),
+            )
+            .child(
+                section("Range")
+                    .description("Step buttons disable at the minimum and maximum.")
+                    .w_128()
+                    .items_center()
+                    .child(NumberInput::new(&self.range_input).w(px(260.))),
             )
             .child(
                 section("Number format")

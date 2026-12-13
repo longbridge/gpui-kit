@@ -492,14 +492,17 @@ mod component_callback_value_tests {
             r#"() => __gpui.Button.new("child").on_click(() => {})"#,
             None,
         );
+        let (plain, _) = callback(&runtime, r#"() => __gpui.div().child("plain")"#, None);
         let (bad, _) = callback(
             &runtime,
             r#"() => { __gpui.Button.new("child").on_click(() => {}); throw new Error("failed render"); }"#,
             None,
         );
         let good = crate::ComponentElementCallback::from_runtime(&runtime, good);
+        let plain = crate::ComponentElementCallback::from_runtime(&runtime, plain);
         let bad = crate::ComponentElementCallback::from_runtime(&runtime, bad);
         let baseline = runtime.callbacks.borrow().len();
+        let baseline_generations = runtime.callbacks.borrow().generation_count();
         struct Probe {
             renderer: Option<crate::ComponentElementCallback>,
             failed: bool,
@@ -544,6 +547,17 @@ mod component_callback_value_tests {
             context.update(|window, cx| window.draw(cx).clear(cx));
             context.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(runtime.callbacks.borrow().len(), baseline);
+            probe.update(&mut context, |probe, cx| {
+                probe.renderer = Some(plain.clone());
+                cx.notify();
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(runtime.callbacks.borrow().len(), baseline);
+            assert_eq!(
+                runtime.callbacks.borrow().generation_count(),
+                baseline_generations,
+                "zero-callback inline rows must skip committing a callback generation"
+            );
             probe.update(&mut context, |probe, cx| {
                 probe.renderer = Some(bad.clone());
                 cx.notify();
@@ -1089,6 +1103,13 @@ pub(crate) fn cancel_view_tasks(runtime: &Rc<ShellRuntime>, entity_id: gpui::Ent
 #[cfg(test)]
 pub(crate) fn task_count() -> usize {
     scheduler::task_count()
+}
+
+/// Who registered a callback; see [`ShellRuntime::callback_registrant`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallbackRegistrant {
+    application: Option<u64>,
+    view: Option<gpui::EntityId>,
 }
 
 pub(super) struct InputCallbackOwner {
@@ -2881,13 +2902,13 @@ impl ShellRuntime {
         Ok(())
     }
 
-    /// Delivers props to the child under a bounded ordinary-state/resource
+    /// Delivers props to the child under a bounded own-property/resource
     /// rollback boundary, and refreshes only after the causal wave succeeds.
-    /// Ordinary properties on reachable objects and callable objects are
-    /// restorable only while their post-update descriptors remain legally
-    /// redefinable/deletable. Private/internal JS state, non-configurable
-    /// additions/hardening and destructive release of pre-existing native
-    /// handles are outside that boundary.
+    /// The view instance's own properties are restorable only while their
+    /// post-update descriptors remain legally redefinable/deletable. Nested
+    /// objects reached from the instance, private/internal JS state,
+    /// non-configurable additions/hardening and destructive release of
+    /// pre-existing native handles are outside that boundary.
     fn update_nested_view(
         self: &Rc<Self>,
         handle: EntityHandle,
@@ -2910,11 +2931,9 @@ impl ShellRuntime {
         };
         // Only when the child has an `update` to run. Nothing else in this
         // path is script, so a child without one has nothing that could need
-        // rolling back -- and the checkpoint is the most expensive thing here
-        // by a wide margin: it walks every object reachable from the instance
-        // and reads a descriptor for every property on each. A view that holds
-        // its application, which is the ordinary way to write one, therefore
-        // paid for the whole model on every `set_props`.
+        // rolling back. The checkpoint captures only the view instance's own
+        // descriptors so a child holding a large application model does not
+        // walk the model on every `set_props`.
         let state_checkpoint = self.checkpoint_view_object_if_updatable(&object)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
@@ -3006,39 +3025,28 @@ impl ShellRuntime {
         })
     }
 
-    /// Captures reachable ordinary objects and callable objects without invoking getters.
-    /// The returned closure restores descriptors in place only when their
+    /// Captures the view instance's own property descriptors without invoking
+    /// getters, only when the child actually defines `update`.
+    ///
+    /// The returned closure restores those own descriptors in place while their
     /// post-update state still permits the required redefinition/deletion,
     /// preserving object identity for callbacks and tasks that already captured
-    /// the instance. Private/internal slots, non-configurable additions, and a
-    /// property hardened from configurable to non-configurable cannot be
-    /// restored by JavaScript reflection.
-    /// The checkpoint, for a child that has script to run.
-    ///
-    /// `update_in_context` returns without calling anything when the instance
-    /// has no `update`, so for such a child the walk journals a graph nothing
-    /// is going to touch.
+    /// the instance. Nested objects, private/internal slots, non-configurable
+    /// additions, and a property hardened from configurable to non-configurable
+    /// are outside the rollback boundary.
     fn checkpoint_view_object_if_updatable(
         &self,
         object: &ViewObject,
     ) -> Result<Option<ViewStateCheckpoint>> {
-        let updatable = self.with_js(|ctx| {
-            let instance = object.value.clone().restore(ctx)?;
-            let update: Value = instance.get("update")?;
-            Ok(!(update.is_undefined() || update.is_null()))
-        })?;
-        if !updatable {
-            return Ok(None);
-        }
-        self.checkpoint_view_object(object).map(Some)
-    }
-
-    fn checkpoint_view_object(&self, object: &ViewObject) -> Result<ViewStateCheckpoint> {
         self.with_js(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
+            let update: Value = instance.get("update")?;
+            if update.is_undefined() || update.is_null() {
+                return Ok(None);
+            }
             let checkpoint: Function = ctx.globals().get("__checkpoint_view")?;
             let restore: Function = checkpoint.call((instance,))?;
-            Ok(ViewStateCheckpoint(Persistent::save(ctx, restore)))
+            Ok(Some(ViewStateCheckpoint(Persistent::save(ctx, restore))))
         })
     }
 
@@ -3151,7 +3159,7 @@ impl ShellRuntime {
             }
         };
 
-        self.callbacks.borrow_mut().commit();
+        let callbacks = self.callbacks.borrow_mut().commit().then_some(callbacks);
         // Taking the arena publishes the description and leaves a fresh scratch
         // arena behind, so the snapshot owns its nodes outright rather than
         // sharing them with the next build.
@@ -3362,11 +3370,12 @@ impl ShellRuntime {
         match described {
             Ok((roots, keys)) => match callback_generation {
                 Some(generation) if self.callbacks.borrow().has_staged() => {
-                    self.callbacks.borrow_mut().commit();
+                    let committed = self.callbacks.borrow_mut().commit();
+                    debug_assert!(committed);
                     recording.open = false;
                     let snapshot = RenderSnapshot::new(
                         self,
-                        generation,
+                        Some(generation),
                         roots.first().copied().unwrap_or_default(),
                         arena,
                         entry.application.clone(),
@@ -4251,6 +4260,18 @@ impl ShellRuntime {
             event_bounds.set("height", f32::from(bounds.size.height))?;
             payload.set("bounds", event_bounds)?;
             payload.set("modifiers", modifiers_object(&ctx, event.modifiers)?)?;
+            // Absent when no button is held, so a drag followed with
+            // `on_window_mouse_move` can tell it was released somewhere no
+            // release event reached, such as outside the window.
+            let pressed = match event.pressed_button {
+                Some(gpui::MouseButton::Left) => Some("left"),
+                Some(gpui::MouseButton::Right) => Some("right"),
+                Some(gpui::MouseButton::Middle) => Some("middle"),
+                _ => None,
+            };
+            if let Some(pressed) = pressed {
+                payload.set("pressed_button", pressed)?;
+            }
             handler.call::<_, ()>((
                 payload,
                 context_object(ctx, ContextBinding::Call(generation))?,
@@ -4279,6 +4300,67 @@ impl ShellRuntime {
         self.dispatch_simple_event(id, "action", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
             payload.set("action", action)?;
+            Ok(payload)
+        });
+    }
+
+    /// Who registered a callback — the application and the view — so an
+    /// observer can tell a new listener (a reloaded application, another view
+    /// rendering the same element id) from the one it already reported to.
+    pub(crate) fn callback_registrant(&self, id: CallbackId) -> CallbackRegistrant {
+        let callbacks = self.callbacks.borrow();
+        let Some(entry) = callbacks.get(id) else {
+            return CallbackRegistrant::default();
+        };
+        CallbackRegistrant {
+            application: entry
+                .application
+                .as_ref()
+                .map(|application| application.id()),
+            view: entry.view.as_ref().map(|view| view.entity_id()),
+        }
+    }
+
+    /// Delivers an element's laid-out size as `{ width, height }` in logical
+    /// pixels, border included.
+    pub(crate) fn dispatch_size_change(
+        self: &Rc<Self>,
+        id: CallbackId,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_simple_event(id, "size change", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("width", f32::from(size.width))?;
+            payload.set("height", f32::from(size.height))?;
+            Ok(payload)
+        });
+    }
+
+    /// Delivers a drop of paths as `{ paths }`, whether they came from the
+    /// desktop or from a `drag_paths` source in this window.
+    ///
+    /// The paths are lossily converted: a script works in strings, and a name
+    /// that is not valid Unicode has no faithful string to give it anyway.
+    pub(crate) fn dispatch_path_drop(
+        self: &Rc<Self>,
+        id: CallbackId,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.dispatch_simple_event(id, "path drop", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            let list = rquickjs::Array::new(ctx.clone())?;
+            for (index, path) in paths.into_iter().enumerate() {
+                list.set(index, path)?;
+            }
+            payload.set("paths", list)?;
             Ok(payload)
         });
     }
@@ -5039,12 +5121,15 @@ impl ShellRuntime {
             let arena = temporary.finish();
             match described {
                 Ok(Some(root)) => {
-                    if let Some(generation) = callback_generation {
-                        self.callbacks.borrow_mut().commit();
+                    if let Some(generation) = callback_generation
+                        && self.callbacks.borrow().has_staged()
+                    {
+                        let committed = self.callbacks.borrow_mut().commit();
+                        debug_assert!(committed);
                         callbacks.active = false;
                         let snapshot = RenderSnapshot::new(
                             self,
-                            generation,
+                            Some(generation),
                             root,
                             arena,
                             entry.application.clone(),
@@ -5068,6 +5153,10 @@ impl ShellRuntime {
                                 .into_any_element(),
                         ))
                     } else {
+                        if callbacks.active {
+                            self.callbacks.borrow_mut().abort();
+                            callbacks.active = false;
+                        }
                         crate::materialize::try_materialize_subtree(self, &arena, root, window, cx)
                             .map(Some)
                     }
@@ -6032,6 +6121,56 @@ globalThis.__gpui = (() => {
     return this;
   };
 
+  // A loop runs natively from the first frame the element is drawn, and the
+  // script is never re-entered to move it.
+  methods.loop = function (property, options) {
+    property = String(property);
+    if (!["opacity", "width", "height", "left", "top"].includes(property)) {
+      throw new TypeError(
+        "loop(property, policy) supports opacity, width, height, left or top; got " +
+          JSON.stringify(property),
+      );
+    }
+    const policy = options ?? {};
+    if (!Number.isFinite(policy.from) || !Number.isFinite(policy.to)) {
+      throw new TypeError("loop(property, policy) needs finite numbers for from and to");
+    }
+    const duration = finitePositive(policy.duration, "loop duration");
+    const easing = policy.easing ?? "ease-in-out";
+    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
+      throw new TypeError(
+        "loop easing must be linear, ease-in, ease-out or ease-in-out; got " +
+          JSON.stringify(easing),
+      );
+    }
+    __apply(this.__id, "loop", [property, policy.from, policy.to, duration, easing]);
+    return this;
+  };
+
+  // Steps the element's text through `list`, one string every `interval`
+  // milliseconds, forever (CSS `steps()` with an infinite iteration count): a
+  // text spinner. It runs natively and asks for a redraw only when the next
+  // string is due; the script is never re-entered to advance it.
+  methods.frames = function (list, interval) {
+    if (!Array.isArray(list) || list.length === 0 || !list.every((s) => typeof s === "string")) {
+      throw new TypeError("frames(list, interval) expects a non-empty array of strings");
+    }
+    const step = finitePositive(interval, "frames interval");
+    if (step < 16) throw new RangeError("frames interval must be at least 16 milliseconds");
+    __apply(this.__id, "frames", [step, ...list]);
+    return this;
+  };
+
+  // Turns an svg once every `duration` milliseconds, linearly, forever. In
+  // the view a ShellRoot shows, the turning is painted by the root and never
+  // rebuilds the view; the script is never re-entered either way.
+  methods.spin = function (duration) {
+    const period = finitePositive(duration, "spin duration");
+    if (period < 100) throw new RangeError("spin duration must be at least 100 milliseconds");
+    __apply(this.__id, "spin", [period]);
+    return this;
+  };
+
   methods.spring = function (property, options) {
     property = String(property);
     if (!["opacity", "width", "height", "left", "top"].includes(property)) {
@@ -6123,9 +6262,10 @@ globalThis.__gpui = (() => {
   // an unknown button name is refused rather than falling back to the left one.
   methods.mouse_button = function (value) {
     value = String(value);
-    if (!["left", "right", "middle"].includes(value)) {
+    if (!["left", "right", "middle", "back", "forward"].includes(value)) {
       throw new TypeError(
-        "mouse_button(value) must be left, right or middle; got " + JSON.stringify(value),
+        "mouse_button(value) must be left, right, middle, back or forward; got " +
+          JSON.stringify(value),
       );
     }
     __apply(this.__id, "mouse_button", [value]);
@@ -6290,7 +6430,7 @@ globalThis.__gpui = (() => {
   // to read it back off `this`.
   const tokenStateMethods = (handle, invoke) => Object.fromEntries([
     "content", "tokens", "replace_with_token", "replace_range_with_token",
-    "set_selected_range", "replace"
+    "set_selected_range", "selected_range", "replace"
   ].map(name => [name, (...args) => invoke(handle, name, args)]));
   // A value is plain text or a content snapshot with tokens.
   const setValue = (handle, setText, invoke) => (next) =>
@@ -6532,6 +6672,15 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "toggle_zoom", [dockTarget(group, api), groupNode(group, api)]);
     return this;
   };
+  // The paths cross as one argument each: the bridge carries strings, not
+  // arrays, and the list is what the drop receives back.
+  methods.drag_paths = function (paths) {
+    if (!Array.isArray(paths)) {
+      throw new TypeError("drag_paths(paths) expects an array of path strings");
+    }
+    __apply(this.__id, "drag_paths", paths);
+    return this;
+  };
   methods.drag_tab = function (group, index) {
     const api = "drag_tab(group, index)";
     __apply(this.__id, "drag_tab", [dockTarget(group, api), groupNode(group, api), wholeAt(index, api)]);
@@ -6665,6 +6814,18 @@ globalThis.__gpui = (() => {
       __virtual_scroll_to_item(handle, index, String(strategy ?? "top"));
     },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
+    offset: () => {
+      const [x, y] = __virtual_scroll_offset(handle);
+      return { x, y };
+    },
+    content_size: () => {
+      const [width, height] = __virtual_scroll_content_size(handle);
+      return { width, height };
+    },
+    viewport_size: () => {
+      const [width, height] = __virtual_scroll_viewport_size(handle);
+      return { width, height };
+    },
     release: () => __virtual_scroll_release(handle),
   });
 
@@ -6685,52 +6846,29 @@ globalThis.__gpui = (() => {
   globalThis.__initialize = (instance, props) => {
     if (typeof instance.init === "function") instance.init(props, __async_cx());
   };
-  // This journals ordinary reachable object and callable descriptors only. Restoration succeeds
-  // only while post-update descriptors remain legally redefinable/deletable.
-  // Reflection cannot see private/internal slots or undo non-configurable
-  // additions/hardening; the public declaration documents that boundary.
+  // Shallow checkpoint of the view instance's own property descriptors only.
+  // Walking the reachable object graph made every `set_props` pay for any large
+  // model the view holds. Restoration succeeds only while post-update own
+  // descriptors remain legally redefinable/deletable; nested objects,
+  // private/internal slots, and non-configurable additions/hardening are
+  // outside the rollback boundary documented in the public declarations.
   globalThis.__checkpoint_view = (instance) => {
-    const snapshots = [];
-    const seen = new Set();
-    const pending = [instance];
-    let propertyCount = 0;
-    while (pending.length > 0) {
-      const value = pending.pop();
-      if (
-        value === null ||
-        (typeof value !== "object" && typeof value !== "function") ||
-        seen.has(value)
-      ) continue;
-      if (snapshots.length >= 10_000) {
-        throw new RangeError("a nested view update reached the 10,000-object rollback limit");
-      }
-      seen.add(value);
-      const descriptors = Object.getOwnPropertyDescriptors(value);
-      const keys = Reflect.ownKeys(descriptors);
-      propertyCount += keys.length;
-      if (propertyCount > 100_000) {
-        throw new RangeError("a nested view update reached the 100,000-property rollback limit");
-      }
-      snapshots.push([value, descriptors]);
-      for (const key of keys) {
-        const descriptor = descriptors[key];
-        if (Object.prototype.hasOwnProperty.call(descriptor, "value")) {
-          pending.push(descriptor.value);
-        }
-      }
+    if (
+      instance === null ||
+      (typeof instance !== "object" && typeof instance !== "function")
+    ) {
+      return () => {};
     }
+    const descriptors = Object.getOwnPropertyDescriptors(instance);
     return () => {
-      for (let index = snapshots.length - 1; index >= 0; index -= 1) {
-        const [value, descriptors] = snapshots[index];
-        const saved = new Set(Reflect.ownKeys(descriptors));
-        for (const key of Reflect.ownKeys(value)) {
-          if (!saved.has(key)) {
-            const current = Object.getOwnPropertyDescriptor(value, key);
-            if (current?.configurable) delete value[key];
-          }
+      const saved = new Set(Reflect.ownKeys(descriptors));
+      for (const key of Reflect.ownKeys(instance)) {
+        if (!saved.has(key)) {
+          const current = Object.getOwnPropertyDescriptor(instance, key);
+          if (current?.configurable) delete instance[key];
         }
-        Object.defineProperties(value, descriptors);
       }
+      Object.defineProperties(instance, descriptors);
     };
   };
 
@@ -7315,13 +7453,16 @@ impl ShellRuntime {
                 "on_click",
                 "on_link_click",
                 "on_mouse_move",
+                "on_window_mouse_move",
                 "on_hover",
                 "on_key_down",
                 "on_key_up",
                 "on_modifiers_changed",
                 "on_mouse_down",
                 "on_mouse_up",
+                "on_window_mouse_up",
                 "on_mouse_down_out",
+                "on_drop",
                 "on_scroll_wheel",
                 "on_pinch",
                 "on_action",
@@ -7364,6 +7505,7 @@ impl ShellRuntime {
                 "viewport_from_layout",
                 "controls_right",
                 "on_resize",
+                "on_size_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8232,11 +8374,11 @@ impl ShellRuntime {
                     self.push_op(id, SpecOp::ActionCallback(action.into(), callback)),
                 )
             }
-            // The only two element methods that take an argument *and* a
+            // The only element methods that take an argument *and* a
             // handler. The button is folded into the recorded op name — three
             // fixed names GPUI's own `MouseButton` maps onto — so the op stays
             // the `(&'static str, CallbackId)` pair every other callback uses.
-            "on_mouse_down" | "on_mouse_up" => {
+            "on_mouse_down" | "on_mouse_up" | "on_window_mouse_up" => {
                 if scope::current_phase() == Some(ScopePhase::Layout)
                     && !self.interactive_inline_layout.get()
                 {
@@ -8257,7 +8399,7 @@ impl ShellRuntime {
                             ctx,
                             &format!(
                                 "{method}(button, handler) expects a button first: \
-                                 \"left\", \"right\" or \"middle\""
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         )
                     })?;
@@ -8274,12 +8416,22 @@ impl ShellRuntime {
                     ("on_mouse_up", "left") => "on_mouse_up_left",
                     ("on_mouse_up", "right") => "on_mouse_up_right",
                     ("on_mouse_up", "middle") => "on_mouse_up_middle",
+                    ("on_window_mouse_up", "left") => "on_window_mouse_up_left",
+                    ("on_window_mouse_up", "right") => "on_window_mouse_up_right",
+                    ("on_window_mouse_up", "middle") => "on_window_mouse_up_middle",
+                    // The mouse's side buttons.
+                    ("on_mouse_down", "back") => "on_mouse_down_back",
+                    ("on_mouse_down", "forward") => "on_mouse_down_forward",
+                    ("on_mouse_up", "back") => "on_mouse_up_back",
+                    ("on_mouse_up", "forward") => "on_mouse_up_forward",
+                    ("on_window_mouse_up", "back") => "on_window_mouse_up_back",
+                    ("on_window_mouse_up", "forward") => "on_window_mouse_up_forward",
                     (_, other) => {
                         return Err(js_error::type_error(
                             ctx,
                             &format!(
-                                "`{other}` is not a mouse button; \
-                                 expected \"left\", \"right\" or \"middle\""
+                                "`{other}` is not a mouse button; expected \
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
                             ),
                         ));
                     }
@@ -8295,6 +8447,7 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_resize"
+            | "on_size_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -8307,11 +8460,13 @@ impl ShellRuntime {
             | "on_item_secondary_click"
             | "on_visible_range_change"
             | "on_mouse_move"
+            | "on_window_mouse_move"
             | "on_hover"
             | "on_key_down"
             | "on_key_up"
             | "on_modifiers_changed"
             | "on_mouse_down_out"
+            | "on_drop"
             | "on_scroll_wheel"
             | "on_pinch"
             | "tab_bar"
@@ -8376,6 +8531,7 @@ impl ShellRuntime {
             | "tab_index"
             | "tab_stop"
             | "href"
+            | "drag_paths"
             | "id"
             | "group"
             | "overflow_scroll"
@@ -8408,6 +8564,9 @@ impl ShellRuntime {
             | "open_delay"
             | "close_delay"
             | "transition"
+            | "loop"
+            | "frames"
+            | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
                 let name = match method {
@@ -8463,8 +8622,12 @@ impl ShellRuntime {
                     "open_delay" => "open_delay",
                     "close_delay" => "close_delay",
                     "transition" => "transition",
+                    "loop" => "loop",
+                    "frames" => "frames",
+                    "spin" => "spin",
                     "spring" => "spring",
                     "href" => "href",
+                    "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
                 if name == "id"
@@ -8616,6 +8779,21 @@ impl ShellRuntime {
                     return Err(js_error::type_error(
                         ctx,
                         "tab_index(index) expects a whole number",
+                    ));
+                }
+                // A path is opaque data here, but an empty one or one with a
+                // NUL in it is no path any platform can hand over.
+                if name == "drag_paths"
+                    && (bridged.is_empty()
+                        || !bridged.iter().all(|value| {
+                            value
+                                .as_str()
+                                .is_ok_and(|path| !path.is_empty() && !path.contains('\0'))
+                        }))
+                {
+                    return Err(js_error::type_error(
+                        ctx,
+                        "drag_paths(paths) expects a non-empty array of non-empty path strings",
                     ));
                 }
                 if name == "href" {
@@ -9782,6 +9960,8 @@ fn mouse_button_payload<'js>(
         match button {
             gpui::MouseButton::Right => "right",
             gpui::MouseButton::Middle => "middle",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Back) => "back",
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward) => "forward",
             _ => "left",
         },
     )?;
@@ -10533,17 +10713,20 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_click" => "on_click",
         "on_link_click" => "on_link_click",
         "on_mouse_move" => "on_mouse_move",
+        "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",
         "on_key_down" => "on_key_down",
         "on_key_up" => "on_key_up",
         "on_modifiers_changed" => "on_modifiers_changed",
         "on_mouse_down_out" => "on_mouse_down_out",
+        "on_drop" => "on_drop",
         "on_scroll_wheel" => "on_scroll_wheel",
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_visible_range_change" => "on_visible_range_change",
         "on_resize" => "on_resize",
+        "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",
