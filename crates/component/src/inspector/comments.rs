@@ -377,7 +377,7 @@ mod tests {
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
             use gpui::{InteractiveElement as _, Styled as _};
-            gpui::div().id("pick-target").size_full()
+            crate::h_flex().id("pick-target").size_full()
         }
     }
 
@@ -421,6 +421,9 @@ mod tests {
             let element_id = comments.items[0].element_id.as_ref();
             assert!(element_id.ends_with("pick-target"), "{element_id}");
             assert!(!element_id.contains("view-"), "{element_id}");
+            // `h_flex` passes on its caller, so the comment points here and not at the helper.
+            let source_location = comments.items[0].source_location.as_ref();
+            assert!(source_location.contains("comments.rs"), "{source_location}");
         });
 
         // A click outside the comment box closes it without saving.
