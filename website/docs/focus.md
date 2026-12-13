@@ -138,6 +138,8 @@ div()
     .focus_trap("settings-dialog", &self.dialog_focus_handle)
 ```
 
+The `id` passed to `focus_trap` becomes the wrapped element's `ElementId`, replacing any `.id(...)` set on the container before wrapping. Pass the lookup id you want for tests or element state directly to `focus_trap`.
+
 **A trap alone does not open a modal, enter its first control, block pointer focus outside it, or restore Focus after dismissal.** For a modal flow:
 
 1. Save `window.focused(cx)` when the user opens the overlay. Keep the saved handle with the overlay owner.

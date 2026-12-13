@@ -31,6 +31,8 @@ v_flex()
 // Focus will not escape to elements outside this container
 ```
 
+The `id` passed to `focus_trap` becomes the wrapped element's `ElementId`, replacing any `.id(...)` set on the inner element. Pass the lookup id you want for tests or element state directly to `focus_trap`.
+
 ### Multiple Focus Traps
 
 You can have multiple independent focus trap areas in your application. Each trap operates independently:

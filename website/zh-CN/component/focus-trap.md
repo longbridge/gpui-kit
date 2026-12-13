@@ -31,6 +31,8 @@ v_flex()
 // Focus will not escape to elements outside this container
 ```
 
+传给 `focus_trap` 的 `id` 会成为被包裹元素的 `ElementId`，覆盖内部元素上原本设置的 `.id(...)`。如果测试或元素状态需要按 id 查找该容器，请直接把目标 id 传给 `focus_trap`。
+
 ### 多个 Focus Trap
 
 你可以在同一个应用中放置多个彼此独立的 focus trap 区域：
