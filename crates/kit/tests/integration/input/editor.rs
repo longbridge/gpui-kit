@@ -966,6 +966,117 @@ fn search_case_toggle_recomputes_matches_and_buttons_wrap(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn search_whole_word_filters_navigation_and_persists_across_query_edits(cx: &mut TestAppContext) {
+    let value = "cat catalog cat cat_2 cat dog dogma dog";
+    let (handle, state) = editor(cx, "plaintext", value);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input("cat", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(
+            state
+                .read(cx)
+                .search_session()
+                .matcher
+                .matched_ranges()
+                .as_ref(),
+            &[0..3, 4..7, 12..15, 16..19, 22..25]
+        );
+        window.within("search-panel").click("whole-word", cx);
+        assert!(state.read(cx).search_session().is_whole_word());
+        assert_eq!(
+            state
+                .read(cx)
+                .search_session()
+                .matcher
+                .matched_ranges()
+                .as_ref(),
+            &[0..3, 12..15, 22..25]
+        );
+        assert_eq!(state.read(cx).search_session().matcher.label(), "1/3");
+        window.within("search-panel").click("prev", cx);
+        assert_eq!(state.read(cx).search_session().matcher.current(), Some(2));
+        window.within("search-panel").click("next", cx);
+        assert_eq!(state.read(cx).search_session().matcher.current(), Some(0));
+
+        // A host's custom search UI keeps the option across query edits, just
+        // like case sensitivity; the panel uses the same Base call path.
+        state.update(cx, |state, cx| {
+            let case_insensitive = state.search_session().case_insensitive;
+            state.set_search_query("dog", case_insensitive, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert!(state.read(cx).search_session().is_whole_word());
+        assert_eq!(state.read(cx).search_session().query, "dog");
+        assert_eq!(
+            state
+                .read(cx)
+                .search_session()
+                .matcher
+                .matched_ranges()
+                .as_ref(),
+            &[26..29, 36..39]
+        );
+        assert_eq!(state.read(cx).search_session().matcher.label(), "1/2");
+        assert_eq!(state.read(cx).value(), value);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_whole_word_replace_all_uses_only_filtered_matches(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "cat catalog cat cat_2 cat");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input("cat", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(state.read(cx).search_session().matcher.len(), 5);
+        window.press("tab", cx);
+        window.input("fox", cx);
+        window.press("shift-tab", cx);
+        window.within("search-panel").click("whole-word", cx);
+        assert_eq!(
+            state
+                .read(cx)
+                .search_session()
+                .matcher
+                .matched_ranges()
+                .as_ref(),
+            &[0..3, 12..15, 22..25]
+        );
+        window.within("search-panel").click("replace-all", cx);
+        assert_eq!(state.read(cx).value(), "fox catalog fox fox_2 fox");
+        assert!(state.read(cx).search_session().matcher.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_treats_regex_metacharacters_literally_and_handles_no_matches(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "a.b axb a.b");
     cx.update_window(handle.into(), |_, window, cx| {

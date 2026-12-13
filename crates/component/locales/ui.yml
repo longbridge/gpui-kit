@@ -716,6 +716,10 @@ Input:
     zh-CN: 全部替换
     zh-HK: 全部替換
     zh-TW: 全部取代
+  Whole Word:
+    en: Whole Word
+    zh-CN: 全字匹配
+    zh-HK: 全字匹配
   Clear:
     en: Clear
     ar: "مسح"
