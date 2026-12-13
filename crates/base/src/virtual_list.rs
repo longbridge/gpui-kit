@@ -446,6 +446,10 @@ fn visible_range(origins: &[Pixels], sizes: &[Pixels], viewport: Range<Pixels>) 
     let past_end = ends_before(viewport.end);
     let last = if past_end == count {
         count
+    } else if origins[past_end] >= viewport.end {
+        // The item at `past_end` starts at or past the viewport end, so it is
+        // the one item of overdraw; adding another would prepare two.
+        (past_end + 1).min(count)
     } else {
         (past_end + 2).min(count)
     };
@@ -958,7 +962,7 @@ mod tests {
     #[test]
     fn visible_range_starts_at_the_first_item_crossing_the_viewport() {
         let (origins, sizes) = layout(&[20.; 10]);
-        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..5);
+        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..4);
         assert_eq!(visible_range(&origins, &sizes, px(50.)..px(110.)), 2..7);
     }
 
