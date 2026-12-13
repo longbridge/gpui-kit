@@ -35,8 +35,6 @@ pub struct Radio {
     size: Size,
     on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     tooltip: ComponentTooltip,
-    position_in_set: Option<usize>,
-    size_of_set: Option<usize>,
     focus_ring_enabled: bool,
 }
 
@@ -58,8 +56,6 @@ impl Radio {
             size: Size::default(),
             on_click: None,
             tooltip: ComponentTooltip::default(),
-            position_in_set: None,
-            size_of_set: None,
             focus_ring_enabled: true,
         }
     }
@@ -226,10 +222,6 @@ impl RenderOnce for Radio {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
-            .when_some(
-                self.position_in_set.zip(self.size_of_set),
-                |this, (position, size)| this.set_position(position, size),
-            )
             .h_flex()
             // The indicator leads, on the start edge.
             .flex_row_dir(cx)
@@ -429,8 +421,7 @@ impl RenderOnce for RadioGroup {
             .children(self.radios.into_iter().enumerate().map(|(ix, mut radio)| {
                 let checked = selected_ix == Some(ix);
 
-                radio.position_in_set = Some(ix + 1);
-                radio.size_of_set = Some(total);
+                radio.base = radio.base.set_position(ix + 1, total);
                 let item_disabled = radio.disabled;
                 radio
                     .disabled(disabled || item_disabled)

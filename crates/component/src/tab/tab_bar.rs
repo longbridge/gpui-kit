@@ -568,6 +568,7 @@ impl RenderOnce for TabBar {
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
+                .set_position(ix + 1, num_tabs)
                 .tab_bar_prefix(tab_bar_prefix)
                 .max_width(max_width)
                 .with_variant(self.variant)
@@ -2275,6 +2276,28 @@ mod tests {
         });
         draw(cx);
         cx
+    }
+
+    #[gpui::test]
+    fn a_tab_bar_exposes_the_logical_tab_positions(cx: &mut TestAppContext) {
+        let cx = show_late_bar(cx, px(300.));
+        cx.simulate_accessibility_activation();
+        draw(cx);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let aria = |role: &'static str| {
+            nodes
+                .values()
+                .map(|node| &node["aria"])
+                .filter(move |node| node["role"] == role)
+        };
+        assert_eq!(aria("TabList").next().unwrap()["size_of_set"], 2);
+        let tab = |label: &str| aria("Tab").find(|tab| tab["label"] == label).unwrap();
+        assert_eq!(tab("First")["position_in_set"], 0);
+        assert_eq!(tab("Second")["position_in_set"], 1);
     }
 
     /// The underline indicators the frame drawn last painted.
