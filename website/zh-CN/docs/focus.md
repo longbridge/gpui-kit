@@ -138,7 +138,7 @@ div()
     .focus_trap("settings-dialog", &self.dialog_focus_handle)
 ```
 
-传给 `focus_trap` 的 `id` 会成为被包裹元素的 `ElementId`，覆盖容器在包裹前设置的 `.id(...)`。如果测试或元素状态需要按 id 查找该容器，请直接把目标 id 传给 `focus_trap`。
+容器会使用传给 `focus_trap` 的 `id` 作为自己的 `ElementId`，覆盖之前用 `.id(...)` 设置的值。如果要在测试中查找这个容器或访问它的元素状态，请把相应的 ID 直接传给 `focus_trap`。
 
 **单独设置 trap 不会打开模态窗口、自动进入第一个控件、阻止鼠标聚焦外部控件，也不会在关闭后恢复 Focus。**完整模态流程应包含：
 

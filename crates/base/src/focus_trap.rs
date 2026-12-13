@@ -23,11 +23,10 @@ pub trait FocusTrapElement: InteractiveElement + Sized {
     /// 2. When Tab/Shift-Tab is pressed, Root intercepts the event
     /// 3. If focus would leave the container, it cycles back to the beginning/end
     ///
-    /// The `id` passed to `focus_trap` becomes the wrapped element's
-    /// [`ElementId`] (and its global element path for state and test-support
-    /// lookup), replacing any `.id(...)` set on `self`. Pass the desired
-    /// lookup id directly to `focus_trap` rather than setting a separate inner
-    /// id.
+    /// The container uses the `id` passed to `focus_trap` as its [`ElementId`],
+    /// replacing any earlier `.id(...)` on the container. This id is part of
+    /// the global path used for element state and test lookups. Pass the id
+    /// you want to use for those lookups directly to `focus_trap`.
     ///
     /// # Example
     ///
