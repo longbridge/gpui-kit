@@ -141,6 +141,18 @@ impl Render for ButtonStory {
                 },
             ))
             .child(
+                section("Pressed style").child(
+                    button("custom-pressed-style")
+                        .label("Press me")
+                        .shadow_sm()
+                        .active(|this| this.shadow_none())
+                        .disabled(disabled)
+                        .selected(selected)
+                        .loading(loading)
+                        .on_click(Self::on_click),
+                ),
+            )
+            .child(
                 section("Variants")
                     .description("Visual treatments communicate action priority.")
                     .w_128()

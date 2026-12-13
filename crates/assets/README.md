@@ -90,6 +90,18 @@ native platforms. On WASM, `Assets::new(endpoint)` and `AllAssets::new(endpoint)
 use the same existing on-demand CDN loader. Deploy `assets/icons` under
 `{endpoint}/assets/icons/`. The selected macro source needs no CDN.
 
+## Icon names without icon data
+
+`Assets`, `AllAssets` and `icon_assets!` need the `bundled` feature, which is
+on by default and enabled by the `assets` feature of `gpui-kit`. With
+`default-features = false` and without `bundled`, the crate provides only
+`IconName` and `IconNamed`, with no `rust-embed` dependency or SVG data; the
+application registers its own `AssetSource`.
+
+```toml
+gpui-kit-assets = { version = "0.14", default-features = false, features = ["gpui-pre", "bundled"] }
+```
+
 ## Updating Lucide
 
 `lucide.json` pins the upstream version, archive SHA-256, and canonical icon

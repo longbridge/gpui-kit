@@ -292,6 +292,11 @@ where
     ) {
         if ix.section == 0 && ix.row == 0 {
             // If the item is the first item, scroll to the top.
+            //
+            // The top is applied to the offset right away, so an earlier
+            // deferred target must be dropped: the next frame would resolve it
+            // and scroll away from the top again.
+            self.deferred_scroll_to_index = None;
             let mut offset = self.scroll_handle.base_handle().offset();
             offset.y = px(0.);
             self.scroll_handle.base_handle().set_offset(offset);
@@ -1047,6 +1052,35 @@ mod measurement_tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         wheel(cx, 2.);
         assert!(state.read_with(cx, |state, _| state.scroll_handle.offset().y) > end);
+    }
+
+    #[gpui::test]
+    fn scrolling_to_the_top_supersedes_a_pending_scroll(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    // Queue a scroll to a row below the first screen.
+                    list.scroll_to_item(IndexPath::new(20), ScrollStrategy::Top, window, cx);
+                    assert!(list.deferred_scroll_to_index.is_some());
+
+                    // A jump to the top applies right away, so the queued
+                    // target must not be resolved on the next frame and scroll
+                    // away from the top again.
+                    list.scroll_to_item(IndexPath::default(), ScrollStrategy::Top, window, cx);
+                    assert!(
+                        list.deferred_scroll_to_index.is_none(),
+                        "the jump to the top supersedes the pending scroll"
+                    );
+                });
+                div()
+            },
+        );
     }
 
     struct HeightProbe {

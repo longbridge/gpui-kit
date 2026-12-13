@@ -328,15 +328,16 @@ where
     }
 
     /// Whether the end tag of a `<p>` may be omitted: the HTML spec allows it
-    /// when the paragraph is followed by one of its block elements, or by
-    /// nothing. Text or a preserved comment in between is content that an
-    /// omitted tag would move inside the paragraph, so it keeps the end tag;
-    /// whitespace text and comments the minifier drops do not.
-    fn p_end_tag_may_be_omitted(&self, right: Option<&[Rc<Node>]>) -> bool {
-        right.is_none_or(|siblings| {
-            siblings
-                .iter()
-                .find_map(|node| match &node.data {
+    /// when the paragraph is followed by one of its block elements, or when
+    /// nothing is left in the parent element and the parent is not one of the
+    /// elements the parser closes the paragraph out of. Text or a preserved
+    /// comment in between is content that an omitted tag would move inside
+    /// the paragraph, so it keeps the end tag; whitespace text and comments
+    /// the minifier drops do not.
+    fn p_end_tag_may_be_omitted(&self, ctx: &Context) -> bool {
+        ctx.right
+            .and_then(|siblings| {
+                siblings.iter().find_map(|node| match &node.data {
                     NodeData::Text { contents } => {
                         if is_whitespace(contents) {
                             None
@@ -375,8 +376,68 @@ where
                     )),
                     _ => Some(false),
                 })
-                .unwrap_or(true)
-        })
+            })
+            .unwrap_or_else(|| p_parent_allows_end_tag_omission(ctx.parent))
+    }
+
+    /// Whether the end tag of `name` may be omitted, given what follows it.
+    ///
+    /// The HTML spec allows omission only in the situations each element
+    /// lists; dropping the tag when anything else follows moves that content
+    /// inside the element. Text, a preserved comment, or an element the rule
+    /// does not name keeps the tag, while whitespace text and comments the
+    /// minifier drops do not count.
+    fn end_tag_may_be_omitted(&self, name: &str, right: Option<&[Rc<Node>]>) -> bool {
+        // Obsolete elements whose end tag is always omittable.
+        if matches!(name, "basefont" | "frame" | "isindex") {
+            return true;
+        }
+
+        if name == "colgroup" {
+            // Omitted only when the <colgroup> is not immediately followed by
+            // a space character or a comment.
+            return match right.and_then(|siblings| siblings.first()) {
+                Some(node) => match &node.data {
+                    NodeData::Comment { .. } => !self.preserve_comments,
+                    NodeData::Text { contents } => !contents.borrow().starts_with(' '),
+                    _ => true,
+                },
+                None => true,
+            };
+        }
+
+        let next = right
+            .into_iter()
+            .flatten()
+            .find_map(|node| match &node.data {
+                NodeData::Text { contents } => {
+                    (!is_whitespace(contents)).then_some(FollowedBy::Content)
+                }
+                NodeData::Comment { .. } => self.preserve_comments.then_some(FollowedBy::Content),
+                NodeData::Element { name, .. } => Some(FollowedBy::Element(name.local.as_ref())),
+                _ => Some(FollowedBy::Content),
+            })
+            .unwrap_or(FollowedBy::Nothing);
+
+        let next = match next {
+            FollowedBy::Nothing => None,
+            FollowedBy::Element(name) => Some(name.to_ascii_lowercase()),
+            FollowedBy::Content => return false,
+        };
+        let next = next.as_deref();
+
+        match name {
+            "li" => next.is_none_or(|next| next == "li"),
+            "dt" => matches!(next, Some("dt" | "dd")),
+            "dd" => next.is_none_or(|next| matches!(next, "dd" | "dt")),
+            "option" => next.is_none_or(|next| matches!(next, "option" | "optgroup")),
+            "td" | "th" => next.is_none_or(|next| matches!(next, "td" | "th")),
+            "tr" => next.is_none_or(|next| next == "tr"),
+            "thead" => matches!(next, Some("tbody" | "tfoot")),
+            "tbody" => next.is_none_or(|next| matches!(next, "tbody" | "tfoot")),
+            "tfoot" => next.is_none(),
+            _ => false,
+        }
     }
 
     fn is_whitespace(&self, s: &RefCell<Tendril<UTF8>>) -> Option<bool> {
@@ -481,9 +542,8 @@ where
 
                 (omit_start && omit_end, omit_end)
             }
-            "p" => (false, self.p_end_tag_may_be_omitted(ctx.right)),
-            // TODO: comprehensive handling of optional end element rules
-            _ => (false, optional_end_tag(name)),
+            "p" => (false, self.p_end_tag_may_be_omitted(ctx)),
+            _ => (false, self.end_tag_may_be_omitted(name, ctx.right)),
         })
     }
 
@@ -747,6 +807,26 @@ fn is_ascii_whitespace(c: char) -> bool {
     c.is_ascii_whitespace()
 }
 
+/// Whether a `<p>` that ends `parent` may omit its end tag there.
+///
+/// The HTML spec allows the omission only when the parent is not one of the
+/// elements the parser closes the paragraph out of, such as `<a>`, where
+/// `<a><p>A</a>` moves the paragraph out of the link, and not an autonomous
+/// custom element.
+fn p_parent_allows_end_tag_omission(parent: &Node) -> bool {
+    let NodeData::Element { name, .. } = &parent.data else {
+        return true;
+    };
+
+    let name = name.local.as_ref().to_ascii_lowercase();
+
+    !name.contains('-')
+        && !matches!(
+            name.as_str(),
+            "a" | "audio" | "del" | "ins" | "map" | "noscript" | "video"
+        )
+}
+
 fn preserve_whitespace(name: &str) -> bool {
     matches!(name, "pre" | "textarea")
 }
@@ -778,25 +858,11 @@ fn is_self_closing(name: &str) -> bool {
     )
 }
 
-fn optional_end_tag(name: &str) -> bool {
-    matches!(
-        name,
-        "basefont"
-            | "colgroup"
-            | "dd"
-            | "dt"
-            | "frame"
-            | "isindex"
-            | "li"
-            | "option"
-            | "p"
-            | "tbody"
-            | "td"
-            | "tfoot"
-            | "th"
-            | "thead"
-            | "tr"
-    )
+/// What the output keeps after an element, for its end tag rule.
+enum FollowedBy<'a> {
+    Nothing,
+    Element(&'a str),
+    Content,
 }
 
 #[cfg(test)]
@@ -922,6 +988,18 @@ mod tests {
                 false,
                 false,
             ),
+            // The end tag is kept when the paragraph ends a parent the
+            // parser closes it out of, such as <a>.
+            ("<a><p>A</p></a>", "<a><p>A</p></a>", true, false),
+            ("<a><p>A</p> </a>", "<a><p>A</p></a>", true, false),
+            (
+                "<my-widget><p>A</p></my-widget>B",
+                "<my-widget><p>A</p></my-widget>B",
+                true,
+                false,
+            ),
+            // Elsewhere at the end of a parent it is still omitted.
+            ("<div><p>A</p></div>", "<div><p>A</div>", true, false),
             // The <p> end tag stays when text follows it, since omitting it
             // would move that text inside the paragraph.
             ("<p>A</p>B", "<p>A</p>B", true, false),
@@ -943,6 +1021,59 @@ mod tests {
             (
                 "<p>A</p><!--x--><div>C</div>",
                 "<p>A<div>C</div>",
+                true,
+                false,
+            ),
+            // The same rule for the other optional end tags: a tag that
+            // does not close the element keeps its end tag.
+            (
+                "<ul><li>A</li><div>B</div></ul>",
+                "<ul><li>A</li><div>B</div></ul>",
+                true,
+                false,
+            ),
+            (
+                "<ul><li>A</li><span>B</span></ul>",
+                "<ul><li>A</li><span>B</span></ul>",
+                true,
+                false,
+            ),
+            (
+                "<dl><dt>A</dt><p>B</p></dl>",
+                "<dl><dt>A</dt><p>B</dl>",
+                true,
+                false,
+            ),
+            // A comment that is kept is content too.
+            (
+                "<ul><li>A</li><!--x--><li>B</li></ul>",
+                "<ul><li>A</li><!--x--><li>B</ul>",
+                true,
+                true,
+            ),
+            (
+                "<ul><li>A</li><!--x--><li>B</li></ul>",
+                "<ul><li>A<li>B</ul>",
+                true,
+                false,
+            ),
+            // Where the element is followed by one of its own, the tag is
+            // still omitted.
+            (
+                "<ul><li>A</li><li>B</li></ul>",
+                "<ul><li>A<li>B</ul>",
+                true,
+                false,
+            ),
+            (
+                "<dl><dt>A</dt><dd>B</dd></dl>",
+                "<dl><dt>A<dd>B</dl>",
+                true,
+                false,
+            ),
+            (
+                "<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>B</td></tr></tbody></table>",
+                "<table><thead><tr><th>A<tbody><tr><td>B</table>",
                 true,
                 false,
             ),

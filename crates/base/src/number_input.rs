@@ -279,7 +279,21 @@ impl RenderOnce for NumberInput {
             })
         });
         self.state.update(cx, |state, _| state.ensure_number_mask());
-        let value = self.state.read(cx).value().parse::<f64>().ok();
+        // A step computed from the value has no single size to report, and a
+        // step that cannot move the value is not reported either.
+        let (value, min, max, step) = {
+            let state = self.state.read(cx);
+            let step = match &state.number_step {
+                Some(NumberStep::Fixed(step)) if step.is_finite() && *step > 0. => Some(*step),
+                _ => None,
+            };
+            (
+                state.value().parse::<f64>().ok(),
+                state.number_min,
+                state.number_max,
+                step,
+            )
+        };
         // A step button that cannot move the value is disabled, so it does not
         // look pressable at the `min`/`max` bound.
         let (decrement_disabled, increment_disabled) = {
@@ -384,6 +398,9 @@ impl RenderOnce for NumberInput {
                 this.aria_label(label)
             })
             .when_some(value, |this, value| this.aria_numeric_value(value))
+            .when_some(min, |this, min| this.aria_min_numeric_value(min))
+            .when_some(max, |this, max| this.aria_max_numeric_value(max))
+            .when_some(step, |this, step| this.aria_numeric_value_step(step))
             .key_context(CONTEXT)
             .on_action({
                 let on_step = on_step.clone();
@@ -466,8 +483,8 @@ mod tests {
     use crate::theme::Theme;
     use gpui::Focusable as _;
     use gpui::{
-        AppContext as _, Context, Entity, Modifiers, MouseButton, Render, TestAppContext,
-        VisualTestContext, point, px,
+        AppContext as _, Context, Element as _, Entity, Modifiers, MouseButton, Render,
+        TestAppContext, VisualTestContext, accesskit, point, px,
     };
 
     struct StepperHarness {
@@ -553,6 +570,50 @@ mod tests {
                 state.read(cx).focus_handle(cx).is_focused(window),
                 "releasing the step button left focus off the editor"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn projects_the_value_range_and_step_to_accessibility(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            cx.set_global(Theme::default());
+            let render_node = |state: &Entity<InputState>, window: &mut Window, cx: &mut App| {
+                let mut node = accesskit::Node::new(Role::SpinButton);
+                NumberInput::new(state)
+                    .render(window, cx)
+                    .into_element()
+                    .write_a11y_info(&mut node);
+                node
+            };
+
+            let state = cx.new(|cx| InputState::new(window, cx).min(0.).max(10.).step(2.));
+            state.update(cx, |state, cx| state.set_value("4", window, cx));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value(), Some(4.));
+            assert_eq!(node.min_numeric_value(), Some(0.));
+            assert_eq!(node.max_numeric_value(), Some(10.));
+            assert_eq!(node.numeric_value_step(), Some(2.));
+
+            // No bounds are reported where none are set, and no step where it
+            // depends on the value.
+            let state = cx.new(|cx| InputState::new(window, cx).step_by(|_, _, _| 1.));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.min_numeric_value(), None);
+            assert_eq!(node.max_numeric_value(), None);
+            assert_eq!(node.numeric_value_step(), None);
+
+            // A step that cannot move the value is not reported, and a step
+            // set after construction is.
+            let state = cx.new(|cx| InputState::new(window, cx).step(0.));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value_step(), None);
+            state.update(cx, |state, cx| {
+                state.set_step(NumberStep::Fixed(0.5), window, cx)
+            });
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value_step(), Some(0.5));
         });
     }
 

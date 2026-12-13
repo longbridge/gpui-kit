@@ -310,6 +310,11 @@ impl ListPopup {
         }
     }
 
+    /// Whether the popup shows in this frame.
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Add the keys, bounds observer and popup to the input's root.
     ///
     /// The keys are captured, so they reach the list before the input's own
@@ -737,6 +742,27 @@ mod tests {
         f.keys("backspace down up enter");
         assert_eq!(f.value(), "cpu.temperature");
         assert_eq!(f.entered.get(), 2);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_input_is_a_combo_box_that_reports_the_open_popup(cx: &mut TestAppContext) {
+        let mut f = mount(cx, Mode::default());
+        let expanded = |f: &mut Fixture| {
+            f.cx.update(|window, _| {
+                let combo_boxes = gpui_base::test_support::snapshots(window)
+                    .into_iter()
+                    .filter(|node| node.role() == Some(gpui::Role::ComboBox))
+                    .collect::<Vec<_>>();
+                assert_eq!(combo_boxes.len(), 1, "{combo_boxes:?}");
+                combo_boxes[0].expanded()
+            })
+        };
+        assert_eq!(expanded(&mut f), Some(false));
+        f.typed("cpu");
+        assert_eq!(expanded(&mut f), Some(true));
+        f.keys("escape");
+        assert_eq!(expanded(&mut f), Some(false));
     }
 
     #[gpui::test]

@@ -809,6 +809,55 @@ impl TextWrapper {
         self.update_wrapped(changed_text, range, new_text, Reuse::Nothing, cx);
     }
 
+    /// Update the text wrapper for a sorted, disjoint batch of `(pre_edit_range, inserted_len)`
+    /// edits in a single wrap setup and single `SumTree` pass.
+    pub(crate) fn update_batch(
+        &mut self,
+        old_text: &Rope,
+        changed_text: &Rope,
+        edits: &[(Range<usize>, usize)],
+        cx: &mut App,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        let buffer_line_count = self.lines_count();
+        let old_len = old_text.len();
+        let new_len = changed_text.len();
+        let mut byte_delta: isize = 0;
+        let mut row_splices: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(edits.len());
+
+        for (range, inserted_len) in edits {
+            let old_start_row = old_text
+                .offset_to_point(range.start.min(old_len))
+                .row
+                .min(buffer_line_count.saturating_sub(1));
+            let old_end_row = old_text
+                .offset_to_point(range.end.min(old_len))
+                .row
+                .min(buffer_line_count.saturating_sub(1));
+            let new_start = range.start.saturating_add_signed(byte_delta).min(new_len);
+            let new_end = (new_start + *inserted_len).min(new_len);
+            let new_start_row = changed_text.offset_to_point(new_start).row;
+            let new_end_row = changed_text.offset_to_point(new_end).row;
+            byte_delta += *inserted_len as isize - range.len() as isize;
+
+            if let Some(last) = row_splices.last_mut()
+                && (old_start_row <= last.1.saturating_add(1)
+                    || new_start_row <= last.3.saturating_add(1))
+            {
+                last.1 = last.1.max(old_end_row);
+                last.3 = last.3.max(new_end_row);
+            } else {
+                row_splices.push((old_start_row, old_end_row, new_start_row, new_end_row));
+            }
+        }
+
+        self.with_wrap_line(Reuse::Nothing, cx, |this, wrap_line| {
+            this.splice_row_ranges(changed_text, &row_splices, wrap_line);
+        });
+    }
+
     fn update_wrapped(
         &mut self,
         changed_text: &Rope,
@@ -834,6 +883,25 @@ impl TextWrapper {
         cx: &mut App,
     ) {
         debug_assert!(reuse != Reuse::Widths || edits.len() == 1);
+        self.with_wrap_line(reuse, cx, |this, wrap_line| {
+            for (range, new_text) in edits {
+                this.update_lines(
+                    changed_text,
+                    range,
+                    new_text,
+                    reuse == Reuse::Widths,
+                    wrap_line,
+                );
+            }
+        });
+    }
+
+    fn with_wrap_line<R>(
+        &mut self,
+        reuse: Reuse,
+        cx: &mut App,
+        f: impl FnOnce(&mut Self, &mut dyn FnMut(&str, Pixels, usize) -> MeasuredWrap) -> R,
+    ) -> R {
         let mut line_wrapper = cx
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
@@ -1039,20 +1107,13 @@ impl TextWrapper {
                     .collect(),
             )
         };
-        for (range, new_text) in edits {
-            self.update_lines(
-                changed_text,
-                range,
-                new_text,
-                reuse == Reuse::Widths,
-                &mut wrap_line,
-            );
-        }
+        let result = f(self, &mut wrap_line);
         drop(wrap_line);
         scratch.release_excess();
         self.scratch = scratch;
         char_widths.release_excess();
         self.char_widths = char_widths;
+        result
     }
 
     pub(crate) fn adjust_inline_metrics(&mut self, range: &Range<usize>, new_len: usize) {
@@ -1072,6 +1133,33 @@ impl TextWrapper {
                 } else {
                     token.clone()
                 };
+                Some((token, *width))
+            })
+            .collect();
+    }
+
+    pub(crate) fn adjust_inline_metrics_batch(&mut self, edits: &[(Range<usize>, usize)]) {
+        if self.inline_metrics.is_empty() || edits.is_empty() {
+            return;
+        }
+        if edits.len() == 1 {
+            self.adjust_inline_metrics(&edits[0].0, edits[0].1);
+            return;
+        }
+        let prefix = crate::input::decorations::prefix_deltas(edits);
+        self.inline_metrics = self
+            .inline_metrics
+            .iter()
+            .filter_map(|(token, width)| {
+                let ix = edits.partition_point(|(r, _)| r.end <= token.start);
+                if let Some((r, _)) = edits.get(ix)
+                    && r.start < token.end
+                {
+                    return None;
+                }
+                let shift = prefix[ix];
+                let token =
+                    token.start.checked_add_signed(shift)?..token.end.checked_add_signed(shift)?;
                 Some((token, *width))
             })
             .collect();
@@ -1144,6 +1232,29 @@ impl TextWrapper {
             .filter_map(|span| {
                 let range =
                     crate::input::decorations::adjust_range_for_edit(&span.range, range, new_len);
+                (!range.is_empty()).then(|| FontSpan {
+                    range,
+                    ..span.clone()
+                })
+            })
+            .collect();
+    }
+
+    pub(crate) fn adjust_font_spans_batch(&mut self, edits: &[(Range<usize>, usize)]) {
+        if self.font_spans.is_empty() || edits.is_empty() {
+            return;
+        }
+        if edits.len() == 1 {
+            self.adjust_font_spans(&edits[0].0, edits[0].1);
+            return;
+        }
+        let prefix = crate::input::decorations::prefix_deltas(edits);
+        self.font_spans = self
+            .font_spans
+            .iter()
+            .filter_map(|span| {
+                let range =
+                    crate::input::decorations::adjust_range_for_edits(&span.range, edits, &prefix);
                 (!range.is_empty()).then(|| FontSpan {
                     range,
                     ..span.clone()
@@ -1225,6 +1336,133 @@ impl TextWrapper {
         );
     }
 
+    fn wrap_line_item<F>(
+        wrap_width: Option<Pixels>,
+        wrapping_indent: WrappingIndent,
+        line_str: &str,
+        line_start: usize,
+        wrap_line: &mut F,
+    ) -> LineItem
+    where
+        F: FnMut(&str, Pixels, usize) -> MeasuredWrap + ?Sized,
+    {
+        let mut wrapped_lines = SmallVec::<[Range<usize>; 1]>::new();
+        let mut prev_boundary_ix = 0;
+        let mut indent_chars = 0;
+        let mut valid_widths = WidthRange::all();
+
+        // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
+        if let Some(wrap_width) = wrap_width {
+            match wrapping_indent {
+                WrappingIndent::Same => {
+                    // Here only have wrapped line, if there is no wrap meet, the `line_wraps`
+                    // result will empty.
+                    let measured = wrap_line(line_str, wrap_width, line_start);
+                    valid_widths.intersect(measured.valid_widths);
+                    for boundary in measured.boundaries {
+                        wrapped_lines.push(prev_boundary_ix..boundary.ix);
+                        prev_boundary_ix = boundary.ix;
+                        indent_chars = boundary.next_indent;
+                    }
+                }
+                WrappingIndent::None => {
+                    // The first visual line keeps the line's leading indentation, so it is
+                    // wrapped as is.
+                    let boundaries = wrap_line(line_str, wrap_width, line_start);
+                    valid_widths.intersect(boundaries.valid_widths);
+                    if let Some(first_ix) = boundaries.boundaries.first().map(|b| b.ix) {
+                        wrapped_lines.push(prev_boundary_ix..first_ix);
+                        prev_boundary_ix = first_ix;
+
+                        let continuation =
+                            wrap_line(&line_str[first_ix..], wrap_width, line_start + first_ix);
+                        valid_widths.intersect(continuation.valid_widths);
+                        for boundary in continuation.boundaries {
+                            let ix = first_ix + boundary.ix;
+                            wrapped_lines.push(prev_boundary_ix..ix);
+                            prev_boundary_ix = ix;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rest of the line
+        if prev_boundary_ix < line_str.len() || prev_boundary_ix == 0 {
+            wrapped_lines.push(prev_boundary_ix..line_str.len());
+        }
+
+        LineItem {
+            len: line_str.len(),
+            indent: indent_chars,
+            wrapped_lines,
+            valid_widths,
+        }
+    }
+
+    /// Splice several sorted, disjoint `(old_start_row, old_end_row, new_start_row, new_end_row)`
+    /// edits into `self.lines` in a single forward `SumTree` pass.
+    fn splice_row_ranges<F>(
+        &mut self,
+        changed_text: &Rope,
+        row_splices: &[(usize, usize, usize, usize)],
+        wrap_line: &mut F,
+    ) where
+        F: FnMut(&str, Pixels, usize) -> MeasuredWrap + ?Sized,
+    {
+        let wrap_width = self.wrap_width;
+        let wrapping_indent = self.wrapping_indent;
+
+        if self.lines.is_empty() {
+            let last_row = changed_text.offset_to_point(changed_text.len()).row;
+            let mut new_lines = Vec::with_capacity(last_row + 1);
+            let mut lines = LinesFrom::new(changed_text, 0);
+            for _ in 0..=last_row {
+                let (line_start, line_str) = lines
+                    .next()
+                    .unwrap_or((changed_text.len(), Cow::Borrowed("")));
+                new_lines.push(Self::wrap_line_item(
+                    wrap_width,
+                    wrapping_indent,
+                    &line_str,
+                    line_start,
+                    wrap_line,
+                ));
+            }
+            self.lines = SumTree::from_iter(new_lines, &());
+        } else {
+            let mut cursor = self.lines.cursor::<BufferRows>(&());
+            let mut new_tree = SumTree::new(&());
+            for &(old_start_row, old_end_row, new_start_row, new_end_row) in row_splices {
+                new_tree.append(cursor.slice(&BufferRows(old_start_row), Bias::Right), &());
+                cursor.seek_forward(&BufferRows(old_end_row + 1), Bias::Right);
+
+                let mut new_lines =
+                    Vec::with_capacity(new_end_row.saturating_sub(new_start_row) + 1);
+                let mut lines = LinesFrom::new(changed_text, new_start_row);
+                for _ in new_start_row..=new_end_row {
+                    let (line_start, line_str) = lines
+                        .next()
+                        .unwrap_or((changed_text.len(), Cow::Borrowed("")));
+                    new_lines.push(Self::wrap_line_item(
+                        wrap_width,
+                        wrapping_indent,
+                        &line_str,
+                        line_start,
+                        wrap_line,
+                    ));
+                }
+                new_tree.extend(new_lines, &());
+            }
+            new_tree.append(cursor.suffix(), &());
+            drop(cursor);
+            self.lines = new_tree;
+        }
+
+        self.text = changed_text.clone();
+        self.version = self.version.wrapping_add(1);
+    }
+
     /// Splice changed rows into the sole display map, retaining valid rows on full width passes.
     fn update_lines<F>(
         &mut self,
@@ -1234,7 +1472,7 @@ impl TextWrapper {
         reuse_rows: bool,
         wrap_line: &mut F,
     ) where
-        F: FnMut(&str, Pixels, usize) -> MeasuredWrap,
+        F: FnMut(&str, Pixels, usize) -> MeasuredWrap + ?Sized,
     {
         // Remove the old changed lines.
         let buffer_line_count = self.lines_count();
@@ -1251,6 +1489,7 @@ impl TextWrapper {
 
         let mut new_lines = Vec::with_capacity(new_end_row.saturating_sub(new_start_row) + 1);
         let wrap_width = self.wrap_width;
+        let wrapping_indent = self.wrapping_indent;
         let mut previous = self.lines.iter();
         debug_assert!(!reuse_rows || (new_start_row == 0 && range == &(0..self.text.len())));
 
@@ -1268,58 +1507,13 @@ impl TextWrapper {
                     continue;
                 }
             }
-            let mut wrapped_lines = SmallVec::<[Range<usize>; 1]>::new();
-            let mut prev_boundary_ix = 0;
-            let mut indent_chars = 0;
-            let mut valid_widths = WidthRange::all();
-
-            // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
-            if let Some(wrap_width) = wrap_width {
-                match self.wrapping_indent {
-                    WrappingIndent::Same => {
-                        // Here only have wrapped line, if there is no wrap meet, the `line_wraps`
-                        // result will empty.
-                        let measured = wrap_line(&line_str, wrap_width, line_start);
-                        valid_widths.intersect(measured.valid_widths);
-                        for boundary in measured.boundaries {
-                            wrapped_lines.push(prev_boundary_ix..boundary.ix);
-                            prev_boundary_ix = boundary.ix;
-                            indent_chars = boundary.next_indent;
-                        }
-                    }
-                    WrappingIndent::None => {
-                        // The first visual line keeps the line's leading indentation, so it is
-                        // wrapped as is.
-                        let boundaries = wrap_line(&line_str, wrap_width, line_start);
-                        valid_widths.intersect(boundaries.valid_widths);
-                        if let Some(first_ix) = boundaries.boundaries.first().map(|b| b.ix) {
-                            wrapped_lines.push(prev_boundary_ix..first_ix);
-                            prev_boundary_ix = first_ix;
-
-                            let continuation =
-                                wrap_line(&line_str[first_ix..], wrap_width, line_start + first_ix);
-                            valid_widths.intersect(continuation.valid_widths);
-                            for boundary in continuation.boundaries {
-                                let ix = first_ix + boundary.ix;
-                                wrapped_lines.push(prev_boundary_ix..ix);
-                                prev_boundary_ix = ix;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Reset of the line
-            if prev_boundary_ix < line_str.len() || prev_boundary_ix == 0 {
-                wrapped_lines.push(prev_boundary_ix..line_str.len());
-            }
-
-            new_lines.push(LineItem {
-                len: line_str.len(),
-                indent: indent_chars,
-                wrapped_lines,
-                valid_widths,
-            });
+            new_lines.push(Self::wrap_line_item(
+                wrap_width,
+                wrapping_indent,
+                &line_str,
+                line_start,
+                wrap_line,
+            ));
         }
 
         drop(previous);

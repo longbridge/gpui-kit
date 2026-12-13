@@ -959,6 +959,75 @@ mod tests {
         assert!(cx.debug_bounds("default-open-content").is_some());
     }
 
+    struct DefaultOpenNestedPopoverHarness;
+
+    impl Render for DefaultOpenNestedPopoverHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Popover::new("default-open-outer")
+                .default_open(true)
+                .trigger(Button::new("default-open-outer-trigger").label("Outer"))
+                .content(|_, _, _| {
+                    div()
+                        .debug_selector(|| "default-open-outer-content".into())
+                        .size(px(40.))
+                        .child(
+                            Popover::new("default-open-inner")
+                                .trigger(
+                                    Button::new("default-open-inner-trigger")
+                                        .label("Inner")
+                                        .size(px(20.)),
+                                )
+                                .content(|_, _, _| {
+                                    div()
+                                        .debug_selector(|| "default-open-inner-content".into())
+                                        .size(px(200.))
+                                }),
+                        )
+                })
+        }
+    }
+
+    /// A popover that started open is still an open popup: a press inside a
+    /// popup opened from within it must not dismiss it, the same as for one
+    /// opened by its trigger.
+    #[gpui::test]
+    fn a_press_in_the_nested_popup_of_a_default_open_popover_keeps_it_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_base::GlobalState::init(cx);
+            cx.set_global(Theme::default());
+            init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| DefaultOpenNestedPopoverHarness);
+        // One draw to capture the triggers, one to show the default-open content.
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let outer = cx
+            .debug_bounds("default-open-outer-content")
+            .expect("the default-open outer popover shows");
+        // The inner trigger is the only child at the outer content origin.
+        cx.simulate_click(outer.origin + point(px(10.), px(10.)), Default::default());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let inner = cx
+            .debug_bounds("default-open-inner-content")
+            .expect("the inner popover opens");
+
+        let in_inner_only = point(inner.right() - px(2.), inner.top() + px(2.));
+        assert!(
+            !outer.contains(&in_inner_only),
+            "the press must land outside the outer popover: outer {outer:?}, inner {inner:?}"
+        );
+        cx.simulate_click(in_inner_only, Default::default());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(cx.debug_bounds("default-open-inner-content").is_some());
+        assert!(
+            cx.debug_bounds("default-open-outer-content").is_some(),
+            "a press in the nested popup must not dismiss a default-open popover"
+        );
+    }
+
     struct Harness {
         open: bool,
     }

@@ -4,7 +4,7 @@
 /// - Filtering out wrap rows that belong to folded regions
 /// - Maintaining bidirectional mapping: wrap_row ↔ display_row
 /// - Handling fold state changes and rebuilding the projection
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use super::folding::FoldRange;
 use super::wrap_map::WrapMap;
@@ -207,6 +207,37 @@ impl FoldMap {
         self.candidates = new_candidates;
     }
 
+    /// Merge new candidates extracted from several disjoint, sorted edited line ranges
+    /// into existing candidates in a single pass.
+    pub(super) fn merge_candidates_for_edits(
+        &mut self,
+        edited_line_ranges: &[RangeInclusive<usize>],
+        mut new_candidates: Vec<FoldRange>,
+    ) {
+        if edited_line_ranges.is_empty() {
+            return;
+        }
+        let mut edit_ix = 0;
+        new_candidates.extend(self.candidates.drain(..).filter(|c| {
+            while edit_ix < edited_line_ranges.len()
+                && *edited_line_ranges[edit_ix].end() < c.start_line
+            {
+                edit_ix += 1;
+            }
+            if let Some(range) = edited_line_ranges.get(edit_ix)
+                && *range.start() <= c.start_line
+                && c.start_line <= *range.end()
+            {
+                return false;
+            }
+            true
+        }));
+        // The sort is stable, so a new candidate leads its start line and survives dedup.
+        new_candidates.sort_by_key(|r| r.start_line);
+        new_candidates.dedup_by_key(|r| r.start_line);
+        self.candidates = new_candidates;
+    }
+
     /// Consume matching requests while preserving any folds the user has already made.
     pub(super) fn apply_initial_folds(&mut self, pending: &mut Vec<usize>) {
         let previous_len = self.folded.len();
@@ -336,6 +367,50 @@ impl FoldMap {
                     }
                 }
             }
+        }
+
+        self.needs_rebuild = true;
+    }
+
+    /// Adjust folds and candidates across a strictly increasing, disjoint list of
+    /// `(edit_start_line, edit_end_line, line_delta)` edits in a single `O(C + K)` pass.
+    pub(super) fn adjust_folds_for_edits(&mut self, line_edits: &[(usize, usize, isize)]) {
+        if line_edits.is_empty() {
+            return;
+        }
+        if line_edits.len() == 1 {
+            let (start, end, delta) = line_edits[0];
+            self.adjust_folds_for_edit(start, end, delta);
+            return;
+        }
+
+        let adjust_sorted = |items: &mut Vec<FoldRange>| {
+            let mut edit_ix = 0;
+            let mut acc_delta: isize = 0;
+            items.retain_mut(|item| {
+                while edit_ix < line_edits.len() && line_edits[edit_ix].1 < item.start_line {
+                    acc_delta += line_edits[edit_ix].2;
+                    edit_ix += 1;
+                }
+                if let Some(&(edit_start, _, _)) = line_edits.get(edit_ix)
+                    && edit_start <= item.end_line
+                {
+                    return false;
+                }
+                if acc_delta != 0 {
+                    item.start_line = (item.start_line as isize + acc_delta).max(0) as usize;
+                    item.end_line = (item.end_line as isize + acc_delta).max(0) as usize;
+                }
+                true
+            });
+        };
+
+        if !self.folded.is_empty() {
+            self.version = self.version.wrapping_add(1);
+            adjust_sorted(&mut self.folded);
+        }
+        if !self.candidates.is_empty() {
+            adjust_sorted(&mut self.candidates);
         }
 
         self.needs_rebuild = true;

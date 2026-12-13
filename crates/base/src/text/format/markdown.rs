@@ -420,9 +420,11 @@ fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
             previous_white_space = false;
             continue;
         }
-        if node.text == "\n" && node.marks.is_empty() {
+        if node.text == "\n" {
             // A rendered line break, from `<br>` or a hard break. White
-            // space held before it is trailing and goes with the line.
+            // space held before it is trailing and goes with the line. The
+            // marks on it change nothing: a newline has no glyphs, and the
+            // run after it is trimmed whether or not the break is marked.
             at_line_start = true;
             previous_white_space = false;
             text.push('\n');
@@ -702,6 +704,23 @@ fn merge_children_with_mark(
                 paragraph.push(node);
                 continue;
             }
+            // A rendered line break ends the run: the white space after it
+            // is folded like any other line start by
+            // `normalize_inline_boundaries`, which only sees the break when
+            // it is a node of its own.
+            if node.text == "\n" {
+                push_merged(
+                    paragraph,
+                    std::mem::take(&mut merged_text),
+                    std::mem::take(&mut merged_marks),
+                    std::mem::take(&mut merged_source_segments),
+                    std::mem::take(&mut merged_soft_breaks),
+                    mark.clone(),
+                );
+                paragraph.push(node);
+                continue;
+            }
+
             let merged_offset = merged_text.len();
             merged_text.push_str(&node.text);
             merged_source_segments.extend(node.source_segments.drain(..).map(|mut segment| {
@@ -2754,6 +2773,32 @@ mod tests {
             paragraphs,
             ["two spaces", "Text after.", "line one\nline two"]
         );
+    }
+
+    /// A line break inside an inline element folds the white space after
+    /// it like any other line start: the marks the break carries change
+    /// nothing, and the run after it is trimmed the same way.
+    #[test]
+    fn white_space_folds_after_a_marked_break() {
+        for (source, expected) in [
+            ("**line one<br>\nline two**", "line one\nline two"),
+            ("<u>line one<br></u>\nline two", "line one\nline two"),
+            ("<b>a<br></b>\nb", "a\nb"),
+            ("**a<br>\n   b**", "a\nb"),
+            ("a<br><br>b", "a\n\nb"),
+        ] {
+            let mut cx = NodeContext::default();
+            let document = parse(source, &mut cx).unwrap();
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected paragraph, source {source:?}");
+            };
+            let text: String = paragraph
+                .children
+                .iter()
+                .map(|node| node.text.as_ref())
+                .collect();
+            assert_eq!(text, expected, "source {source:?}");
+        }
     }
 
     /// A code span keeps its white space, so a fold that starts when the run

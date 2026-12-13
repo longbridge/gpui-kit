@@ -277,63 +277,45 @@ pub(crate) fn highlight_matches(text: SharedString, query: &str, cx: &App) -> St
 /// shorter one. Mapping the lowercased offsets back keeps a match range on
 /// character boundaries.
 fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
-    let mut lower = String::with_capacity(text.len());
-    let mut offsets = Vec::with_capacity(text.len());
+    let lower = text.to_lowercase();
+    let mut offsets = Vec::with_capacity(lower.len());
     for (start, ch) in text.char_indices() {
         let range = start..start + ch.len_utf8();
         for lower_ch in ch.to_lowercase() {
-            lower.push(lower_ch);
             for _ in 0..lower_ch.len_utf8() {
                 offsets.push(range.clone());
             }
         }
     }
+    debug_assert_eq!(offsets.len(), lower.len());
     (lower, offsets)
 }
 
-/// The byte ranges of `text` that case-insensitively equal `query`, without
-/// overlaps.
+/// The byte ranges of `text` covering each case-insensitive occurrence of
+/// `query`, at whole characters and without overlaps.
 fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .collect::<Vec<_>>();
+    let query = query.to_lowercase();
     let mut ranges = Vec::new();
     if query.is_empty() {
         return ranges;
     }
 
-    let mut next_start = 0;
-    for (start, _) in text.char_indices() {
-        if start < next_start {
-            continue;
-        }
-        if let Some(len) = match_len(&text[start..], &query) {
-            ranges.push(start..start + len);
-            next_start = start + len;
+    let (lower, offsets) = lowercase_with_offsets(text);
+    let mut search_start = 0;
+    while let Some(pos) = lower[search_start..].find(&query) {
+        let start = search_start + pos;
+        let end = start + query.len();
+        ranges.push(offsets[start].start..offsets[end - 1].end);
+
+        // A match can end inside a character whose lowercase expands, so skip
+        // the rest of that character and keep the ranges apart.
+        search_start = end.max(start + 1);
+        while search_start < lower.len() && offsets[search_start] == offsets[search_start - 1] {
+            search_start += 1;
         }
     }
 
     ranges
-}
-
-/// The byte length of the start of `text` whose lowercase form is `query`.
-fn match_len(text: &str, query: &[char]) -> Option<usize> {
-    let mut rest = query;
-    for (offset, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
-            let (first, tail) = rest.split_first()?;
-            if *first != lower {
-                return None;
-            }
-            rest = tail;
-        }
-        if rest.is_empty() {
-            return Some(offset + ch.len_utf8());
-        }
-    }
-
-    None
 }
 
 #[cfg(test)]
@@ -349,7 +331,12 @@ mod tests {
         assert_eq!(match_ranges("Rust", ""), Vec::<Range<usize>>::new());
         assert_eq!(match_ranges("Café Crème", "CRÈ"), vec![6..10]);
         assert_eq!(match_ranges("İstanbul", "i̇s"), vec![0..3]);
-        assert_eq!(match_ranges("İstanbul", "i"), Vec::<Range<usize>>::new());
+        // Lowercasing expands `İ`, so `i` matches the whole character, as the
+        // searchable lists' `to_lowercase().contains` filter already does.
+        assert_eq!(match_ranges("İstanbul", "i"), vec![0..2]);
+        // `Σ` at the end of a word lowercases to `ς`, so only `ς` matches there.
+        assert_eq!(match_ranges("ΟΣ", "ς"), vec![2..4]);
+        assert_eq!(match_ranges("ΟΣ", "σ"), Vec::<Range<usize>>::new());
     }
 
     /// Lowercasing can change a character's byte length (`İ` becomes two

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{panic::Location, rc::Rc};
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
@@ -12,6 +12,7 @@ use gpui_base::{A11yDisabledExt as _, LayoutDirection, LogicalStyledExt as _};
 /// A breadcrumb navigation element.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
+    id: ElementId,
     style: StyleRefinement,
     items: Vec<BreadcrumbItem>,
 }
@@ -119,11 +120,29 @@ impl RenderOnce for BreadcrumbItem {
 
 impl Breadcrumb {
     /// Create a new breadcrumb.
+    ///
+    /// The breadcrumb's id defaults to this call site, which is unique wherever
+    /// one line builds one breadcrumb. See [`Breadcrumb::id`] for breadcrumbs
+    /// built in a loop.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
+            id: ElementId::CodeLocation(*Location::caller()),
             items: Vec::new(),
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Set the breadcrumb's element id, replacing the default taken from where
+    /// [`Breadcrumb::new`] was called.
+    ///
+    /// Pass one where a single `Breadcrumb::new` renders several breadcrumbs as
+    /// siblings, such as in a loop: they share the default id, so assistive
+    /// technology gets only the first of them, and GPUI's debug builds panic on
+    /// the duplicate while it is connected.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     /// Add an [`BreadcrumbItem`] to the breadcrumb.
@@ -180,8 +199,8 @@ impl RenderOnce for Breadcrumb {
             // A breadcrumb is a navigation aid, so assistive technology
             // should reach it as a navigation landmark rather than an
             // anonymous row of links and list items. A role needs a stateful
-            // element, so give the row an id as well.
-            .id("breadcrumb")
+            // element, so the row carries the breadcrumb's id.
+            .id(self.id)
             .role(Role::Navigation)
             .flex_row_dir(cx)
             .gap_1p5()
@@ -253,6 +272,39 @@ mod tests {
 
             assert_eq!(element.a11y_role(), Some(Role::Navigation));
         });
+    }
+
+    #[gpui::test]
+    fn sibling_breadcrumbs_keep_their_accessibility_nodes(cx: &mut gpui::TestAppContext) {
+        struct Harness;
+
+        impl gpui::Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                h_flex()
+                    .child(Breadcrumb::new().child("Home").child("Documents"))
+                    .child(Breadcrumb::new().child("Home").child("Downloads"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        let landmarks = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "Navigation")
+            .count();
+        assert_eq!(
+            landmarks, 2,
+            "each breadcrumb keeps its own navigation node"
+        );
     }
 
     #[gpui::test]

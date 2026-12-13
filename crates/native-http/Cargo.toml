@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-default = ["dep:gpui"]
+default = ["dep:gpui", "gpui-fast?/windows-manifest-provided-by-host"]
 gpui-fast = ["dep:gpui-fast"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

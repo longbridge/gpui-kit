@@ -430,8 +430,23 @@ impl MaskPattern {
                         result.push(ch);
                     }
 
-                    if result.contains('.') {
-                        result = result.trim_end_matches('0').to_string();
+                    // Drop the fraction's insignificant zeros. A fraction of
+                    // only zeros leaves no digit after the point, and a lone
+                    // point is not part of the value: "1,000.00" is "1000".
+                    // A leading-dot number keeps one digit (".0"), so it still
+                    // reads as a number.
+                    if let Some(dot) = result.find('.') {
+                        let fraction_len = result[dot + 1..].trim_end_matches('0').len();
+                        if fraction_len < result.len() - dot - 1 {
+                            result.truncate(dot + 1 + fraction_len);
+                            if fraction_len == 0 {
+                                if result[..dot].chars().any(|ch| ch.is_ascii_digit()) {
+                                    result.pop();
+                                } else {
+                                    result.push('0');
+                                }
+                            }
+                        }
                     }
                     return result;
                 }
@@ -728,6 +743,28 @@ mod tests {
         };
 
         assert_eq!(mask.mask("1234567.1234567"), "1,234,567");
+    }
+
+    #[test]
+    fn test_unmask_number_drops_a_zero_fraction() {
+        let mask = MaskPattern::Number {
+            separator: Some(','),
+            fraction: Some(2),
+        };
+
+        // The fraction's zeros are not part of the value, and neither is the
+        // point they leave behind.
+        assert_eq!(mask.unmask("1,234.00"), "1234");
+        assert_eq!(mask.unmask("0.00"), "0");
+        // Significant fraction digits stay.
+        assert_eq!(mask.unmask("1,234.50"), "1234.5");
+        assert_eq!(mask.unmask("1,234.05"), "1234.05");
+        // A leading-dot number keeps one digit after the point, so it still
+        // reads as a number.
+        assert_eq!(mask.unmask(".00"), ".0");
+        assert_eq!(mask.unmask("-.0"), "-.0");
+        // A point with no fraction at all is left as typed.
+        assert_eq!(mask.unmask("."), ".");
     }
 
     #[test]

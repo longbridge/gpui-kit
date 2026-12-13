@@ -226,14 +226,33 @@ impl RenderOnce for Alert {
                             .when(!self.banner, |this| {
                                 this.when_some(self.title, |this, title| {
                                     this.child(
-                                        div().w_full().truncate().font_semibold().child(title),
+                                        div()
+                                            .id("title")
+                                            .w_full()
+                                            .truncate()
+                                            .font_semibold()
+                                            // Drawn as a bare string, which GPUI keeps
+                                            // out of the accessibility tree.
+                                            .when(!title.is_empty(), |this| {
+                                                this.role(Role::Label).aria_value(title.clone())
+                                            })
+                                            .child(title),
                                     )
                                 })
                             })
-                            .child(
-                                self.message
-                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2))),
-                            ),
+                            .child(match self.message {
+                                // Drawn as a bare string, which GPUI keeps out of the
+                                // accessibility tree; a rich text view carries its own.
+                                Text::String(text) if !text.is_empty() => div()
+                                    .id("message")
+                                    .role(Role::Label)
+                                    .aria_value(text.clone())
+                                    .child(text)
+                                    .into_any_element(),
+                                message => message
+                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2)))
+                                    .into_any_element(),
+                            }),
                     ),
             )
             .when_some(self.on_close, |this, on_close| {

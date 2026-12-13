@@ -950,7 +950,12 @@ impl NotificationList {
         for (id, note) in changes.removed {
             self._subscriptions.remove(&id);
             self.autohide_ids.remove(&id);
-            note.update(cx, |note, cx| note.complete_close(window, cx));
+            // `complete_close` runs the application's `on_close` callback,
+            // which may push or remove notifications itself. Defer it past
+            // this update so the list is not leased when the callback runs.
+            window.defer(cx, move |window, cx| {
+                note.update(cx, |note, cx| note.complete_close(window, cx));
+            });
         }
         if changes.changed {
             cx.notify();
@@ -1836,5 +1841,54 @@ mod tests {
             cx.dismissed_system_notifications(),
             vec![NotificationId::Id(TypeId::of::<BarKind>()).system_tag()]
         );
+    }
+
+    /// `on_close` runs while the list advances its lifecycle. An application
+    /// may push or remove notifications from that callback, so it must not be
+    /// invoked while the list is leased by the update that runs it.
+    #[gpui::test]
+    fn on_close_may_reenter_the_notification_api(cx: &mut TestAppContext) {
+        use crate::window_ext::WindowExt as _;
+
+        struct Content;
+        impl Render for Content {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Content);
+            crate::Root::new(view, window, cx)
+        });
+
+        cx.update(|window, cx| {
+            window.push_notification(
+                Notification::info("first")
+                    .id::<FooKind>()
+                    .autohide(false)
+                    .on_close(|window, cx| {
+                        window.push_notification(Notification::info("second").id::<BarKind>(), cx);
+                    }),
+                cx,
+            );
+            window.remove_notification::<FooKind>(cx);
+        });
+        cx.background_executor
+            .advance_clock(NOTIFICATION_EXIT_DURATION + Duration::from_millis(50));
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let remaining: Vec<_> = window
+                .notifications(cx)
+                .iter()
+                .map(|note| note.read(cx).id.clone())
+                .collect();
+            assert!(
+                remaining.contains(&NotificationId::from(TypeId::of::<BarKind>())),
+                "the notification pushed from on_close should be mounted: {remaining:?}"
+            );
+        });
     }
 }

@@ -625,6 +625,12 @@ fn snap_to_step(value: f32, min: f32, max: f32, step: f32) -> f32 {
     if !is_step(step) {
         return value;
     }
+    // An end stays an end even when the grid counted from `min` does not land
+    // on it: rounding `max` down would leave it unreachable by a drag or by
+    // End, and a range narrower than one step would never leave `min`.
+    if value <= min || value >= max {
+        return value.min(max).max(min);
+    }
     (min + ((value - min) / step).round() * step)
         .min(max)
         .max(min)
@@ -1487,6 +1493,20 @@ mod tests {
             .min(150.)
             .max(200.);
         assert_eq!(state.percentage(), 0.2..0.6);
+    }
+
+    #[test]
+    fn an_end_is_reachable_off_the_step_grid() {
+        // The steps are counted from `min`, so the grid need not land on
+        // `max`: a drag to the end, and End, still reach it.
+        assert_eq!(snap_to_step(100., 0., 100., 30.), 100.);
+        assert_eq!(snap_to_step(0., 0., 100., 30.), 0.);
+        // A step wider than the range would otherwise pin the slider at `min`.
+        assert_eq!(snap_to_step(1., 0., 1., 7.), 1.);
+        assert_eq!(
+            step_thumb(SliderValue::Single(0.), false, 1., 0., 1., 7.),
+            SliderValue::Single(1.)
+        );
     }
 
     #[test]

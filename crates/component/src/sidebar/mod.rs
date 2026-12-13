@@ -389,6 +389,7 @@ impl RenderOnce for SidebarToggleButton {
         };
 
         self.btn
+            .aria_expanded(!collapsed)
             .when_some(on_click, |this, on_click| {
                 this.on_click(move |ev, window, cx| {
                     on_click(ev, window, cx);
@@ -422,6 +423,15 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
         if list_state.item_count() != content_len {
             list_state.reset(content_len);
         }
+        let keyboard = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-keyboard", id)),
+                cx,
+                |_, _| Rc::new(SidebarKeyboard::default()),
+            )
+            .read(cx)
+            .clone();
+        keyboard.begin_frame(content_len);
 
         // Determine effective expanded width from user's custom style or default.
         // Non-pixel widths still render correctly, but cannot use pixel width transitions.
@@ -484,12 +494,17 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
                                     div()
                                         .id(ix)
                                         .when_some(group, |this, group| {
-                                            this.child(
-                                                group
-                                                    .collapsed(layout.icon_collapsed)
-                                                    .render(ix, window, cx)
-                                                    .into_any_element(),
-                                            )
+                                            this.child(keyboard.draw_item(
+                                                ix,
+                                                window,
+                                                cx,
+                                                |window, cx| {
+                                                    group
+                                                        .collapsed(layout.icon_collapsed)
+                                                        .render(ix, window, cx)
+                                                        .into_any_element()
+                                                },
+                                            ))
                                         })
                                         .when(is_first, |this| this.pt_3())
                                         .when(is_last, |this| this.pb_3())
@@ -797,5 +812,38 @@ mod tests {
         assert!(!state.render_child);
         assert_eq!(state.from_width, px(0.));
         assert_eq!(state.target_width, px(0.));
+    }
+
+    /// The toggle is icon-only, so its state has to reach assistive
+    /// technology through the accessibility node, not the icon.
+    #[gpui::test]
+    fn the_toggle_button_exposes_whether_the_sidebar_is_expanded(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        use gpui_base::test_support::find;
+
+        struct ToggleHarness {
+            collapsed: bool,
+        }
+
+        impl Render for ToggleHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                SidebarToggleButton::new().collapsed(self.collapsed)
+            }
+        }
+
+        cx.update(crate::init);
+        for collapsed in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| ToggleHarness { collapsed });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let toggle = cx
+                .update(|window, _| find(window, &[], &"collapse".into()))
+                .expect("the toggle button is drawn");
+            assert_eq!(
+                toggle.expanded(),
+                Some(!collapsed),
+                "the toggle reports whether the sidebar is expanded (collapsed: {collapsed})"
+            );
+        }
     }
 }

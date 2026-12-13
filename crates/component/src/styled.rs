@@ -370,6 +370,35 @@ pub(crate) fn focus_ring_in<T: Styled + ParentElement>(
     )
 }
 
+/// Draw the focus ring just inside the element's edge instead of outside it.
+///
+/// [`ThemeStyled::focus_ring_style`] paints the ring outside the element, so
+/// a clipping ancestor cuts it off. A control that lives in a container with
+/// no room to spare -- an accordion header inside its card -- draws the ring
+/// inward instead. Its width follows [`crate::Theme::focus_ring`]: the full
+/// band when it is on, the 1px edge line when it is off.
+pub(crate) fn focus_ring_inside<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    cx: &App,
+) -> T {
+    let theme = cx.theme();
+    let radius = corner_radii(element.style(), window.rem_size());
+    let (width, color) = if theme.focus_ring {
+        (FOCUS_RING_WIDTH, theme.ring.alpha(FOCUS_RING_OPACITY))
+    } else {
+        (px(1.), theme.ring)
+    };
+    element.child(
+        focus_ring_band(radius, color)
+            .border(width)
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.)),
+    )
+}
+
 fn focus_ring_band(radius: Corners<Pixels>, color: Hsla) -> gpui::Div {
     div()
         .when(cfg!(test), |this| {

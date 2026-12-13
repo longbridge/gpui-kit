@@ -32,3 +32,46 @@ test("rejects a floating object-form gpui-pre dependency without package", () =>
   });
   expect(result.status).not.toBe(0);
 });
+
+test("accepts the official GPUI family pinned exactly", () => {
+  const manifest = join(directory, "official.Cargo.toml");
+  writeFileSync(
+    manifest,
+    [
+      "[workspace.dependencies]",
+      'gpui = { version = "=0.3.0" }',
+      'gpui_platform = { package = "gpui_platform", version = "=0.3.0" }',
+      'gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0" }',
+      'gpui_web = { package = "gpui_platform_web", version = "=0.3.0" }',
+      'sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }',
+      "",
+    ].join("\n"),
+  );
+  const result = spawnSync("bun", ["script/check-gpui-pin.ts", manifest], {
+    cwd: join(import.meta.dir, "../.."),
+    encoding: "utf8",
+  });
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+});
+
+test("rejects an official GPUI family member pinned to a different release", () => {
+  const manifest = join(directory, "mixed.Cargo.toml");
+  writeFileSync(
+    manifest,
+    [
+      "[workspace.dependencies]",
+      'gpui = { version = "=0.3.0" }',
+      'gpui_platform = { package = "gpui_platform", version = "=0.3.1" }',
+      'gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0" }',
+      'gpui_web = { package = "gpui_platform_web", version = "=0.3.0" }',
+      'sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }',
+      "",
+    ].join("\n"),
+  );
+  const result = spawnSync("bun", ["script/check-gpui-pin.ts", manifest], {
+    cwd: join(import.meta.dir, "../.."),
+    encoding: "utf8",
+  });
+  expect(result.status).not.toBe(0);
+});

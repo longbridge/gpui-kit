@@ -229,12 +229,21 @@ impl ColorPicker {
         v_flex()
             .gap_3()
             .child(
-                h_flex().gap_1().children(
+                h_flex().gap_1().flex_wrap().children(
                     featured_colors
                         .iter()
                         // Featured slots may contain the same color more than once.
                         .enumerate()
-                        .map(|(ix, color)| self.render_item(("featured-color", ix), *color, cx)),
+                        .map(|(ix, color)| {
+                            let last = ix + 1 == featured_colors.len();
+                            self.render_item(("featured-color", ix), *color, cx)
+                                .when(cfg!(test) && ix == 0, |this| {
+                                    this.debug_selector(|| "featured-swatch-first".into())
+                                })
+                                .when(cfg!(test) && last, |this| {
+                                    this.debug_selector(|| "featured-swatch-last".into())
+                                })
+                        }),
                 ),
             )
             .child(Separator::horizontal())
@@ -642,6 +651,56 @@ mod tests {
             window.focus_next(cx);
             assert_eq!(window.focused(cx), focused.first().cloned());
         });
+    }
+
+    struct OpenPickerHarness {
+        state: Entity<ColorPickerState>,
+    }
+
+    impl Render for OpenPickerHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .left(px(400.))
+                    .top(px(200.))
+                    .child(ColorPicker::new(&self.state)),
+            )
+        }
+    }
+
+    /// The popover is 72 units wide, which fits the eleven swatches of a
+    /// palette row exactly. The twelve default featured colors are one
+    /// swatch wider than that, and with the row shrinking they came out as
+    /// 18x20 rectangles instead of 20x20 squares.
+    #[gpui::test]
+    fn featured_colors_keep_their_swatch_size_in_the_palette(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            let state =
+                cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla(0., 1., 0.5, 1.)));
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            OpenPickerHarness { state }
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let first = cx
+            .debug_bounds("featured-swatch-first")
+            .expect("the featured row draws its first swatch");
+        let last = cx
+            .debug_bounds("featured-swatch-last")
+            .expect("the featured row draws its last swatch");
+        assert_eq!(
+            first.size,
+            gpui::size(px(20.), px(20.)),
+            "a featured swatch must keep its 20x20 square, got {first:?}"
+        );
+        assert_eq!(
+            last.size,
+            gpui::size(px(20.), px(20.)),
+            "a featured swatch must keep its 20x20 square, got {last:?}"
+        );
     }
 
     #[gpui::test]

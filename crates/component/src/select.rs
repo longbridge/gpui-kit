@@ -369,33 +369,7 @@ where
     where
         D: SearchableListDelegate + 'static,
     {
-        let mut selection = self.state.selection.clone();
-        self.state.list.update(cx, |list, cx| {
-            let cursor = list
-                .selected_index()
-                .and_then(|ix| list.delegate().delegate.item(ix))
-                .and_then(|item| items.position(item.value()));
-            // A value the new items no longer have is dropped, as
-            // `set_selected_value` does, rather than kept at an index that
-            // now points at another item.
-            selection.retain_mut(|(ix, item)| {
-                let Some(position) = items.position(item.value()) else {
-                    return false;
-                };
-                let Some(replacement) = items.item(position) else {
-                    return false;
-                };
-                *ix = position;
-                *item = replacement.clone();
-                true
-            });
-            list.delegate_mut().delegate = items;
-            list.set_selected_index(cursor, window, cx);
-            list.delegate_mut()
-                .update_selection_snapshot(selection.clone());
-            cx.notify();
-        });
-        self.state.selection = selection;
+        self.state.replace_items(items, window, cx);
         cx.notify();
     }
 
@@ -503,28 +477,19 @@ where
                 .unwrap_or_else(|| t!("Select.placeholder").into()),
         );
 
-        let Some(selected_index) = self.selected_index(cx) else {
+        // The committed value, not the keyboard cursor: the popup can
+        // highlight another row while searching, but the trigger still shows
+        // what is selected.
+        let Some((_, item)) = self.state.selection.first() else {
             return default_title;
         };
 
-        let Some(title) = self
-            .state
-            .list
-            .read(cx)
-            .delegate()
-            .delegate
-            .item(selected_index)
-            .map(|item| {
-                if let Some(el) = item.display_title() {
-                    el
-                } else if let Some(prefix) = self.title_prefix.as_ref() {
-                    format!("{}{}", prefix, item.title()).into_any_element()
-                } else {
-                    item.title().into_any_element()
-                }
-            })
-        else {
-            return default_title;
+        let title = if let Some(el) = item.display_title() {
+            el
+        } else if let Some(prefix) = self.title_prefix.as_ref() {
+            format!("{}{}", prefix, item.title()).into_any_element()
+        } else {
+            item.title().into_any_element()
         };
 
         div()
@@ -559,7 +524,7 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
-        let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
+        let show_clean = self.state.cleanable && !self.state.selection.is_empty();
         let bounds = self.state.bounds;
         let menu_side = self.state.menu_side.clone();
         let allow_open = !(self.state.open || self.state.disabled);
@@ -1419,7 +1384,7 @@ mod tests {
             assert_eq!(
                 state.read(cx).selected_index(cx),
                 Some(IndexPath::new(1)),
-                "initial cursor should be seeded on ListState so display_title can read it",
+                "initial cursor should be seeded on ListState so keyboard navigation starts from it",
             );
             assert_eq!(state.read(cx).selected_value(), Some(&"Go"));
         });
@@ -1682,5 +1647,170 @@ mod tests {
             }
             assert_eq!(renders.get(), rendered, "the page was built again");
         }
+    }
+
+    #[derive(Clone)]
+    struct RecordedChoice(&'static str);
+
+    impl crate::searchable_list::SearchableListItem for RecordedChoice {
+        type Value = &'static str;
+
+        fn title(&self) -> gpui::SharedString {
+            self.0.into()
+        }
+
+        fn display_title(&self) -> Option<gpui::AnyElement> {
+            use gpui::IntoElement as _;
+            use gpui_base::TestTextExt as _;
+
+            Some(gpui::div().test_text(self.0).into_any_element())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.0
+        }
+    }
+
+    struct RecordedSelect {
+        state: gpui::Entity<SelectState<SearchableVec<RecordedChoice>>>,
+    }
+
+    impl gpui::Render for RecordedSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div()
+                .w(gpui::px(240.))
+                .child(Select::new(&self.state).cleanable(true))
+        }
+    }
+
+    /// The trigger is the control's value, not a preview of the row the
+    /// keyboard is on: searching (or a search with no match) leaves it on
+    /// the committed item, and keeps its clear button.
+    #[gpui::test]
+    fn the_trigger_stays_on_the_committed_value_while_searching(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| RecordedSelect {
+            state: cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(vec![
+                        RecordedChoice("A"),
+                        RecordedChoice("B"),
+                        RecordedChoice("C"),
+                    ]),
+                    Some(IndexPath::new(1)),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            }),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                gpui_base::test_support::begin_frame(window);
+                window.draw(cx).clear(cx);
+            });
+            cx.update(|window, _| {
+                let texts = gpui_base::test_support::texts(window)
+                    .into_iter()
+                    .map(|text| text.text().to_string())
+                    .collect::<Vec<_>>();
+                let clear = gpui_base::test_support::snapshots(window)
+                    .into_iter()
+                    .any(|node| node.label() == Some("Clear"));
+                (texts, clear)
+            })
+        };
+
+        let (texts, clear) = draw(cx);
+        assert_eq!(texts, ["B"]);
+        assert!(clear, "a selected value shows its clear button");
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("A", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value while another row is highlighted: {texts:?}",
+        );
+        assert!(clear);
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("zzz", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value when nothing matches: {texts:?}",
+        );
+        assert!(
+            clear,
+            "the clear button stays while a value is selected, even with no matches",
+        );
+    }
+
+    /// The virtual list prepares at most one row of overdraw past the
+    /// viewport. When the viewport ends exactly on a row boundary the row at
+    /// the boundary is already outside, so it is the overdraw, not a crossing
+    /// row that earns another one.
+    #[gpui::test]
+    fn the_virtual_list_prepares_at_most_one_overdraw_row(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use gpui::{ParentElement as _, Styled as _};
+
+        struct Rows {
+            ranges: Rc<RefCell<Vec<std::ops::Range<usize>>>>,
+        }
+
+        impl gpui::Render for Rows {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let ranges = self.ranges.clone();
+                gpui::div()
+                    .w(gpui::px(100.))
+                    .h(gpui::px(60.))
+                    .child(crate::v_virtual_list(
+                        cx.entity(),
+                        "overdraw-rows",
+                        Rc::new(vec![gpui::size(gpui::px(100.), gpui::px(20.)); 20]),
+                        move |_, visible_range, _, _| {
+                            ranges.borrow_mut().push(visible_range.clone());
+                            visible_range
+                                .map(|_| gpui::div().w_full().h(gpui::px(20.)))
+                                .collect::<Vec<_>>()
+                        },
+                    ))
+            }
+        }
+
+        let ranges = Rc::new(RefCell::new(Vec::new()));
+        let view_ranges = ranges.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Rows {
+            ranges: view_ranges,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let range = ranges.borrow().last().cloned().expect("the list rendered");
+        // A 60px viewport of 20px rows shows three rows; only one more row may
+        // be prepared past its end.
+        assert!(
+            range.len() <= 4,
+            "prepared {range:?} for a viewport of three rows"
+        );
     }
 }
