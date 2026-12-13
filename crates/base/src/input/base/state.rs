@@ -3736,10 +3736,10 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Inserts the clipboard text the way `Paste` does: one atomic edit,
-    /// newlines dropped on a single-line input, one line per selection when
-    /// the counts match on a multi-line one. A clipboard without text (an
-    /// image, say) is left alone rather than replacing the selection with
-    /// nothing.
+    /// line breaks pasted as spaces on a single-line input, one line per
+    /// selection when the counts match on a multi-line one. A clipboard
+    /// without text (an image, say) is left alone rather than replacing the
+    /// selection with nothing.
     fn insert_clipboard(
         &mut self,
         clipboard: ClipboardItem,
@@ -10556,6 +10556,31 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A number field keeps dropping pasted line breaks: a space is not a
+    /// digit, so `12\n34` still pastes as `1234`. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_number_paste_still_drops_line_breaks(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::Number {
+                separator: None,
+                fraction: None,
+            })
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string("12\n34".to_string()));
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "1234");
+            });
+        });
+
+        cx.run_until_parked();
+    }
+
     /// Tab is bound to `IndentInline`, which a single-line input propagates.
     /// Unhandled, the keystroke reaches the input as text, so the field
     /// drops the tab as it drops a newline. See issue #4069.
@@ -10581,6 +10606,34 @@ mod tests {
                 assert_eq!(state.value(), "cde");
             });
         });
+    }
+
+    /// Pasting text with line breaks into a single-line input keeps the
+    /// tokens apart: each `\n`, `\r\n` or `\r` becomes one space, as a
+    /// browser does, while tabs are still dropped. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_paste_turns_line_breaks_into_spaces(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                for (clip, expected) in [
+                    ("12\n34", "12 34"),
+                    ("12\r\n34", "12 34"),
+                    ("12\r34", "12 34"),
+                    ("12\t34", "1234"),
+                ] {
+                    state.set_value("", window, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(clip.to_string()));
+                    state.paste(&Paste, window, cx);
+                    assert_eq!(state.value(), expected, "pasting {clip:?}");
+                }
+            });
+        });
+
+        cx.run_until_parked();
     }
 
     /// `replace_all` on a multi-line (non-code-editor) input clears the
