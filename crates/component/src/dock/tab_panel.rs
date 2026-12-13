@@ -602,6 +602,7 @@ impl TabGroupSkin {
 
         TabBar::new("tab-bar")
             .track_scroll(&self.scroll_handle)
+            .with_variant(self.shared.tab_variant())
             .when(has_leading, |this| {
                 this.prefix(
                     h_flex()
@@ -1009,6 +1010,7 @@ mod tests {
             test_support::{HideableProbe, MeasuredProbe},
         },
         menu::PopupMenuItem,
+        tab::TabVariant,
     };
 
     struct Probe {
@@ -1998,6 +2000,52 @@ mod tests {
             without,
             with_title + px(30.),
             "the 30px the title bar took go to the panel instead"
+        );
+    }
+
+    /// The dock keeps `TabVariant::Tab` until the app asks for another style,
+    /// and the group that draws the tabs follows the setting.
+    #[gpui::test]
+    fn tab_variant_follows_the_skin_setting(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let mut skin = None;
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let this = DockSkin::new(cx);
+            skin = Some(this.clone());
+            DockArea::new("skin", None, window, cx).with_renderer(this)
+        });
+        let skin = skin.expect("built with the area");
+        cx.update(|window, cx| {
+            let layout = DockLayout::tabs()
+                .panel_view(panel_handle(Probe::new(cx)), cx)
+                .panel_view(panel_handle(Probe::new(cx)), cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab_height = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("dock-tab-0")
+                .expect("a dock tab")
+                .size
+                .height
+        };
+        let default_height = tab_height(cx);
+        assert_eq!(
+            skin.tab_variant(),
+            TabVariant::Tab,
+            "the dock keeps its default style"
+        );
+
+        // Underline is taller than Tab at the default size, so the drawn tab
+        // says whether the bar got the variant.
+        cx.update(|_, cx| skin.set_tab_variant(TabVariant::Underline, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert_eq!(skin.tab_variant(), TabVariant::Underline);
+        assert!(
+            tab_height(cx) > default_height,
+            "the drawn tab follows the chosen style"
         );
     }
 

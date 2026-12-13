@@ -28,6 +28,8 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, SharedString, WeakEntity, Window, actions,
 };
 
+use crate::tab::TabVariant;
+
 /// The behavior half of the panel traits, which every panel implements
 /// alongside [`Panel`]. Exported under this name because `Panel` in this
 /// module is the presentation half that extends it.
@@ -137,6 +139,8 @@ pub(crate) struct SkinShared {
     close_button_visible: Cell<bool>,
     collapsed_tab_bar_visible: Cell<bool>,
     split_divider_line_visible: Cell<bool>,
+    /// The style every tab bar in the dock draws.
+    tab_variant: Cell<TabVariant>,
     /// The dock whose resize handle is being dragged, if any. Only one can be.
     resizing_dock: Cell<Option<DockPlacement>>,
     /// Whether that dock was open when the drag began, so the release can
@@ -151,6 +155,10 @@ impl SkinShared {
 
     pub(crate) fn panel_style(&self) -> PanelStyle {
         self.panel_style.get()
+    }
+
+    pub(crate) fn tab_variant(&self) -> TabVariant {
+        self.tab_variant.get()
     }
 
     pub(crate) fn is_toggle_button_visible(&self) -> bool {
@@ -222,6 +230,7 @@ impl DockSkin {
                 close_button_visible: Cell::new(false),
                 collapsed_tab_bar_visible: Cell::new(true),
                 split_divider_line_visible: Cell::new(true),
+                tab_variant: Cell::new(TabVariant::default()),
                 resizing_dock: Cell::new(None),
                 resize_started_open: Cell::new(false),
             }),
@@ -282,6 +291,18 @@ impl DockSkin {
 
     pub fn set_split_divider_line_visible(&self, visible: bool, cx: &mut App) {
         self.shared.split_divider_line_visible.set(visible);
+        self.shared.notify(cx);
+    }
+
+    /// The style the dock's tab bars draw.
+    pub fn tab_variant(&self) -> TabVariant {
+        self.shared.tab_variant()
+    }
+
+    /// Choose the style the dock's tab bars draw. Defaults to
+    /// [`TabVariant::Tab`], the style the dock has always used.
+    pub fn set_tab_variant(&self, variant: TabVariant, cx: &mut App) {
+        self.shared.tab_variant.set(variant);
         self.shared.notify(cx);
     }
 }
