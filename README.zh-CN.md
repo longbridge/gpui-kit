@@ -259,6 +259,4 @@ Docs、Base、Component、Shell 各章节（含中文译文）中 GPUI Kit 有�
 - UI 设计基于 [shadcn/ui](https://ui.shadcn.com)，部分来自 [Reui](https://reui.io)。
 - 图标来自 [Lucide](https://lucide.dev)。
 
-按钮按下样式贡献。[^ai-curated]
-
-[^ai-curated]: `Button::active` 构建方法、按下样式渲染修改、回归测试、Story 示例及中英文文档使用了 AI 辅助整理：原始提案由 Anthropic 辅助，修正实现、扩展测试和文档由 OpenAI 辅助。
+`Button::active` 贡献的原始提案使用了 Anthropic 的 AI 辅助，修正实现、测试和文档使用了 OpenAI 的 AI 辅助；主题加载指示器渲染接口、相关测试、Story 示例及中英文文档由 OpenAI 的 AI 辅助创建。

@@ -1,9 +1,62 @@
-use crate::{Icon, IconName, Sizable, Size};
+use crate::{Icon, IconName, Sizable, Size, Theme, ThemeRegistry};
 use gpui::{
-    Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement, RenderOnce, Styled as _,
-    Transformation, Window, div, ease_in_out, percentage, prelude::FluentBuilder as _,
+    Animation, AnimationExt as _, AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce,
+    Styled as _, Transformation, Window, div, ease_in_out, percentage, prelude::FluentBuilder as _,
 };
-use std::time::Duration;
+use std::{fmt, rc::Rc, time::Duration};
+
+/// Presentation requested by a component using the theme's loading indicator.
+///
+/// The renderer owns its element and animation. It should honor the requested
+/// size, inherit text color when no color is specified, and respect
+/// `App::reduce_motion`.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadingIndicatorContext {
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl LoadingIndicatorContext {
+    /// The caller's semantic or explicit icon size.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// An explicit color, or `None` to inherit the surrounding text color.
+    pub fn color(&self) -> Option<Hsla> {
+        self.color
+    }
+}
+
+type RenderLoadingIndicator = dyn Fn(LoadingIndicatorContext, &mut Window, &mut App) -> AnyElement;
+
+#[derive(Clone)]
+pub(crate) struct LoadingIndicatorRenderer(Rc<RenderLoadingIndicator>);
+
+impl fmt::Debug for LoadingIndicatorRenderer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LoadingIndicatorRenderer")
+    }
+}
+
+impl LoadingIndicatorRenderer {
+    pub(crate) fn new<E: IntoElement>(
+        render: impl Fn(LoadingIndicatorContext, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self(Rc::new(move |indicator, window, cx| {
+            render(indicator, window, cx).into_any_element()
+        }))
+    }
+
+    fn render(
+        &self,
+        indicator: LoadingIndicatorContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        (self.0)(indicator, window, cx)
+    }
+}
 
 /// A cycling loading spinner.
 #[derive(IntoElement)]
@@ -13,6 +66,7 @@ pub struct Spinner {
     speed: Duration,
     easing: Box<dyn Fn(f32) -> f32>,
     color: Option<Hsla>,
+    custom_animation: bool,
 }
 
 impl Spinner {
@@ -24,6 +78,7 @@ impl Spinner {
             easing: Box::new(ease_in_out),
             icon: Icon::new(IconName::Loader),
             color: None,
+            custom_animation: false,
         }
     }
 
@@ -34,6 +89,7 @@ impl Spinner {
     /// Please ensure the icon used is suitable for a loading spinner.
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = icon.into();
+        self.custom_animation = true;
         self
     }
 
@@ -46,6 +102,7 @@ impl Spinner {
     /// Set the easing function.
     pub fn ease(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self {
         self.easing = Box::new(easing);
+        self.custom_animation = true;
         self
     }
 }
@@ -58,7 +115,22 @@ impl Sizable for Spinner {
 }
 
 impl RenderOnce for Spinner {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.custom_animation
+            && let Some(renderer) = cx.try_global::<Theme>().and_then(|theme| {
+                cx.try_global::<ThemeRegistry>()?
+                    .loading_indicator(theme.theme_name())
+            })
+        {
+            return renderer.render(
+                LoadingIndicatorContext {
+                    size: self.size,
+                    color: self.color,
+                },
+                window,
+                cx,
+            );
+        }
         div()
             .child(
                 self.icon
@@ -74,14 +146,16 @@ impl RenderOnce for Spinner {
                         },
                     ),
             )
-            .into_element()
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ActiveTheme as _, ThemeMode, button::Button, marker::Marker};
     use gpui::{Render, TestAppContext, px, size};
+    use std::cell::{Cell, RefCell};
 
     struct SpinnerHost;
 
@@ -135,5 +209,206 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn register_indicator(cx: &mut App, calls: Rc<Cell<usize>>) {
+        let name = cx.theme().theme_name().clone();
+        ThemeRegistry::global_mut(cx).set_loading_indicator(name, move |_, _, cx| {
+            calls.set(calls.get() + 1);
+            div().size_4().bg(cx.theme().primary)
+        });
+    }
+
+    #[gpui::test]
+    fn theme_indicator_follows_switches_replacement_and_removal(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let light = Rc::new(Cell::new(0));
+        let dark = Rc::new(Cell::new(0));
+        let replacement = Rc::new(Cell::new(0));
+        cx.update(|cx| register_indicator(cx, light.clone()));
+        let (_, cx) = cx.add_window_view(|_, _| SpinnerHost);
+        draw(cx);
+        assert!(light.get() > 0);
+
+        cx.update(|_, cx| Theme::change(ThemeMode::Dark, None, cx));
+        let light_before = light.get();
+        draw(cx);
+        assert_eq!(
+            light.get(),
+            light_before,
+            "unregistered themes use the built-in spinner"
+        );
+        cx.update(|_, cx| register_indicator(cx, dark.clone()));
+        draw(cx);
+        assert!(dark.get() > 0);
+
+        cx.update(|_, cx| Theme::change(ThemeMode::Light, None, cx));
+        draw(cx);
+        assert!(
+            light.get() > light_before,
+            "switching back restores the registered renderer"
+        );
+        cx.update(|_, cx| {
+            let name = cx.theme().theme_name().clone();
+            let replacement = replacement.clone();
+            ThemeRegistry::global_mut(cx).set_loading_indicator(name, move |indicator, _, _| {
+                replacement.set(replacement.get() + 1);
+                Spinner::new()
+                    .icon(IconName::LoaderCircle)
+                    .with_size(indicator.size())
+            });
+        });
+        let light_before = light.get();
+        draw(cx);
+        assert!(replacement.get() > 0);
+        assert_eq!(light.get(), light_before);
+
+        cx.update(|_, cx| {
+            let name = cx.theme().theme_name().clone();
+            assert!(ThemeRegistry::global_mut(cx).remove_loading_indicator(&name));
+        });
+        let before = replacement.get();
+        draw(cx);
+        assert_eq!(replacement.get(), before);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum IndicatorUse {
+        Standalone,
+        ButtonWithoutIcon,
+        ButtonWithIcon,
+        Marker,
+        ExplicitIcon,
+        ExplicitEasing,
+        ExplicitButtonIcon,
+    }
+
+    struct ComponentHost {
+        usage: IndicatorUse,
+    }
+
+    impl Render for ComponentHost {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            match self.usage {
+                IndicatorUse::Standalone => Spinner::new()
+                    .with_size(px(24.))
+                    .color(cx.theme().primary)
+                    .into_any_element(),
+                IndicatorUse::ButtonWithoutIcon => Button::new("no-icon")
+                    .loading(true)
+                    .label("Save")
+                    .into_any_element(),
+                IndicatorUse::ButtonWithIcon => Button::new("with-icon")
+                    .icon(IconName::Plus)
+                    .loading(true)
+                    .into_any_element(),
+                IndicatorUse::Marker => Marker::new().loading(true).into_any_element(),
+                IndicatorUse::ExplicitIcon => Spinner::new()
+                    .icon(IconName::LoaderCircle)
+                    .into_any_element(),
+                IndicatorUse::ExplicitEasing => {
+                    Spinner::new().ease(gpui::linear).into_any_element()
+                }
+                IndicatorUse::ExplicitButtonIcon => Button::new("explicit-icon")
+                    .loading(true)
+                    .loading_icon(IconName::LoaderCircle)
+                    .into_any_element(),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn components_share_theme_indicator_and_keep_explicit_overrides(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let requests = requests.clone();
+            let name = cx.theme().theme_name().clone();
+            ThemeRegistry::global_mut(cx).set_loading_indicator(name, move |indicator, _, _| {
+                requests.borrow_mut().push(indicator);
+                div().size_4()
+            });
+        });
+        let (host, cx) = cx.add_window_view(|_, _| ComponentHost {
+            usage: IndicatorUse::Standalone,
+        });
+        draw(cx);
+        let first = requests.borrow()[0];
+        assert_eq!(first.size(), Size::Size(px(24.)));
+        assert!(first.color().is_some());
+
+        for usage in [
+            IndicatorUse::ButtonWithoutIcon,
+            IndicatorUse::ButtonWithIcon,
+            IndicatorUse::Marker,
+        ] {
+            let before = requests.borrow().len();
+            host.update(cx, |host, cx| {
+                host.usage = usage;
+                cx.notify();
+            });
+            draw(cx);
+            let observed = requests.borrow();
+            assert!(
+                observed.len() > before,
+                "{usage:?} must use the theme renderer"
+            );
+            assert!(observed.last().unwrap().color().is_none());
+        }
+        for usage in [
+            IndicatorUse::ExplicitIcon,
+            IndicatorUse::ExplicitEasing,
+            IndicatorUse::ExplicitButtonIcon,
+        ] {
+            let before = requests.borrow().len();
+            host.update(cx, |host, cx| {
+                host.usage = usage;
+                cx.notify();
+            });
+            draw(cx);
+            assert_eq!(
+                requests.borrow().len(),
+                before,
+                "{usage:?} must keep its own renderer"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn theme_indicator_honors_reduced_motion(cx: &mut TestAppContext) {
+        let calls = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+            let name = cx.theme().theme_name().clone();
+            let calls = calls.clone();
+            ThemeRegistry::global_mut(cx).set_loading_indicator(name, move |indicator, _, cx| {
+                assert!(cx.reduce_motion());
+                calls.set(calls.get() + 1);
+                Icon::new(IconName::LoaderCircle)
+                    .with_size(indicator.size())
+                    .with_animation(
+                        "theme-indicator",
+                        Animation::new(Duration::from_secs(1)).repeat(),
+                        |icon, progress| icon.opacity(progress),
+                    )
+            });
+        });
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| SpinnerHost);
+        cx.run_until_parked();
+        assert!(calls.get() > 0);
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
     }
 }

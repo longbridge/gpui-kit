@@ -93,6 +93,50 @@ The Spinner component supports various loading and progress icons:
 
 - Any icon from the `IconName` enum can be used, though loading-specific icons work best with the rotation animation
 
+### Theme-wide loading indicator
+
+Register a renderer once for each theme name to replace its default loading
+indicator everywhere, including inside Buttons, Inputs, Markers and Attachments.
+The renderer is selected when the Spinner renders, so switching themes also
+switches their indicators. Themes without a registration keep the built-in spinner.
+
+```rust
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, ThemeRegistry,
+    spinner::Spinner,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+
+let name = cx.theme().theme_name().clone();
+ThemeRegistry::global_mut(cx).set_loading_indicator(name, |indicator, _, _| {
+    Spinner::new()
+        .icon(IconName::LoaderCircle)
+        .with_size(indicator.size())
+        .when_some(indicator.color(), |spinner, color| spinner.color(color))
+});
+```
+
+This compact example returns a Spinner with an explicit icon. The callback may
+instead return any `IntoElement`, such as an application-owned canvas animation.
+It creates a fresh element for each use and receives the requested `Size` and
+optional color. `None` means inherit text color. A custom renderer owns its
+animation and must honor reduced motion; it can inspect the current window and
+application context, including the active theme.
+
+Register the light and dark configuration names separately when they belong to
+one theme family. Registrations survive theme file reloads and can be made before
+the theme is loaded. Registering the same name replaces its renderer. Call
+`remove_loading_indicator(name)` on the registry to restore the built-in spinner.
+Changes through `ThemeRegistry::global_mut(cx)` refresh via the theme observer.
+
+Explicit `Spinner::icon`, `Spinner::ease` and `Button::loading_icon` choices keep
+their existing appearance. A renderer that returns a Spinner must set an explicit
+icon or easing to avoid invoking itself recursively. Skeleton placeholders and
+determinate progress indicators retain their existing renderers.
+
+The Spinner Story's “Theme indicator” section demonstrates an animated custom
+renderer and a loading Button sharing the registration.
+
 ## Animation
 
 The Spinner component features a built-in rotation animation:

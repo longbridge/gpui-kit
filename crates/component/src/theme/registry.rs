@@ -1,7 +1,8 @@
+use crate::spinner::{LoadingIndicatorContext, LoadingIndicatorRenderer};
 use crate::{Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeSet, highlighter::HighlightTheme};
 #[allow(unused)]
 use anyhow::Result;
-use gpui::{App, Global, SharedString};
+use gpui::{App, Global, IntoElement, SharedString, Window};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -92,6 +93,7 @@ pub struct ThemeRegistry {
     /// The files in `themes_dir` that did not load, with why.
     failed_files: Vec<ThemeLoadError>,
     has_custom_themes: bool,
+    loading_indicators: HashMap<SharedString, LoadingIndicatorRenderer>,
 }
 
 impl Global for ThemeRegistry {}
@@ -103,6 +105,39 @@ impl ThemeRegistry {
 
     pub fn global_mut(cx: &mut App) -> &mut Self {
         cx.global_mut::<Self>()
+    }
+
+    /// Sets the default loading indicator for a named theme.
+    ///
+    /// Every default [`crate::spinner::Spinner`] uses this renderer while that
+    /// theme is active, including spinners inside other components. Register
+    /// both names when a theme has separate light and dark configurations.
+    /// Registrations survive theme file reloads and may be made before a theme
+    /// is loaded. Setting the same name replaces its previous renderer.
+    ///
+    /// The callback creates a fresh element for each use. It receives the
+    /// requested size and optional text color and owns reduced-motion handling.
+    /// Explicit `Spinner::icon` or `Spinner::ease` calls keep their own rendering.
+    /// A callback returning a Spinner must set an explicit icon or easing to
+    /// avoid recursively invoking itself.
+    pub fn set_loading_indicator<E: IntoElement>(
+        &mut self,
+        theme: impl Into<SharedString>,
+        render: impl Fn(LoadingIndicatorContext, &mut Window, &mut App) -> E + 'static,
+    ) {
+        self.loading_indicators
+            .insert(theme.into(), LoadingIndicatorRenderer::new(render));
+    }
+
+    /// Removes a theme's loading indicator, restoring the built-in spinner.
+    ///
+    /// Returns whether a renderer was registered for that name.
+    pub fn remove_loading_indicator(&mut self, theme: &str) -> bool {
+        self.loading_indicators.remove(theme).is_some()
+    }
+
+    pub(crate) fn loading_indicator(&self, theme: &str) -> Option<LoadingIndicatorRenderer> {
+        self.loading_indicators.get(theme).cloned()
     }
 
     /// Watch themes directory.

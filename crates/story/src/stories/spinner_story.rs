@@ -1,10 +1,42 @@
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable, Size, spinner::Spinner, v_flex};
+use std::time::Duration;
+
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable, Size, ThemeRegistry,
+    button::Button,
+    spinner::{LoadingIndicatorContext, Spinner},
+    v_flex,
+};
 use gpui_kit::{
-    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Window, bounce, ease_in_out, ease_out_quint, linear, px,
+    Animation, AnimationExt as _, AnyElement, App, AppContext, Context, Entity, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, bounce, ease_in_out,
+    ease_out_quint, linear, prelude::FluentBuilder as _, px,
 };
 
 use crate::{ChangeStorySize, section, story_toolbar};
+
+const INDICATOR_DURATION: Duration = Duration::from_secs(1);
+const INDICATOR_MIN_OPACITY: f32 = 0.35;
+const THEME_INDICATOR_TITLE: &str = "Theme indicator";
+const THEME_INDICATOR_DESCRIPTION: &str =
+    "Replace the active theme's default indicator across components.";
+const USE_THEME_INDICATOR_LABEL: &str = "Use theme indicator";
+const USE_DEFAULT_INDICATOR_LABEL: &str = "Use default indicator";
+const WORKING_LABEL: &str = "Working";
+
+fn theme_indicator(indicator: LoadingIndicatorContext, _: &mut Window, _: &mut App) -> AnyElement {
+    Icon::new(IconName::LoaderCircle)
+        .with_size(indicator.size())
+        .when_some(indicator.color(), |icon, color| icon.text_color(color))
+        .with_animation(
+            "theme-indicator",
+            Animation::new(INDICATOR_DURATION).repeat(),
+            |icon, progress| {
+                let pulse = (progress * std::f32::consts::TAU).cos().abs();
+                icon.opacity(INDICATOR_MIN_OPACITY + (1. - INDICATOR_MIN_OPACITY) * pulse)
+            },
+        )
+        .into_any_element()
+}
 
 pub struct SpinnerStory {
     focus_handle: gpui_kit::FocusHandle,
@@ -60,6 +92,34 @@ impl Render for SpinnerStory {
                 cx.notify();
             }))
             .child(story_toolbar(self.size))
+            .child(
+                section(THEME_INDICATOR_TITLE)
+                    .description(THEME_INDICATOR_DESCRIPTION)
+                    .gap_x_2()
+                    .child(
+                        Button::new("use-theme-indicator")
+                            .label(USE_THEME_INDICATOR_LABEL)
+                            .on_click(|_, _, cx| {
+                                let theme = cx.theme().theme_name().clone();
+                                ThemeRegistry::global_mut(cx)
+                                    .set_loading_indicator(theme, theme_indicator);
+                            }),
+                    )
+                    .child(
+                        Button::new("restore-theme-indicator")
+                            .label(USE_DEFAULT_INDICATOR_LABEL)
+                            .on_click(|_, _, cx| {
+                                let theme = cx.theme().theme_name().clone();
+                                ThemeRegistry::global_mut(cx).remove_loading_indicator(&theme);
+                            }),
+                    )
+                    .child(Spinner::new().with_size(self.size))
+                    .child(
+                        Button::new("theme-loading-button")
+                            .loading(true)
+                            .label(WORKING_LABEL),
+                    ),
+            )
             .child(
                 section("Default")
                     .description("An indeterminate loading indicator.")
