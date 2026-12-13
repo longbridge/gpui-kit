@@ -107,7 +107,7 @@ Settings::new("app-settings")
 
 在搜索框中按 Escape 会清空非空查询；查询为空时，Escape 会继续传给外层的 Dialog 或窗口。
 
-页面很少的设置界面可能不需要搜索框，可以用 `searchable(false)` 去掉它：
+页面很少的设置界面可能不需要搜索框，可以用 `searchable(false)` 去掉它；此时聚焦设置界面的 state 会聚焦页面列表：
 
 ```rust
 Settings::new("settings")
