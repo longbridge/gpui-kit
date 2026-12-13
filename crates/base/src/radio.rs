@@ -203,7 +203,9 @@ impl RenderOnce for Radio {
         // Join the enclosing radio group, if any. The group owns the single
         // tab stop and the arrow keys, so it overrides this radio's own
         // tab order settings.
-        let (tab_index, tab_stop) = match RadioRegistry::current() {
+        let registry = RadioRegistry::current();
+        let standalone_size = self.size_of_set.filter(|_| registry.is_none());
+        let (tab_index, tab_stop) = match registry {
             Some(registry) => {
                 let mut registry = registry.borrow_mut();
                 registry.register(RadioEntry {
@@ -236,6 +238,7 @@ impl RenderOnce for Radio {
             .when_some(self.position_in_set, |this, position| {
                 this.aria_position_in_set(position)
             })
+            .when_some(standalone_size, |this, size| this.aria_size_of_set(size))
             // Keep the current focus in the dispatch tree when activation
             // disables this control, so Tab can still leave in either direction.
             .when(!disabled || focus_handle.is_focused(window), |this| {
@@ -399,6 +402,21 @@ mod tests {
             cx.simulate_keystrokes("enter space");
             assert_eq!(changes.get(), 0);
         }
+    }
+
+    #[gpui::test]
+    fn standalone_radio_keeps_its_set_size(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut node = accesskit::Node::new(Role::RadioButton);
+            Radio::new("last")
+                .track_focus(&cx.focus_handle())
+                .set_position(3, 3)
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+            assert_eq!(node.position_in_set(), Some(2));
+            assert_eq!(node.size_of_set(), Some(3));
+        });
     }
 
     #[gpui::test]

@@ -157,7 +157,9 @@ impl RenderOnce for Tab {
         // Join the enclosing tab list, if any. The handle is keyed by the
         // tab's id so focus survives rerenders and controlled selection
         // changes; the list decides which tab is the single tab stop.
-        let focus_handle = TabListScope::current().map(|registry| {
+        let registry = TabListScope::current();
+        let standalone_size = self.size_of_set.filter(|_| registry.is_none());
+        let focus_handle = registry.map(|registry| {
             let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(false)
             });
@@ -193,6 +195,7 @@ impl RenderOnce for Tab {
             .when_some(self.position_in_set, |this, position| {
                 this.aria_position_in_set(position)
             })
+            .when_some(standalone_size, |this, size| this.aria_size_of_set(size))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 // Stopping propagation skips Div's automatic focus handler.
                 // A nested control may already have claimed the pointer focus.
@@ -655,6 +658,20 @@ mod tests {
             child.expect("child bounds").center(),
             root.expect("tab bounds").center()
         );
+    }
+
+    #[gpui::test]
+    fn standalone_tab_keeps_its_set_size(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut node = accesskit::Node::new(Role::Tab);
+            Tab::new("last")
+                .set_position(3, 3)
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+            assert_eq!(node.position_in_set(), Some(2));
+            assert_eq!(node.size_of_set(), Some(3));
+        });
     }
 
     #[gpui::test]

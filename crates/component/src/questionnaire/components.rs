@@ -1585,6 +1585,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn single_choice_group_reports_the_radio_total(cx: &mut TestAppContext) {
+        let (cx, _) = input_visual_harness(cx, false);
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "RadioGroup")
+            .unwrap();
+        assert_eq!(group["aria"]["size_of_set"], 2);
+        assert_eq!(
+            nodes[group["children"][0].as_str().unwrap()]["aria"]["role"],
+            "RadioButton"
+        );
+    }
+
+    #[gpui::test]
     fn progress_projects_numeric_accessibility(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let window = cx.add_empty_window();
