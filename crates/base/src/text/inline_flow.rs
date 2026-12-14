@@ -10,8 +10,8 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
-    Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StyleRefinement, Styled,
-    StyledImage as _, TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
+    Refineable as _, ShapedLine, SharedString, Size, StyleRefinement, Styled, StyledImage as _,
+    TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
     prelude::FluentBuilder as _, px, relative, size,
 };
 
@@ -1148,8 +1148,8 @@ fn layout_measured_flow(
         .iter()
         .map(|object| object.clone().map(|object| object.fit_text(wrap_width)))
         .collect::<Vec<_>>();
-    // An image wider than the wrap is narrowed to it, in its ratio, the way
-    // the image-alone path narrows with `max_w(relative(1.))`; text objects
+    // An image wider than the wrap is narrowed to it, in its ratio, as
+    // `max-width: 100%` narrows an `<img>`; text objects
     // already fit above. The measured sizes stay cached: this makes a
     // per-layout copy, as `fit_text` does for objects.
     let image_sizes = image_sizes
@@ -2425,36 +2425,6 @@ pub(super) fn broken_image_size(
         width += gap + shape_line(alt, font_size, &[run], window).width;
     }
     size(width.ceil(), line_height.max(icon))
-}
-
-/// A broken image for a block of its own, outside a flow: the icon and alt
-/// text of [`broken_image`], in the typography it is laid out in.
-///
-/// An `Img` fallback is built without a window, so the text style is read
-/// when the placeholder is laid out, where the block's style is in effect.
-#[derive(IntoElement)]
-pub(super) struct BrokenImage {
-    alt: SharedString,
-}
-
-impl BrokenImage {
-    pub(super) fn new(alt: SharedString) -> Self {
-        Self { alt }
-    }
-}
-
-impl RenderOnce for BrokenImage {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let text_style = window.text_style();
-        let rem_size = window.rem_size();
-        let line_height = window.line_height();
-        let size = broken_image_size(&self.alt, &text_style, line_height, rem_size, window);
-        div()
-            .w(size.width)
-            .max_w_full()
-            .h(size.height)
-            .child(broken_image(self.alt, &text_style, rem_size))
-    }
 }
 
 /// What an image that cannot be loaded shows in its place: a broken image
