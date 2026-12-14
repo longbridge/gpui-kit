@@ -3023,6 +3023,68 @@ mod tests {
         );
     }
 
+    /// A size named for the new slot is taken from the slot it lands beside,
+    /// so the split's other slots keep their share once reconcile rescales
+    /// the sizes to the container.
+    #[gpui::test]
+    fn a_named_split_size_comes_out_of_the_neighbour_only(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let gamma = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            let gamma = TestPanel::new("Gamma", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), Some(px(300.)))
+                        .child(
+                            DockLayout::tabs().panel(beta).panel(gamma.clone()),
+                            Some(px(300.)),
+                        ),
+                    window,
+                    cx,
+                );
+            });
+            gamma
+        });
+        cx.run_until_parked();
+        let alpha_group = child_node(&area, 0, cx);
+        let root = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+        let before = cx.read(|cx| area.read(cx).splits[&root].entity.read(cx).sizes().clone());
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.move_panel(
+                    panel_id_of(&gamma),
+                    InsertTarget::Split {
+                        node: alpha_group,
+                        placement: Placement::Right,
+                        size: Some(before[0] / 3.),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let after = cx.read(|cx| area.read(cx).splits[&root].entity.read(cx).sizes().clone());
+        assert_eq!(after.len(), 3, "{after:?}");
+        let close = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() <= 2.;
+        assert!(
+            close(after[0], before[0] * (2. / 3.))
+                && close(after[1], before[0] / 3.)
+                && close(after[2], before[1]),
+            "before {before:?}, after {after:?}"
+        );
+    }
+
     fn panels_in(
         area: &Entity<DockArea>,
         placement: DockPlacement,
