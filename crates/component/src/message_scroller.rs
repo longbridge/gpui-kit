@@ -29,6 +29,16 @@ pub struct MessageScrollerState {
     /// The hint still has to reach the list. GPUI's list drops every height
     /// hint on its first layout, so a hint is applied once it has laid out.
     uniform_item_height_pending: bool,
+    /// What a scroll last reported to observers, see
+    /// [`Self::notify_if_scrolled_changed`].
+    reported: std::cell::Cell<Option<ScrolledState>>,
+}
+
+/// What a scroll can change of what the state reports to its observers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScrolledState {
+    scrolled_up: bool,
+    following_tail: bool,
 }
 
 impl MessageScrollerState {
@@ -44,6 +54,7 @@ impl MessageScrollerState {
             entity,
             uniform_item_height: None,
             uniform_item_height_pending: false,
+            reported: std::cell::Cell::new(None),
         }
     }
 
@@ -59,12 +70,35 @@ impl MessageScrollerState {
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
 
-            cx.defer(move |cx| {
-                let _ = weak_state.update(cx, |_, cx| cx.notify());
-            });
+            cx.defer(move |cx| Self::notify_if_scrolled_changed(&weak_state, cx));
         });
 
         list_state
+    }
+
+    /// Notify observers after a scroll only when it changed whether the list
+    /// is scrolled up or following its tail.
+    ///
+    /// The list already redraws the view holding it on every scroll. A
+    /// notification on every scroll event would make that view count as
+    /// changed, so a scroll layer (GPUI Fast) renders all its rows again each
+    /// frame. Observers that need the exact position read
+    /// [`Self::logical_scroll_top`] when they render.
+    fn notify_if_scrolled_changed(state: &gpui::WeakEntity<Self>, cx: &mut App) {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let changed = {
+            let state = state.read(cx);
+            let now = ScrolledState {
+                scrolled_up: state.is_scrolled_up(),
+                following_tail: state.is_following_tail(),
+            };
+            state.reported.replace(Some(now)) != Some(now)
+        };
+        if changed {
+            state.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// Estimate every row not yet measured at `height`, so the scrollbar is
@@ -577,9 +611,7 @@ impl RenderOnce for MessageScroller {
                 gpui_base::ScrollBounce::new((root_id.clone(), "bounce"), &list_state, list)
                     .on_scroll({
                         let state = self.state.downgrade();
-                        move |_, cx| {
-                            let _ = state.update(cx, |_, cx| cx.notify());
-                        }
+                        move |_, cx| MessageScrollerState::notify_if_scrolled_changed(&state, cx)
                     }),
             )
             // The fade sits above the rows but below the scrollbar and the
@@ -1363,5 +1395,50 @@ mod tests {
         assert!(scroller.jump_button_renderer.is_some());
         assert_eq!(scroller.jump_button_transition, Duration::from_millis(300));
         assert_eq!(scroller.bottom_fade, Some(gpui::white()));
+    }
+
+    /// A wheel scroll notifies the state's observers only when it changes
+    /// whether the list is scrolled up or following its tail, not once per
+    /// scroll event: the list already redraws its holder on every scroll.
+    #[gpui::test]
+    fn scrolling_notifies_observers_only_when_the_scrolled_state_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let state = cx.new(|cx| MessageScrollerState::new(300, cx));
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _observer = cx.update({
+            let notified = notified.clone();
+            let state = state.clone();
+            move |cx| cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| ScrollerHarness { state }
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+        draw(cx);
+        cx.update(|_, cx| assert!(state.read(cx).is_following_tail()));
+        let before = notified.get();
+
+        for _ in 0..20 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(200.), px(200.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(30.))),
+                ..Default::default()
+            });
+            draw(cx);
+        }
+        cx.update(|_, cx| assert!(state.read(cx).is_scrolled_up()));
+        let during = notified.get() - before;
+        assert!(
+            (1..=2).contains(&during),
+            "20 wheel steps away from the tail notified {during} times"
+        );
     }
 }
