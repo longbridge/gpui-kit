@@ -1877,3 +1877,10 @@ TitleBar:
     zh-CN: 关闭
     zh-HK: 關閉
     zh-TW: 關閉
+Trace:
+  Running:
+    en: Running
+  Done:
+    en: Done
+  Failed:
+    en: Failed

@@ -96,6 +96,7 @@ pub mod text;
 pub mod theme;
 pub mod toolbar;
 pub mod tooltip;
+pub mod trace;
 pub mod tree;
 
 pub use crate::Disableable;
