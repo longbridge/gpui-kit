@@ -29,6 +29,7 @@ pub struct TextViewMotion {
     stream_fade: Duration,
     stream_fade_stagger: Duration,
     stream_fade_easing: Easing,
+    respect_reduce_motion: bool,
 }
 
 impl Default for TextViewMotion {
@@ -37,6 +38,7 @@ impl Default for TextViewMotion {
             stream_fade: Duration::ZERO,
             stream_fade_stagger: Duration::ZERO,
             stream_fade_easing: Easing::default(),
+            respect_reduce_motion: true,
         }
     }
 }
@@ -62,8 +64,21 @@ impl TextViewMotion {
         self
     }
 
+    /// Whether the stream fade still plays when the application asks for
+    /// reduced motion. Defaults to `true`; an app that treats the fade as
+    /// information rather than decoration can keep it while reducing the rest
+    /// of its motion.
+    pub fn with_respect_reduce_motion(mut self, respect: bool) -> Self {
+        self.respect_reduce_motion = respect;
+        self
+    }
+
     pub fn stream_fade(&self) -> Duration {
         self.stream_fade
+    }
+
+    pub fn respect_reduce_motion(&self) -> bool {
+        self.respect_reduce_motion
     }
 
     pub fn stream_fade_stagger(&self) -> Duration {
@@ -333,7 +348,7 @@ impl StreamFadeTracker {
         if self.segments.is_empty() {
             return None;
         }
-        if reduce_motion || !self.is_enabled() {
+        if (reduce_motion && self.motion.respect_reduce_motion) || !self.is_enabled() {
             self.segments.clear();
             return None;
         }
@@ -650,6 +665,16 @@ mod tests {
         let zero_fade =
             TextViewMotion::default().with_stream_fade_stagger(Duration::from_millis(100));
         assert_eq!(zero_fade.stagger_step(10), Duration::ZERO);
+    }
+
+    #[test]
+    fn reduce_motion_is_respected_by_default_and_can_be_opted_out() {
+        assert!(TextViewMotion::default().respect_reduce_motion());
+        assert!(
+            !TextViewMotion::default()
+                .with_respect_reduce_motion(false)
+                .respect_reduce_motion()
+        );
     }
 
     #[test]

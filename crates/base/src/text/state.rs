@@ -2060,6 +2060,32 @@ mod tests {
         }
 
         #[gpui::test]
+        fn stream_fade_can_opt_out_of_reduced_motion(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let state = cx.update(|cx| {
+                cx.new(|cx| {
+                    TextViewState::markdown("hello", cx).motion(
+                        TextViewMotion::default()
+                            .with_stream_fade(FADE)
+                            .with_stream_fade_easing(Easing::Linear)
+                            .with_respect_reduce_motion(false),
+                    )
+                })
+            });
+            cx.run_until_parked();
+            state.update(cx, |state, cx| state.push_str(" world", cx));
+            cx.run_until_parked();
+
+            state.update(cx, |state, _| {
+                let frame = state
+                    .stream_fade
+                    .frame(Instant::now(), true)
+                    .expect("the fade opted out of reduced motion");
+                assert!(frame.fades(TextLeafKey::block(0)).is_some());
+            });
+        }
+
+        #[gpui::test]
         fn reduced_motion_drops_the_fade(cx: &mut TestAppContext) {
             let state = fading_state("hello", cx);
             state.update(cx, |state, cx| state.push_str(" world", cx));
