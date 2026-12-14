@@ -1,6 +1,7 @@
 use gpui::{
-    App, Hsla, ImageSource, InteractiveElement, Interactivity, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    App, Hsla, ImageSource, InteractiveElement, Interactivity, IntoElement, ObjectFit,
+    ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled, StyledImage as _,
+    Window, div, prelude::FluentBuilder,
 };
 use gpui_base::{Avatar as BaseAvatar, AvatarFallback, AvatarImage, TestTextExt as _};
 
@@ -38,6 +39,9 @@ impl Avatar {
     }
 
     /// Set to use image source for the avatar.
+    ///
+    /// The picture covers the avatar: one that is not square is cropped to
+    /// its center.
     pub fn src(mut self, source: impl Into<ImageSource>) -> Self {
         self.src = Some(source.into());
         self
@@ -83,7 +87,7 @@ impl RenderOnce for Avatar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let corner_radii = self.style.corner_radii.clone();
         let mut inner_style = StyleRefinement::default();
-        inner_style.corner_radii = corner_radii;
+        inner_style.corner_radii = corner_radii.clone();
 
         let identity = self
             .name
@@ -97,23 +101,40 @@ impl RenderOnce for Avatar {
             _ => cx.theme().border,
         };
 
-        let fallback = AvatarFallback::new()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full_style(cx)
-            .overflow_hidden()
-            .when_none(&identity, |this| {
-                this.text_size(avatar_size(self.size) * 0.6)
-                    .child(self.placeholder)
-            })
-            .when_some(identity, |this, identity| {
-                this.bg(identity.background)
-                    .text_color(identity.foreground)
-                    .child(div().avatar_text_size(self.size).child(self.short_name))
-            })
-            .refine_style(&inner_style);
+        // The fallback is also the image's error view, so a picture that cannot
+        // load leaves the initials (or the placeholder) instead of an empty
+        // circle. It may be built twice, so it only captures values it clones.
+        let radius_full = cx.theme().radius_full();
+        let size = self.size;
+        let short_name = self.short_name.clone();
+        let placeholder = self.placeholder.clone();
+        let fallback = move || {
+            let mut inner_style = StyleRefinement::default();
+            inner_style.corner_radii = corner_radii.clone();
+
+            AvatarFallback::new()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius_full)
+                .overflow_hidden()
+                .when_none(&identity, |this| {
+                    this.text_size(avatar_size(size) * 0.6)
+                        .child(placeholder.clone())
+                })
+                .when_some(identity, |this, identity| {
+                    this.bg(identity.background)
+                        .text_color(identity.foreground)
+                        .child(
+                            div()
+                                .avatar_text_size(size)
+                                .test_text(short_name.clone())
+                                .child(short_name.clone()),
+                        )
+                })
+                .refine_style(&inner_style)
+        };
 
         // The name is the avatar's alternative text, as an `<img alt>` is.
         let name = self.name.clone();
@@ -126,13 +147,20 @@ impl RenderOnce for Avatar {
             .text_color(cx.theme().background)
             .border_1()
             .border_color(border_color)
-            .fallback(fallback)
+            .fallback(fallback())
             .when_some(self.src, |this, src| {
                 this.image(
+                    // GPUI gives an image without an aspect ratio its
+                    // picture's own, which lays a portrait out taller than
+                    // the avatar. The square image is then covered, so a
+                    // picture that is not square is cropped to its center.
                     AvatarImage::new(src)
                         .size_full()
+                        .aspect_square()
+                        .object_fit(ObjectFit::Cover)
                         .rounded_full_style(cx)
-                        .refine_style(&inner_style),
+                        .refine_style(&inner_style)
+                        .with_fallback(move || fallback().into_any_element()),
                 )
             })
             .refine_style(&self.style)
@@ -199,7 +227,7 @@ fn extract_text_initials(text: &str) -> String {
         .collect::<Vec<String>>()
         .join("");
 
-    if result.len() == 1 {
+    if result.chars().count() == 1 {
         result = text.chars().take(2).collect::<String>();
     }
 
@@ -273,6 +301,89 @@ mod tests {
         assert_eq!(extract_text_initials(&"Jason Lee"), "JL".to_string());
         assert_eq!(extract_text_initials(&"Foo Bar Dar"), "FB".to_string());
         assert_eq!(extract_text_initials(&"huacnlee"), "HU".to_string());
+        // A multi-byte initial is still one character: a one-word name
+        // takes its first two characters like an ASCII one.
+        assert_eq!(extract_text_initials(&"Élodie"), "ÉL".to_string());
+    }
+
+    /// A portrait and a landscape picture each fill the avatar, cropped to
+    /// their center. Laid out at its own shape, a portrait ran past the
+    /// avatar's bottom edge; contained in the avatar, a picture leaves a bar
+    /// of background at two sides.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_picture_that_is_not_square_covers_the_avatar(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, SharedUri, px};
+
+        struct Pictures(Vec<ImageSource>);
+
+        impl Render for Pictures {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(
+                    self.0
+                        .iter()
+                        .map(|source| Avatar::new().src(source.clone()).with_size(px(24.))),
+                )
+            }
+        }
+
+        let sources = [(240, 320), (320, 240)]
+            .map(|(width, height)| {
+                gpui_base::test_support::sized_image_source(width, height)(&SharedUri::from(
+                    format!("{width}x{height}.png"),
+                ))
+            })
+            .to_vec();
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Pictures(sources));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let sprites = &window.rendered_scene().polychrome_sprites;
+            assert_eq!(sprites.len(), 2, "both pictures are painted");
+            for sprite in sprites {
+                assert_eq!(
+                    sprite.bounds, sprite.content_mask.bounds,
+                    "the picture fills the avatar"
+                );
+            }
+        });
+    }
+
+    /// A picture that fails to load leaves the initials showing. The image
+    /// slot used to win over the fallback even after the load failed, so a
+    /// broken URL painted an empty circle.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_broken_picture_falls_back_to_the_initials(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, px};
+
+        struct Broken;
+
+        impl Render for Broken {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Avatar::new()
+                    .name("Jason Lee")
+                    .src("https://example.com/missing.png")
+                    .with_size(px(48.))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Broken);
+        // The first frame starts the load; the test's HTTP client answers
+        // 404, and the second frame draws the error view.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let initials = gpui_base::test_support::texts(window)
+                .into_iter()
+                .find(|text| text.text() == "JL")
+                .expect("the initials paint after the picture fails");
+            assert!(initials.visible(), "the initials show inside the avatar");
+        });
     }
 
     #[gpui::test]

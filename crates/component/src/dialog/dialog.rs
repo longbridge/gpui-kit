@@ -726,11 +726,18 @@ impl RenderOnce for Dialog {
         let visibility = self
             .motion
             .map_or(1.0, |motion| motion.visibility.clamp(0., 1.));
-        let fade_overlay = closing && self.props.overlay_visible;
+        // The backdrop paints in the base's deferred pass, where this
+        // layer's opacity no longer applies, so the dim is painted here
+        // instead: it then fades with the surface on the entrance too,
+        // as it already did on the exit.
+        let paint_overlay = self.props.overlay_visible;
         let travel = motion.distance_short.to_pixels(window.rem_size());
+        // `max_w` caps the surface below the requested width, so center the
+        // width that actually paints instead of the one that was asked for.
         let width = self
             .props
             .width
+            .min(self.props.max_width.unwrap_or(self.props.width))
             .min((view_size.width - margin * 2.).max(px(0.)));
         let x = (view_size.width - width) / 2.;
         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
@@ -772,7 +779,7 @@ impl RenderOnce for Dialog {
                     .when(!closing, |this| this.occlude())
                     .w(view_size.width)
                     .h(view_size.height)
-                    .when(fade_overlay, |this| {
+                    .when(paint_overlay, |this| {
                         this.child(div().absolute().inset_0().bg(overlay_color(true, cx)))
                     })
                     .child(
@@ -798,10 +805,7 @@ impl RenderOnce for Dialog {
                                     div()
                                         .absolute()
                                         .size_full()
-                                        .window_control_area(WindowControlArea::Drag)
-                                        .when(self.props.overlay_visible, |overlay| {
-                                            overlay.bg(overlay_color(true, cx))
-                                        }),
+                                        .window_control_area(WindowControlArea::Drag),
                                 )
                             })
                             .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))
@@ -840,6 +844,7 @@ impl RenderOnce for Dialog {
                                         .pt(paddings.top)
                                         .pb(paddings.bottom)
                                         .gap(paddings.top.max(px(8.)))
+                                        .shadow(dialog_shadow(visibility))
                                         .refine_style(&self.style)
                                         .px_0()
                                         .occlude()
@@ -958,7 +963,6 @@ impl RenderOnce for Dialog {
                                         // Base paints its popup in a deferred pass; the
                                         // surface must apply opacity itself.
                                         .opacity(visibility)
-                                        .shadow(dialog_shadow(visibility))
                                         .text_selection_scope(selection_scope)
                                         .map(|surface| {
                                             if entrance == DialogEntrance::FadeSlide {
@@ -1101,7 +1105,9 @@ pub(crate) mod tests {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert
                     .title(String::from("Replace existing file?"))
-                    .description(SharedString::from("A file named report.csv already exists."))
+                    .description(SharedString::from(
+                        "A file named report.csv already exists.",
+                    ))
             })
         });
         cx.run_until_parked();
@@ -1128,7 +1134,10 @@ pub(crate) mod tests {
     fn only_plain_text_names_a_dialog() {
         assert_eq!(plain_text(&"Title").as_deref(), Some("Title"));
         assert_eq!(plain_text(&String::from("Title")).as_deref(), Some("Title"));
-        assert_eq!(plain_text(&SharedString::from("Title")).as_deref(), Some("Title"));
+        assert_eq!(
+            plain_text(&SharedString::from("Title")).as_deref(),
+            Some("Title")
+        );
         assert_eq!(plain_text(&div().child("Title")), None);
     }
 
@@ -1145,6 +1154,32 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("dialog layer {layer_ix} was not painted"))
     }
 
+    #[gpui::test]
+    fn dialog_shadow_respects_the_callers_style(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(900.), px(600.)));
+        let mut custom = dialog_shadow(1.).remove(0);
+        custom.blur_radius = px(7.);
+        for shadows in [None, Some(vec![]), Some(vec![custom])] {
+            let expected = shadows.clone().unwrap_or_else(|| dialog_shadow(1.));
+            open(cx, move |dialog, _, _| match &shadows {
+                Some(shadows) => dialog.shadow(shadows.clone()),
+                None => dialog,
+            });
+            cx.update(|window, _| {
+                let painted = &window.rendered_scene().shadows;
+                assert_eq!(painted.len(), expected.len());
+                for (shadow, style) in painted.iter().zip(&expected) {
+                    assert_eq!(
+                        shadow.blur_radius,
+                        style.blur_radius.scale(window.scale_factor())
+                    );
+                }
+            });
+            cx.update(|window, cx| window.close_dialog(cx));
+            cx.run_until_parked();
+        }
+    }
+
     /// The clamp must not touch a dialog that already fits: the default width
     /// and the tenth-of-the-viewport top offset are the documented contract.
     #[gpui::test]
@@ -1156,6 +1191,29 @@ pub(crate) mod tests {
         assert_eq!(bounds.size.width, px(448.));
         assert_eq!(bounds.origin.x, px(276.));
         assert_eq!(bounds.origin.y, px(80.));
+    }
+
+    /// `max_w` caps the surface below its requested width; the placement must
+    /// use the width that actually paints, or the dialog sits off-center with
+    /// a wide margin on one side and a narrow one on the other.
+    #[gpui::test]
+    fn a_dialog_capped_by_max_width_stays_centered(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        open(cx, |dialog, _, _| {
+            dialog
+                .w(px(600.))
+                .max_w(px(300.))
+                .title("Capped")
+                .child("body")
+        });
+
+        let bounds = surface(cx, 0);
+        assert_eq!(bounds.size.width, px(300.));
+        assert_eq!(
+            bounds.center().x,
+            px(500.),
+            "the capped surface should stay centered: {bounds:?}"
+        );
     }
 
     /// A dialog wider and taller than the window must shrink to the viewport
@@ -1832,6 +1890,35 @@ pub(crate) mod tests {
         });
     }
 
+    /// The button a dialog focuses on opening draws no focus ring, because
+    /// the user did not move focus there; the ring shows once they press Tab.
+    #[gpui::test]
+    fn the_button_focused_on_opening_shows_its_ring_only_after_tab(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let (cancel, ok) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        let (first, second) = (cancel.clone(), ok.clone());
+        open(cx, move |dialog, _, _| {
+            dialog.title("Delete?").child("body").footer(
+                div()
+                    .child(Button::new("cancel").label("Cancel").track_focus(&first))
+                    .child(Button::new("ok").label("Delete").track_focus(&second)),
+            )
+        });
+        cx.update(|window, _| assert!(cancel.is_focused(window)));
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "the button focused on opening draws no ring"
+        );
+
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        cx.update(|window, _| assert!(ok.is_focused(window)));
+        assert!(
+            cx.debug_bounds("focus-ring").is_some(),
+            "the button reached with Tab draws its ring"
+        );
+    }
+
     /// A control the application focuses while opening the dialog keeps
     /// focus instead of being moved to the first one.
     #[gpui::test]
@@ -1904,6 +1991,220 @@ pub(crate) mod tests {
         cx.update(|window, _| assert!(background.is_focused(window)));
     }
 
+    /// When the focused control leaves the tree, as in a section switch,
+    /// focus returns to the dialog, so Escape still closes it.
+    #[gpui::test]
+    fn removing_the_focused_control_keeps_escape_working(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let button = cx.update(|_, cx| cx.focus_handle());
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked, shown) = (button.clone(), show_button.clone());
+        open(cx, move |dialog, _, _| {
+            dialog
+                .title("Settings")
+                .child(div().when(shown.get(), |this| {
+                    this.child(Button::new("theme").label("Theme").track_focus(&tracked))
+                }))
+        });
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            assert!(state.active_dialogs[0].focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_dialogs.is_empty()));
+    }
+
+    /// Focus lost inside a dialog goes to the closest focusable ancestor that
+    /// is still rendered, such as a panel the application tracks, before the
+    /// dialog itself.
+    #[gpui::test]
+    fn removing_the_focused_control_focuses_its_closest_remaining_ancestor(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let (panel, button) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked_panel, tracked_button, shown) =
+            (panel.clone(), button.clone(), show_button.clone());
+        open(cx, move |dialog, window, _| {
+            let panel_focused = tracked_panel.is_focused(window);
+            dialog.title("Settings").child(
+                div()
+                    .track_focus(&tracked_panel)
+                    .when(panel_focused, |this| {
+                        this.child(div().size_1().debug_selector(|| "panel-focused".into()))
+                    })
+                    .when(shown.get(), |this| {
+                        this.child(
+                            Button::new("theme")
+                                .label("Theme")
+                                .track_focus(&tracked_button),
+                        )
+                    }),
+            )
+        });
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, _| assert!(panel.is_focused(window)));
+        assert!(
+            cx.debug_bounds("panel-focused").is_some(),
+            "a frame is drawn with the recovered focus"
+        );
+    }
+
+    /// Confirming a dialog stacked on another gives the focus back to the
+    /// control that opened it once the exit transition ends, rather than to
+    /// the dialog below.
+    #[gpui::test]
+    fn a_deferred_close_above_a_dialog_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let tracked = trigger.clone();
+        open(cx, move |dialog, _, _| {
+            dialog
+                .title("Below")
+                .child(Button::new("trigger").label("Delete").track_focus(&tracked))
+        });
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+    }
+
+    /// Confirming a dialog opened from a sheet gives the focus back to the
+    /// control in the sheet that opened it, rather than to the sheet.
+    #[gpui::test]
+    fn a_deferred_close_above_a_sheet_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let tracked = trigger.clone();
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(Button::new("trigger").label("Delete").track_focus(&tracked))
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+    }
+
+    /// When confirming removes the control that opened the dialog, as a
+    /// "Delete this row?" confirmation does, focus goes to the sheet below
+    /// once the exit transition ends, so Escape still closes it.
+    #[gpui::test]
+    fn a_deferred_close_that_removes_its_trigger_focuses_the_sheet(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let trigger = cx.update(|_, cx| cx.focus_handle());
+        let show_trigger = Rc::new(Cell::new(true));
+        let (tracked, shown) = (trigger.clone(), show_trigger.clone());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(div().when(shown.get(), |this| {
+                        this.child(Button::new("trigger").label("Delete").track_focus(&tracked))
+                    }))
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| trigger.focus(window, cx));
+        frame(cx);
+
+        open(cx, |dialog, _, _| {
+            dialog.title("Delete this row?").child("body")
+        });
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        show_trigger.set(false);
+        cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
+        frame(cx);
+        cx.background_executor
+            .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            let sheet = state
+                .active_sheet
+                .as_ref()
+                .expect("the sheet is still open");
+            assert!(sheet.focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_sheet.is_none()));
+    }
+
+    /// A sheet keeps focus on itself when it opens. When a control the user
+    /// focused leaves the tree, as when a list rebuilds its rows, focus
+    /// returns to the sheet, so Escape still closes it.
+    #[gpui::test]
+    fn removing_the_focused_control_in_a_sheet_keeps_escape_working(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let button = cx.update(|_, cx| cx.focus_handle());
+        let show_button = Rc::new(Cell::new(true));
+        let (tracked, shown) = (button.clone(), show_button.clone());
+        cx.update(|window, cx| {
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet
+                    .title("Variables")
+                    .child(div().when(shown.get(), |this| {
+                        this.child(Button::new("row").label("Row").track_focus(&tracked))
+                    }))
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| button.focus(window, cx));
+        frame(cx);
+        cx.update(|window, _| assert!(button.is_focused(window)));
+
+        show_button.set(false);
+        frame(cx);
+        cx.update(|window, cx| {
+            let state = WindowState::read(window, cx);
+            let sheet = state
+                .active_sheet
+                .as_ref()
+                .expect("the sheet is still open");
+            assert!(sheet.focus_handle().is_focused(window));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(WindowState::read(window, cx).active_sheet.is_none()));
+    }
+
     /// The most opaque background painted at the surface's current bounds.
     fn surface_alpha(cx: &mut VisualTestContext) -> f32 {
         let bounds = cx.debug_bounds("dialog-0").unwrap();
@@ -1923,6 +2224,63 @@ pub(crate) mod tests {
                         && (quad.bounds.size.height.0 - height).abs() < 1.0
                 })
                 .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .fold(0.0_f32, f32::max)
+        })
+    }
+
+    /// The dim behind a dialog fades with the surface on the way in, as it
+    /// already does on the way out. The backdrop paints in the base's deferred
+    /// pass, where the layer's own opacity no longer applies, so the entrance
+    /// must paint the dim itself instead of leaving it at full strength.
+    #[gpui::test]
+    fn the_backdrop_fades_in_with_the_surface(cx: &mut TestAppContext) {
+        for entrance in [
+            DialogEntrance::SlideDown,
+            DialogEntrance::Fade,
+            DialogEntrance::FadeSlide,
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            cx.update(|_, cx| cx.set_reduce_motion(false));
+            open(cx, move |dialog, _, _| {
+                dialog.title("Fading").child("body").entrance(entrance)
+            });
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            frame(cx);
+
+            let surface = surface_alpha(cx);
+            let overlay = cx.update(|_, cx| cx.theme().overlay.a);
+            let backdrop = backdrop_alpha(cx);
+            assert!(
+                surface < 0.95,
+                "{entrance:?} should still be entering, surface alpha {surface}"
+            );
+            assert!(
+                (backdrop - overlay * surface).abs() < 0.002,
+                "{entrance:?}: the backdrop must fade with the surface, \
+                 backdrop {backdrop}, overlay {overlay}, surface {surface}"
+            );
+        }
+    }
+
+    /// The alpha of the dim painted behind the dialog, sampled in a corner the
+    /// surface and its shadow never reach.
+    fn backdrop_alpha(cx: &mut VisualTestContext) -> f32 {
+        let scale = cx.update(|window, _| window.scale_factor());
+        let at = point(px(5.), px(5.));
+        let (x, y) = (f32::from(at.x) * scale, f32::from(at.y) * scale);
+        cx.update(|window, _| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    x >= quad.bounds.origin.x.0
+                        && x <= quad.bounds.right().0
+                        && y >= quad.bounds.origin.y.0
+                        && y <= quad.bounds.bottom().0
+                })
+                .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .filter(|alpha| *alpha < 1.0)
                 .fold(0.0_f32, f32::max)
         })
     }

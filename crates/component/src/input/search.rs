@@ -190,6 +190,20 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         cx.notify();
     }
 
+    /// Toggle whole-word matching in the editor and mirror its recomputed
+    /// session back into the panel.
+    fn toggle_whole_word(&mut self, cx: &mut Context<Self>) {
+        let whole_word = !self.session.is_whole_word();
+        let editor = self.editor.clone();
+        let _ = editor.update(cx, |state, cx| {
+            state.set_search_whole_word(whole_word, cx);
+        });
+        if let Ok(session) = editor.read_with(cx, |state, _| state.search_session().clone()) {
+            self.session = session;
+        }
+        cx.notify();
+    }
+
     fn replaceable(&self, cx: &App) -> bool {
         self.editor
             .read_with(cx, |editor, _| editor.is_replaceable())
@@ -373,19 +387,36 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                 Input::new(&self.search_input)
                                     .focus_bordered(false)
                                     .suffix(
-                                        Button::new("case-insensitive")
-                                            .selected(!self.session.case_insensitive)
-                                            .toggled(!self.session.case_insensitive)
-                                            .xsmall()
-                                            .compact()
-                                            .text()
-                                            .icon(IconName::CaseSensitive)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.session.case_insensitive =
-                                                    !this.session.case_insensitive;
-                                                this.update_search_query(None, cx);
-                                                cx.notify();
-                                            })),
+                                        h_flex()
+                                            .gap_1()
+                                            .child(
+                                                Button::new("case-insensitive")
+                                                    .selected(!self.session.case_insensitive)
+                                                    .toggled(!self.session.case_insensitive)
+                                                    .xsmall()
+                                                    .compact()
+                                                    .text()
+                                                    .icon(IconName::CaseSensitive)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.session.case_insensitive =
+                                                            !this.session.case_insensitive;
+                                                        this.update_search_query(None, cx);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("whole-word")
+                                                    .selected(self.session.is_whole_word())
+                                                    .toggled(self.session.is_whole_word())
+                                                    .xsmall()
+                                                    .compact()
+                                                    .text()
+                                                    .icon(IconName::WholeWord)
+                                                    .tooltip(t!("Input.Whole Word"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_whole_word(cx);
+                                                    })),
+                                            ),
                                     )
                                     .small()
                                     .w_full()

@@ -8,6 +8,7 @@ use gpui::{
 use gpui_base::{LogicalStyledExt as _, Placement, Positioner};
 
 use super::handle::SurfaceHandler;
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme as _, Sizable as _, ThemeStyled as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
@@ -153,5 +154,6 @@ impl RenderOnce for EditMenu {
                 ),
         )
         .with_priority(gpui_base::POPUP_PRIORITY)
+        .extend_beyond_window(cx)
     }
 }

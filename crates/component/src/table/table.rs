@@ -40,6 +40,7 @@ const MIN_CELL_WIDTH: Pixels = px(100.);
 /// ```
 #[derive(IntoElement)]
 pub struct Table {
+    id: Option<ElementId>,
     ix: usize,
     style: StyleRefinement,
     children: Vec<AnyChildElement>,
@@ -50,12 +51,22 @@ pub struct Table {
 impl Table {
     pub fn new() -> Self {
         Self {
+            id: None,
             ix: 0,
             style: StyleRefinement::default(),
             children: Vec::new(),
             size: Size::default(),
             accessibility_label: None,
         }
+    }
+
+    /// Set a stable identity for the table. Without one a table is identified
+    /// by its position under a kit parent, which is always the first under a
+    /// plain element, so sibling tables there share one identity and the
+    /// element state inside them, such as a scroll offset.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Set the name a screen reader announces for the table.
@@ -104,7 +115,8 @@ impl ChildElement for Table {
 
 impl RenderOnce for Table {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        BaseTable::new(("table", self.ix))
+        let id = self.id.unwrap_or_else(|| ("table", self.ix).into());
+        BaseTable::new(id)
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
@@ -153,6 +165,55 @@ mod tests {
             TableRow::new().id("alice").id,
             Some(ElementId::from("alice"))
         );
+    }
+
+    /// Every part of a table takes its element id from its position. Without
+    /// ids of their own, two tables under a plain element had the same ids for
+    /// the header, body and cells, so the second table's parts replaced the
+    /// first's: in the accessibility tree (a duplicate node id panic in debug
+    /// builds) and in test observation.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn sibling_tables_keep_their_part_ids(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        fn table_with_one_cell(table_id: &'static str, text: &'static str) -> Table {
+            Table::new()
+                .id(table_id)
+                .child(
+                    TableHeader::new().child(TableRow::new().child(TableHead::new().child("Name"))),
+                )
+                .child(TableBody::new().child(TableRow::new().child(TableCell::new().child(text))))
+        }
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(table_with_one_cell("first", "Alice"))
+                    .child(table_with_one_cell("second", "Bob"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let parts: [ElementId; 3] = [
+                ("table-header", 0usize).into(),
+                ("table-body", 1usize).into(),
+                ("table-cell", 0usize).into(),
+            ];
+            for part in parts {
+                assert_eq!(
+                    gpui_base::test_support::find_all(window, &[], &part).len(),
+                    2,
+                    "expected {part:?} once in each table"
+                );
+            }
+        });
     }
 }
 

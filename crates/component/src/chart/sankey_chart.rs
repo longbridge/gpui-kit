@@ -636,7 +636,7 @@ impl<T> Plot for SankeyChart<T> {
                         .f32(link.target_width.max(min_width))
                         .finish();
                     caches.slot(ix).get(key, bounds.origin, || {
-                        sankey_link_path(source, target, link, min_width, Point::default())
+                        sankey_link_path(source, target, link, min_width, bounds.origin)
                     })
                 });
                 let Some(path) = path else {

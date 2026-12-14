@@ -168,6 +168,15 @@ impl ShowcaseDockSkin {
     }
 }
 
+/// End the resize in progress, if any, so base settles it and reports the
+/// change to the layout.
+fn finish_resize(resizing: &RefCell<Option<DockContext>>, window: &mut Window, cx: &mut App) {
+    let dock = resizing.borrow_mut().take();
+    if let Some(dock) = dock {
+        dock.end_resize(window, cx);
+    }
+}
+
 impl DockAreaRenderer for ShowcaseDockSkin {
     fn frame(&self, _: &mut Window, _: &mut App) -> Stateful<Div> {
         let dragging = self.resizing.clone();
@@ -181,6 +190,11 @@ impl DockAreaRenderer for ShowcaseDockSkin {
             .overflow_hidden()
             .bg(super::example_rgb(CHROME))
             .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                // The release happened where this window could not see it.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    finish_resize(&dragging, window, cx);
+                    return;
+                }
                 // Cloned out before the call, so the borrow is released before
                 // resizing reaches back into another frame reading this cell.
                 let dock = dragging.borrow().clone();
@@ -189,8 +203,12 @@ impl DockAreaRenderer for ShowcaseDockSkin {
                 };
                 dock.resize_to(event.position, window, cx);
             })
-            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
-                finished.borrow_mut().take();
+            .on_mouse_up(MouseButton::Left, {
+                let finished = finished.clone();
+                move |_: &MouseUpEvent, window, cx| finish_resize(&finished, window, cx)
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+                finish_resize(&finished, window, cx)
             })
     }
 
@@ -477,5 +495,71 @@ impl BaseShowcase {
                     )),
             )
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+    use gpui_base::dock::{DockEvent, DockPlacement};
+
+    use crate::showcase::BaseShowcase;
+
+    /// The skin dropped its resize on release without telling base, so base
+    /// never settled the drag and never reported it for saving.
+    #[gpui::test]
+    fn dock_showcase_reports_each_finished_resize(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (view, cx) = cx.add_window_view(|window, cx| BaseShowcase::new("dock", window, cx));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+
+        let area = cx.update(|_, cx| view.read(cx).dock.clone());
+        let changes = Rc::new(Cell::new(0));
+        let observed = changes.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&area, move |_, event: &DockEvent, _| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let bottom = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Bottom).unwrap())
+        };
+        // The strip is the top 4px of the bottom dock.
+        let edge = |cx: &mut VisualTestContext| {
+            let bounds = cx.update(|_, cx| area.read(cx).bounds());
+            point(bounds.center().x, bounds.bottom() - bottom(cx) + px(2.))
+        };
+
+        let initial = bottom(cx);
+        let start = edge(cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let end = start - point(px(0.), px(40.));
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(bottom(cx) > initial);
+        assert_eq!(changes.get(), 1);
+
+        // A release outside the window never arrives; the next move without
+        // the button settles the resize instead.
+        let start = edge(cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let end = start - point(px(0.), px(20.));
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        let dragged = bottom(cx);
+        cx.simulate_mouse_move(end - point(px(0.), px(30.)), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            bottom(cx),
+            dragged,
+            "a move without the button resizes nothing"
+        );
+        assert_eq!(changes.get(), 2);
     }
 }

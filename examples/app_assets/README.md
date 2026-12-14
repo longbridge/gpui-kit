@@ -9,7 +9,7 @@ include `gpui-kit-assets` and GPUI Component:
 
 ```toml
 [dependencies]
-gpui-kit = "0.7"
+gpui-kit = "1"
 ```
 
 Choose the source that matches the icons the application uses:

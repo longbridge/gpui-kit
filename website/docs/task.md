@@ -125,7 +125,7 @@ fn main() {
                 task: None,
             })
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 ```

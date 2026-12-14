@@ -143,7 +143,9 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) -> bool {
-        if !event.modifiers.secondary(cx) || event.modifiers.alt {
+        // A click into an inactive window may carry stale modifiers.
+        let modifiers = super::pointer_modifiers(event.modifiers, window);
+        if !modifiers.secondary(cx) || modifiers.alt {
             return false;
         }
 

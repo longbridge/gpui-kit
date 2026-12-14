@@ -1,18 +1,22 @@
-name: "Release Crate"
+name: GPUI Kit crates
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GPUI Kit release tag to publish
+        required: true
+        type: string
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+
+permissions: {}
+
 jobs:
-  publish_crate:
-    name: Publish Crate
+  dispatch:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Install system dependencies
-        run: script/bootstrap
-      - name: Release Crate
+      - name: Start GPUI Kit crates in publisher
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: script/publish-crates
+          GH_TOKEN: ${{ secrets.NATIVE_SHELL_DISPATCH_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh workflow run gpui-kit.yml -R native-shell/publisher --ref main -f tag="$TAG"

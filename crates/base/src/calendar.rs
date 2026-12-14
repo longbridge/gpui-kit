@@ -1,4 +1,4 @@
-use crate::TestSupportExt as _;
+use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
 use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
@@ -630,7 +630,10 @@ impl InteractiveElement for CalendarItem {
 impl StatefulInteractiveElement for CalendarItem {}
 impl RenderOnce for CalendarItem {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.base.children(self.children).refine_style(&self.style)
+        self.base
+            .children(self.children)
+            .refine_style(&self.style)
+            .a11y_disabled(self.state.is_disabled())
     }
 }
 
@@ -942,11 +945,21 @@ impl RenderOnce for Calendar {
 
 fn days_in_month(year: i32, month: u32, first_day: Weekday) -> Vec<Vec<civil::Date>> {
     let total = year as i64 * 12 + month as i64 - 1;
-    let year = total.div_euclid(12) as i16;
+    let year = total.div_euclid(12);
     let month = total.rem_euclid(12) as i8 + 1;
-    let first = civil::date(year, month, 1);
+    // `civil::Date` represents a limited range of years. A month outside it
+    // has no grid to draw, and at the lower limit the first week may begin
+    // before the earliest representable day.
+    let Ok(year) = i16::try_from(year) else {
+        return Vec::new();
+    };
+    let Ok(first) = civil::Date::new(year, month, 1) else {
+        return Vec::new();
+    };
     let offset = first.weekday().since(first_day);
-    let start = first - jiff::Span::new().days(offset);
+    let start = first
+        .checked_sub(jiff::Span::new().days(offset))
+        .unwrap_or(civil::Date::MIN);
     let count = (first.days_in_month() + offset) as usize;
     start
         .series(jiff::Span::new().days(1))
@@ -961,7 +974,9 @@ fn days_in_month(year: i32, month: u32, first_day: Weekday) -> Vec<Vec<civil::Da
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use gpui::{AppContext as _, Context, Entity, IntoElement, Render, Subscription, Window};
+    use gpui::{
+        AppContext as _, Context, Element as _, Entity, IntoElement, Render, Subscription, Window,
+    };
 
     use super::*;
 
@@ -998,7 +1013,7 @@ mod tests {
 
     #[gpui::test]
     fn calendar_items_expose_names_in_every_view(cx: &mut gpui::TestAppContext) {
-        use gpui::{Element as _, accesskit};
+        use gpui::accesskit;
         struct Names {
             calendar: Entity<CalendarState>,
             labels: Rc<RefCell<Vec<(CalendarItemKind, String)>>>,
@@ -1133,6 +1148,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn months_at_the_date_limits_render_without_panicking(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_date(Date::Single(Some(civil::date(9999, 12, 31))));
+            s.number_of_months = 2;
+            let months = s.month_days();
+            assert_eq!(months.len(), 2);
+            let december = months[0]
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<civil::Date>>();
+            for day in 1..=31 {
+                let date = civil::date(9999, 12, day);
+                assert_eq!(
+                    december.iter().filter(|d| **d == date).count(),
+                    1,
+                    "{date} appears once"
+                );
+            }
+            assert!(
+                months[1].is_empty(),
+                "the month past the maximum has no days"
+            );
+
+            // Paging one month past the maximum date also draws nothing.
+            s.number_of_months = 1;
+            s.next_month();
+            assert!(s.month_days()[0].is_empty());
+
+            s.apply_date(Date::Single(Some(civil::date(-9999, 1, 1))));
+            let january = s.month_days()[0]
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<civil::Date>>();
+            for day in 1..=31 {
+                let date = civil::date(-9999, 1, day);
+                assert_eq!(
+                    january.iter().filter(|d| **d == date).count(),
+                    1,
+                    "{date} appears once"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
     fn six_week_month_is_not_truncated(cx: &mut gpui::TestAppContext) {
         let s = state(cx, Date::Single(Some(civil::date(2025, 8, 1))));
         s.update(cx, |s, _| {
@@ -1209,5 +1272,49 @@ mod tests {
             harness.read_with(cx, |h, _| h.events.borrow().clone()),
             vec![Date::Range(Some(start), Some(end)), Date::Single(Some(end))]
         );
+    }
+
+    struct DisabledItemProbe {
+        nodes: std::rc::Rc<std::cell::RefCell<Vec<(bool, gpui::accesskit::Node)>>>,
+    }
+
+    impl gpui::Render for DisabledItemProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let nodes = self.nodes.clone();
+            gpui::canvas(
+                move |_, window, cx| {
+                    let mut nodes = nodes.borrow_mut();
+                    nodes.clear();
+                    for disabled in [false, true] {
+                        let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::Button);
+                        CalendarItem::new(
+                            "disabled-probe",
+                            CalendarItemState::new(CalendarItemKind::Day).disabled(disabled),
+                        )
+                        .render(window, cx)
+                        .into_element()
+                        .write_a11y_info(&mut node);
+                        nodes.push((disabled, node));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_disabled_calendar_item_marks_its_node_disabled(cx: &mut gpui::TestAppContext) {
+        let nodes = std::rc::Rc::default();
+        let (_, view) = cx.add_window_view({
+            let nodes = std::rc::Rc::clone(&nodes);
+            move |_, _| DisabledItemProbe { nodes }
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        assert_eq!(nodes.len(), 2);
+        for (disabled, node) in nodes.iter() {
+            assert_eq!(node.is_disabled(), *disabled, "disabled {disabled}");
+        }
     }
 }

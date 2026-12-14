@@ -370,7 +370,7 @@ impl RenderOnce for ResizablePanel {
                 )
                 .flex_basis(initial_size)
             })
-            .map(|this| match panel_state.size {
+            .map(|this| match panel_state.layout_size() {
                 Some(size) => this.flex_basis(size.min(size_range.end).max(size_range.start)),
                 None => this,
             })

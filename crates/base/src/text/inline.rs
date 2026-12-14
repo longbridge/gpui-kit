@@ -31,12 +31,14 @@ use crate::{
     async_util::Sender,
     input::Selection,
     text::TextViewMultiClickKind,
+    text::caret,
+    text::editor_host::{Caret, CaretAffinity},
     text::node::LinkMark,
     text::range_highlight::RevealAt,
     text::selection::word_range_at,
     text::state::LineSpan,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
-    text_selection::text_rows_extent,
+    text_selection::{SelectionLayout, project_selection_lines, rows_extent_for_lines},
 };
 
 /// The style applied to one range of inline text.
@@ -51,6 +53,8 @@ pub(super) struct InlineHighlight {
     pub(super) font_size_scale: Option<f32>,
     /// Typography and box refinements for an inline code span.
     pub(super) code_style: Option<StyleRefinement>,
+    /// Vertical offset in multiples of the fragment font size. Positive shifts up.
+    pub(super) baseline_shift_em: Option<f32>,
 }
 
 impl InlineHighlight {
@@ -65,7 +69,7 @@ impl InlineHighlight {
 
     /// Insets used by shaping, wrapping, painting, and table measurement alike.
     pub(super) fn code_insets(&self, font_size: Pixels, rem_size: Pixels) -> Edges<Pixels> {
-        if self.font_size_scale.is_none() {
+        if self.code_style.is_none() {
             return Edges::default();
         }
         let mut insets = Edges {
@@ -118,6 +122,9 @@ impl InlineHighlight {
         if other.code_style.is_some() {
             self.code_style = other.code_style.clone();
         }
+        if other.baseline_shift_em.is_some() {
+            self.baseline_shift_em = other.baseline_shift_em;
+        }
         self
     }
 }
@@ -129,6 +136,7 @@ impl From<HighlightStyle> for InlineHighlight {
             font_family: None,
             font_size_scale: None,
             code_style: None,
+            baseline_shift_em: None,
         }
     }
 }
@@ -341,7 +349,7 @@ pub(super) fn code_insets(
 ) -> Edges<Pixels> {
     highlights
         .iter()
-        .find(|(_, highlight)| highlight.font_size_scale.is_some())
+        .find(|(_, highlight)| highlight.code_style.is_some())
         .map(|(_, highlight)| highlight.code_insets(font_size, rem_size))
         .unwrap_or_default()
 }
@@ -354,35 +362,37 @@ pub(super) fn text_size_ranges(
     font_size: Pixels,
     rem_size: Pixels,
 ) -> Vec<(Range<usize>, f32)> {
-    let mut ranges: Vec<(Range<usize>, f32, bool)> = Vec::new();
-    let mut push = |range: Range<usize>, scale: f32, code: bool| {
+    let mut ranges: Vec<(Range<usize>, f32, bool, Option<f32>)> = Vec::new();
+    let mut push = |range: Range<usize>, scale: f32, code: bool, shift_em: Option<f32>| {
         if range.is_empty() {
             return;
         }
-        if let Some((last, last_scale, last_code)) = ranges.last_mut()
+        if let Some((last, last_scale, last_code, last_shift)) = ranges.last_mut()
             && *last_scale == scale
             && *last_code == code
+            && *last_shift == shift_em
             && last.end == range.start
         {
             last.end = range.end;
         } else {
-            ranges.push((range, scale, code));
+            ranges.push((range, scale, code, shift_em));
         }
     };
     let mut cursor = 0;
     for (range, highlight) in highlights {
-        push(cursor..range.start, 1., false);
+        push(cursor..range.start, 1., false, None);
         push(
             range.clone(),
             highlight.font_size(font_size, rem_size) / font_size,
-            highlight.font_size_scale.is_some(),
+            highlight.code_style.is_some(),
+            highlight.baseline_shift_em,
         );
         cursor = range.end;
     }
-    push(cursor..text_len, 1., false);
+    push(cursor..text_len, 1., false, None);
     ranges
         .into_iter()
-        .map(|(range, scale, _)| (range, scale))
+        .map(|(range, scale, _, _)| (range, scale))
         .collect()
 }
 
@@ -410,7 +420,7 @@ pub(super) struct Inline {
     link_tooltip: bool,
     /// What this frame's layout was shaped with, to hand the shaped text to
     /// the next frame (see [`RetainedLayout`]).
-    retained_key: Option<(Vec<TextRun>, TextStyle)>,
+    retained_key: Option<(Vec<TextRun>, TextStyle, f32)>,
     /// The shaped text is in the table, not in `styled_text`, until paint
     /// takes it back.
     handed_over: bool,
@@ -472,7 +482,27 @@ struct RetainedLayout {
     text: SharedString,
     runs: Vec<TextRun>,
     text_style: TextStyle,
+    /// Line heights snap to device pixels, so text shaped at another scale
+    /// factor (the window moved to another display) is not reused.
+    scale_factor: f32,
 }
+
+/// Whether `Inline` hands its shaped text to the next frame at all.
+///
+/// Zed's GPUI (`gpui-pre`) carries a text element's measurement to the next
+/// frame by itself: a layout node measured from the same text, runs and style
+/// takes over the lines its previous frame's element measured, and Taffy keeps
+/// the node's cached sizes. That hand-over keeps the previous frame's
+/// `TextLayout` in the node, so a `StyledText` handed over by `Inline` as well
+/// is shared with it. Laid out in another node — `uniform_list` lays its first
+/// item out a second time to measure it — the other node's measurement (or a
+/// sizing probe's) is written into that shared layout, and the node that
+/// paints takes it over with sizes Taffy no longer measures again: the text
+/// is painted wrapped for another width (#4368). GPUI Fast carries a
+/// measurement over only to a node keyed by the element tree, never to one
+/// laid out during prepaint, where `uniform_list` lays out the items it
+/// paints; it still relies on this hand-over across frames.
+const HAND_OVER_SHAPED_TEXT: bool = cfg!(feature = "gpui-fast");
 
 thread_local! {
     static RETAINED_LAYOUTS: RefCell<HashMap<usize, RetainedLayout>> = RefCell::new(HashMap::new());
@@ -531,7 +561,7 @@ pub(super) fn init(cx: &mut App) {
     });
 }
 
-fn state_key(state: &Arc<Mutex<InlineState>>) -> usize {
+pub(super) fn state_key(state: &Arc<Mutex<InlineState>>) -> usize {
     Arc::as_ptr(state) as usize
 }
 
@@ -641,33 +671,28 @@ impl PaintedSelectionLayout {
         }
     }
 
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        let mut origin = self.bounds.origin;
-        let mut start = 0;
-        for line in &self.lines {
-            let end = start + line.len();
-            if index < start {
-                break;
-            }
-            if index <= end {
-                return Some(origin + line.position_for_index(index - start, self.line_height)?);
-            }
-            origin.y += line.size(self.line_height).height;
-            start = end + 1;
-        }
-        None
-    }
-
     fn rows_extent(&self) -> (Pixels, Pixels) {
-        let top = self.bounds.top();
-        let mut last_line_top = top;
-        for line in self.lines.iter().take(self.lines.len().saturating_sub(1)) {
-            last_line_top += line.size(self.line_height).height;
-        }
-        let last_row_top = self.lines.last().map_or(top, |line| {
-            last_line_top + line.wrap_boundaries.len() as f32 * self.line_height
-        });
-        (top, last_row_top + self.line_height)
+        rows_extent_for_lines(
+            &self.lines,
+            self.bounds.top(),
+            self.line_height,
+            self.line_height,
+        )
+    }
+}
+
+impl caret::PaintedLines for PaintedSelectionLayout {
+    fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+    fn line_height(&self) -> Pixels {
+        self.line_height
+    }
+    fn text_len(&self) -> usize {
+        self.len
+    }
+    fn lines(&self) -> &[Arc<gpui::WrappedLineLayout>] {
+        &self.lines
     }
 }
 
@@ -681,6 +706,67 @@ pub(super) struct InlineSelectionProjection {
 }
 
 impl InlineSelectionProjection {
+    /// The address of the document state this text was painted from, while
+    /// that state lives.
+    pub(super) fn source_key(&self) -> Option<usize> {
+        self.source.upgrade().map(|source| state_key(&source))
+    }
+
+    /// Whether this painted the text at `offset` of its source state's text,
+    /// counting the end of the text painted for an upstream caret and its
+    /// start for a downstream one.
+    pub(super) fn paints_caret(&self, offset: usize, affinity: CaretAffinity) -> bool {
+        match affinity {
+            CaretAffinity::Downstream => self.range.contains(&offset),
+            CaretAffinity::Upstream => self.range.start < offset && offset <= self.range.end,
+        }
+    }
+
+    /// The box a point's distance to this text is measured to: across the
+    /// text, over the rows it painted, or the whole row of an inline flow.
+    pub(super) fn hit_bounds(&self) -> Bounds<Pixels> {
+        let (top, bottom) = match self.selection_bounds {
+            Some(row) => (row.top(), row.bottom()),
+            None => self.layout.rows_extent(),
+        };
+        let bounds = self.layout.bounds;
+        Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom))
+    }
+
+    /// The caret nearest `position`, as an offset of the source state's text,
+    /// and the side of a soft wrap it is on. A caret at the end of the text
+    /// stays on the row that was hit, before the next fragment of a flow.
+    pub(super) fn caret_at(&self, position: Point<Pixels>) -> (usize, CaretAffinity) {
+        let caret = caret::whole_caret_at(&self.layout, position);
+        let index = caret.index.min(self.text.len());
+        let affinity = if index == self.text.len() && index > 0 {
+            CaretAffinity::Upstream
+        } else {
+            caret.affinity
+        };
+        (self.range.start + index, affinity)
+    }
+
+    /// The caret at `offset` of the source state's text, on the row
+    /// `affinity` names: a zero-width box as tall as the row.
+    pub(super) fn caret_bounds(
+        &self,
+        offset: usize,
+        affinity: CaretAffinity,
+    ) -> Option<Bounds<Pixels>> {
+        let index = offset
+            .checked_sub(self.range.start)
+            .filter(|index| *index <= self.text.len())?;
+        let position = caret::whole_position_for_caret(&self.layout, Caret { index, affinity })?;
+        Some(match self.selection_bounds {
+            Some(row) => crate::touch_selection::caret_line_box(
+                point(position.x, row.top()),
+                row.size.height,
+            ),
+            None => crate::touch_selection::caret_line_box(position, self.layout.line_height),
+        })
+    }
+
     pub(super) fn reset(&self) {
         if let Some(source) = self.source.upgrade()
             && let Ok(mut source) = source.lock()
@@ -750,10 +836,14 @@ impl Inline {
     /// table holds one layout per state, and an element must never be left
     /// to paint without its shaped text.
     fn retain_styled_text(&mut self, cx: &App) {
-        if self.handed_over || self.retained_key.is_none() || has_retained_layout(&self.state) {
+        if !HAND_OVER_SHAPED_TEXT
+            || self.handed_over
+            || self.retained_key.is_none()
+            || has_retained_layout(&self.state)
+        {
             return;
         }
-        let Some((runs, text_style)) = self.retained_key.take() else {
+        let Some((runs, text_style, scale_factor)) = self.retained_key.take() else {
             return;
         };
         retain_layout(
@@ -764,6 +854,7 @@ impl Inline {
                 text: self.text.clone(),
                 runs,
                 text_style,
+                scale_factor,
             },
             cx.try_global::<RetainedLayoutCleanup>()
                 .map(|cleanup| &cleanup.sender),
@@ -781,7 +872,7 @@ impl Inline {
             return false;
         };
         self.styled_text = retained.styled_text;
-        self.retained_key = Some((retained.runs, retained.text_style));
+        self.retained_key = Some((retained.runs, retained.text_style, retained.scale_factor));
         self.handed_over = false;
         true
     }
@@ -1240,17 +1331,28 @@ impl Element for Inline {
             None => text_runs(self.text.len(), &text_style, &self.highlights),
         };
 
+        if !HAND_OVER_SHAPED_TEXT {
+            self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
+            let (layout_id, _) =
+                self.styled_text
+                    .request_layout(global_element_id, inspector_id, window, cx);
+            return (layout_id, ());
+        }
         // Reuse the previous frame's shaped text when it was shaped from the
-        // same text, runs and style; `StyledText` consumes its runs on every
-        // layout, so they are handed over again either way.
+        // same text, runs, style and scale factor; `StyledText` consumes its
+        // runs on every layout, so they are handed over again either way.
+        let scale_factor = window.scale_factor();
         let retained = take_retained_layout(&self.state).filter(|retained| {
-            retained.text == self.text && retained.runs == runs && retained.text_style == text_style
+            retained.text == self.text
+                && retained.runs == runs
+                && retained.text_style == text_style
+                && retained.scale_factor == scale_factor
         });
         self.styled_text = match retained {
             Some(retained) => retained.styled_text.with_runs(runs.clone()),
             None => StyledText::new(self.text.clone()).with_runs(runs.clone()),
         };
-        self.retained_key = Some((runs, text_style));
+        self.retained_key = Some((runs, text_style, scale_factor));
         let (layout_id, _) =
             self.styled_text
                 .request_layout(global_element_id, inspector_id, window, cx);
@@ -1319,6 +1421,8 @@ impl Element for Inline {
             return;
         }
         let text_layout = self.styled_text.layout().clone();
+        #[cfg(test)]
+        uniform_list_tests::record_paint(&self.text, bounds, &text_layout);
         if !self.range_backgrounds.is_empty() {
             self.paint_range_highlights(&text_layout, window);
         }
@@ -1439,15 +1543,33 @@ impl Element for Inline {
 
         _ = text_layout.paint_foreground(window, cx);
 
-        if is_selectable {
-            if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
-                let copy_layout = PaintedSelectionLayout::new(&text_layout);
-                let text_bounds = Self::text_line_bounds(
-                    &copy_layout,
-                    text_layout.line_height(),
-                    window.content_mask().bounds,
-                );
-                let adapter = &text_view_state.read(cx).selection_adapter;
+        // A view that is not selectable records its text only for hit
+        // testing, and none of the selection geometry around it.
+        if let Some(text_view_state) = GlobalState::global(cx).text_view_state()
+            && (is_selectable
+                || text_view_state
+                    .read(cx)
+                    .selection_adapter
+                    .records_hit_test())
+        {
+            let copy_layout = PaintedSelectionLayout::new(&text_layout);
+            let adapter = &text_view_state.read(cx).selection_adapter;
+            if is_selectable {
+                let mask_bounds = window.content_mask().bounds;
+                let mut text_bounds =
+                    Self::text_line_bounds(&copy_layout, text_layout.line_height(), mask_bounds);
+                // A one-row fragment of a taller line box (one raised by a
+                // tall inline image) hits as text across the whole line, as
+                // a browser line does, not only across its glyph box.
+                if let Some(row) = self.selection_bounds
+                    && let [bounds] = text_bounds.as_mut_slice()
+                {
+                    *bounds = Bounds::from_corners(
+                        point(bounds.left(), bounds.top().min(row.top())),
+                        point(bounds.right(), bounds.bottom().max(row.bottom())),
+                    )
+                    .intersect(&mask_bounds);
+                }
                 adapter.register_inline(text_bounds);
                 adapter.register_text_run(
                     crate::TextSelectionRun::new(
@@ -1457,23 +1579,25 @@ impl Element for Inline {
                     )
                     .with_paragraph(self.selection_bounds),
                 );
-                let (source, range) = self
-                    .selection_source
-                    .as_ref()
-                    .map(|(source, range)| (source, range.clone()))
-                    .unwrap_or((&self.state, 0..self.text.len()));
-                adapter.register_copy_projection(
-                    super::selection_adapter::CopyProjection::Text(InlineSelectionProjection {
-                        source: Arc::downgrade(source),
-                        range,
-                        text: self.text.clone(),
-                        layout: copy_layout,
-                        selection_bounds: self.selection_bounds,
-                    }),
-                    cx,
-                );
             }
+            let (source, range) = self
+                .selection_source
+                .as_ref()
+                .map(|(source, range)| (source, range.clone()))
+                .unwrap_or((&self.state, 0..self.text.len()));
+            adapter.register_copy_projection(
+                super::selection_adapter::CopyProjection::Text(InlineSelectionProjection {
+                    source: Arc::downgrade(source),
+                    range,
+                    text: self.text.clone(),
+                    layout: copy_layout,
+                    selection_bounds: self.selection_bounds,
+                }),
+                cx,
+            );
+        }
 
+        if is_selectable {
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();
@@ -1615,6 +1739,13 @@ impl Element for Inline {
                     {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();
+                        // A footnote link goes to its target in the view.
+                        if event.button == MouseButton::Left
+                            && let Some(state) = &text_view_state
+                            && state.update(cx, |state, cx| state.reveal_link_target(&link.url, cx))
+                        {
+                            return;
+                        }
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {
                                 button: event.button,
@@ -1728,7 +1859,7 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
     boxes
 }
 
-fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {
+pub(super) fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {
     match align {
         TextAlign::Left => Pixels::ZERO,
         TextAlign::Center => (align_width - width) / 2.,
@@ -1808,23 +1939,24 @@ fn range_carets(
 
 trait SelectionGeometry {
     fn len(&self) -> usize;
+    fn origin(&self) -> Point<Pixels>;
     fn line_height(&self) -> Pixels;
-    fn rows_extent(&self) -> (Pixels, Pixels);
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>>;
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R;
 }
 
 impl SelectionGeometry for TextLayout {
     fn len(&self) -> usize {
         TextLayout::len(self)
     }
+    fn origin(&self) -> Point<Pixels> {
+        TextLayout::bounds(self).origin
+    }
     fn line_height(&self) -> Pixels {
         TextLayout::line_height(self)
     }
-    fn rows_extent(&self) -> (Pixels, Pixels) {
-        text_rows_extent(self, self.line_height())
-    }
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        TextLayout::position_for_index(self, index)
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
+        let lines = TextLayout::line_layouts(self);
+        f(&lines)
     }
 }
 
@@ -1832,14 +1964,14 @@ impl SelectionGeometry for PaintedSelectionLayout {
     fn len(&self) -> usize {
         self.len
     }
+    fn origin(&self) -> Point<Pixels> {
+        self.bounds.origin
+    }
     fn line_height(&self) -> Pixels {
         self.line_height
     }
-    fn rows_extent(&self) -> (Pixels, Pixels) {
-        self.rows_extent()
-    }
-    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        self.position_for_index(index)
+    fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
+        f(&self.lines)
     }
 }
 
@@ -1852,56 +1984,22 @@ fn project_selection(
     selection_start: Point<Pixels>,
     selection_end: Point<Pixels>,
 ) -> Option<Selection> {
-    if text.is_empty() {
-        return None;
-    }
-    let line_height = text_layout.line_height();
-    let (rows_top, rows_bottom) = match selection_bounds {
-        Some(bounds) => (bounds.top(), bounds.bottom()),
-        None => text_layout.rows_extent(),
-    };
-    let band_top = selection_start.y.min(selection_end.y);
-    let band_bottom = selection_start.y.max(selection_end.y);
-    if rows_bottom <= band_top || rows_top > band_bottom {
-        return None;
-    }
-    if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= text.len() {
-        return Some((0..text.len()).into());
-    }
-
-    let row_left = text_layout.position_for_index(0).map(|origin| origin.x);
-    let mut selection: Option<Selection> = None;
-    for (offset, c) in text.char_indices() {
-        let Some(mut pos) = text_layout.position_for_index(offset) else {
-            continue;
-        };
-        let next_offset = offset + c.len_utf8();
-        let mut char_width = line_height.half();
-        match (text_layout.position_for_index(next_offset), row_left) {
-            (Some(next_pos), _) if next_pos.y == pos.y => char_width = next_pos.x - pos.x,
-            // GPUI places a wrap boundary at the end of the row above, but its
-            // glyph starts the next row.
-            (Some(next_pos), Some(row_left)) if c != '\n' && next_pos.y > pos.y => {
-                pos = point(row_left, next_pos.y);
-                char_width = next_pos.x - row_left;
-            }
-            _ => {}
-        }
-        let selection_pos = selection_bounds.map_or(pos, |bounds| point(pos.x, bounds.top()));
-        let selection_height = selection_bounds.map_or(line_height, |bounds| bounds.size.height);
-        if point_in_text_selection(
-            selection_pos,
-            char_width,
-            selection_start,
-            selection_end,
-            selection_height,
-        ) {
-            selection
-                .get_or_insert_with(|| Selection::new(offset, offset))
-                .end = next_offset;
-        }
-    }
-    selection
+    text_layout
+        .with_lines(|lines| {
+            project_selection_lines(
+                text,
+                SelectionLayout {
+                    lines,
+                    len: text_layout.len(),
+                    origin: text_layout.origin(),
+                    line_height: text_layout.line_height(),
+                    selection_bounds,
+                },
+                selection_start,
+                selection_end,
+            )
+        })
+        .map(Selection::from)
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.
@@ -2268,6 +2366,185 @@ mod row_selection_tests {
             }
         });
     }
+
+    /// The character walk `project_selection` replaced, kept as the oracle.
+    fn project_selection_by_character(
+        text: &str,
+        text_layout: &TextLayout,
+        selection_bounds: Option<Bounds<Pixels>>,
+        selection_start: Point<Pixels>,
+        selection_end: Point<Pixels>,
+    ) -> Option<Selection> {
+        if text.is_empty() {
+            return None;
+        }
+        let line_height = text_layout.line_height();
+        let (rows_top, rows_bottom) = match selection_bounds {
+            Some(bounds) => (bounds.top(), bounds.bottom()),
+            None => crate::text_selection::text_rows_extent(text_layout, line_height),
+        };
+        let band_top = selection_start.y.min(selection_end.y);
+        let band_bottom = selection_start.y.max(selection_end.y);
+        if rows_bottom <= band_top || rows_top > band_bottom {
+            return None;
+        }
+        if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= text.len() {
+            return Some((0..text.len()).into());
+        }
+
+        let row_left = text_layout.position_for_index(0).map(|origin| origin.x);
+        let mut selection: Option<Selection> = None;
+        for (offset, c) in text.char_indices() {
+            let Some(mut pos) = text_layout.position_for_index(offset) else {
+                continue;
+            };
+            let next_offset = offset + c.len_utf8();
+            let mut char_width = line_height.half();
+            match (text_layout.position_for_index(next_offset), row_left) {
+                (Some(next_pos), _) if next_pos.y == pos.y => char_width = next_pos.x - pos.x,
+                (Some(next_pos), Some(row_left)) if c != '\n' && next_pos.y > pos.y => {
+                    pos = point(row_left, next_pos.y);
+                    char_width = next_pos.x - row_left;
+                }
+                _ => {}
+            }
+            let selection_pos = selection_bounds.map_or(pos, |bounds| point(pos.x, bounds.top()));
+            let selection_height =
+                selection_bounds.map_or(line_height, |bounds| bounds.size.height);
+            if point_in_text_selection(
+                selection_pos,
+                char_width,
+                selection_start,
+                selection_end,
+                selection_height,
+            ) {
+                selection
+                    .get_or_insert_with(|| Selection::new(offset, offset))
+                    .end = next_offset;
+            }
+        }
+        selection
+    }
+
+    #[test]
+    fn row_projection_matches_the_character_walk() {
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        in_prepaint(&mut app, |window, cx| {
+            let style = TextStyle {
+                font_family: BODY.into(),
+                font_size: px(16.).into(),
+                ..Default::default()
+            };
+            let origin = point(px(7.), px(11.3));
+            let bold = InlineHighlight::from(HighlightStyle {
+                font_weight: Some(gpui::FontWeight::BOLD),
+                ..Default::default()
+            });
+
+            let cases: &[(&str, Vec<(Range<usize>, InlineHighlight)>)] = &[
+                ("", vec![]),
+                ("one row", vec![]),
+                (
+                    "a long paragraph that wraps onto several rows of eight pixel glyphs",
+                    vec![(7..26, bold.clone()), (40..55, bold.clone())],
+                ),
+                (
+                    "first line\nsecond line that also wraps around\n\nfourth",
+                    vec![(11..28, bold)],
+                ),
+                ("中文与 English 混排的一段文字也会换行", vec![]),
+                ("aé🙂z family 👨‍👩‍👧‍👦 e\u{0301} end", vec![]),
+                ("trailing newline\n", vec![]),
+                ("\n\n", vec![]),
+                ("crlf line\r\nsecond wrapped line here\r\n", vec![]),
+                ("aaaa b\nc", vec![]),
+            ];
+
+            for (text, highlights) in cases {
+                for wrap_width in [40., 100., 1000.] {
+                    let runs = text_runs(text.len(), &style, highlights);
+                    let styled =
+                        StyledText::new(SharedString::from((*text).to_string())).with_runs(runs);
+                    let layout = styled.layout().clone();
+                    let mut element = gpui::IntoElement::into_any_element(styled);
+                    element.layout_as_root(
+                        size(
+                            AvailableSpace::Definite(px(wrap_width)),
+                            AvailableSpace::MinContent,
+                        ),
+                        window,
+                        cx,
+                    );
+                    element.prepaint_at(origin, window, cx);
+                    let painted = PaintedSelectionLayout::new(&layout);
+                    let line_height = layout.line_height();
+                    let row_count = rows(&layout).len().max(1);
+                    let fixed_bounds = Bounds::new(
+                        point(origin.x, origin.y + px(3.)),
+                        size(px(wrap_width), line_height + px(4.)),
+                    );
+
+                    // Sample y positions above, inside (mid & exact edges), and below the layout.
+                    let mut ys = vec![origin.y - line_height, origin.y - px(0.5)];
+                    for row in 0..row_count {
+                        ys.push(origin.y + line_height * row as f32);
+                        ys.push(origin.y + line_height * (row as f32 + 0.5));
+                    }
+                    ys.push(origin.y + line_height * row_count as f32);
+                    ys.push(origin.y + line_height * (row_count as f32 + 1.));
+
+                    let xs = [
+                        origin.x - px(5.),
+                        origin.x,
+                        origin.x + px(12.),
+                        origin.x + px(wrap_width * 0.5),
+                        origin.x + px(wrap_width + 20.),
+                    ];
+
+                    for selection_bounds in [None, Some(fixed_bounds)] {
+                        // Test single-row, exact-edge, multi-row, reversed, and enclosing drags.
+                        let mut drags = Vec::new();
+                        for &y in &ys {
+                            drags.push((point(xs[0], y), point(xs[4], y)));
+                            drags.push((point(xs[1], y), point(xs[3], y)));
+                            drags.push((point(xs[3], y), point(xs[2], y)));
+                            drags.push((point(xs[2], y), point(xs[2], y)));
+                        }
+                        for (i, &y0) in ys.iter().enumerate() {
+                            for &y1 in ys.iter().skip(i + 1).step_by(2) {
+                                drags.push((point(xs[1], y0), point(xs[3], y1)));
+                                drags.push((point(xs[3], y1), point(xs[1], y0)));
+                                drags.push((point(xs[4], y0), point(xs[0], y1)));
+                                drags.push((point(xs[0], y0), point(xs[4], y1)));
+                            }
+                        }
+
+                        for (start, end) in drags {
+                            let expected = project_selection_by_character(
+                                text,
+                                &layout,
+                                selection_bounds,
+                                start,
+                                end,
+                            );
+                            let actual_layout =
+                                project_selection(text, &layout, selection_bounds, start, end);
+                            let actual_painted =
+                                project_selection(text, &painted, selection_bounds, start, end);
+                            assert_eq!(
+                                actual_layout, expected,
+                                "TextLayout mismatch for {text:?} wrap={wrap_width} bounds={selection_bounds:?} start={start:?} end={end:?}"
+                            );
+                            assert_eq!(
+                                actual_painted, expected,
+                                "PaintedSelectionLayout mismatch for {text:?} wrap={wrap_width} bounds={selection_bounds:?} start={start:?} end={end:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2277,6 +2554,7 @@ mod range_highlight_tests {
         test_draw::in_prepaint,
         test_fonts::{BODY, WideMonoTextSystem},
     };
+    use crate::text_selection::text_rows_extent;
     use gpui::{AvailableSpace, TestApp, size};
 
     /// Lays `text` out at `wrap_width` and returns the highlight boxes of
@@ -2519,8 +2797,25 @@ pub(super) mod test_fonts {
         cell::{Cell, RefCell},
     };
 
+    use super::InlineHighlight;
+    use gpui::{HighlightStyle, SharedString, StyleRefinement};
+
     pub(crate) const BODY: &str = "Body";
     pub(crate) const MONO: &str = "Mono";
+
+    /// Layout-fixture highlight for inline code spans (requires [`InlineHighlight::code_style`]).
+    pub(crate) fn inline_code_layout_highlight(
+        style: HighlightStyle,
+        font_size_scale: Option<f32>,
+    ) -> InlineHighlight {
+        InlineHighlight {
+            style,
+            font_family: Some(SharedString::from(MONO)),
+            font_size_scale,
+            code_style: Some(StyleRefinement::default()),
+            baseline_shift_em: None,
+        }
+    }
     const BODY_ID: FontId = FontId(1);
     const MONO_ID: FontId = FontId(2);
     const BOLD_BODY_ID: FontId = FontId(3);
@@ -2692,7 +2987,7 @@ pub(super) mod test_fonts {
                 }
                 shaped_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs,
+                    glyphs: glyphs.into_iter().collect(),
                 });
                 run_start += run.len;
             }
@@ -2733,6 +3028,7 @@ mod tests {
             font_family: Some(SharedString::from("Mono")),
             font_size_scale: None,
             code_style: None,
+            baseline_shift_em: None,
         }
     }
 
@@ -3096,6 +3392,12 @@ mod retained_layout_tests {
     use super::RETAINED_LAYOUTS;
     use crate::text::{TextView, TextViewState};
 
+    /// `n` when `Inline` hands its shaped text over to the next frame, none
+    /// when the engine carries measurements over itself.
+    fn handed(n: usize) -> usize {
+        if super::HAND_OVER_SHAPED_TEXT { n } else { 0 }
+    }
+
     /// The same document shown twice in one window, as a preview beside the
     /// text: both `Inline`s share every `InlineState`.
     struct Twice {
@@ -3133,7 +3435,7 @@ mod retained_layout_tests {
         }
 
         let retained = RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len());
-        assert_eq!(retained, 2, "one layout per paragraph state");
+        assert_eq!(retained, handed(2), "one layout per paragraph state");
     }
 
     fn hand_over(
@@ -3149,6 +3451,7 @@ mod retained_layout_tests {
                 text: text.into(),
                 runs: Vec::new(),
                 text_style: gpui::TextStyle::default(),
+                scale_factor: 1.,
             },
             cleanup,
         );
@@ -3276,9 +3579,10 @@ mod retained_layout_tests {
                     .count(),
             )
         });
-        assert_eq!(retained, 3, "one layout per fragment");
+        assert_eq!(retained, handed(3), "one layout per fragment");
         assert_eq!(
-            alive, 3,
+            alive,
+            handed(3),
             "every retained layout belongs to a live fragment state"
         );
     }
@@ -3312,7 +3616,7 @@ mod retained_layout_tests {
                 .filter(|retained| retained.state.strong_count() > 0)
                 .count()
         });
-        assert_eq!(alive, 3, "one live layout per remaining fragment");
+        assert_eq!(alive, handed(3), "one live layout per remaining fragment");
     }
 
     /// A text view that is dropped (a closed document, a list row that is
@@ -3353,13 +3657,13 @@ mod retained_layout_tests {
             })
         };
         let mut frames = 0;
-        while frames < 3 && count() != (1, 1) {
+        while frames < 3 && count() != (handed(1), handed(1)) {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             frames += 1;
         }
         assert_eq!(
             count(),
-            (1, 1),
+            (handed(1), handed(1)),
             "within {frames} frames only the new document's paragraph is left"
         );
     }
@@ -3390,7 +3694,10 @@ mod retained_layout_tests {
         for _ in 0..2 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
-        assert_eq!(RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len()), 40);
+        assert_eq!(
+            RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len()),
+            handed(40)
+        );
 
         view.update(cx, |view, cx| {
             view.state = None;
@@ -3454,5 +3761,128 @@ mod link_hover_tests {
         assert!(!Inline::set_hovered_link(&state, hovered));
         assert!(Inline::set_hovered_link(&state, None));
         assert!(!Inline::set_hovered_link(&state, None));
+    }
+}
+
+#[cfg(test)]
+mod uniform_list_tests {
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, Window, div, prelude::FluentBuilder as _, px, relative,
+        uniform_list,
+    };
+
+    use crate::text::{TextView, TextViewState};
+    use crate::{h_flex, v_flex};
+
+    struct Rows {
+        date: Entity<TextViewState>,
+        notes: Entity<TextViewState>,
+        in_list: bool,
+        width: Pixels,
+    }
+
+    fn row(date: &Entity<TextViewState>, notes: &Entity<TextViewState>) -> gpui::AnyElement {
+        // The shape of a horizontal `DescriptionList` with 3 columns.
+        let item = |span: f32, value: &Entity<TextViewState>| {
+            div().flex_1().flex_basis(relative(span / 3.)).child(
+                h_flex()
+                    .child(div().w(px(80.)).flex_shrink_0().child("Label"))
+                    .child(div().flex_1().child(TextView::new(value))),
+            )
+        };
+        v_flex()
+            .size_full()
+            .child(h_flex().child(item(1., date)).child(item(2., notes)))
+            .into_any_element()
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (date, notes) = (self.date.clone(), self.notes.clone());
+            div().w(self.width).h(px(200.)).map(|this| {
+                if self.in_list {
+                    this.child(
+                        uniform_list("list", 1, move |range, _, _| {
+                            range.map(|_| row(&date, &notes)).collect::<Vec<_>>()
+                        })
+                        .h(px(110.)),
+                    )
+                } else {
+                    this.child(div().h(px(110.)).child(row(&date, &notes)))
+                }
+            })
+        }
+    }
+
+    thread_local! {
+        /// Lines painted this frame that were wrapped for another width than
+        /// the bounds they were painted in, or wrap although they fit them.
+        static EARLY_WRAPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn record_paint(
+        text: &gpui::SharedString,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &gpui::TextLayout,
+    ) {
+        if !RECORDING.get() {
+            return;
+        }
+        PAINTED.set(PAINTED.get() + 1);
+        for line in layout.line_layouts() {
+            let early_wrap = !line.wrap_boundaries.is_empty()
+                && line.unwrapped_layout.width <= bounds.size.width;
+            let other_width = line
+                .wrap_width
+                .is_some_and(|width| (width - bounds.size.width).abs() > gpui::px(1.));
+            if early_wrap || other_width {
+                EARLY_WRAPS.with_borrow_mut(|wraps| {
+                    wraps.push(format!(
+                        "{text:?} in {:?} wrapped at {:?}",
+                        bounds.size.width, line.wrap_width
+                    ))
+                });
+            }
+        }
+    }
+
+    fn check(in_list: bool, cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, cx| Rows {
+            date: cx.new(|cx| TextViewState::markdown("12/04/2026", cx)),
+            notes: cx.new(|cx| TextViewState::markdown("Hello World", cx)),
+            in_list,
+            width: px(640.),
+        });
+        cx.run_until_parked();
+        RECORDING.set(true);
+
+        for width in [640., 640., 640., 800., 800., 520., 640.] {
+            view.update(cx, |view, cx| {
+                view.width = px(width);
+                cx.notify();
+            });
+            EARLY_WRAPS.with_borrow_mut(Vec::clear);
+            PAINTED.set(0);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(PAINTED.get() >= 2, "width {width}: both values paint");
+            let wraps = EARLY_WRAPS.take();
+            assert!(wraps.is_empty(), "width {width}: {wraps:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_text_view_in_a_div_wraps_at_its_own_width(cx: &mut TestAppContext) {
+        check(false, cx);
+    }
+
+    /// `uniform_list` lays its first item out a second time to measure it.
+    /// That pass must not leave its lines for the item that paints.
+    #[gpui::test]
+    fn a_text_view_in_a_uniform_list_wraps_at_its_own_width(cx: &mut TestAppContext) {
+        check(true, cx);
     }
 }

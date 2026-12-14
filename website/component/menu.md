@@ -191,7 +191,7 @@ By default, the check icon will be shown on the left side of the menu item, if t
 There also have a `check_side` option for you to config the check icon to be shown on the right side:
 
 ```rust
-menu.check_size(Side::Right)
+menu.check_side(Side::Right)
     .menu_with_check("Enable Feature", is_enabled, Box::new(ToggleFeature))
 ```
 

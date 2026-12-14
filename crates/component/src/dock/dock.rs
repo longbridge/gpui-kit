@@ -5,14 +5,14 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AppContext as _, Axis, Context, Div, Element, Empty, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, Stateful, Style,
-    Styled as _, Window, div, px,
+    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    Stateful, Style, Styled as _, Window, div, px,
 };
 use gpui_base::{
     HandleEdge, ResizeHandleContext,
     dock::{
-        CLOSED_BOTTOM_STRIP, DockAreaRenderer, DockContext, DockEvent, DockPlacement, NodeId,
-        PanelState, PanelView, TabGroupRenderer,
+        CLOSED_BOTTOM_STRIP, DockAreaRenderer, DockContext, DockPlacement, NodeId, PanelState,
+        PanelView, TabGroupRenderer,
     },
 };
 
@@ -219,12 +219,23 @@ impl Element for DockResizeTracker {
         _: &mut App,
     ) {
         let placement = self.dock.placement();
+        // Starting the handle's drag refreshes the window, so an idle dock
+        // needs no window-level listeners.
+        if self.shared.resizing_dock().get() != Some(placement) {
+            return;
+        }
 
         window.on_mouse_event({
             let dock = self.dock.clone();
             let shared = self.shared.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() || shared.resizing_dock().get() != Some(placement) {
+                    return;
+                }
+                // The release happened where this window could not see it:
+                // outside it, or while it lost focus.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    finish_dock_resize(&dock, &shared, window, cx);
                     return;
                 }
                 // Base opens, closes and sizes the dock from the pointer, so a
@@ -240,18 +251,20 @@ impl Element for DockResizeTracker {
                 if !phase.bubble() || shared.resizing_dock().get() != Some(placement) {
                     return;
                 }
-                shared.resizing_dock().set(None);
-                dock.end_resize(window, cx);
-                let was_open = shared.resize_started_open().get();
-                // The size lives on the dock, not in the layout tree, so
-                // nothing else tells a subscriber to persist it.
-                _ = shared.area().update(cx, |area, cx| {
-                    cx.emit(DockEvent::LayoutChanged);
-                    report_user_toggle(area, placement, was_open, cx);
-                });
+                finish_dock_resize(&dock, &shared, window, cx);
             }
         });
     }
+}
+
+fn finish_dock_resize(dock: &DockContext, shared: &SkinShared, window: &mut Window, cx: &mut App) {
+    let placement = dock.placement();
+    shared.resizing_dock().set(None);
+    dock.end_resize(window, cx);
+    let was_open = shared.resize_started_open().get();
+    _ = shared.area().update(cx, |area, cx| {
+        report_user_toggle(area, placement, was_open, cx);
+    });
 }
 
 #[cfg(test)]
@@ -457,6 +470,91 @@ mod tests {
         );
         assert_eq!(left, Some(px(240.)), "the left dock follows the pointer");
     }
+    fn count_layout_changes(
+        area: &Entity<DockArea>,
+        cx: &mut VisualTestContext,
+    ) -> Rc<Cell<usize>> {
+        let events = Rc::new(Cell::new(0));
+        let observed = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(area, move |_, event: &crate::dock::DockEvent, _| {
+                if matches!(event, crate::dock::DockEvent::LayoutChanged) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+            .detach();
+        });
+        events
+    }
+
+    fn drag_left_handle(cx: &mut VisualTestContext, xs: &[f32]) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The left dock is 200px wide, so its handle sits at x ∈ [198, 199).
+        cx.simulate_mouse_down(
+            point(px(198.5), px(300.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        // Past the drag threshold: the drag starts and claims the dock.
+        cx.simulate_mouse_move(
+            point(px(204.), px(300.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        for x in xs {
+            cx.simulate_mouse_move(
+                point(px(*x), px(300.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+        }
+    }
+
+    /// The skin used to report every release, so a click on the handle asked
+    /// the application to save a layout nothing had changed.
+    #[gpui::test]
+    fn a_dock_resize_reports_a_layout_change_only_when_it_changes_one(cx: &mut TestAppContext) {
+        let (area, cx) = area_with_side_docks(cx);
+        let events = count_layout_changes(&area, cx);
+        let release = |cx: &mut VisualTestContext, x: f32| {
+            cx.simulate_mouse_up(point(px(x), px(300.)), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        drag_left_handle(cx, &[240., 200.]);
+        release(cx, 200.);
+        assert_eq!(events.get(), 0, "released where it started");
+
+        drag_left_handle(cx, &[240.]);
+        release(cx, 240.);
+        assert_eq!(events.get(), 1);
+    }
+
+    /// A release outside the window never arrives, and the dock kept following
+    /// a pointer that had no button down.
+    #[gpui::test]
+    fn a_move_without_the_button_ends_a_dock_resize(cx: &mut TestAppContext) {
+        let (area, cx) = area_with_side_docks(cx);
+        let events = count_layout_changes(&area, cx);
+
+        drag_left_handle(cx, &[240.]);
+        for x in [260., 300.] {
+            cx.simulate_mouse_move(point(px(x), px(300.)), None, Modifiers::none());
+        }
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Left)),
+            Some(px(240.)),
+            "the dock stays where the button was last down"
+        );
+        assert_eq!(
+            events.get(),
+            1,
+            "the missed release still settles the resize"
+        );
+    }
+
     #[gpui::test]
     fn dragging_the_bottom_dock_closed_and_open_reports_each_toggle(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
@@ -646,5 +744,112 @@ mod tests {
         cx.update(|_, cx| skin.set_collapsed_tab_bar_visible(false, cx));
         draw(cx);
         assert_eq!(center.get() - with_strip, CLOSED_BOTTOM_STRIP);
+    }
+
+    /// Dragging a bottom dock with its collapsed tab bar hidden all the way to
+    /// the bottom edge hits 0px mid-drag. The resize tracker must stay mounted
+    /// across frames so the user can drag back up in the same gesture, and
+    /// releasing at 0px must settle cleanly so `toggle_dock` can reopen it.
+    #[gpui::test]
+    fn dragging_a_zero_strip_bottom_dock_to_the_bottom_recovers(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let mut skin = None;
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let this = DockSkin::new(cx);
+            skin = Some(this.clone());
+            DockArea::new("test", None, window, cx).with_renderer(this)
+        });
+        let skin = skin.unwrap();
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let center = Rc::new(std::cell::Cell::new(px(0.)));
+        cx.update(|window, cx| {
+            skin.set_collapsed_tab_bar_visible(false, cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::tabs().panel(MeasuredProbe::new(center.clone(), cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock(
+                    DockPlacement::Bottom,
+                    DockLayout::tabs().panel(MeasuredProbe::new(Rc::default(), cx)),
+                    window,
+                    cx,
+                );
+                area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
+            });
+        });
+
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let drag_step = |cx: &mut VisualTestContext, y: f32| {
+            cx.simulate_mouse_move(point(px(400.), px(y)), MouseButton::Left, Modifiers::none());
+            draw(cx);
+        };
+
+        draw(cx);
+        let open_center_height = center.get();
+
+        // 1. Drag to the bottom edge (0px), render a frame there, then drag
+        // back up in the same gesture.
+        cx.simulate_mouse_down(
+            point(px(400.), px(400.5)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        drag_step(cx, 406.);
+        drag_step(cx, 600.);
+        assert!(
+            center.get() > open_center_height,
+            "the dock shows 0px mid-drag; only the release closes it"
+        );
+        drag_step(cx, 450.);
+        cx.simulate_mouse_up(
+            point(px(400.), px(450.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Bottom)),
+            Some(px(150.))
+        );
+
+        // 2. Drag to the bottom edge (0px), render a frame, then release.
+        // Reopening via `toggle_dock` must restore the dock's visible height.
+        cx.simulate_mouse_down(
+            point(px(400.), px(450.5)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        drag_step(cx, 456.);
+        drag_step(cx, 600.);
+        cx.simulate_mouse_up(
+            point(px(400.), px(600.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(cx);
+        assert!(!cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert!(center.get() > open_center_height);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Bottom, window, cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Bottom)),
+            Some(px(150.))
+        );
+        assert!(
+            center.get() < px(600.),
+            "reopened bottom dock must actually occupy its saved height"
+        );
     }
 }

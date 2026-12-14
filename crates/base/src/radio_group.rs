@@ -36,6 +36,7 @@ pub struct RadioGroup {
     base: Stateful<Div>,
     style: StyleRefinement,
     axis: Axis,
+    synthetic_children: Option<Box<dyn FnOnce(&mut gpui::A11ySubtreeBuilder)>>,
     children: SmallVec<[AnyElement; 4]>,
 }
 
@@ -47,6 +48,7 @@ impl RadioGroup {
             id,
             style: StyleRefinement::default(),
             axis: Axis::Vertical,
+            synthetic_children: None,
             children: SmallVec::new(),
         }
     }
@@ -67,6 +69,7 @@ pub(crate) struct RadioEntry {
     pub(crate) checked: bool,
     pub(crate) disabled: bool,
     pub(crate) on_change: Option<ChangeHandler>,
+    pub(crate) size_of_set: Option<usize>,
 }
 
 #[derive(Default)]
@@ -141,7 +144,11 @@ impl Element for RadioGroupScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stop(&self.registry, window);
+        if sync_tab_stop(&self.registry, window) {
+            // `window.refresh()` is ignored while drawing, so schedule the
+            // follow-up refresh on the next frame for radios to pick up the stop.
+            window.on_next_frame(|window, _| window.refresh());
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -161,7 +168,8 @@ impl Element for RadioGroupScope {
 
 /// Make exactly one enabled radio the group's tab stop: the focused radio
 /// while the group has focus, otherwise the checked radio, otherwise the first.
-fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
+/// Returns `true` when the chosen stop changed and radios need another render.
+fn sync_tab_stop(registry: &RadioRegistryRef, window: &Window) -> bool {
     let mut registry = registry.borrow_mut();
     let enabled = |entry: &&RadioEntry| !entry.disabled;
     let stop = registry
@@ -175,8 +183,9 @@ fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
 
     if registry.stop != stop {
         registry.stop = stop;
-        // Radios pick up the new stop when they next render.
-        window.refresh();
+        true
+    } else {
+        false
     }
 }
 
@@ -242,7 +251,9 @@ fn handle_key_down(
     cx.stop_propagation();
     window.prevent_default();
     window.focus(&target, cx);
-    sync_tab_stop(registry, window);
+    if sync_tab_stop(registry, window) {
+        window.refresh();
+    }
     // Selection follows focus in a radio group. The handler runs after the
     // registry borrow ends, because it usually rerenders the group.
     if let Some(on_change) = on_change {
@@ -269,7 +280,15 @@ impl InteractiveElement for RadioGroup {
     }
 }
 
-impl StatefulInteractiveElement for RadioGroup {}
+impl StatefulInteractiveElement for RadioGroup {
+    fn a11y_synthetic_children(
+        mut self,
+        f: impl FnOnce(&mut gpui::A11ySubtreeBuilder) + 'static,
+    ) -> Self {
+        self.synthetic_children = Some(Box::new(f));
+        self
+    }
+}
 
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -278,6 +297,7 @@ impl RenderOnce for RadioGroup {
             base,
             style,
             axis,
+            synthetic_children,
             children,
         } = self;
 
@@ -295,9 +315,20 @@ impl RenderOnce for RadioGroup {
         };
 
         RadioGroupScope {
-            registry,
+            registry: registry.clone(),
             inner: radio_group(base, axis)
                 .on_key_down(key_handler)
+                // The items register during layout. Use their declared total
+                // since the group may render only part of the set.
+                .a11y_synthetic_children(move |builder| {
+                    let entries = &registry.borrow().entries;
+                    if let Some(size) = entries.iter().find_map(|entry| entry.size_of_set) {
+                        builder.parent_node().set_size_of_set(size);
+                    }
+                    if let Some(build) = synthetic_children {
+                        build(builder);
+                    }
+                })
                 .children(children)
                 .refine_style(&style)
                 .into_any_element(),
@@ -318,6 +349,40 @@ mod tests {
     use super::*;
     use crate::Radio;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, px};
+
+    #[gpui::test]
+    fn radios_report_positions_and_group_size(cx: &mut gpui::TestAppContext) {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::new("group")
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_description("Choices")
+                    })
+                    .child(div().child(Radio::new("last").set_position(3, 3)))
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "RadioGroup")
+            .unwrap();
+        assert_eq!(group["aria"]["description"], "Choices");
+        assert_eq!(group["aria"]["size_of_set"], 3);
+        let item = &nodes[group["children"][0].as_str().unwrap()]["aria"];
+        assert_eq!(item["role"], "RadioButton");
+        assert_eq!(item["position_in_set"], 2);
+        assert!(item["size_of_set"].is_null());
+    }
 
     /// Four radios, the third disabled, between two plain focus stops.
     struct Harness {
@@ -408,9 +473,12 @@ mod tests {
             }
         });
         let after = view.read_with(cx, |this, _| this.after.clone());
-        // The second frame applies the tab stop chosen by the first.
+        // The first frame chooses the tab stop and schedules a next-frame refresh.
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
         cx.update(|window, cx| window.focus_next(cx));
         Fixture {
             cx,
@@ -492,6 +560,57 @@ mod tests {
             window.focus_prev(cx);
             let before = f.view.read(cx).before.clone();
             assert!(before.is_focused(window), "and one stop going back");
+        });
+    }
+
+    #[gpui::test]
+    fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
+        let changes: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let (view, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |window, cx| {
+                let before = cx.focus_handle().tab_stop(true);
+                before.focus(window, cx);
+                Harness {
+                    axis: Axis::Vertical,
+                    checked: Some(1),
+                    changes,
+                    before,
+                    after: cx.focus_handle().tab_stop(true),
+                }
+            }
+        });
+        let after = view.read_with(cx, |this, _| this.after.clone());
+
+        cx.run_until_parked();
+        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(
+            scheduled > 0,
+            "prepaint must schedule a follow-up frame when the tab stop changes"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "once installed, the group stops requesting frames"
+        );
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                !after.is_focused(window),
+                "Tab enters the radio group instead of skipping it"
+            );
+        });
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            *changes.borrow(),
+            vec![3],
+            "Tab landed on the checked radio (1), so Right skips disabled 2 to 3"
+        );
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(after.is_focused(window));
         });
     }
 }

@@ -6,7 +6,10 @@ use gpui::{
     StyleRefinement, Styled, Window, canvas, deferred, div, point, px,
 };
 
-use crate::{LayoutDirection, Positioner, ResolvedPosition, StyledExt as _};
+use crate::{
+    LayoutDirection, Positioner, ResolvedPosition, StyledExt as _,
+    beyond_window::ExtendBeyondWindow as _,
+};
 
 /// Distance kept between a popup and the window edge.
 const WINDOW_MARGIN: Pixels = px(8.);
@@ -231,7 +234,8 @@ impl RenderOnce for Popup {
                     .occlude()
                     .child(content),
             )
-            .with_priority(POPUP_PRIORITY),
+            .with_priority(POPUP_PRIORITY)
+            .extend_beyond_window(cx),
         )
     }
 }
@@ -401,6 +405,109 @@ mod tests {
             window.debug_bounds("popup-content").unwrap().size,
             gpui::Size::new(px(20.), px(20.))
         );
+    }
+
+    /// Where the platform can show it beyond the window, a popup that does
+    /// not fit below its trigger in the window opens there anyway.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_popup_extends_past_its_window_where_the_platform_can_show_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        /// A trigger at the top of a 150px-high window, opening an 80px popup.
+        struct EdgeHarness;
+
+        impl Render for EdgeHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Popup::new("popup", div().size(px(100.)))
+                    .size(px(100.))
+                    .content(
+                        div()
+                            .debug_selector(|| "popup-content".into())
+                            .w(px(20.))
+                            .h(px(80.)),
+                    )
+            }
+        }
+
+        let (view, window) = cx.add_window_view(|_, _| EdgeHarness);
+        window.simulate_resize(gpui::size(px(300.), px(150.)));
+        let top = |window: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                view.update(window, |_, cx| cx.notify());
+                window.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            window.debug_bounds("popup-content").unwrap().top()
+        };
+
+        assert_eq!(top(window), px(150.) - WINDOW_MARGIN - px(80.));
+
+        window.update(|window, _| {
+            window.simulate_popup_room(Some(Bounds::new(
+                Point::new(px(-200.), px(-200.)),
+                gpui::size(px(1000.), px(1000.)),
+            )))
+        });
+        assert_eq!(top(window), px(100.));
+    }
+
+    /// An application that keeps its popups in their windows gets them there
+    /// even where the platform could show them beyond, and can turn it back on
+    /// while one is open.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_popup_stays_in_its_window_when_the_application_turns_extending_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        /// A trigger at the top of a 150px-high window, opening an 80px popup.
+        struct EdgeHarness;
+
+        impl Render for EdgeHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Popup::new("popup", div().size(px(100.)))
+                    .size(px(100.))
+                    .content(
+                        div()
+                            .debug_selector(|| "popup-content".into())
+                            .w(px(20.))
+                            .h(px(80.)),
+                    )
+            }
+        }
+
+        cx.update(|cx| crate::set_popups_beyond_window(false, cx));
+        let (view, window) = cx.add_window_view(|_, _| EdgeHarness);
+        window.simulate_resize(gpui::size(px(300.), px(150.)));
+        window.update(|window, _| {
+            window.simulate_popup_room(Some(Bounds::new(
+                Point::new(px(-200.), px(-200.)),
+                gpui::size(px(1000.), px(1000.)),
+            )))
+        });
+        let top = |window: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                view.update(window, |_, cx| cx.notify());
+                window.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            window.debug_bounds("popup-content").unwrap().top()
+        };
+
+        assert_eq!(top(window), px(150.) - WINDOW_MARGIN - px(80.));
+
+        window.update(|_, cx| crate::set_popups_beyond_window(true, cx));
+        assert_eq!(top(window), px(100.));
+
+        window.update(|_, cx| crate::set_popups_beyond_window(false, cx));
+        assert_eq!(top(window), px(150.) - WINDOW_MARGIN - px(80.));
+    }
+
+    #[gpui::test]
+    fn popups_extend_beyond_their_window_unless_turned_off(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert!(crate::popups_beyond_window(cx));
+            crate::set_popups_beyond_window(false, cx);
+            assert!(!crate::popups_beyond_window(cx));
+        });
     }
 
     #[gpui::test]

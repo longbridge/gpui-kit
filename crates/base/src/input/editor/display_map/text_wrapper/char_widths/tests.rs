@@ -93,7 +93,8 @@ fn fast_characters_cover_each_row_of_the_table() {
     for c in [
         ' ', '~', 'a', '\t', '¡', '¬', '®', 'ÿ', 'Ā', 'ſ', 'Α', 'Ρ', 'Σ', 'ω', 'Ё', 'А', 'я', 'ё',
         '‐', '‧', '‰', '›', '\u{3000}', '〩', '〰', '〿', 'ぁ', 'ゖ', 'ァ', 'ヺ', 'ー', '㐀', '䶿',
-        '一', '鿿', '가', '힣', '！', '｠', '￠', '￦',
+        '一', '鿿', '가', '힣', '！', '｠', '￠', '￦', '←', '→', '⇧', '−', '⋿', '⌀', '⌃', '⌘',
+        '⌥', '⏎', '⏴', '⏻', '⏿', '─', '▶', '▾', '●', '◼', '◿',
     ] {
         assert!(is_fast_char(c), "{c:?} should be fast");
     }
@@ -103,7 +104,7 @@ fn fast_characters_cover_each_row_of_the_table() {
 fn characters_that_combine_or_join_are_not_fast() {
     for c in [
         '\r', '\n', '\u{00A0}', '\u{00AD}', '\u{0301}', '\u{3099}', '\u{302A}', '😀', 'ع', 'क',
-        '\u{0000}', '\u{007F}',
+        '\u{0000}', '\u{007F}', '\u{FE0F}', '⌚', '⌛', '⏩', '⏳', '⏸', '⏺', '◽', '◾', '✕', '☁',
     ] {
         assert!(!is_fast_char(c), "{c:?} should not be fast");
     }
@@ -430,6 +431,15 @@ fn lines_for_the_shaped_path_return_none() {
             .line_widths("中x", &monospace, px(0.), &mut shaper, &mut starts)
             .is_some()
     );
+}
+
+#[test]
+fn lines_with_arrows_and_key_symbols_are_summed() {
+    let mut chars = CharWidths::default();
+    let line = "Press ⌘⇧P → pick ▶ Run; − and ● work too";
+    let widths = widths_of(&mut chars, line);
+    assert!(widths.is_some(), "the line should not be shaped");
+    assert_eq!(widths.and_then(|w| w.last().copied()), Some(shaper(line)));
 }
 
 #[test]

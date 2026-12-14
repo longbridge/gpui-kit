@@ -2,9 +2,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
-    ElementId, Entity, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    ElementId, Entity, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
     Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px,
+    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -259,13 +259,15 @@ impl TabBar {
     fn attach_drag_reorder(
         on_reorder: Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>,
         drop_after: Entity<bool>,
+        after: bool,
+        drop_color: gpui::Fill,
         rtl: bool,
         ix: usize,
         label: Option<SharedString>,
         tab: Tab,
     ) -> Tab {
         let move_side = drop_after.clone();
-        let hover_side = drop_after.clone();
+        let group: SharedString = format!("tab-bar-drop-{ix}").into();
 
         tab.on_drag(TabBarDrag { from: ix }, move |_, _, _, cx| {
             let label = label.clone();
@@ -285,23 +287,27 @@ impl TabBar {
                 });
             }
         })
-        .drag_over::<TabBarDrag>(move |this, _, _, cx| {
-            let after = *hover_side.read(cx);
-            // An insertion line on the resolved edge, as the dock marks its
-            // tab-strip drops (tab_panel.rs:636): the start edge lands on
-            // the target's index, the end edge past it, mirrored in a
-            // right-to-left strip by the logical border helpers.
-            if after {
-                this.rounded_e(px(0.), cx)
-                    .border_e(px(2.), cx)
-                    .border_s(px(0.), cx)
-            } else {
-                this.rounded_s(px(0.), cx)
-                    .border_s(px(2.), cx)
-                    .border_e(px(0.), cx)
-            }
-            .border_color(cx.theme().tokens.drop_target)
-        })
+        // An insertion line on the resolved edge, as the dock marks its
+        // tab-strip drops: the start edge lands on the target's index, the
+        // end edge past it, mirrored in a right-to-left strip. It is an
+        // absolutely positioned overlay, so the tab's own borders and width
+        // stay unchanged while it is shown.
+        .group(group.clone())
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(2.))
+                .map(|this| {
+                    if after != rtl {
+                        this.right_0()
+                    } else {
+                        this.left_0()
+                    }
+                })
+                .group_drag_over::<TabBarDrag>(group, move |this| this.bg(drop_color)),
+        )
         .on_drop::<TabBarDrag>(move |drag, window, cx| {
             let after = *drop_after.read(cx);
             on_reorder(
@@ -499,28 +505,28 @@ impl Sizable for TabBar {
 impl RenderOnce for TabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let default_gap = match self.size {
-            Size::Small | Size::XSmall => px(8.),
-            Size::Large => px(16.),
-            _ => px(12.),
+            Size::Small | Size::XSmall => rems(0.5),
+            Size::Large => rems(1.),
+            _ => rems(0.75),
         };
         let (bg, paddings, gap): (Background, _, _) = match self.variant {
             TabVariant::Tab => {
-                let padding = Edges::all(px(0.));
-                (cx.theme().tokens.tab_bar.into(), padding, px(0.))
+                let padding = Edges::all(Rems::ZERO);
+                (cx.theme().tokens.tab_bar.into(), padding, Rems::ZERO)
             }
             TabVariant::Outline => {
-                let padding = Edges::all(px(0.));
+                let padding = Edges::all(Rems::ZERO);
                 (cx.theme().transparent.into(), padding, default_gap)
             }
             TabVariant::Pill => {
-                let padding = Edges::all(px(0.));
-                (cx.theme().transparent.into(), padding, px(4.))
+                let padding = Edges::all(Rems::ZERO);
+                (cx.theme().transparent.into(), padding, rems(0.25))
             }
             TabVariant::Segmented => {
                 let padding_x = match self.size {
-                    Size::XSmall => px(2.),
-                    Size::Small => px(3.),
-                    _ => px(4.),
+                    Size::XSmall => rems(0.125),
+                    Size::Small => rems(0.1875),
+                    _ => rems(0.25),
                 };
                 let padding = Edges {
                     left: padding_x,
@@ -528,22 +534,26 @@ impl RenderOnce for TabBar {
                     ..Default::default()
                 };
 
-                (cx.theme().tokens.tab_bar_segmented.into(), padding, px(2.))
+                (
+                    cx.theme().tokens.tab_bar_segmented.into(),
+                    padding,
+                    rems(0.125),
+                )
             }
             TabVariant::Underline => {
                 // This gap is same as the tab inner_paddings
                 let gap = match self.size {
-                    Size::XSmall => px(10.),
-                    Size::Small => px(12.),
-                    Size::Large => px(20.),
-                    _ => px(16.),
+                    Size::XSmall => rems(0.625),
+                    Size::Small => rems(0.75),
+                    Size::Large => rems(1.25),
+                    _ => rems(1.),
                 };
 
-                (cx.theme().transparent.into(), Edges::all(px(0.)), gap)
+                (cx.theme().transparent.into(), Edges::all(Rems::ZERO), gap)
             }
             TabVariant::Folder => (
                 cx.theme().tokens.tab_bar.into(),
-                Edges::all(px(0.)),
+                Edges::all(Rems::ZERO),
                 FOLDER_TAB_GAP,
             ),
         };
@@ -552,7 +562,7 @@ impl RenderOnce for TabBar {
         // suffix center on the full height like the tabs' content does.
         let tabs_top_padding = match self.variant {
             TabVariant::Folder => FolderTabMetrics::new(self.size, cx).top_padding,
-            _ => px(0.),
+            _ => Rems::ZERO,
         };
 
         let has_indicator = matches!(
@@ -587,6 +597,33 @@ impl RenderOnce for TabBar {
                 .read(cx)
                 .clone()
         });
+        // The strip lays its tabs out left to right even in a right-to-left
+        // bar, where the rendered order is reversed so the first tab sits at
+        // the right end. Show that end on the first laid-out frame, as a
+        // left-to-right bar shows its left end.
+        if rtl {
+            let start = window.use_keyed_state(format!("{}-rtl-start", self.id), cx, |_, _| {
+                RtlStart::Pending
+            });
+            let phase = *start.read(cx);
+            if phase != RtlStart::Started {
+                if scroll_handle.bounds().size.width > px(0.) {
+                    let max = scroll_handle.max_offset().x;
+                    let offset = scroll_handle.offset();
+                    if max > px(0.) && offset.x == px(0.) {
+                        scroll_handle.set_offset(point(-max, offset.y));
+                    }
+                    start.update(cx, |start, _| *start = RtlStart::Started);
+                } else if phase == RtlStart::Pending {
+                    // Nothing is laid out yet, so there is no end to show.
+                    // A view nothing changed may not render again on its
+                    // own, so ask for the frame that lays the strip out.
+                    start.update(cx, |start, _| *start = RtlStart::Asked);
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            }
+        }
         let reveal = TabReveal {
             spring_id: format!("{}-reveal", self.id).into(),
             target: window.use_keyed_state(format!("{}-reveal", self.id), cx, |_, _| None),
@@ -640,6 +677,7 @@ impl RenderOnce for TabBar {
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
+                .set_position(ix + 1, num_tabs)
                 .tab_bar_prefix(tab_bar_prefix)
                 .max_width(max_width)
                 .with_variant(self.variant)
@@ -709,6 +747,8 @@ impl RenderOnce for TabBar {
                 Self::attach_drag_reorder(
                     on_reorder.clone(),
                     drop_after.clone(),
+                    *drop_after.read(cx),
+                    cx.theme().tokens.drop_target.into(),
                     rtl,
                     ix,
                     meta_label,
@@ -989,6 +1029,18 @@ struct TabReveal {
     leading: usize,
 }
 
+/// How far showing the first tab of a right-to-left strip has got.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RtlStart {
+    /// No frame has laid the strip out yet.
+    #[default]
+    Pending,
+    /// The frame that lays the strip out was asked for.
+    Asked,
+    /// The strip was laid out, and its end shown.
+    Started,
+}
+
 #[derive(Clone, Copy)]
 struct RevealTarget {
     to: Pixels,
@@ -1070,8 +1122,15 @@ impl TabReveal {
             show_right(&mut offset, want_right);
             show_left(&mut offset, want_left);
         }
-        show_right(&mut offset, tab.right());
-        show_left(&mut offset, tab.left());
+        // The tab itself wins on a narrow bar, from its start edge: the left
+        // edge left to right, the right edge right to left.
+        if self.rtl {
+            show_left(&mut offset, tab.left());
+            show_right(&mut offset, tab.right());
+        } else {
+            show_right(&mut offset, tab.right());
+            show_left(&mut offset, tab.left());
+        }
         Some(offset.min(px(0.)).max(-max))
     }
 
@@ -2390,6 +2449,28 @@ mod tests {
         cx
     }
 
+    #[gpui::test]
+    fn a_tab_bar_exposes_the_logical_tab_positions(cx: &mut TestAppContext) {
+        let cx = show_late_bar(cx, px(300.));
+        cx.simulate_accessibility_activation();
+        draw(cx);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let aria = |role: &'static str| {
+            nodes
+                .values()
+                .map(|node| &node["aria"])
+                .filter(move |node| node["role"] == role)
+        };
+        assert_eq!(aria("TabList").next().unwrap()["size_of_set"], 2);
+        let tab = |label: &str| aria("Tab").find(|tab| tab["label"] == label).unwrap();
+        assert_eq!(tab("First")["position_in_set"], 0);
+        assert_eq!(tab("Second")["position_in_set"], 1);
+    }
+
     /// The underline indicators the frame drawn last painted.
     fn painted_indicators(cx: &mut gpui::VisualTestContext) -> Vec<Bounds<Pixels>> {
         cx.update(|window, cx| {
@@ -2549,7 +2630,10 @@ mod tests {
 
     fn drag_harness(
         cx: &mut TestAppContext,
-    ) -> (&mut gpui::VisualTestContext, Rc<RefCell<Vec<(usize, usize)>>>) {
+    ) -> (
+        &mut gpui::VisualTestContext,
+        Rc<RefCell<Vec<(usize, usize)>>>,
+    ) {
         cx.update(crate::theme::init);
         let calls = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
@@ -2566,7 +2650,11 @@ mod tests {
         at: gpui::Point<Pixels>,
     ) {
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(point(from.x + px(10.), from.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(from.x + px(10.), from.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
@@ -2609,5 +2697,97 @@ mod tests {
         drag_the_first_tab_to(cx, first, after_half);
 
         assert_eq!(*calls.borrow(), [(0, 1), (0, 2)]);
+    }
+
+    /// In a right-to-left bar the tabs are laid out left to right with their
+    /// order reversed, so the first tab sits at the right end. The bar must
+    /// start showing that end, not the left one, once the tabs overflow.
+    #[gpui::test]
+    fn a_right_to_left_bar_starts_at_the_first_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let scroll_handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| DynamicScrollHarness {
+                scroll_handle,
+                menu: false,
+                size: Size::default(),
+                tabs: 6,
+                selected_index: 0,
+            }
+        });
+        // The first frame lays the strip out; the bar asks for the next one
+        // to show the end its first tab sits at.
+        draw(cx);
+        next_frame(cx);
+
+        assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
+        let viewport = scroll_handle.bounds();
+        let first = cx.debug_bounds("dynamic-tab-0").unwrap();
+        assert!(
+            first.left() >= viewport.left() && first.right() <= viewport.right(),
+            "first tab {first:?} is outside viewport {viewport:?} at offset {:?}",
+            scroll_handle.offset()
+        );
+    }
+
+    struct WideRevealHarness {
+        scroll_handle: ScrollHandle,
+    }
+
+    impl Render for WideRevealHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(100.))
+                .debug_selector(|| "wide-reveal-bar".into())
+                .child(
+                    TabBar::new("wide-reveal-tabs")
+                        .w_full()
+                        .track_scroll(&self.scroll_handle)
+                        .child(
+                            Tab::new()
+                                .w(px(150.))
+                                .label("Wide")
+                                .debug_selector(|| "wide-reveal-tab".into())
+                                .on_click(|_, _, _| {}),
+                        ),
+                )
+        }
+    }
+
+    /// A tab wider than the bar cannot show both edges. The reveal shows where
+    /// the tab starts, so in a right-to-left bar its right edge must end at the
+    /// bar's right edge, not its left one.
+    #[gpui::test]
+    fn a_right_to_left_reveal_shows_a_wide_tabs_start_edge(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+            cx.set_reduce_motion(true);
+        });
+        let scroll_handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| WideRevealHarness { scroll_handle }
+        });
+        draw(cx);
+        draw(cx);
+
+        let bar = cx.debug_bounds("wide-reveal-bar").unwrap();
+        let tab = cx.debug_bounds("wide-reveal-tab").unwrap();
+        assert!(
+            tab.size.width > bar.size.width,
+            "the tab must be wider than the bar"
+        );
+
+        cx.simulate_click(tab.center(), Modifiers::default());
+        draw(cx);
+
+        let tab = cx.debug_bounds("wide-reveal-tab").unwrap();
+        assert_eq!(tab.right(), bar.right(), "the tab start edge");
+        assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
     }
 }

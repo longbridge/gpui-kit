@@ -80,6 +80,8 @@ impl Render for FocusPanel {
 
 Tab 与 Shift+Tab 访问最近一次渲染帧登记的 **Tab stop**。默认 `FocusHandle` 不在其中。希望用户通过 Tab 访问时，在构造句柄时设置 `.tab_stop(true)`。GPUI 还提供 `FocusHandle::tab_index(n)` 以指定顺序；普通表单优先采用渲染顺序。向 `.track_focus(...)` 传入句柄时，Tab 配置要设在**句柄**上；元素另有的 `.tab_index(...)` 或 `.tab_stop(...)` 不会修改该句柄的设置。
 
+按 Tab 或 Shift+Tab 将焦点移到 `Scrollable` 内的 Button 或 Input 时，滚动区域会自动滚动到刚好能显示该控件的位置。嵌套的滚动区域从内到外依次调整。这一行为由 GPUI Kit 的控件和滚动容器共同实现。原生 GPUI `div` 仅调用 `track_focus` 时，不会向滚动容器提供自身的边界。
+
 Focus 到达已登记元素后，其 dispatch path 决定哪些 `key_context`、`on_action` 和按键绑定可用。例如，Editor 或其子元素拥有 Focus，且 Save handler 位于这条路径上，Editor 的 Save 绑定才可到达；兄弟元素的 handler 不在路径上。完整命令示例见 [Action](./action) 与 [KeyBinding](./keybinding)。自定义控件还需要可见的 Focus 样式，以及符合预期的键盘激活或导航行为；`track_focus` 只提供路由目标。语义和测试限制见 [Accessibility](./accessibility)。
 
 ## 精确 Focus 与区域内 Focus
@@ -137,6 +139,8 @@ div()
     .child(second_button)
     .focus_trap("settings-dialog", &self.dialog_focus_handle)
 ```
+
+容器会使用传给 `focus_trap` 的 `id` 作为自己的 `ElementId`，覆盖之前用 `.id(...)` 设置的值。如果要在测试中查找这个容器或访问它的元素状态，请把相应的 ID 直接传给 `focus_trap`。
 
 **单独设置 trap 不会打开模态窗口、自动进入第一个控件、阻止鼠标聚焦外部控件，也不会在关闭后恢复 Focus。**完整模态流程应包含：
 

@@ -547,6 +547,28 @@ it does not also open the reference. Apply `token.is_disabled()` to every child
 action, including accessibility actions, and `token.is_readonly()` to actions
 that change the content.
 
+### Render a token outside an input
+
+An editor that draws its own document, such as one built on `editor_host`, can
+show the same token with `InputToken::label`. It is as tall as a line of the
+surrounding text. `selected` and `disabled` set its state, and `Styled` methods
+such as `h` and `max_w` change its size:
+
+```rust
+use gpui_kit::component::{IconName, Selectable as _, input::InputToken};
+
+InputToken::label("gpui-kit")
+    .icon(IconName::File)
+    .selected(is_selected)
+```
+
+The token only draws. Wrap it in your own element for focus, a tooltip, opening
+the reference and its accessible name, as `Input` does for its tokens. When
+rendering multiple tokens outside an input, give each occurrence a wrapper with
+a unique ID to scope its retained state. A wrapper that sets its own line
+height, such as a `Button`, changes the token's height too. Pass your editor's
+line height to `h` in that case.
+
 ### Save, restore and submit
 
 Use `content()` to keep the text and references together when saving a draft:
@@ -576,12 +598,13 @@ At submission time, read a fresh `content()`: `text()` is the message, and
 look up its resource and handle missing resources before sending.
 
 `set_value` clears undo history and does not emit `InputEvent::Change`. Passing
-plain text removes every token, even if the text is unchanged; passing content
+plain text removes every token, even if the text is unchanged. Passing content
 restores its tokens, except in modes that cannot show them. Use `replace_all` for
-an undoable plain-text replacement. Token edits,
+an undoable plain-text replacement in an editable input. Token edits,
 including adding a reference to existing text, emit `InputEvent::Change`.
-Programmatic setters can update readonly or disabled inputs, so check these
-states in application commands that should be unavailable to users.
+Read-only and disabled inputs clear undo and redo history when entering either
+mode. Programmatic updates still work in these modes and record no history.
+Check these states in application commands that should be unavailable to users.
 
 ### Derive tokens from the text
 

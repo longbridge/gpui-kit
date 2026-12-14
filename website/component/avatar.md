@@ -84,6 +84,8 @@ Avatar::new()
     .with_size(px(100.))
 ```
 
+At a custom size, the initials take a text size in proportion to the avatar.
+
 ### Custom Styling
 
 ```rust

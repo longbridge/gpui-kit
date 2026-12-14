@@ -185,6 +185,25 @@ mod tests {
         );
         assert_eq!(clipboard.label.as_deref(), Some("Copy value"));
     }
+
+    /// `Clipboard` names itself `t!("Copy")` when it has no visible label.
+    /// A missing catalog entry leaves the raw key as the name a screen reader
+    /// announces, so the key has to exist in every shipped locale.
+    #[test]
+    fn the_default_accessible_name_exists_in_every_locale() {
+        let backend = crate::_rust_i18n_backend();
+        let locales = backend.available_locales();
+        assert!(
+            locales.len() > 1,
+            "expected the shipped locales: {locales:?}"
+        );
+        for locale in locales {
+            assert!(
+                backend.translate(&locale, "Copy").is_some(),
+                "no Copy label for {locale}"
+            );
+        }
+    }
 }
 
 #[doc(hidden)]

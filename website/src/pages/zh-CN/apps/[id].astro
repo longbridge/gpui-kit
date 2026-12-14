@@ -2,7 +2,7 @@
 import ShowcaseDetail from '../../../components/ShowcaseDetail.astro';
 import { getShowcaseApps } from '../../../lib/showcases.ts';
 export async function getStaticPaths() {
-  return (await getShowcaseApps()).filter(app => app.hasReadme).map(app => ({ params: { id: app.id }, props: { app } }));
+  return (await getShowcaseApps()).map(app => ({ params: { id: app.id }, props: { app } }));
 }
 const { app } = Astro.props;
 ---

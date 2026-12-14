@@ -256,6 +256,24 @@ Button::new("btn")
     .selected(true)
 ```
 
+### 自定义按下样式
+
+使用 `Button::active` 扩展按钮变体的按下样式，例如在按住按钮时移除凸起的阴影。
+调用者设置的属性优先，其余属性保留变体的颜色。
+
+按钮已选中或关联弹出层已打开时，按住按钮仍会应用此样式。仅有选中或打开状态
+不会触发此样式；禁用或加载时也不会应用。再次调用 `active` 会替换之前的自定义
+样式。不调用此方法时，按钮保留默认外观。
+
+```rust
+use gpui_kit::Styled as _;
+
+Button::new("raised")
+    .label("Press me")
+    .shadow_sm()
+    .active(|this| this.shadow_none())
+```
+
 ## Button Group
 
 ```rust

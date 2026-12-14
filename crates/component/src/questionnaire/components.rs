@@ -14,6 +14,7 @@ use crate::{
     icon::IconNamed as _,
     input::Input,
     kbd::Kbd,
+    styled::is_focus_visible,
 };
 
 use gpui_base::questionnaire::{
@@ -778,7 +779,7 @@ fn style_choice_card<T>(
     selected: bool,
     disabled: bool,
     invalid: bool,
-    focused: bool,
+    focus_visible: bool,
     instance_style: &StyleRefinement,
     window: &Window,
     cx: &App,
@@ -813,7 +814,7 @@ where
         .when(!disabled, |this| {
             this.hover(|style| style.bg(tokens.colors.muted.opacity(0.5)))
         })
-        .when(focused, |this| this.focus_ring_style(window, cx))
+        .when(focus_visible, |this| this.focus_ring_style(window, cx))
         .when(disabled, |this| this.opacity(0.5))
         .refine_style(instance_style)
         .child(indicator)
@@ -859,9 +860,9 @@ impl RenderOnce for QuestionnaireChoice {
         let metrics = QuestionnaireMetrics::new(size, cx);
         let indicator_offset = center_on_answer_line(metrics.indicator_size, size, cx);
         let shortcut_offset = center_on_answer_line(metrics.shortcut_size, size, cx);
-        let focused = focus_handle
+        let focus_visible = focus_handle
             .as_ref()
-            .is_some_and(|focus_handle| focus_handle.is_focused(window));
+            .is_some_and(|focus_handle| is_focus_visible(focus_handle, window));
         let has_children = !self.children.is_empty();
         let check_path = crate::resolve_icon_path(IconName::Check.path(), cx);
 
@@ -997,7 +998,7 @@ impl RenderOnce for QuestionnaireChoice {
                 selected,
                 disabled,
                 invalid,
-                focused,
+                focus_visible,
                 &instance_style,
                 window,
                 cx,
@@ -1012,7 +1013,7 @@ impl RenderOnce for QuestionnaireChoice {
                 selected,
                 disabled,
                 invalid,
-                focused,
+                focus_visible,
                 &instance_style,
                 window,
                 cx,
@@ -1581,6 +1582,27 @@ mod tests {
             is_held,
             prefer_character_input: false,
         });
+    }
+
+    #[gpui::test]
+    fn single_choice_group_reports_the_radio_total(cx: &mut TestAppContext) {
+        let (cx, _) = input_visual_harness(cx, false);
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "RadioGroup")
+            .unwrap();
+        assert_eq!(group["aria"]["size_of_set"], 2);
+        assert_eq!(
+            nodes[group["children"][0].as_str().unwrap()]["aria"]["role"],
+            "RadioButton"
+        );
     }
 
     #[gpui::test]

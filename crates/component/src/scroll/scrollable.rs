@@ -21,10 +21,12 @@ pub trait ScrollableElement: InteractiveElement + Styled + ParentElement + Eleme
         scroll_handle: &H,
         axis: impl Into<ScrollbarAxis>,
     ) -> Self {
-        self.child(ScrollbarLayer {
+        let axis = axis.into();
+        let scroll_handle = Rc::new(scroll_handle.clone());
+        Scrollbar::bind_scroll_parent(self, scroll_handle.clone(), axis).child(ScrollbarLayer {
             id: caller_id(),
-            axis: axis.into(),
-            scroll_handle: Rc::new(scroll_handle.clone()),
+            axis,
+            scroll_handle,
         })
     }
 
@@ -181,7 +183,12 @@ where
             .map(|this| match self.axis {
                 ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
                 ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
-                ScrollbarAxis::Both => this.overflow_scroll(),
+                // A row stretches its items' height to its own, which would
+                // hold the content to the area's height: nothing would
+                // overflow vertically and the area would only scroll
+                // horizontally. Start-aligned, the content keeps its height
+                // and `min_size_full` still fills the area.
+                ScrollbarAxis::Both => this.flex_row().items_start().overflow_scroll(),
             })
             // On a single-axis area gpui otherwise remaps the other axis' delta
             // onto ours, so a purely horizontal swipe scrolls this vertically.
@@ -340,8 +347,10 @@ impl<E> ScrollableElement for gpui_base::test_support::Observed<E> where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::button::Button;
     use gpui::{
-        Context, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+        AppContext as _, Bounds, Context, KeyDownEvent, Keystroke, Pixels, Render, ScrollDelta,
+        ScrollEvent, TestAppContext, VisualTestContext, point, px,
     };
 
     fn draw(cx: &mut VisualTestContext) {
@@ -381,6 +390,208 @@ mod tests {
 
     fn plain_item(width: f32) -> Div {
         div().w(px(width)).h(px(20.)).flex_shrink_0()
+    }
+
+    struct FocusForm {
+        axis: ScrollbarAxis,
+        nested: bool,
+        overlay: Option<ScrollHandle>,
+    }
+
+    impl Render for FocusForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let target = Button::new("target")
+                .label("Save")
+                .flex_none()
+                .w(px(64.))
+                .h(px(32.));
+            let body = div()
+                .w(px(if self.axis.has_horizontal() {
+                    280.
+                } else {
+                    120.
+                }))
+                .h(px(if self.axis.has_vertical() { 240. } else { 64. }))
+                .flex_none()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(12.))
+                        .child(target),
+                );
+            let area = div().w(px(120.)).h(px(64.)).flex_none();
+            let form = if let Some(handle) = &self.overlay {
+                let owner = area.id("manual").track_scroll(handle).child(body);
+                let frame = div().relative().w(px(120.)).h(px(64.));
+                match self.axis {
+                    ScrollbarAxis::Vertical => frame
+                        .child(owner.overflow_y_scroll())
+                        .vertical_scrollbar(handle),
+                    ScrollbarAxis::Horizontal => frame
+                        .child(owner.overflow_x_scroll())
+                        .horizontal_scrollbar(handle),
+                    ScrollbarAxis::Both => frame
+                        .child(owner.overflow_scroll())
+                        .scrollbar(handle, self.axis),
+                }
+                .into_any_element()
+            } else {
+                let area = match self.axis {
+                    ScrollbarAxis::Vertical => area.overflow_y_scrollbar(),
+                    ScrollbarAxis::Horizontal => area.overflow_x_scrollbar(),
+                    ScrollbarAxis::Both => area.overflow_scrollbar(),
+                };
+                area.child(body).into_any_element()
+            };
+            if self.nested {
+                crate::v_flex()
+                    .w(px(120.))
+                    .h(px(80.))
+                    .overflow_y_scrollbar()
+                    .child(plain_row(120.))
+                    .child(form)
+                    .child(plain_row(40.))
+                    .into_any_element()
+            } else {
+                form
+            }
+        }
+    }
+
+    fn tab_into_form(cx: &mut TestAppContext, form: FocusForm) -> Bounds<Pixels> {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| form);
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        let target =
+            |window: &Window| gpui_base::test_support::find(window, &[], &"target".into()).unwrap();
+        let before = cx.update(|window, _| target(window).bounds());
+        assert!(before.bottom() > px(80.) || before.right() > px(120.));
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("tab").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        draw(cx);
+        cx.update(|window, _| {
+            let target = target(window);
+            assert_eq!(target.focused(), Some(true));
+            target.bounds()
+        })
+    }
+
+    #[gpui::test]
+    fn overflow_y_scrollbar_reveals_keyboard_focus(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Vertical,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(64.));
+        assert_eq!(bounds.right(), px(104.));
+    }
+
+    #[gpui::test]
+    fn overflow_x_scrollbar_reveals_keyboard_focus(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Horizontal,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(52.));
+        assert_eq!(bounds.right(), px(120.));
+    }
+
+    #[gpui::test]
+    fn overflow_scrollbar_reveals_keyboard_focus_on_both_axes(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Both,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom_right(), point(px(120.), px(64.)));
+    }
+
+    #[gpui::test]
+    fn nested_scrollables_reveal_the_translated_target(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Vertical,
+                nested: true,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(80.));
+    }
+
+    #[gpui::test]
+    fn scrollbar_decorations_reveal_keyboard_focus(cx: &mut TestAppContext) {
+        for axis in [
+            ScrollbarAxis::Vertical,
+            ScrollbarAxis::Horizontal,
+            ScrollbarAxis::Both,
+        ] {
+            let handle = ScrollHandle::new();
+            let bounds = tab_into_form(
+                cx,
+                FocusForm {
+                    axis,
+                    nested: false,
+                    overlay: Some(handle.clone()),
+                },
+            );
+            assert_eq!(handle.offset().x < px(0.), axis.has_horizontal());
+            assert_eq!(handle.offset().y < px(0.), axis.has_vertical());
+            assert!(bounds.right() <= px(120.) && bounds.bottom() <= px(64.));
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reveals_the_whole_input_frame(cx: &mut TestAppContext) {
+        use crate::input::{Input, InputState};
+        struct Form(gpui::Entity<InputState>);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::v_flex()
+                    .w(px(220.))
+                    .h(px(92.))
+                    .overflow_y_scrollbar()
+                    .child(plain_row(180.))
+                    .child(
+                        div()
+                            .debug_selector(|| "field".into())
+                            .child(Input::new(&self.0)),
+                    )
+                    .child(plain_row(80.))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let view = cx.new(|_| Form(input));
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        assert!(cx.debug_bounds("field").unwrap().top() >= px(180.));
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("field").unwrap().bottom(), px(92.));
     }
 
     struct SizeFullChildTest;
@@ -1028,6 +1239,40 @@ mod tests {
             px(10.)
         );
         assert!(last_after_scroll_x < last_initial_x);
+    }
+
+    struct OverflowScrollbarBothAxesTest;
+
+    impl Render for OverflowScrollbarBothAxesTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(100.)).h(px(80.)).child(
+                div().size_full().overflow_scrollbar().child(
+                    div()
+                        .w(px(300.))
+                        .h(px(300.))
+                        .debug_selector(|| "both-axes-content".to_string()),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn overflow_scrollbar_scrolls_both_axes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| OverflowScrollbarBothAxesTest);
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(initial.origin, point(px(0.), px(0.)));
+
+        scroll(cx, 10., 10., 0., -50.);
+        let after_vertical = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(after_vertical.origin, point(px(0.), px(-50.)));
+
+        scroll(cx, 10., 10., -40., 0.);
+        let after_horizontal = cx.debug_bounds("both-axes-content").unwrap();
+        assert_eq!(after_horizontal.origin, point(px(-40.), px(-50.)));
     }
 
     #[gpui::test]

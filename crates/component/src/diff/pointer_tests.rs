@@ -6,8 +6,8 @@ use gpui::{
 };
 
 use super::{
-    Diff, DiffLinePosition, DiffSide, DiffSpanHighlight, DiffState, DiffTextPosition,
-    document::fixture, state::DisplayRow,
+    Diff, DiffLinePosition, DiffLineRange, DiffSide, DiffSpanHighlight, DiffState,
+    DiffTextPosition, document::fixture, state::DisplayRow,
 };
 
 type Heard = Rc<RefCell<Vec<(Option<(usize, usize, String)>, bool)>>>;
@@ -226,4 +226,60 @@ fn has_line_counts_folded_lines_but_not_absent_ones(cx: &mut TestAppContext) {
         assert!(!state.has_line(&DiffLinePosition::new("long.txt", DiffSide::Modified, 9000)));
         assert!(!state.has_line(&DiffLinePosition::new("other.txt", DiffSide::Modified, 1)));
     });
+}
+
+struct Annotating {
+    state: Entity<DiffState>,
+    added: Rc<RefCell<Vec<DiffLineRange>>>,
+}
+
+impl Render for Annotating {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let added = self.added.clone();
+        div().w(px(600.)).h(px(400.)).child(
+            Diff::new(&self.state)
+                .size_full()
+                .on_add_annotation(move |range, _, _| added.borrow_mut().push(range.clone())),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_selected_lines_button_annotates_the_whole_selection(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let state =
+        cx.new(|cx| DiffState::new([fixture::modified("file.rs", "", "one\ntwo\nthree\n")], cx));
+    let added = Rc::new(RefCell::new(Vec::new()));
+    // Root paints the window's text selection, which a press clears.
+    let (_, cx) = cx.add_window_view({
+        let (state, added) = (state.clone(), added.clone());
+        move |window, cx| {
+            let view = cx.new(|_| Annotating { state, added });
+            crate::Root::new(view, window, cx)
+        }
+    });
+    let selected = DiffLineRange::new("file.rs", DiffSide::Modified, 1, 3);
+    state.update(cx, |state, cx| {
+        state.set_selected_lines(Some(selected.clone()), cx)
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+
+    for line in [3, 2] {
+        let label = format!("Add annotation to line {line}");
+        let button = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .find(|node| {
+                    node.role() == Some(gpui::Role::Button) && node.label() == Some(label.as_str())
+                })
+                .expect("the button is drawn")
+                .bounds()
+        });
+        cx.simulate_click(button.center(), Default::default());
+        draw(cx);
+    }
+
+    assert_eq!(*added.borrow(), [selected.clone(), selected]);
 }

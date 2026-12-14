@@ -5,6 +5,7 @@
 //! rows; once the table reaches its top/bottom edge (or when the cursor is
 //! outside the table), the outer page scrolls instead.
 
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     scroll::ScrollableElement as _,
     table::{Column, DataTable, TableDelegate, TableState},
@@ -119,6 +120,6 @@ fn main() {
             window.set_window_title("Table in Scrollable");
             cx.new(|cx| Example::new(window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

@@ -148,7 +148,7 @@ fn main() {
                 open_window(WindowOptions::default(), cx, move |_, cx| {
                     cx.new(|cx| SettingsView::new(name, cx))
                 })
-                .expect("failed to open window");
+                .detach_and_log_err(cx);
             }
         });
 }

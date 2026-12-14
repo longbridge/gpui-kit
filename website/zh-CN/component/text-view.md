@@ -168,6 +168,34 @@ TextView::new(&state).on_reveal(move |line, _, _| {
 
 滚动请求只是尽力而为：返回 `Ok(())` 表示范围对当前文本有效、请求已被接受，并不表示视图已经滚动；请求被取消时也不会另行通知。
 
+### 坐标与源码位置
+
+应用自己绘制选区，或者为指针下的词显示卡片时，可以用 `source_offset_for_point` 把窗口坐标换算成 Markdown 源码里的位置，再用 `bounds_for_source_offset` 找到某个源码位置显示在哪里。以源码偏移保存的选区不依赖视图本身：聊天记录可以让选区跨越多条消息，即使这些消息所在的行已经滚出虚拟列表，之后再用 `range_for_source` 和 `set_range_highlights` 画回来。两个方法读取的都是视图上一次绘制时文字的位置，视图设为 `hit_testable` 后才会保留这些信息：
+
+```rust
+use gpui_kit::component::text::{TextView, TextViewState};
+
+// 选区由应用绘制，所以关闭视图自带的选择。
+let state = cx.new(|cx| TextViewState::markdown(source, cx).hit_testable(true));
+TextView::new(&state).selectable(false);
+
+/// 在 `position` 按下时落在源码的哪个位置，以及要绘制的光标。
+fn caret_at(
+    state: &TextViewState,
+    position: Point<Pixels>,
+) -> Option<(usize, Bounds<Pixels>)> {
+    let hit = state.source_offset_for_point(position)?;
+    let caret = state.bounds_for_source_offset(hit.offset(), hit.affinity())?;
+    Some((hit.offset(), caret))
+}
+```
+
+命中结果是离该点最近的光标位置：点在行尾之后时，结果是这一行的末尾；点在两个块之间时，结果落在较近的块里。结果还带有一个 `CaretAffinity`，因为同一个偏移可能对应两个位置。在软换行处，它既是上一行的末尾（`Upstream`），也是下一行的开头（`Downstream`）；在不渲染任何内容的源码里，例如强调符号、链接地址或块之间的空行，它既在前面文字之后，也在后面文字之前。把命中结果的 affinity 传回 `bounds_for_source_offset`，光标就会画在命中的那一侧。
+
+图片、数学公式这类行内插件对象，以及图表这类自定义块，内部没有光标位置。点在这类对象上时，`atom()` 返回绘制它的源码范围，选区可以把它作为一个整体选中，偏移则取离该点较近的那一侧边缘。这类对象边缘的光标与对象一样高。
+
+查询时不会重新排版，所以结果来自上一次绘制，坐标也是那次绘制的窗口坐标。在视图以 `hit_testable` 绘制之前、视图没有绘制时（例如离开窗口，或所在的虚拟列表行已经滚走），以及新内容还没有绘制出来时，两个方法都返回 `None`。点在视图显示区域之外、或者视图是 HTML 时，同样返回 `None`。偏移对应的是 `rendered_text().source()`，因此像使用 `range_for_source` 一样，先确认它与你的偏移所依据的源码一致。不是 `hit_testable` 的视图不会为此保留任何信息。
+
 ## 触摸选择
 
 在触摸屏上，长按会选中手指下的单词，手指按住不放时选区跟随手指移动。抬起手指后，选区上方会出现包含 `复制` 和 `全选` 的编辑菜单，并在选区两端各显示一个拖动 handle。拖动 handle 会移动对应的一端，另一端保持不动；`全选` 选中被按下的那个视图，其 handle 仍可继续调整结果。

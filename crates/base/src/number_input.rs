@@ -101,11 +101,12 @@ impl InputState {
 
 /// Whether `value` sits at or past `bound` in `action`'s direction.
 ///
-/// An empty or unparsable value is never at a bound, because stepping from it
-/// always moves into the range (see [`step_value`]).
+/// An empty or unparsable value has nothing to decrement, so it is at the
+/// `min`; incrementing it starts the value inside the range (see
+/// [`step_value`]).
 fn is_at_bound(value: &str, action: StepAction, bound: f64) -> bool {
     let Ok(value) = value.trim().parse::<f64>() else {
-        return false;
+        return action == StepAction::Decrement;
     };
     match action {
         StepAction::Increment => value >= bound,
@@ -278,7 +279,21 @@ impl RenderOnce for NumberInput {
             })
         });
         self.state.update(cx, |state, _| state.ensure_number_mask());
-        let value = self.state.read(cx).value().parse::<f64>().ok();
+        // A step computed from the value has no single size to report, and a
+        // step that cannot move the value is not reported either.
+        let (value, min, max, step) = {
+            let state = self.state.read(cx);
+            let step = match &state.number_step {
+                Some(NumberStep::Fixed(step)) if step.is_finite() && *step > 0. => Some(*step),
+                _ => None,
+            };
+            (
+                state.value().parse::<f64>().ok(),
+                state.number_min,
+                state.number_max,
+                step,
+            )
+        };
         // A step button that cannot move the value is disabled, so it does not
         // look pressable at the `min`/`max` bound.
         let (decrement_disabled, increment_disabled) = {
@@ -383,6 +398,9 @@ impl RenderOnce for NumberInput {
                 this.aria_label(label)
             })
             .when_some(value, |this, value| this.aria_numeric_value(value))
+            .when_some(min, |this, min| this.aria_min_numeric_value(min))
+            .when_some(max, |this, max| this.aria_max_numeric_value(max))
+            .when_some(step, |this, step| this.aria_numeric_value_step(step))
             .key_context(CONTEXT)
             .on_action({
                 let on_step = on_step.clone();
@@ -408,6 +426,10 @@ impl RenderOnce for NumberInput {
 }
 
 /// Step a numeric string while preserving decimal precision and range direction.
+///
+/// Returns `None` when the step cannot move the value: at or past the bound in
+/// the pressed direction, or decrementing an empty or unparsable value while a
+/// `min` is set.
 pub fn step_value(
     value: &str,
     action: StepAction,
@@ -420,6 +442,9 @@ pub fn step_value(
     }
 
     let current = value.trim().parse::<f64>().ok();
+    if current.is_none() && action == StepAction::Decrement && min.is_some() {
+        return None;
+    }
     let mut new_value = match action {
         StepAction::Increment => current.unwrap_or(0.) + step,
         StepAction::Decrement => current.unwrap_or(0.) - step,
@@ -458,8 +483,8 @@ mod tests {
     use crate::theme::Theme;
     use gpui::Focusable as _;
     use gpui::{
-        AppContext as _, Context, Entity, Modifiers, MouseButton, Render, TestAppContext,
-        VisualTestContext, point, px,
+        AppContext as _, Context, Element as _, Entity, Modifiers, MouseButton, Render,
+        TestAppContext, VisualTestContext, accesskit, point, px,
     };
 
     struct StepperHarness {
@@ -484,16 +509,20 @@ mod tests {
     fn pressing_a_step_button_never_takes_focus_off_the_editor(cx: &mut TestAppContext) {
         cx.update(crate::init);
 
-        let mut created: Option<Entity<InputState>> = None;
+        let created_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.set_global(Theme::default());
-                let state = cx.new(|cx| InputState::new(window, cx).step(1.));
-                created = Some(state.clone());
-                cx.new(|_| StepperHarness { state })
+            cx.open_window(Default::default(), {
+                let created_slot = created_slot.clone();
+                move |window, cx| {
+                    cx.set_global(Theme::default());
+                    let state = cx.new(|cx| InputState::new(window, cx).step(1.));
+                    *created_slot.borrow_mut() = Some(state.clone());
+                    cx.new(|_| StepperHarness { state })
+                }
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let created = created_slot.take();
         let state = created.unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
 
@@ -544,6 +573,50 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn projects_the_value_range_and_step_to_accessibility(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            cx.set_global(Theme::default());
+            let render_node = |state: &Entity<InputState>, window: &mut Window, cx: &mut App| {
+                let mut node = accesskit::Node::new(Role::SpinButton);
+                NumberInput::new(state)
+                    .render(window, cx)
+                    .into_element()
+                    .write_a11y_info(&mut node);
+                node
+            };
+
+            let state = cx.new(|cx| InputState::new(window, cx).min(0.).max(10.).step(2.));
+            state.update(cx, |state, cx| state.set_value("4", window, cx));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value(), Some(4.));
+            assert_eq!(node.min_numeric_value(), Some(0.));
+            assert_eq!(node.max_numeric_value(), Some(10.));
+            assert_eq!(node.numeric_value_step(), Some(2.));
+
+            // No bounds are reported where none are set, and no step where it
+            // depends on the value.
+            let state = cx.new(|cx| InputState::new(window, cx).step_by(|_, _, _| 1.));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.min_numeric_value(), None);
+            assert_eq!(node.max_numeric_value(), None);
+            assert_eq!(node.numeric_value_step(), None);
+
+            // A step that cannot move the value is not reported, and a step
+            // set after construction is.
+            let state = cx.new(|cx| InputState::new(window, cx).step(0.));
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value_step(), None);
+            state.update(cx, |state, cx| {
+                state.set_step(NumberStep::Fixed(0.5), window, cx)
+            });
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value_step(), Some(0.5));
+        });
+    }
+
     #[test]
     fn stepping_preserves_precision_and_directional_bounds() {
         assert_eq!(
@@ -582,8 +655,11 @@ mod tests {
         assert!(!is_at_bound("0.1", StepAction::Decrement, 0.));
         assert!(!is_at_bound("1000", StepAction::Decrement, 10.));
 
-        // Stepping from an empty or intermediate value moves into the range.
+        // Incrementing an empty or intermediate value moves into the range,
+        // but with a `min` there is nothing to decrement.
         assert!(!is_at_bound("", StepAction::Increment, 0.));
-        assert!(!is_at_bound("-", StepAction::Decrement, 0.));
+        assert!(!is_at_bound("-", StepAction::Increment, 0.));
+        assert!(is_at_bound("", StepAction::Decrement, 0.));
+        assert!(is_at_bound("-", StepAction::Decrement, -10.));
     }
 }

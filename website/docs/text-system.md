@@ -57,7 +57,7 @@ fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| TextLab))
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
     });
 }
 ```
@@ -126,7 +126,7 @@ fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| CanvasTextLab))
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
     });
 }
 ```

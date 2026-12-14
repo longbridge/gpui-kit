@@ -39,6 +39,8 @@ mod diff;
 mod disclosure;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod dock;
+#[cfg(all(feature = "driver", feature = "component"))]
+mod driver;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod environment;
 #[cfg(feature = "test-support")]
