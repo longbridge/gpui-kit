@@ -10,7 +10,7 @@ Use the [tested application recipe](recipes.md) for complete examples and their 
 
 ```toml
 [dependencies]
-gpui-kit = "0.12" # re-exports GPUI, platform, base, component and the default icons; Shell is a separate host dependency
+gpui-kit = "1" # re-exports GPUI, platform, base, component and the default icons; Shell is a separate host dependency
 ```
 
 ### 2. Initialization

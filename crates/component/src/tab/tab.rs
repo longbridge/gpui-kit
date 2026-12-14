@@ -722,6 +722,11 @@ impl Tab {
         self
     }
 
+    pub(super) fn set_position(mut self, position: usize, size: usize) -> Self {
+        self.base = self.base.set_position(position, size);
+        self
+    }
+
     /// Set if the tab bar has a prefix.
     pub(crate) fn tab_bar_prefix(mut self, tab_bar_prefix: bool) -> Self {
         self.tab_bar_prefix = Some(tab_bar_prefix);

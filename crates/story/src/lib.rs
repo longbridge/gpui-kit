@@ -763,6 +763,7 @@ impl StoryState {
             "PopoverStory" => story!(PopoverStory),
             "ProgressStory" => story!(ProgressStory),
             "ResizableStory" => story!(ResizableStory),
+            "RevealTabFocusStory" => story!(RevealTabFocusStory),
             "ScrollbarStory" => story!(ScrollbarStory),
             "SwitchStory" => story!(SwitchStory),
             "DataTableStory" => story!(DataTableStory),

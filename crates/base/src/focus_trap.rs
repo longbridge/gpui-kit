@@ -23,6 +23,11 @@ pub trait FocusTrapElement: InteractiveElement + Sized {
     /// 2. When Tab/Shift-Tab is pressed, Root intercepts the event
     /// 3. If focus would leave the container, it cycles back to the beginning/end
     ///
+    /// The container uses the `id` passed to `focus_trap` as its [`ElementId`],
+    /// replacing any earlier `.id(...)` on the container. This id is part of
+    /// the global path used for element state and test lookups. Pass the id
+    /// you want to use for those lookups directly to `focus_trap`.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -30,7 +35,8 @@ pub trait FocusTrapElement: InteractiveElement + Sized {
     ///     .child(Button::new("btn1").label("Button 1"))
     ///     .child(Button::new("btn2").label("Button 2"))
     ///     .child(Button::new("btn3").label("Button 3"))
-    ///     .focus_trap("trap1", &self.container_focus_handle)
+    ///     // "settings-dialog" is both the trap id and the container's ElementId
+    ///     .focus_trap("settings-dialog", &self.container_focus_handle)
     /// // Pressing Tab will cycle: btn1 -> btn2 -> btn3 -> btn1
     /// // Focus will not escape to elements outside this container
     /// ```

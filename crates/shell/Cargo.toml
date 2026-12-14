@@ -1,7 +1,7 @@
 [package]
 name = "gpui-shell"
 description = "A scriptable application runtime for GPUI, built on gpui-base."
-version = "0.13.0"
+version = "1.0.0"
 keywords = ["desktop", "gpui", "javascript", "runtime"]
 license = "Apache-2.0"
 publish = true
@@ -21,7 +21,7 @@ path = "src/bin/gpui-shell.rs"
 # The default engine, Zed's GPUI through the `gpui-pre` crates.
 gpui-pre = [
     "dep:gpui",
-    "gpui-fast?/windows-manifest-provided-by-host",
+    "gpui-fast-platform?/windows-manifest-provided-by-host",
     "dep:gpui_platform",
     "gpui-base/gpui-pre",
     "gpui-fps/gpui-pre",
@@ -70,7 +70,7 @@ gpui-webview = { workspace = true, optional = true }
 # Not named in the source: `gpui-webview` takes its GPUI types from the Kit, whose backend
 # follows the runtime's `gpui-fast`. It stays non-optional because GPUI's macros route their
 # paths through `gpui_kit` whenever the manifest lists it, enabled or not.
-gpui-kit = { path = "../kit", version = "0.13.0", default-features = false, features = ["x11"] }
+gpui-kit = { path = "../kit", version = "1.0.0", default-features = false, features = ["x11"] }
 wry = { version = "0.57.3", optional = true }
 
 # Keep bindings, JIT runtime and vendored standard modules on the same crates.io release.
@@ -114,7 +114,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-gpui-fast = { workspace = true, features = ["test-support", "windows-manifest-provided-by-host"] }
+gpui-fast = { workspace = true, features = ["test-support"] }
 gpui-base = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }
 

@@ -100,7 +100,7 @@ GPUI Kit 从第一天起就用于构建 [Longbridge Pro](https://longbridge.com/
 
 ```toml
 [dependencies]
-gpui-kit = "0.12"
+gpui-kit = "1"
 ```
 
 `gpui-kit` 始终引入 GPUI 和 `gpui-base`；`gpui-component` 和默认图标集默认开启。如需关闭默认 feature，请显式选择后端（`gpui-pre` 或 `gpui-fast`）和所需的层。`gpui-component` 的 feature（`inspector`、`decimal`、`tree-sitter` 及各 `tree-sitter-<language>`）在 `gpui-kit` 上同名可用。
@@ -112,7 +112,7 @@ Kit 层统一选择 [GPUI Fast](https://github.com/longbridge/gpui-fast)：
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", features = ["gpui-fast"] }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
 ```
 
 原有导入、初始化流程和测试宏保持不变，应用无需 `[patch]` 或 crate 别名。
@@ -121,7 +121,7 @@ gpui-kit = { version = "0.12", features = ["gpui-fast"] }
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 ```
 
 Cargo features 是累加的。如果依赖图中的任一 crate 启用了 `gpui-pre`（例如使用默认 feature 依赖其他 Kit crate），

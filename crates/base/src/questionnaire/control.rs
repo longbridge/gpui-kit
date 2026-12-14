@@ -79,7 +79,8 @@ impl QuestionnaireChoiceControl {
                         this.aria_description(description)
                     })
                     .when_some(position, |this, (position, total)| {
-                        this.aria_position_in_set(position).aria_size_of_set(total)
+                        this.aria_position_in_set(position - 1)
+                            .aria_size_of_set(total)
                     })
                     .when_some(focus_handle, |this, focus_handle| {
                         this.track_focus(&focus_handle)
@@ -118,5 +119,38 @@ impl QuestionnaireChoiceControl {
                     }),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::questionnaire::{QuestionnaireChoiceDefinition, QuestionnaireItemDefinition};
+    use gpui::{AppContext as _, Element as _, IntoElement as _, RenderOnce as _, Role, accesskit};
+
+    #[gpui::test]
+    fn checkboxes_count_from_the_first_enabled_choice(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let item = QuestionnaireItemDefinition::new("colors", "Colors")
+                .with_multiple(true)
+                .with_choices([
+                    QuestionnaireChoiceDefinition::new("gray", "Gray").with_disabled(true),
+                    QuestionnaireChoiceDefinition::new("red", "Red"),
+                    QuestionnaireChoiceDefinition::new("blue", "Blue"),
+                ]);
+            let state = cx.new(|cx| QuestionnaireState::new(vec![item], cx).unwrap());
+            let QuestionnaireChoiceControl::Checkbox(checkbox) =
+                QuestionnaireChoiceControl::new(&state, "colors", "red", "red", cx).unwrap()
+            else {
+                panic!("expected a checkbox");
+            };
+            let mut node = accesskit::Node::new(Role::CheckBox);
+            checkbox
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+            assert_eq!(node.position_in_set(), Some(0));
+            assert_eq!(node.size_of_set(), Some(2));
+        });
     }
 }

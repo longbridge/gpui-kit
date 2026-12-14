@@ -119,7 +119,7 @@ commercial desktop application rather than designed in isolation.
 
 ```toml
 [dependencies]
-gpui-kit = "0.12"
+gpui-kit = "1"
 ```
 
 `gpui-kit` always brings in GPUI and `gpui-base`; `gpui-component` and the
@@ -135,7 +135,7 @@ for the core, native platforms, WebAssembly, and every enabled Kit layer:
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", features = ["gpui-fast"] }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
 ```
 
 Keep the same imports, initialization, and test macros; no application `[patch]`
@@ -145,7 +145,7 @@ skip compiling upstream GPUI, turn default features off and list the ones you us
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 ```
 
 Upstream GPUI still compiles if any crate in your graph enables `gpui-pre`, for
