@@ -111,6 +111,15 @@ pub trait WindowExt: Sized {
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
 
+    /// Closes `id` only if it is the top active dialog in this window.
+    /// Returns `false` without changing focus or closing anything otherwise.
+    /// Dialogs playing their exit transition are no longer active.
+    /// Implementations without access to the dialog stack return `false` by default.
+    fn close_dialog_if_top(&mut self, id: DialogId, cx: &mut App) -> bool {
+        let _ = (id, cx);
+        false
+    }
+
     /// Closes the Dialog `id` returned by [`WindowExt::open_dialog`], even when other
     /// dialogs are open above it. Focus stays where it is unless that dialog is the top one.
     /// Does nothing when it is already closed.
@@ -209,6 +218,13 @@ impl WindowExt for Window {
     fn close_dialog(&mut self, cx: &mut App) {
         WindowState::update(self, cx, |root, window, cx| {
             root.close_dialog(window, cx);
+        })
+    }
+
+    #[inline]
+    fn close_dialog_if_top(&mut self, id: DialogId, cx: &mut App) -> bool {
+        WindowState::update(self, cx, |root, window, cx| {
+            root.close_dialog_if_top(id, window, cx)
         })
     }
 
