@@ -4407,7 +4407,7 @@ impl ShellRuntime {
         let pixels = event.delta.pixel_delta(line_height);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(lines) => Some(lines),
-            gpui::ScrollDelta::Pixels(_) => None,
+            _ => None,
         };
         let position = event.position;
         let modifiers = event.modifiers;

@@ -1,11 +1,11 @@
 [package]
 name = "gpui-kit-native-http"
-version = "0.13.0"
+version = "1.0.0"
 edition.workspace = true
 publish = false
 
 [features]
-default = ["dep:gpui", "gpui-fast?/windows-manifest-provided-by-host"]
+default = ["dep:gpui"]
 gpui-fast = ["dep:gpui-fast"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
