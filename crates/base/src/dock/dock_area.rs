@@ -110,6 +110,7 @@ pub struct DockArea {
     panels: HashMap<PanelId, Arc<dyn PanelView>>,
 
     locked: bool,
+    center_emptiable: bool,
     zoomed: Option<Zoomed>,
     center_min_size: Size<Pixels>,
     focus_handle: FocusHandle,
@@ -143,6 +144,7 @@ impl DockArea {
             splits: HashMap::new(),
             panels: HashMap::new(),
             locked: false,
+            center_emptiable: false,
             zoomed: None,
             center_min_size: size(PANEL_MIN_SIZE, PANEL_MIN_SIZE),
             focus_handle: cx.focus_handle(),
@@ -249,6 +251,27 @@ impl DockArea {
         self.locked = locked;
         // The lock is one of the facts every group is told, so it only takes
         // effect once the groups have been re-told.
+        self.reconcile(window, cx);
+    }
+
+    /// Whether the center may close its last panel and be left empty.
+    pub fn is_center_emptiable(&self) -> bool {
+        self.center_emptiable
+    }
+
+    /// Let the center close its last panel, for a host that draws its own
+    /// empty state. Off by default. Docks are unaffected: a dock's last panel
+    /// still cannot be closed, and no last panel can be dragged out.
+    pub fn set_center_emptiable(
+        &mut self,
+        emptiable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.center_emptiable == emptiable {
+            return;
+        }
+        self.center_emptiable = emptiable;
         self.reconcile(window, cx);
     }
 }
@@ -1152,12 +1175,20 @@ impl DockArea {
         // applying it needs `&mut self` to fill the caches.
         let mut plans = Vec::new();
         let visible = |node: &PaneNode| self.is_node_visible(node, cx);
-        plan_tree(&self.center, false, self.locked, &visible, &mut plans);
+        plan_tree(
+            &self.center,
+            false,
+            self.locked,
+            self.center_emptiable,
+            &visible,
+            &mut plans,
+        );
         for pane in self.docks.values() {
             plan_tree(
                 &pane.tree,
                 !pane.dock.is_open(),
                 self.locked,
+                false,
                 &visible,
                 &mut plans,
             );
@@ -1655,13 +1686,22 @@ impl DockArea {
     /// Visit every group with the constraints its place in the dock calls for.
     fn for_each_group_constraints(&self, cx: &App, f: &mut dyn FnMut(NodeId, TabGroupConstraints)) {
         let visible = |node: &PaneNode| self.is_node_visible(node, cx);
-        each_group_constraints(self.center.root(), true, false, self.locked, &visible, f);
+        each_group_constraints(
+            self.center.root(),
+            true,
+            false,
+            self.locked,
+            self.center_emptiable,
+            &visible,
+            f,
+        );
         for pane in self.docks.values() {
             each_group_constraints(
                 pane.tree.root(),
                 true,
                 !pane.dock.is_open(),
                 self.locked,
+                false,
                 &visible,
                 f,
             );
@@ -1940,11 +1980,20 @@ fn plan_tree(
     tree: &PaneTree,
     collapsed: bool,
     locked: bool,
+    emptiable: bool,
     visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
     // The root has nothing beside it by definition.
-    plan_node(tree.root(), true, collapsed, locked, visible, out);
+    plan_node(
+        tree.root(),
+        true,
+        collapsed,
+        locked,
+        emptiable,
+        visible,
+        out,
+    );
 }
 
 fn plan_node(
@@ -1952,6 +2001,7 @@ fn plan_node(
     alone: bool,
     collapsed: bool,
     locked: bool,
+    emptiable: bool,
     visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
@@ -1969,7 +2019,15 @@ fn plan_node(
             });
             let children_alone = children_alone(alone, children, visible);
             for child in children {
-                plan_node(child, children_alone, collapsed, locked, visible, out);
+                plan_node(
+                    child,
+                    children_alone,
+                    collapsed,
+                    locked,
+                    emptiable,
+                    visible,
+                    out,
+                );
             }
         }
         PaneRef::Tabs { panels, active_ix } => out.push(ContainerPlan::Group {
@@ -1978,7 +2036,8 @@ fn plan_node(
             active_ix,
             constraints: TabGroupConstraints::in_split(alone)
                 .dock_locked(locked)
-                .collapsed(collapsed),
+                .collapsed(collapsed)
+                .emptiable(emptiable),
         }),
     }
 }
@@ -1995,6 +2054,7 @@ fn each_group_constraints(
     alone: bool,
     collapsed: bool,
     locked: bool,
+    emptiable: bool,
     visible: &dyn Fn(&PaneNode) -> bool,
     f: &mut dyn FnMut(NodeId, TabGroupConstraints),
 ) {
@@ -2002,14 +2062,23 @@ fn each_group_constraints(
         PaneRef::Split { children, .. } => {
             let children_alone = children_alone(alone, children, visible);
             for child in children {
-                each_group_constraints(child, children_alone, collapsed, locked, visible, f);
+                each_group_constraints(
+                    child,
+                    children_alone,
+                    collapsed,
+                    locked,
+                    emptiable,
+                    visible,
+                    f,
+                );
             }
         }
         PaneRef::Tabs { .. } => f(
             node.id(),
             TabGroupConstraints::in_split(alone)
                 .dock_locked(locked)
-                .collapsed(collapsed),
+                .collapsed(collapsed)
+                .emptiable(emptiable),
         ),
     }
 }
@@ -4004,6 +4073,129 @@ mod tests {
             "the close intent was applied to the tree"
         );
         assert!(drain(&log).contains(&("Alpha", PanelSignal::Removed)));
+    }
+
+    /// A center with one panel beside a one-panel left dock, plus the center's
+    /// group, the dock's group and the center panel's id.
+    fn lone_center_and_dock(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<DockArea>,
+        Entity<TabGroup>,
+        Entity<TabGroup>,
+        PanelId,
+        &mut VisualTestContext,
+    ) {
+        let (area, cx) = setup(cx);
+        let alpha = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let left = TestPanel::new("Left", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(DockLayout::tabs().panel(alpha.clone()), window, cx);
+                area.set_dock(
+                    DockPlacement::Left,
+                    DockLayout::tabs().panel(left),
+                    window,
+                    cx,
+                );
+            });
+            alpha
+        });
+        cx.run_until_parked();
+
+        let center = group_of(&area, 0, cx);
+        let left = cx.read(|cx| {
+            let area = area.read(cx);
+            let node = area.layout(DockPlacement::Left).unwrap().root().id();
+            area.groups.get(&node).unwrap().entity.clone()
+        });
+        (area, center, left, panel_id_of(&alpha), cx)
+    }
+
+    fn set_center_emptiable(area: &Entity<DockArea>, emptiable: bool, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_center_emptiable(emptiable, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whether the menu's Close and the tab's close button are offered for
+    /// `panel`, and whether it can be dragged out.
+    fn close_gates(
+        group: &Entity<TabGroup>,
+        panel: PanelId,
+        cx: &mut VisualTestContext,
+    ) -> (bool, bool, bool) {
+        cx.read(|cx| {
+            let context = group.read(cx).context(cx);
+            (
+                context.is_closable(),
+                context.is_panel_closable(panel, cx),
+                context.is_draggable(),
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn an_emptiable_center_closes_its_last_panel(cx: &mut TestAppContext) {
+        let (area, center, left, alpha, cx) = lone_center_and_dock(cx);
+        let left_panel = cx.read(|cx| {
+            left.read(cx)
+                .context(cx)
+                .active_panel()
+                .unwrap()
+                .panel_id(cx)
+        });
+
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (false, false, false),
+            "off by default, the center keeps its last panel"
+        );
+
+        set_center_emptiable(&area, true, cx);
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (true, true, false),
+            "the menu and the tab may close it, but it still cannot be dragged out"
+        );
+        assert_eq!(
+            close_gates(&left, left_panel, cx),
+            (false, false, false),
+            "a dock's last panel stays"
+        );
+
+        cx.update(|_, cx| center.update(cx, |group, cx| group.close_panel(alpha, cx)));
+        cx.run_until_parked();
+        assert!(
+            is_center_empty(&area, cx),
+            "closing it leaves the center empty"
+        );
+    }
+
+    #[gpui::test]
+    fn an_emptiable_center_keeps_a_zoomed_or_switched_off_last_panel(cx: &mut TestAppContext) {
+        let (area, center, _left, alpha, cx) = lone_center_and_dock(cx);
+        set_center_emptiable(&area, true, cx);
+
+        let node = child_node(&area, 0, cx);
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_in(node, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (false, false, false),
+            "zoomed, the group is locked"
+        );
+
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_out(window, cx)));
+        set_center_emptiable(&area, false, cx);
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (false, false, false),
+            "switched off again, the last panel stays"
+        );
     }
 
     #[gpui::test]
