@@ -317,3 +317,7 @@ impl Install {
     }
 }
 ```
+
+## Theme renderer
+
+`ThemeRegistry::set_progress_indicator` replaces the artwork for both `Progress` and `ProgressCircle`. Components retain layout and numeric accessibility; distinguish bar and compact layouts using `ProgressIndicatorContext::variant()`. See [Spinner](./spinner#three-independent-theme-renderers).

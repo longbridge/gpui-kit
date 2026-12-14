@@ -1,3 +1,4 @@
+use super::{ProgressIndicatorContext, ProgressIndicatorVariant};
 use crate::{ActiveTheme, Sizable, Size, StyledExt};
 use gpui::Bounds;
 use gpui::prelude::FluentBuilder as _;
@@ -151,6 +152,40 @@ impl RenderOnce for ProgressCircle {
         let value = self.value;
         let loading = self.loading;
         let accessibility_label = self.accessibility_label;
+        let color = self.color.unwrap_or(cx.theme().progress_bar);
+        let side = match self.size {
+            Size::XSmall => px(8.),
+            Size::Small => px(12.),
+            Size::Medium => px(16.),
+            Size::Large => px(20.),
+            Size::Size(s) => s * 0.75,
+        };
+        if let Some(indicator) = ProgressIndicatorContext::new(
+            ProgressIndicatorVariant::Compact,
+            Size::Size(side),
+            color,
+            (!loading).then_some(value),
+            gpui_base::LayoutDirection::global(cx).is_rtl(),
+        )
+        .render(window, cx)
+        {
+            return BaseProgress::new(self.id)
+                .value(value)
+                .indeterminate(loading)
+                .when_some(accessibility_label, |this, label| {
+                    this.accessibility_label(label)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .line_height(relative(1.))
+                .relative()
+                .size(side)
+                .refine_style(&self.style)
+                .child(gpui::div().absolute().size_full().child(indicator))
+                .children(self.children)
+                .into_any_element();
+        }
         let animated_value = transition(
             (self.id.clone(), "value"),
             value,

@@ -1,4 +1,5 @@
-use crate::spinner::{LoadingIndicatorContext, LoadingIndicatorRenderer};
+use crate::progress::ProgressIndicatorContext;
+use crate::spinner::{IndicatorRenderer, LoadingIndicatorContext};
 use crate::{Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeSet, highlighter::HighlightTheme};
 #[allow(unused)]
 use anyhow::Result;
@@ -93,7 +94,9 @@ pub struct ThemeRegistry {
     /// The files in `themes_dir` that did not load, with why.
     failed_files: Vec<ThemeLoadError>,
     has_custom_themes: bool,
-    loading_indicators: HashMap<SharedString, LoadingIndicatorRenderer>,
+    loading_indicators: HashMap<SharedString, IndicatorRenderer<LoadingIndicatorContext>>,
+    refresh_indicators: HashMap<SharedString, IndicatorRenderer<LoadingIndicatorContext>>,
+    progress_indicators: HashMap<SharedString, IndicatorRenderer<ProgressIndicatorContext>>,
 }
 
 impl Global for ThemeRegistry {}
@@ -126,7 +129,7 @@ impl ThemeRegistry {
         render: impl Fn(LoadingIndicatorContext, &mut Window, &mut App) -> E + 'static,
     ) {
         self.loading_indicators
-            .insert(theme.into(), LoadingIndicatorRenderer::new(render));
+            .insert(theme.into(), IndicatorRenderer::new(render));
     }
 
     /// Removes a theme's loading indicator, restoring the built-in spinner.
@@ -136,8 +139,67 @@ impl ThemeRegistry {
         self.loading_indicators.remove(theme).is_some()
     }
 
-    pub(crate) fn loading_indicator(&self, theme: &str) -> Option<LoadingIndicatorRenderer> {
+    pub(crate) fn loading_indicator(
+        &self,
+        theme: &str,
+    ) -> Option<IndicatorRenderer<LoadingIndicatorContext>> {
         self.loading_indicators.get(theme).cloned()
+    }
+
+    /// Registers/replaces the renderer for RefreshIndicator in a named theme.
+    ///
+    /// Independent of the spinner and other indicator registrations. Render fresh
+    /// artwork, honor reduced motion, and do not return the same theme-aware
+    /// component recursively. Register each light/dark theme name separately.
+    /// Registrations survive theme-file reloads. Unregistered variants keep
+    /// their built-in rendering. Progress artwork must fill its allocated frame.
+    pub fn set_refresh_indicator<E: IntoElement>(
+        &mut self,
+        theme: impl Into<SharedString>,
+        render: impl Fn(LoadingIndicatorContext, &mut Window, &mut App) -> E + 'static,
+    ) {
+        self.refresh_indicators
+            .insert(theme.into(), IndicatorRenderer::new(render));
+    }
+
+    /// Removes the theme's refresh renderer, returning whether one existed.
+    pub fn remove_refresh_indicator(&mut self, theme: &str) -> bool {
+        self.refresh_indicators.remove(theme).is_some()
+    }
+
+    pub(crate) fn refresh_indicator(
+        &self,
+        theme: &str,
+    ) -> Option<IndicatorRenderer<LoadingIndicatorContext>> {
+        self.refresh_indicators.get(theme).cloned()
+    }
+
+    /// Registers/replaces the renderer for Progress and ProgressCircle in a named theme.
+    ///
+    /// Independent of the spinner and other indicator registrations. Render fresh
+    /// artwork, honor reduced motion, and do not return the same theme-aware
+    /// component recursively. Register each light/dark theme name separately.
+    /// Registrations survive theme-file reloads. Unregistered variants keep
+    /// their built-in rendering. Progress artwork must fill its allocated frame.
+    pub fn set_progress_indicator<E: IntoElement>(
+        &mut self,
+        theme: impl Into<SharedString>,
+        render: impl Fn(ProgressIndicatorContext, &mut Window, &mut App) -> E + 'static,
+    ) {
+        self.progress_indicators
+            .insert(theme.into(), IndicatorRenderer::new(render));
+    }
+
+    /// Removes the theme's progress renderer, returning whether one existed.
+    pub fn remove_progress_indicator(&mut self, theme: &str) -> bool {
+        self.progress_indicators.remove(theme).is_some()
+    }
+
+    pub(crate) fn progress_indicator(
+        &self,
+        theme: &str,
+    ) -> Option<IndicatorRenderer<ProgressIndicatorContext>> {
+        self.progress_indicators.get(theme).cloned()
     }
 
     /// Watch themes directory.

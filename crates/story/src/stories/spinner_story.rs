@@ -3,13 +3,14 @@ use std::time::Duration;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable, Size, ThemeRegistry,
     button::Button,
-    spinner::{LoadingIndicatorContext, Spinner},
+    progress::{Progress, ProgressCircle, ProgressIndicatorContext, ProgressIndicatorVariant},
+    spinner::{LoadingIndicatorContext, RefreshIndicator, Spinner},
     v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext, Context, Entity, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, bounce, ease_in_out,
-    ease_out_quint, linear, prelude::FluentBuilder as _, px,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, bounce, div,
+    ease_in_out, ease_out_quint, linear, prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::{ChangeStorySize, section, story_toolbar};
@@ -35,6 +36,24 @@ fn theme_indicator(indicator: LoadingIndicatorContext, _: &mut Window, _: &mut A
                 icon.opacity(INDICATOR_MIN_OPACITY + (1. - INDICATOR_MIN_OPACITY) * pulse)
             },
         )
+        .into_any_element()
+}
+
+fn theme_progress(indicator: ProgressIndicatorContext, _: &mut Window, _: &mut App) -> AnyElement {
+    let value = indicator.value().unwrap_or(35.) / 100.;
+    div()
+        .relative()
+        .size_full()
+        .bg(indicator.color().opacity(0.2))
+        .child(div().absolute().bg(indicator.color()).map(|fill| {
+            match indicator.variant() {
+                ProgressIndicatorVariant::Bar => fill
+                    .h_full()
+                    .w(relative(value))
+                    .when(indicator.is_rtl(), |fill| fill.right_0()),
+                _ => fill.w_full().h(relative(value)).bottom_0(),
+            }
+        }))
         .into_any_element()
 }
 
@@ -101,8 +120,10 @@ impl Render for SpinnerStory {
                             .label(USE_THEME_INDICATOR_LABEL)
                             .on_click(|_, _, cx| {
                                 let theme = cx.theme().theme_name().clone();
-                                ThemeRegistry::global_mut(cx)
-                                    .set_loading_indicator(theme, theme_indicator);
+                                let registry = ThemeRegistry::global_mut(cx);
+                                registry.set_loading_indicator(theme.clone(), theme_indicator);
+                                registry.set_refresh_indicator(theme.clone(), theme_indicator);
+                                registry.set_progress_indicator(theme, theme_progress);
                             }),
                     )
                     .child(
@@ -110,10 +131,24 @@ impl Render for SpinnerStory {
                             .label(USE_DEFAULT_INDICATOR_LABEL)
                             .on_click(|_, _, cx| {
                                 let theme = cx.theme().theme_name().clone();
-                                ThemeRegistry::global_mut(cx).remove_loading_indicator(&theme);
+                                let registry = ThemeRegistry::global_mut(cx);
+                                registry.remove_loading_indicator(&theme);
+                                registry.remove_refresh_indicator(&theme);
+                                registry.remove_progress_indicator(&theme);
                             }),
                     )
                     .child(Spinner::new().with_size(self.size))
+                    .child(RefreshIndicator::new().with_size(self.size))
+                    .child(
+                        ProgressCircle::new("theme-progress")
+                            .value(self.value)
+                            .with_size(self.size),
+                    )
+                    .child(
+                        div()
+                            .w_32()
+                            .child(Progress::new("theme-progress-bar").value(self.value)),
+                    )
                     .child(
                         Button::new("theme-loading-button")
                             .loading(true)

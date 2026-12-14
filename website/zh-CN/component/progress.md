@@ -313,3 +313,7 @@ impl Install {
     }
 }
 ```
+
+## 主题 Renderer
+
+`ThemeRegistry::set_progress_indicator` 可同时替换 `Progress` 和 `ProgressCircle` 的图形。组件仍负责布局和数值无障碍信息；通过 `ProgressIndicatorContext::variant()` 区分进度条与紧凑视图。详见 [Spinner](./spinner#三种独立的主题-renderer)。

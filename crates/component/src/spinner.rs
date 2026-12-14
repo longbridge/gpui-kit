@@ -28,32 +28,27 @@ impl LoadingIndicatorContext {
     }
 }
 
-type RenderLoadingIndicator = dyn Fn(LoadingIndicatorContext, &mut Window, &mut App) -> AnyElement;
+type RenderIndicator<C> = dyn Fn(C, &mut Window, &mut App) -> AnyElement;
 
 #[derive(Clone)]
-pub(crate) struct LoadingIndicatorRenderer(Rc<RenderLoadingIndicator>);
+pub(crate) struct IndicatorRenderer<C>(Rc<RenderIndicator<C>>);
 
-impl fmt::Debug for LoadingIndicatorRenderer {
+impl<C> fmt::Debug for IndicatorRenderer<C> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("LoadingIndicatorRenderer")
+        formatter.write_str("IndicatorRenderer")
     }
 }
 
-impl LoadingIndicatorRenderer {
+impl<C: 'static> IndicatorRenderer<C> {
     pub(crate) fn new<E: IntoElement>(
-        render: impl Fn(LoadingIndicatorContext, &mut Window, &mut App) -> E + 'static,
+        render: impl Fn(C, &mut Window, &mut App) -> E + 'static,
     ) -> Self {
         Self(Rc::new(move |indicator, window, cx| {
             render(indicator, window, cx).into_any_element()
         }))
     }
 
-    fn render(
-        &self,
-        indicator: LoadingIndicatorContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    pub(crate) fn render(&self, indicator: C, window: &mut Window, cx: &mut App) -> AnyElement {
         (self.0)(indicator, window, cx)
     }
 }
@@ -146,6 +141,63 @@ impl RenderOnce for Spinner {
                         },
                     ),
             )
+            .into_any_element()
+    }
+}
+
+/// A theme-aware refresh/synchronization indicator. Render it while work is pending.
+///
+/// Uses the theme's refresh renderer, independently of its loading renderer.
+/// Without a registration it spins the built-in refresh icon.
+#[derive(IntoElement)]
+pub struct RefreshIndicator {
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl RefreshIndicator {
+    /// Creates a refresh indicator with the default icon size.
+    pub fn new() -> Self {
+        Self {
+            size: Size::default(),
+            color: None,
+        }
+    }
+
+    /// Sets an explicit color; otherwise the surrounding text color is inherited.
+    pub fn color(mut self, color: impl Into<Hsla>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+}
+
+impl Sizable for RefreshIndicator {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
+    }
+}
+
+impl RenderOnce for RefreshIndicator {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let renderer = cx.try_global::<Theme>().and_then(|theme| {
+            cx.try_global::<ThemeRegistry>()?
+                .refresh_indicator(theme.theme_name())
+        });
+        if let Some(renderer) = renderer {
+            return renderer.render(
+                LoadingIndicatorContext {
+                    size: self.size,
+                    color: self.color,
+                },
+                window,
+                cx,
+            );
+        }
+        Spinner::new()
+            .icon(IconName::RefreshCw)
+            .with_size(self.size)
+            .when_some(self.color, |spinner, color| spinner.color(color))
             .into_any_element()
     }
 }

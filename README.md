@@ -287,4 +287,4 @@ Documentation prose and original illustrations in the Docs, Base, Component, and
 - UI design based on [shadcn/ui](https://ui.shadcn.com), some from [Reui](https://reui.io).
 - Icons from [Lucide](https://lucide.dev).
 
-The `Button::active` contribution used AI assistance from Anthropic for the original proposal and OpenAI for the corrected implementation, tests and documentation; the theme loading-indicator renderer, its tests, Story example and English/Chinese documentation were created with AI assistance from OpenAI.
+The `Button::active` contribution used AI assistance from Anthropic for the original proposal and OpenAI for the corrected implementation, tests and documentation; the theme loading, progress and refresh renderers, their tests, Story example and English/Chinese documentation were created with AI assistance from OpenAI.

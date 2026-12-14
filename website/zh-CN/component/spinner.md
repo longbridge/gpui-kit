@@ -109,7 +109,7 @@ ThemeRegistry::global_mut(cx).set_loading_indicator(name, |indicator, _, _| {
 
 显式指定的 `Spinner::icon`、`Spinner::ease` 和 `Button::loading_icon`
 保留原来的表现。若回调返回 Spinner，必须显式指定图标或缓动函数，避免递归调用自身。
-Skeleton 占位和确定进度的指示器继续使用各自原有的渲染方式。
+Skeleton 占位保持独立；进度指示器使用单独注册的主题 Renderer。
 
 Spinner Story 的 “Theme indicator” 示例展示了动画自定义指示器和加载中的 Button
 如何共用同一次注册。
@@ -239,3 +239,25 @@ h_flex()
     )
     .child("Loading data...")
 ```
+
+## 三种独立的主题 Renderer
+
+主题可以分别注册 `set_loading_indicator`、`set_progress_indicator` 和
+`set_refresh_indicator`，每种都可通过对应的 `remove_*_indicator` 恢复默认外观。
+只注册一种不会改变另外两种。每个浅色、深色主题名称都需要分别注册。
+
+- `Spinner` 使用 loading Renderer，现有组件中的默认 Spinner 也会自动使用它。
+- `progress::Progress` 和 `progress::ProgressCircle` 共用 progress Renderer。
+  `ProgressIndicatorContext::variant()` 区分 `Bar` 和 `Compact`；`value()` 是
+  `Some(0.0..=100.0)` 的实际百分比，`None` 表示不确定进度。
+- `spinner::RefreshIndicator::new()` 使用 refresh Renderer；未注册时旋转内置
+  Refresh 图标。普通 Refresh 图标本身不会自动触发此 Renderer。
+
+Progress 组件继续负责稳定 ID、布局、子元素、无障碍名称和数值。Renderer 返回填满
+已分配区域的图形，通过 `size()` 读取紧凑视图的边长或进度条的高度，`color()` 读取
+有效颜色，`is_rtl()` 读取进度条方向。主题可以使用一个支持多种模式的组件，或为各
+Renderer 提供独立组件。动画和减少动态效果策略由 Renderer 负责；真实进度更新必须
+始终可见。不应在 Renderer 中递归返回同一主题组件。
+
+Skeleton 不使用这些 Renderer。Spinner 的显式 icon/easing 和 Button 的显式加载图标
+继续保留各自的外观。

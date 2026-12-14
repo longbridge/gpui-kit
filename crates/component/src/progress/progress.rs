@@ -1,3 +1,4 @@
+use super::{ProgressIndicatorContext, ProgressIndicatorVariant};
 use crate::{ActiveTheme, Sizable, Size, StyledExt};
 use gpui::{
     Animation, AnimationExt as _, App, Background, ElementId, Hsla, IntoElement, IsZero as _,
@@ -115,6 +116,30 @@ impl RenderOnce for Progress {
             pill_radius
         };
 
+        if let Some(indicator) = ProgressIndicatorContext::new(
+            ProgressIndicatorVariant::Bar,
+            Size::Size(height),
+            self.color.unwrap_or(cx.theme().progress_bar),
+            (!loading).then_some(value),
+            rtl,
+        )
+        .render(window, cx)
+        {
+            return BaseProgress::new(self.id)
+                .value(value)
+                .indeterminate(loading)
+                .when_some(accessibility_label, |this, label| {
+                    this.accessibility_label(label)
+                })
+                .w_full()
+                .relative()
+                .h(height)
+                .rounded(radius)
+                .refine_style(&self.style)
+                .child(gpui::div().absolute().size_full().child(indicator))
+                .into_any_element();
+        }
+
         let animated_value = transition(
             (self.id.clone(), "indicator"),
             value,
@@ -180,6 +205,7 @@ impl RenderOnce for Progress {
                         }
                     }),
             )
+            .into_any_element()
     }
 }
 

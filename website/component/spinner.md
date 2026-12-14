@@ -132,7 +132,7 @@ Changes through `ThemeRegistry::global_mut(cx)` refresh via the theme observer.
 Explicit `Spinner::icon`, `Spinner::ease` and `Button::loading_icon` choices keep
 their existing appearance. A renderer that returns a Spinner must set an explicit
 icon or easing to avoid invoking itself recursively. Skeleton placeholders and
-determinate progress indicators retain their existing renderers.
+progress indicators use their own separately registered renderer.
 
 The Spinner Story's “Theme indicator” section demonstrates an animated custom
 renderer and a loading Button sharing the registration.
@@ -339,3 +339,29 @@ div()
             .child("Loading...")
     )
 ```
+
+## Three independent theme renderers
+
+Register `set_loading_indicator`, `set_progress_indicator` and
+`set_refresh_indicator` independently. Each has a corresponding
+`remove_*_indicator` method to restore its built-in appearance. Registering one
+does not replace the others. Register each light/dark theme name separately.
+
+- `Spinner` uses the loading renderer, including default spinners in existing components.
+- `progress::Progress` and `progress::ProgressCircle` share the progress renderer.
+  `ProgressIndicatorContext::variant()` distinguishes `Bar` from `Compact`.
+  `value()` is the actual measured percentage, `Some(0.0..=100.0)`, or `None`
+  for indeterminate progress.
+- `spinner::RefreshIndicator::new()` uses the refresh renderer and otherwise
+  spins the built-in refresh icon. An ordinary refresh icon does not opt in.
+
+The progress components keep their stable IDs, layout, children, accessible
+names and numeric values. Return artwork filling the allocated frame. The
+context's `size()` supplies its resolved square side or track height, `color()`
+its effective color, and `is_rtl()` the bar's direction. A theme may use one
+multi-state widget behind adapters or completely separate widgets.
+
+Renderers own animation and reduced-motion behavior; measured progress changes
+must remain visible. Returning the same theme-aware component from its renderer
+would recurse. Skeletons remain separate, and explicit spinner icons/easing or
+button loading icons retain their overrides.
