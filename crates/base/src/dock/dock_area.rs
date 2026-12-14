@@ -1151,9 +1151,16 @@ impl DockArea {
         // Planned first, applied second: the plan borrows the trees, and
         // applying it needs `&mut self` to fill the caches.
         let mut plans = Vec::new();
-        plan_tree(&self.center, false, self.locked, &mut plans);
+        let visible = |node: &PaneNode| self.is_node_visible(node, cx);
+        plan_tree(&self.center, false, self.locked, &visible, &mut plans);
         for pane in self.docks.values() {
-            plan_tree(&pane.tree, !pane.dock.is_open(), self.locked, &mut plans);
+            plan_tree(
+                &pane.tree,
+                !pane.dock.is_open(),
+                self.locked,
+                &visible,
+                &mut plans,
+            );
         }
 
         // Sets rather than vectors: these are membership tests, run once per
@@ -1317,9 +1324,9 @@ impl DockArea {
             cx.subscribe(&entity, move |this, state, _: &ResizablePanelEvent, cx| {
                 let sizes: Vec<Option<Pixels>> = state
                     .read(cx)
-                    .sizes()
-                    .iter()
-                    .map(|size| Some(*size))
+                    .layout_sizes()
+                    .into_iter()
+                    .map(Some)
                     .collect();
                 let Some(region) = this.placement_of_node(node) else {
                     return;
@@ -1420,7 +1427,7 @@ impl DockArea {
             // freeze a placeholder ratio into the tree, and every later edit
             // would divide space according to it.
             if state.container_size() > Pixels::ZERO {
-                measured.insert(node.id(), state.sizes().clone());
+                measured.insert(node.id(), state.layout_sizes());
             }
         });
 
@@ -1645,6 +1652,51 @@ impl DockArea {
     /// Mirrors the old `StackPanel::render`, which asked each slot's
     /// `TabPanel::visible` — "does this group hold any visible panel?" — and
     /// hid the slot when it did not.
+    /// Visit every group with the constraints its place in the dock calls for.
+    fn for_each_group_constraints(&self, cx: &App, f: &mut dyn FnMut(NodeId, TabGroupConstraints)) {
+        let visible = |node: &PaneNode| self.is_node_visible(node, cx);
+        each_group_constraints(self.center.root(), true, false, self.locked, &visible, f);
+        for pane in self.docks.values() {
+            each_group_constraints(
+                pane.tree.root(),
+                true,
+                !pane.dock.is_open(),
+                self.locked,
+                &visible,
+                f,
+            );
+        }
+    }
+
+    /// Panel visibility is polled, not signalled, so a panel shown or hidden
+    /// outside an edit leaves the constraints `reconcile` handed out stale.
+    /// Render is where a visibility change shows up, so it checks here and
+    /// pushes fresh ones on the next turn.
+    fn refresh_stale_constraints(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut stale = false;
+        self.for_each_group_constraints(cx, &mut |node, constraints| {
+            stale |= self
+                .groups
+                .get(&node)
+                .is_some_and(|group| group.entity.read(cx).constraints() != constraints);
+        });
+        if stale {
+            cx.defer_in(window, |this, window, cx| {
+                let mut updates = Vec::new();
+                this.for_each_group_constraints(cx, &mut |node, constraints| {
+                    updates.push((node, constraints));
+                });
+                for (node, constraints) in updates {
+                    if let Some(group) = this.groups.get(&node) {
+                        group.entity.update(cx, |group, cx| {
+                            group.set_constraints(constraints, window, cx)
+                        });
+                    }
+                }
+            });
+        }
+    }
+
     fn is_node_visible(&self, node: &PaneNode, cx: &App) -> bool {
         let panels = LivePanels::new(&self.panels, cx);
         match node.kind() {
@@ -1739,6 +1791,7 @@ impl Focusable for DockArea {
 
 impl Render for DockArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_stale_constraints(window, cx);
         let area = cx.entity();
         let renderer = self.renderer.clone();
 
@@ -1883,9 +1936,15 @@ fn sync_split_panels(
     );
 }
 
-fn plan_tree(tree: &PaneTree, collapsed: bool, locked: bool, out: &mut Vec<ContainerPlan>) {
+fn plan_tree(
+    tree: &PaneTree,
+    collapsed: bool,
+    locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
+    out: &mut Vec<ContainerPlan>,
+) {
     // The root has nothing beside it by definition.
-    plan_node(tree.root(), true, collapsed, locked, out);
+    plan_node(tree.root(), true, collapsed, locked, visible, out);
 }
 
 fn plan_node(
@@ -1893,6 +1952,7 @@ fn plan_node(
     alone: bool,
     collapsed: bool,
     locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
     match node.kind() {
@@ -1907,9 +1967,9 @@ fn plan_node(
                 children: children.iter().map(PaneNode::id).collect(),
                 sizes: sizes.to_vec(),
             });
-            let children_alone = children.len() <= 1;
+            let children_alone = children_alone(alone, children, visible);
             for child in children {
-                plan_node(child, children_alone, collapsed, locked, out);
+                plan_node(child, children_alone, collapsed, locked, visible, out);
             }
         }
         PaneRef::Tabs { panels, active_ix } => out.push(ContainerPlan::Group {
@@ -1920,6 +1980,37 @@ fn plan_node(
                 .dock_locked(locked)
                 .collapsed(collapsed),
         }),
+    }
+}
+
+/// A sibling drawing nothing is not beside anything.
+fn children_alone(alone: bool, children: &[PaneNode], visible: &dyn Fn(&PaneNode) -> bool) -> bool {
+    alone && children.iter().filter(|child| visible(child)).count() <= 1
+}
+
+/// The constraints `plan_tree` would give each group, without the allocations
+/// of a full plan.
+fn each_group_constraints(
+    node: &PaneNode,
+    alone: bool,
+    collapsed: bool,
+    locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
+    f: &mut dyn FnMut(NodeId, TabGroupConstraints),
+) {
+    match node.kind() {
+        PaneRef::Split { children, .. } => {
+            let children_alone = children_alone(alone, children, visible);
+            for child in children {
+                each_group_constraints(child, children_alone, collapsed, locked, visible, f);
+            }
+        }
+        PaneRef::Tabs { .. } => f(
+            node.id(),
+            TabGroupConstraints::in_split(alone)
+                .dock_locked(locked)
+                .collapsed(collapsed),
+        ),
     }
 }
 
@@ -4224,6 +4315,176 @@ mod tests {
             !visible(1, cx),
             "a group whose every panel is hidden must give its slot up"
         );
+    }
+
+    /// A sibling group drawing nothing does not count as something beside the
+    /// group: dragging the last visible panel away would leave an empty region.
+    #[gpui::test]
+    fn a_group_beside_only_hidden_ones_keeps_its_last_panel(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            beta.update(cx, |beta, cx| beta.set_visible(false, cx));
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta), None),
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        let node = child_node(&area, 0, cx);
+        let group = cx.read(|cx| area.read(cx).groups[&node].entity.clone());
+        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
+    }
+
+    /// Visibility is polled, so showing a hidden panel outside an edit still
+    /// has to free the group beside it.
+    #[gpui::test]
+    fn showing_a_hidden_sibling_frees_the_last_panel_beside_it(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let beta = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            beta.update(cx, |beta, cx| beta.set_visible(false, cx));
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta.clone()), None),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+        let node = child_node(&area, 0, cx);
+        let group = cx.read(|cx| area.read(cx).groups[&node].entity.clone());
+        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
+
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(true, cx)));
+        cx.run_until_parked();
+
+        assert!(
+            cx.update(|_, cx| group.read(cx).context(cx).is_draggable()),
+            "Beta is drawn again, so Alpha's group is no longer alone"
+        );
+    }
+
+    fn split_shares(sizes: &[Pixels]) -> Vec<f32> {
+        let total: f32 = sizes.iter().map(|size| size.as_f32()).sum();
+        sizes.iter().map(|size| size.as_f32() / total).collect()
+    }
+
+    fn assert_shares_match(tree: &[Pixels], shown: &[Pixels]) {
+        let (tree, shown) = (split_shares(tree), split_shares(shown));
+        assert!(
+            tree.iter().zip(&shown).all(|(a, b)| (a - b).abs() < 0.01),
+            "the tree records {tree:?} but the split shows {shown:?} once the hidden slot is back"
+        );
+    }
+
+    /// Builds [A, B, C], hides B and drags A to 100px. Returns the hidden panel
+    /// and the root split.
+    fn three_slots_with_the_middle_hidden_and_resized(
+        area: &Entity<DockArea>,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<TestPanel>, NodeId) {
+        let beta = cx.update(|window, cx| {
+            let beta = TestPanel::new("Beta", cx);
+            let panels = [
+                TestPanel::new("Alpha", cx),
+                beta.clone(),
+                TestPanel::new("Gamma", cx),
+            ];
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    panels
+                        .into_iter()
+                        .fold(DockLayout::h_split(), |split, panel| {
+                            split.child(DockLayout::tabs().panel(panel), None)
+                        }),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(false, cx)));
+        cx.run_until_parked();
+
+        let root = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+        let state = cx.read(|cx| area.read(cx).splits[&root].entity.clone());
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.resize_panel(0, px(100.), window, cx))
+        });
+        cx.run_until_parked();
+        (beta, root)
+    }
+
+    fn tree_sizes(
+        area: &Entity<DockArea>,
+        node: NodeId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Pixels> {
+        cx.read(|cx| {
+            let area = area.read(cx);
+            let tree = area.layout(DockPlacement::Center).unwrap();
+            let PaneRef::Split { sizes, .. } = tree.find_node(node).unwrap().kind() else {
+                panic!("a split");
+            };
+            sizes.iter().map(|size| size.unwrap_or_default()).collect()
+        })
+    }
+
+    fn shown_sizes_after_showing(
+        area: &Entity<DockArea>,
+        beta: &Entity<TestPanel>,
+        node: NodeId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Pixels> {
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(true, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| area.read(cx).splits[&node].entity.read(cx).sizes().clone())
+    }
+
+    #[gpui::test]
+    fn a_drag_while_a_slot_is_hidden_records_the_layout_it_returns_to(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let (beta, root) = three_slots_with_the_middle_hidden_and_resized(&area, cx);
+
+        let tree = tree_sizes(&area, root, cx);
+        let shown = shown_sizes_after_showing(&area, &beta, root, cx);
+        assert_shares_match(&tree, &shown);
+    }
+
+    #[gpui::test]
+    fn adopting_while_a_slot_is_hidden_records_the_layout_it_returns_to(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let (beta, root) = three_slots_with_the_middle_hidden_and_resized(&area, cx);
+        // Discard what the drag wrote back, so only adoption fills the tree.
+        cx.update(|_, cx| {
+            area.update(cx, |area, cx| {
+                area.center.set_sizes(root, vec![None, None, None]);
+                area.adopt_measured_sizes(DockPlacement::Center, cx);
+            })
+        });
+
+        let tree = tree_sizes(&area, root, cx);
+        let shown = shown_sizes_after_showing(&area, &beta, root, cx);
+        assert_shares_match(&tree, &shown);
     }
 
     #[gpui::test]
