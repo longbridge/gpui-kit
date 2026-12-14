@@ -80,6 +80,8 @@ For an element with `.track_focus(&handle)`, GPUI's default mouse down behavior 
 
 Tab and Shift+Tab visit *tab stops* registered in the most recently rendered frame. The default `FocusHandle` is not one. Set `.tab_stop(true)` when constructing a handle that users should reach by Tab. GPUI also has `FocusHandle::tab_index(n)` for explicit ordering, but prefer the rendered order for ordinary forms. When passing a handle to `.track_focus(...)`, set Tab configuration on the **handle**; an element's separate `.tab_index(...)` or `.tab_stop(...)` does not change that handle's settings.
 
+When you press Tab or Shift+Tab to reach a Button or Input inside a `Scrollable`, the scroll area moves just enough to show the control. Nested scroll areas adjust from the inside out. This behavior relies on GPUI Kit controls and scroll areas. A raw GPUI `div` with `track_focus` alone does not expose its bounds to the scroll area.
+
 Once Focus reaches a tracked element, its dispatch path determines which `key_context`, `on_action`, and key bindings apply. For example, an editor's Save binding works when the editor or a descendant owns Focus and the matching handler lies on that path. A sibling's handler is not on the path. See [Action](./action) and [KeyBinding](./keybinding) for a complete command example. A custom control must also provide a visible Focus treatment and the expected keyboard activation or navigation behavior; `track_focus` only supplies the routing target. See [Accessibility](./accessibility) for semantics and testing limits.
 
 ## Exact Focus versus Focus within a region
