@@ -293,6 +293,12 @@ Calendar:
     zh-HK: 十二月
     zh-TW: 十二月
     it: Dicembre
+  year_first:
+    en: "false"
+    ja: "true"
+    zh-CN: "true"
+    zh-HK: "true"
+    zh-TW: "true"
 DatePicker:
   placeholder:
     en: "Select date"
