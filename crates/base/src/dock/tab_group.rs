@@ -347,6 +347,10 @@ impl TabGroup {
         cx.notify();
     }
 
+    pub(crate) fn constraints(&self) -> TabGroupConstraints {
+        self.constraints
+    }
+
     /// Replace everything the container knows about this group's place in the
     /// dock, in one call.
     ///

@@ -1652,6 +1652,51 @@ impl DockArea {
     /// Mirrors the old `StackPanel::render`, which asked each slot's
     /// `TabPanel::visible` — "does this group hold any visible panel?" — and
     /// hid the slot when it did not.
+    /// Visit every group with the constraints its place in the dock calls for.
+    fn for_each_group_constraints(&self, cx: &App, f: &mut dyn FnMut(NodeId, TabGroupConstraints)) {
+        let visible = |node: &PaneNode| self.is_node_visible(node, cx);
+        each_group_constraints(self.center.root(), true, false, self.locked, &visible, f);
+        for pane in self.docks.values() {
+            each_group_constraints(
+                pane.tree.root(),
+                true,
+                !pane.dock.is_open(),
+                self.locked,
+                &visible,
+                f,
+            );
+        }
+    }
+
+    /// Panel visibility is polled, not signalled, so a panel shown or hidden
+    /// outside an edit leaves the constraints `reconcile` handed out stale.
+    /// Render is where a visibility change shows up, so it checks here and
+    /// pushes fresh ones on the next turn.
+    fn refresh_stale_constraints(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut stale = false;
+        self.for_each_group_constraints(cx, &mut |node, constraints| {
+            stale |= self
+                .groups
+                .get(&node)
+                .is_some_and(|group| group.entity.read(cx).constraints() != constraints);
+        });
+        if stale {
+            cx.defer_in(window, |this, window, cx| {
+                let mut updates = Vec::new();
+                this.for_each_group_constraints(cx, &mut |node, constraints| {
+                    updates.push((node, constraints));
+                });
+                for (node, constraints) in updates {
+                    if let Some(group) = this.groups.get(&node) {
+                        group.entity.update(cx, |group, cx| {
+                            group.set_constraints(constraints, window, cx)
+                        });
+                    }
+                }
+            });
+        }
+    }
+
     fn is_node_visible(&self, node: &PaneNode, cx: &App) -> bool {
         let panels = LivePanels::new(&self.panels, cx);
         match node.kind() {
@@ -1746,6 +1791,7 @@ impl Focusable for DockArea {
 
 impl Render for DockArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_stale_constraints(window, cx);
         let area = cx.entity();
         let renderer = self.renderer.clone();
 
@@ -1921,9 +1967,7 @@ fn plan_node(
                 children: children.iter().map(PaneNode::id).collect(),
                 sizes: sizes.to_vec(),
             });
-            // A sibling drawing nothing is not beside anything.
-            let children_alone =
-                alone && children.iter().filter(|child| visible(child)).count() <= 1;
+            let children_alone = children_alone(alone, children, visible);
             for child in children {
                 plan_node(child, children_alone, collapsed, locked, visible, out);
             }
@@ -1936,6 +1980,37 @@ fn plan_node(
                 .dock_locked(locked)
                 .collapsed(collapsed),
         }),
+    }
+}
+
+/// A sibling drawing nothing is not beside anything.
+fn children_alone(alone: bool, children: &[PaneNode], visible: &dyn Fn(&PaneNode) -> bool) -> bool {
+    alone && children.iter().filter(|child| visible(child)).count() <= 1
+}
+
+/// The constraints `plan_tree` would give each group, without the allocations
+/// of a full plan.
+fn each_group_constraints(
+    node: &PaneNode,
+    alone: bool,
+    collapsed: bool,
+    locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
+    f: &mut dyn FnMut(NodeId, TabGroupConstraints),
+) {
+    match node.kind() {
+        PaneRef::Split { children, .. } => {
+            let children_alone = children_alone(alone, children, visible);
+            for child in children {
+                each_group_constraints(child, children_alone, collapsed, locked, visible, f);
+            }
+        }
+        PaneRef::Tabs { .. } => f(
+            node.id(),
+            TabGroupConstraints::in_split(alone)
+                .dock_locked(locked)
+                .collapsed(collapsed),
+        ),
     }
 }
 
@@ -4203,6 +4278,40 @@ mod tests {
         let node = child_node(&area, 0, cx);
         let group = cx.read(|cx| area.read(cx).groups[&node].entity.clone());
         assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
+    }
+
+    /// Visibility is polled, so showing a hidden panel outside an edit still
+    /// has to free the group beside it.
+    #[gpui::test]
+    fn showing_a_hidden_sibling_frees_the_last_panel_beside_it(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let beta = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            beta.update(cx, |beta, cx| beta.set_visible(false, cx));
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta.clone()), None),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+        let node = child_node(&area, 0, cx);
+        let group = cx.read(|cx| area.read(cx).groups[&node].entity.clone());
+        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
+
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(true, cx)));
+        cx.run_until_parked();
+
+        assert!(
+            cx.update(|_, cx| group.read(cx).context(cx).is_draggable()),
+            "Beta is drawn again, so Alpha's group is no longer alone"
+        );
     }
 
     fn split_shares(sizes: &[Pixels]) -> Vec<f32> {
