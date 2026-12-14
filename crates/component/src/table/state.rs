@@ -494,6 +494,9 @@ pub struct TableState<D: TableDelegate> {
     /// the scrollable list renders or, with frozen rows, when the header
     /// prepaints. The first prepainted body row then fills it.
     visible_body_cols: Option<VisibleBodyCols>,
+    /// Deduplicates next-frame header refresh notifications when multiple
+    /// `fill` columns resize during the same prepaint pass.
+    pending_header_refresh: bool,
 
     _measure: Vec<Duration>,
     _load_more_task: Task<()>,
@@ -532,6 +535,7 @@ where
             visible_range: TableVisibleRange::default(),
             pending_scroll_to_col: None,
             visible_body_cols: None,
+            pending_header_refresh: false,
             loop_selection: true,
             col_selectable: true,
             row_selectable: true,
@@ -1054,6 +1058,7 @@ where
                     bounds: Bounds::default(),
                     column,
                     resize_handle_group: SharedString::from(format!("resizable-handle:{}", col_ix)),
+                    user_resized: false,
                 }
             })
             .collect();
@@ -1065,8 +1070,104 @@ where
                     .any(|group| group.column.key == *key && group.column.sort.is_some())
             });
         }
-        self.rebuild_col_origins();
-        self.update_header_layout(cx);
+        if !self.apply_fill_columns(cx) {
+            self.rebuild_col_origins();
+            self.update_header_layout(cx);
+        }
+    }
+
+    /// Whether any column in `scrollable_cols` currently stretches to fill
+    /// remaining width.
+    fn has_active_fill_col_in(&self, scrollable_cols: &Range<usize>) -> bool {
+        self.col_groups[scrollable_cols.clone()]
+            .iter()
+            .any(|col| col.column.fill && !col.user_resized)
+    }
+
+    /// Synchronously distribute remaining scrollable viewport width across
+    /// active `fill` columns, matching flex layout (including asymmetric
+    /// `min_width` floors). Returns `true` if any column width changed.
+    fn apply_fill_columns(&mut self, cx: &mut Context<Self>) -> bool {
+        let scrollable_cols = self.scrollable_cols();
+        if scrollable_cols.is_empty() || !self.has_active_fill_col_in(&scrollable_cols) {
+            return false;
+        }
+
+        let head_width = self.horizontal_scroll_handle.bounds().size.width;
+        let viewport_width = if head_width > px(0.) {
+            head_width
+        } else if self.bounds.size.width > px(0.) {
+            let row_header_width = if self.cell_selectable && self.row_header {
+                px(12.)
+            } else {
+                px(0.)
+            };
+            let fixed_width = row_header_width
+                + self.fixed_head_cols_bounds.size.width
+                + self.fixed_right_head_cols_bounds.size.width;
+            (self.bounds.size.width - fixed_width).max(px(0.))
+        } else {
+            return false;
+        };
+
+        let mut fixed_sum = px(0.);
+        let mut fill_indices: SmallVec<[usize; 4]> = SmallVec::new();
+        for col_ix in scrollable_cols {
+            let col = &self.col_groups[col_ix];
+            if col.column.fill && !col.user_resized {
+                fill_indices.push(col_ix);
+            } else {
+                fixed_sum += col.width;
+            }
+        }
+
+        if fill_indices.is_empty() {
+            return false;
+        }
+
+        // Iteratively freeze any fill column whose `min_width` exceeds the
+        // equal share so remaining space redistributes among the rest.
+        let mut targets: SmallVec<[(usize, Pixels); 4]> = SmallVec::new();
+        let mut remaining = (viewport_width - fixed_sum).max(px(0.));
+        loop {
+            if fill_indices.is_empty() {
+                break;
+            }
+            let share = px(f32::from(remaining) / fill_indices.len() as f32);
+            let mut clamped_any = false;
+            fill_indices.retain(|&mut col_ix| {
+                let min_w = self.col_groups[col_ix].column.min_width;
+                if min_w >= share {
+                    targets.push((col_ix, min_w));
+                    remaining = (remaining - min_w).max(px(0.));
+                    clamped_any = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if !clamped_any {
+                for col_ix in fill_indices.drain(..) {
+                    targets.push((col_ix, share));
+                }
+                break;
+            }
+        }
+
+        let mut changed = false;
+        for (col_ix, target) in targets {
+            let col = &mut self.col_groups[col_ix];
+            if (col.width - target).abs() > px(0.01) {
+                col.width = target;
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.rebuild_col_origins();
+            self.update_header_layout(cx);
+        }
+        changed
     }
 
     fn update_header_layout(&mut self, cx: &mut Context<Self>) {
@@ -1760,11 +1861,16 @@ where
         }
 
         let mut changed = false;
+        let mut pinned_fill = false;
         if let Some(col_group) = self.col_groups.get_mut(ix) {
             if col_group.is_resizable() {
                 let new_width = size
                     .max(col_group.column.min_width)
                     .min(col_group.column.max_width);
+                if col_group.column.fill && !col_group.user_resized {
+                    col_group.user_resized = true;
+                    pinned_fill = true;
+                }
                 if col_group.width != new_width {
                     col_group.width = new_width;
                     changed = true;
@@ -1772,9 +1878,11 @@ where
             }
         }
 
-        if changed {
-            self.rebuild_col_origins();
-            self.update_header_layout(cx);
+        if changed || pinned_fill {
+            if !self.apply_fill_columns(cx) {
+                self.rebuild_col_origins();
+                self.update_header_layout(cx);
+            }
             cx.notify();
         }
         changed
@@ -1979,6 +2087,7 @@ where
         &self,
         _row_ix: Option<usize>,
         col_ix: usize,
+        is_fill_header: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1991,9 +2100,9 @@ where
         let col_padding = col_group.column.paddings;
 
         div()
-            .w(col_width)
+            .when(is_fill_header, |this| this.flex_1().min_w_0())
+            .when(!is_fill_header, |this| this.w(col_width).flex_shrink_0())
             .h_full()
-            .flex_shrink_0()
             .overflow_hidden()
             .whitespace_nowrap()
             .table_cell_size(self.options.size)
@@ -2412,21 +2521,29 @@ where
     /// The children must be one by one items.
     /// Because the horizontal scroll handle will use the child_item_bounds to
     /// calculate the item position for itself's `scroll_to_item` method.
-    fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        is_fill: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let entity_id = cx.entity_id();
         let col_group = self.col_groups.get(col_ix).expect("BUG: invalid col index");
 
         let movable = self.col_movable && col_group.column.movable;
         let paddings = col_group.column.paddings;
         let name = col_group.column.name.clone();
+        let min_width = col_group.column.min_width;
 
         h_flex()
             .h_full()
+            .when(is_fill, |this| this.flex_1().min_w(min_width))
             .when_some(self.delegate.th_bg(col_ix, cx), |header, background| {
                 header.bg(background)
             })
             .child(
-                self.render_cell(None, col_ix, window, cx)
+                self.render_cell(None, col_ix, is_fill, window, cx)
                     // A header given its own height may be shorter than a
                     // row, with no room for a row's padding above and below
                     // the name, so the name centres in it instead. A column's
@@ -2504,7 +2621,30 @@ where
             // to save the bounds of this col.
             .on_prepaint({
                 let view = cx.entity();
-                move |bounds, _, cx| view.update(cx, |r, _| r.col_groups[col_ix].bounds = bounds)
+                move |bounds, window, cx| {
+                    let entity_id = view.entity_id();
+                    let needs_header_refresh = view.update(cx, |r, cx| {
+                        let Some(col) = r.col_groups.get_mut(col_ix) else {
+                            return false;
+                        };
+                        col.bounds = bounds;
+                        if is_fill && (col.width - bounds.size.width).abs() > px(0.01) {
+                            col.width = bounds.size.width;
+                            r.rebuild_col_origins();
+                            if r.header_layout.len() > 1 {
+                                r.update_header_layout(cx);
+                                if !r.pending_header_refresh {
+                                    r.pending_header_refresh = true;
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    });
+                    if needs_header_refresh {
+                        window.on_next_frame(move |_, cx| cx.notify(entity_id));
+                    }
+                }
             })
     }
 
@@ -2588,11 +2728,18 @@ where
         //
         // The spacers preserve the flex container's total content width so that
         // the scrollbar range stays correct.
+        self.pending_header_refresh = false;
         let total_cols = self.col_groups.len();
         let left_columns_count = scrollable_cols.start;
         let right_columns_start = scrollable_cols.end;
         let (visible_col_range, left_spacer) =
             self.calculate_visible_leaf_col_range(scrollable_cols.clone());
+        let has_active_fill = self.has_active_fill_col_in(&scrollable_cols);
+        let all_fill_visible = has_active_fill
+            && scrollable_cols.clone().all(|ix| {
+                let col = &self.col_groups[ix];
+                !(col.column.fill && !col.user_resized) || visible_col_range.contains(&ix)
+            });
 
         let layout_len = self.header_layout.len();
         let header_row_height = self.header_row_height();
@@ -2687,6 +2834,10 @@ where
                             let is_leaf_row = row_ix + 1 == layout_len;
                             h_flex()
                                 .min_w_full()
+                                // Prevent fixed-width group rows from pinning the header
+                                // container width and blocking `fill` leaf columns from
+                                // shrinking when the viewport narrows.
+                                .when(!is_leaf_row && has_active_fill, |this| this.w(px(0.)))
                                 .h(header_row_height)
                                 .border_b_1()
                                 .border_color(cx.theme().border)
@@ -2705,8 +2856,11 @@ where
                                                 if !visible_col_range.contains(&ix) {
                                                     return None;
                                                 }
+                                                let is_fill = all_fill_visible
+                                                    && self.col_groups[ix].column.fill
+                                                    && !self.col_groups[ix].user_resized;
                                                 Some(
-                                                    self.render_th(ix, window, cx)
+                                                    self.render_th(ix, is_fill, window, cx)
                                                         .into_any_element(),
                                                 )
                                             } else {
@@ -2719,7 +2873,14 @@ where
                                                 - self.col_origins[visible_col_range.end];
                                             r.child(div().w(right_spacer).h_full().flex_shrink_0())
                                         })
-                                        .child(self.delegate.render_last_empty_col(window, cx))
+                                        .when(
+                                            !has_active_fill,
+                                            |r| {
+                                                r.child(
+                                                    self.delegate.render_last_empty_col(window, cx),
+                                                )
+                                            },
+                                        )
                                     } else {
                                         // Group header rows have far fewer cells (one per group),
                                         // so the cost of rendering all of them is negligible.
@@ -2729,7 +2890,14 @@ where
                                             window,
                                             cx,
                                         ))
-                                        .child(self.delegate.render_last_empty_col(window, cx))
+                                        .when(
+                                            !has_active_fill,
+                                            |r| {
+                                                r.child(
+                                                    self.delegate.render_last_empty_col(window, cx),
+                                                )
+                                            },
+                                        )
                                     }
                                 })
                         }),
@@ -2844,7 +3012,7 @@ where
                                     return None;
                                 }
                                 let ix = cell.leaf_col_ix?;
-                                Some(self.render_th(ix, window, cx).into_any_element())
+                                Some(self.render_th(ix, false, window, cx).into_any_element())
                             }))
                             .children(self.render_group_row(row_cells, cols.clone(), window, cx))
                     })),
@@ -3000,7 +3168,7 @@ where
         self.render_col_wrap(Some(row_ix), col_ix, window, cx)
             .child(
                 self.a11y_cell(
-                    self.render_cell(Some(row_ix), col_ix, window, cx)
+                    self.render_cell(Some(row_ix), col_ix, false, window, cx)
                         .id(table_cell_id(row_ix, col_ix))
                         .test_support(),
                     row_ix,
@@ -3053,6 +3221,7 @@ where
         scrollable_cols: Range<usize>,
         columns_count: usize,
         is_filled: bool,
+        has_active_fill: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -3125,7 +3294,9 @@ where
                             row_ix,
                             scrollable_cols: scrollable_cols.clone(),
                         })
-                        .child(self.delegate.render_last_empty_col(window, cx)),
+                        .when(!has_active_fill, |r| {
+                            r.child(self.delegate.render_last_empty_col(window, cx))
+                        }),
                 )
                 .when(scrollable_cols.end < self.col_groups.len(), |this| {
                     this.child(self.render_fixed_cells(
@@ -3198,7 +3369,9 @@ where
                 // the columns keeps the last empty column in place without laying
                 // out one element per column.
                 .child(div().flex_shrink_0().h_full().w(cols_width))
-                .child(self.delegate.render_last_empty_col(window, cx))
+                .when(!has_active_fill, |r| {
+                    r.child(self.delegate.render_last_empty_col(window, cx))
+                })
                 .into_any_element()
         }
     }
@@ -3220,7 +3393,7 @@ where
                 self.render_col_wrap(Some(row_ix), col_ix, window, cx)
                     .child(
                         self.a11y_cell(
-                            self.render_cell(Some(row_ix), col_ix, window, cx)
+                            self.render_cell(Some(row_ix), col_ix, false, window, cx)
                                 .id(table_cell_id(row_ix, col_ix))
                                 .test_support(),
                             row_ix,
@@ -3465,6 +3638,7 @@ where
                 })
             })
             .when(frozen_rows > 0, |this| {
+                let has_active_fill = self.has_active_fill_col_in(&scrollable_cols);
                 this.child(
                     v_flex()
                         .id("table-frozen-rows")
@@ -3478,6 +3652,7 @@ where
                                 scrollable_cols.clone(),
                                 columns_count,
                                 is_filled,
+                                has_active_fill,
                                 window,
                                 cx,
                             )
@@ -3564,6 +3739,8 @@ where
                                                     .saturating_sub(visible_range.start),
                                             );
 
+                                            let has_active_fill =
+                                                table.has_active_fill_col_in(&scrollable_cols);
                                             // Render fake rows to fill the table
                                             visible_range.for_each(|row_ix| {
                                                 // Render real rows for available data
@@ -3573,6 +3750,7 @@ where
                                                     scrollable_cols.clone(),
                                                     columns_count,
                                                     is_filled,
+                                                    has_active_fill,
                                                     window,
                                                     cx,
                                                 ));
@@ -3631,8 +3809,11 @@ where
             })
             .on_prepaint({
                 let state = cx.entity();
-                move |bounds, _, cx| {
-                    state.update(cx, |state, cx| {
+                move |bounds, window, cx| {
+                    let entity_id = state.entity_id();
+                    let fill_changed = state.update(cx, |state, cx| {
+                        let width_changed =
+                            (state.bounds.size.width - bounds.size.width).abs() > px(0.01);
                         state.bounds = bounds;
                         let pending =
                             state.pending_scroll_to_row.is_some() && bounds.size.height > px(0.);
@@ -3642,7 +3823,11 @@ where
                         {
                             cx.notify();
                         }
-                    })
+                        width_changed && state.apply_fill_columns(cx)
+                    });
+                    if fill_changed {
+                        window.on_next_frame(move |_, cx| cx.notify(entity_id));
+                    }
                 }
             })
             .when(!window.is_inspector_picking(cx), |this| {
@@ -4946,5 +5131,472 @@ mod tests {
                 assert_eq!(table.selected_row(), Some(1));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn fill_column_uses_remaining_viewport_width(cx: &mut TestAppContext) {
+        struct FillDelegate;
+
+        impl TableDelegate for FillDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                3
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                match col_ix {
+                    0 => Column::new("name", "Name").width(px(140.)),
+                    1 => Column::new("inst", "Inst").width(px(80.)),
+                    _ => Column::new("path", "Path")
+                        .width(px(100.))
+                        .min_width(px(60.))
+                        .fill(),
+                }
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct FillHarness {
+            table: Entity<TableState<FillDelegate>>,
+            width: Pixels,
+        }
+
+        impl Render for FillHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.width)
+                    .h(px(200.))
+                    .child(DataTable::new(&self.table).bordered(false))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| FillHarness {
+            table: cx.new(|cx| TableState::new(FillDelegate, window, cx)),
+            width: px(600.),
+        });
+        let table = view.read_with(cx, |view, _| view.table.clone());
+
+        // Single frame: Taffy lays out the fill header and syncs width before body rows prepaint.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        assert_eq!(
+            table.read_with(cx, |t, _| t.col_width(2)),
+            Some(px(600.) - px(140.) - px(80.))
+        );
+        // Header and body column origins must match flush to the right edge with no gap.
+        table.read_with(cx, |t, _| {
+            assert_eq!(t.col_groups[2].bounds.size.width, px(380.));
+            assert_eq!(t.col_origins[3], px(600.));
+        });
+
+        // Resizing a fixed column adjusts the fill column immediately.
+        cx.update(|window, cx| {
+            table.update(cx, |t, cx| {
+                t.resize_cols(0, px(200.), window, cx);
+            });
+        });
+        assert_eq!(
+            table.read_with(cx, |t, _| t.col_width(2)),
+            Some(px(600.) - px(200.) - px(80.))
+        );
+
+        // Narrowing the container below fixed + min_width floors at min_width in 1 frame.
+        view.update(cx, |v, cx| {
+            v.width = px(300.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(60.)));
+
+        // Manually resizing the fill column pins it until `refresh`.
+        cx.update(|window, cx| {
+            table.update(cx, |t, cx| {
+                t.resize_cols(2, px(500.), window, cx);
+            });
+        });
+        view.update(cx, |v, cx| {
+            v.width = px(700.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(500.)));
+
+        cx.update(|_, cx| {
+            table.update(cx, |t, cx| t.refresh(cx));
+        });
+        assert_eq!(
+            table.read_with(cx, |t, _| t.col_width(2)),
+            Some(px(700.) - px(140.) - px(80.))
+        );
+    }
+
+    #[gpui::test]
+    fn multiple_fill_and_fixed_columns_share_remaining_width(cx: &mut TestAppContext) {
+        struct MultiFillDelegate;
+
+        impl TableDelegate for MultiFillDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                4
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                match col_ix {
+                    // Fixed columns must ignore `fill`.
+                    0 => Column::new("pin", "Pin")
+                        .width(px(100.))
+                        .fixed_left()
+                        .fill(),
+                    1 => Column::new("fixed", "Fixed").width(px(100.)),
+                    2 => Column::new("a", "A").min_width(px(200.)).fill(),
+                    _ => Column::new("b", "B").min_width(px(50.)).fill(),
+                }
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct MultiFillHarness {
+            table: Entity<TableState<MultiFillDelegate>>,
+            width: Pixels,
+        }
+
+        impl Render for MultiFillHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.width)
+                    .h(px(200.))
+                    .child(DataTable::new(&self.table).bordered(false))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| MultiFillHarness {
+            table: cx.new(|cx| TableState::new(MultiFillDelegate, window, cx)),
+            width: px(700.),
+        });
+        let table = view.read_with(cx, |view, _| view.table.clone());
+
+        // 700px total: 100px fixed-left + 100px scrollable fixed = 500px remaining -> 250px each.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(0)), Some(px(100.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(250.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(3)), Some(px(250.)));
+
+        // Shrink to 500px: 300px remaining, equal share 150px < col 2 min_width (200px),
+        // so col 2 floors at 200px and col 3 takes the remaining 100px.
+        view.update(cx, |v, cx| {
+            v.width = px(500.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(200.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(3)), Some(px(100.)));
+
+        // Synchronous `apply_fill_columns` after resizing col 1 matches the same water-filling math.
+        cx.update(|window, cx| {
+            table.update(cx, |t, cx| {
+                t.resize_cols(1, px(120.), window, cx);
+            });
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(200.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(3)), Some(px(80.)));
+    }
+    #[gpui::test]
+    fn fill_column_with_group_headers_widens_and_shrinks(cx: &mut TestAppContext) {
+        struct GroupedFillDelegate;
+
+        impl TableDelegate for GroupedFillDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                3
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                match col_ix {
+                    0 => Column::new("a", "A").width(px(100.)),
+                    1 => Column::new("b", "B").width(px(100.)),
+                    _ => Column::new("c", "C").min_width(px(60.)).fill(),
+                }
+            }
+
+            fn group_headers(&self, _: &App) -> Option<Vec<Vec<ColumnGroup>>> {
+                Some(vec![vec![
+                    ColumnGroup::new("Left", 1),
+                    ColumnGroup::new("Right", 2),
+                ]])
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct GroupedHarness {
+            table: Entity<TableState<GroupedFillDelegate>>,
+            width: Pixels,
+        }
+
+        impl Render for GroupedHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.width)
+                    .h(px(200.))
+                    .child(DataTable::new(&self.table).bordered(false))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| GroupedHarness {
+            table: cx.new(|cx| TableState::new(GroupedFillDelegate, window, cx)),
+            width: px(500.),
+        });
+        let table = view.read_with(cx, |view, _| view.table.clone());
+
+        // Widen to 800px: leaf and group header row must both expand to 800px total.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        view.update(cx, |v, cx| {
+            v.width = px(800.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(600.)));
+        assert_eq!(
+            table.read_with(cx, |t, _| t.header_layout[0][1].width),
+            px(700.)
+        );
+
+        // Shrink back to 500px: fixed-width group row must not pin the header at 800px.
+        view.update(cx, |v, cx| {
+            v.width = px(500.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(300.)));
+        assert_eq!(
+            table.read_with(cx, |t, _| t.header_layout[0][1].width),
+            px(400.)
+        );
+    }
+
+    #[gpui::test]
+    fn virtualized_fill_columns_expand_equally_after_viewport_jump(cx: &mut TestAppContext) {
+        struct WideFillDelegate;
+
+        impl TableDelegate for WideFillDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                10
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                match col_ix {
+                    0 | 9 => Column::new(format!("fill-{col_ix}"), format!("Fill {col_ix}"))
+                        .min_width(px(100.))
+                        .fill(),
+                    _ => Column::new(format!("c-{col_ix}"), format!("C{col_ix}")).width(px(100.)),
+                }
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct WideHarness {
+            table: Entity<TableState<WideFillDelegate>>,
+            width: Pixels,
+        }
+
+        impl Render for WideHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.width)
+                    .h(px(200.))
+                    .child(DataTable::new(&self.table).bordered(false))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| WideHarness {
+            table: cx.new(|cx| TableState::new(WideFillDelegate, window, cx)),
+            width: px(500.),
+        });
+        let table = view.read_with(cx, |view, _| view.table.clone());
+
+        // Start narrow so col 9 is virtualized into `right_spacer`.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(0)), Some(px(100.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(9)), Some(px(100.)));
+
+        // Jump straight to 1400px (800px fixed + 600px spare -> 300px per fill column).
+        view.update(cx, |v, cx| {
+            v.width = px(1400.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(0)), Some(px(300.)));
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(9)), Some(px(300.)));
+    }
+
+    #[gpui::test]
+    fn fill_column_pins_on_same_width_resize_and_respects_fixed_right_and_row_header(
+        cx: &mut TestAppContext,
+    ) {
+        struct EdgeFillDelegate;
+
+        impl TableDelegate for EdgeFillDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                3
+            }
+
+            fn rows_count(&self, _: &App) -> usize {
+                1
+            }
+
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                match col_ix {
+                    0 => Column::new("a", "A").width(px(100.)),
+                    1 => Column::new("fill", "Fill").min_width(px(60.)).fill(),
+                    // Fixed-right columns must ignore `fill`.
+                    _ => Column::new("pin_r", "PinR")
+                        .width(px(100.))
+                        .fixed_right()
+                        .fill(),
+                }
+            }
+
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct EdgeHarness {
+            table: Entity<TableState<EdgeFillDelegate>>,
+            width: Pixels,
+        }
+
+        impl Render for EdgeHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.width)
+                    .h(px(200.))
+                    .child(DataTable::new(&self.table).bordered(false))
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| EdgeHarness {
+            table: cx.new(|cx| {
+                TableState::new(EdgeFillDelegate, window, cx)
+                    .cell_selectable(true)
+                    .row_header(true)
+            }),
+            width: px(600.),
+        });
+        let table = view.read_with(cx, |view, _| view.table.clone());
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let initial_fill = table.read_with(cx, |t, _| t.col_width(1)).unwrap();
+        assert_eq!(table.read_with(cx, |t, _| t.col_width(2)), Some(px(100.)));
+        // 600px - 100px (col 0) - 100px (fixed right) - row header (> 0px).
+        assert!(initial_fill < px(400.) && initial_fill >= px(360.));
+
+        // Calling `resize_cols` with the exact current stretched width still pins the column.
+        cx.update(|window, cx| {
+            table.update(cx, |t, cx| {
+                t.resize_cols(1, initial_fill, window, cx);
+            });
+        });
+        view.update(cx, |v, cx| {
+            v.width = px(800.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(
+            table.read_with(cx, |t, _| t.col_width(1)),
+            Some(initial_fill)
+        );
     }
 }
