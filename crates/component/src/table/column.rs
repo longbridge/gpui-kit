@@ -49,6 +49,21 @@ pub struct Column {
     pub min_width: Pixels,
     /// The maximum width of the column.
     pub max_width: Pixels,
+    /// Whether this scrollable column stretches to fill remaining horizontal
+    /// space in the table viewport.
+    ///
+    /// When `true`, the column expands in layout to fill spare viewport width,
+    /// ignoring `width` while active and flooring at `min_width` (`max_width`
+    /// only limits manual resizing, so dragging a `fill` column stretched past
+    /// `max_width` will clamp it back to `max_width`). Multiple `fill` columns
+    /// share remaining space equally. While any scrollable column is actively
+    /// filling, the trailing empty column
+    /// ([`super::TableDelegate::render_last_empty_col`]) is omitted so the
+    /// rightmost column sits flush with the viewport edge.
+    ///
+    /// Fixed columns ignore `fill`. Manually resizing or fitting a `fill`
+    /// column pins its width until [`super::TableState::refresh`] is called.
+    pub fill: bool,
 }
 
 /// A column group can be used to group multiple columns under a single header.
@@ -82,6 +97,7 @@ impl Default for Column {
             selectable: true,
             min_width: px(20.0),
             max_width: px(1200.),
+            fill: false,
         }
     }
 }
@@ -243,6 +259,14 @@ impl Column {
         }
         self
     }
+
+    /// Stretch this scrollable column to fill remaining horizontal space in
+    /// the table viewport, ignoring [`Self::width`] while active and flooring
+    /// at [`Self::min_width`].
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
 }
 
 impl FluentBuilder for Column {}
@@ -268,6 +292,9 @@ pub(crate) struct ColGroup {
     pub(crate) bounds: Bounds<Pixels>,
     /// Cached hover group name for this column's resize handle.
     pub(crate) resize_handle_group: SharedString,
+    /// Set once the user explicitly resizes or fits this column, pausing
+    /// automatic `fill` stretching until `TableState::refresh` rebuilds columns.
+    pub(crate) user_resized: bool,
 }
 
 impl ColGroup {
