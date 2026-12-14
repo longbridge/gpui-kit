@@ -4404,21 +4404,11 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // A page step scrolls by the target's own size.
-        #[cfg(feature = "gpui-fast")]
-        let pixels = match bounds {
-            Some(bounds) => event
-                .delta
-                .pixel_delta_for_viewport(line_height, bounds.size),
-            None => event.delta.pixel_delta(line_height),
-        };
-        #[cfg(not(feature = "gpui-fast"))]
         let pixels = event.delta.pixel_delta(line_height);
-        let lines = match event.delta {
-            gpui::ScrollDelta::Lines(lines) => Some(lines),
-            gpui::ScrollDelta::Pixels(_) => None,
-            #[cfg(feature = "gpui-fast")]
-            gpui::ScrollDelta::Pages(_) => None,
+        let lines = if let gpui::ScrollDelta::Lines(lines) = event.delta {
+            Some(lines)
+        } else {
+            None
         };
         let position = event.position;
         let modifiers = event.modifiers;
