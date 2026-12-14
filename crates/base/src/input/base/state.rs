@@ -604,6 +604,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
     pub(super) accessibility: Option<InputAccessibility>,
+    /// The multi-line text runs of the last frame, reused while their lines are unchanged.
+    pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -1160,6 +1162,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_placeholder_renderer: None,
             fold_background: None,
             accessibility: None,
+            a11y_text_cache: None,
             scrollbar_renderer: None,
             diagnostic_popover: None,
             spelling: None,
