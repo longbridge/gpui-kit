@@ -1151,9 +1151,16 @@ impl DockArea {
         // Planned first, applied second: the plan borrows the trees, and
         // applying it needs `&mut self` to fill the caches.
         let mut plans = Vec::new();
-        plan_tree(&self.center, false, self.locked, &mut plans);
+        let visible = |node: &PaneNode| self.is_node_visible(node, cx);
+        plan_tree(&self.center, false, self.locked, &visible, &mut plans);
         for pane in self.docks.values() {
-            plan_tree(&pane.tree, !pane.dock.is_open(), self.locked, &mut plans);
+            plan_tree(
+                &pane.tree,
+                !pane.dock.is_open(),
+                self.locked,
+                &visible,
+                &mut plans,
+            );
         }
 
         // Sets rather than vectors: these are membership tests, run once per
@@ -1317,9 +1324,9 @@ impl DockArea {
             cx.subscribe(&entity, move |this, state, _: &ResizablePanelEvent, cx| {
                 let sizes: Vec<Option<Pixels>> = state
                     .read(cx)
-                    .sizes()
-                    .iter()
-                    .map(|size| Some(*size))
+                    .layout_sizes()
+                    .into_iter()
+                    .map(Some)
                     .collect();
                 let Some(region) = this.placement_of_node(node) else {
                     return;
@@ -1420,7 +1427,7 @@ impl DockArea {
             // freeze a placeholder ratio into the tree, and every later edit
             // would divide space according to it.
             if state.container_size() > Pixels::ZERO {
-                measured.insert(node.id(), state.sizes().clone());
+                measured.insert(node.id(), state.layout_sizes());
             }
         });
 
@@ -1883,9 +1890,15 @@ fn sync_split_panels(
     );
 }
 
-fn plan_tree(tree: &PaneTree, collapsed: bool, locked: bool, out: &mut Vec<ContainerPlan>) {
+fn plan_tree(
+    tree: &PaneTree,
+    collapsed: bool,
+    locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
+    out: &mut Vec<ContainerPlan>,
+) {
     // The root has nothing beside it by definition.
-    plan_node(tree.root(), true, collapsed, locked, out);
+    plan_node(tree.root(), true, collapsed, locked, visible, out);
 }
 
 fn plan_node(
@@ -1893,6 +1906,7 @@ fn plan_node(
     alone: bool,
     collapsed: bool,
     locked: bool,
+    visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
     match node.kind() {
@@ -1907,9 +1921,11 @@ fn plan_node(
                 children: children.iter().map(PaneNode::id).collect(),
                 sizes: sizes.to_vec(),
             });
-            let children_alone = children.len() <= 1;
+            // A sibling drawing nothing is not beside anything.
+            let children_alone =
+                alone && children.iter().filter(|child| visible(child)).count() <= 1;
             for child in children {
-                plan_node(child, children_alone, collapsed, locked, out);
+                plan_node(child, children_alone, collapsed, locked, visible, out);
             }
         }
         PaneRef::Tabs { panels, active_ix } => out.push(ContainerPlan::Group {
@@ -4162,6 +4178,142 @@ mod tests {
             !visible(1, cx),
             "a group whose every panel is hidden must give its slot up"
         );
+    }
+
+    /// A sibling group drawing nothing does not count as something beside the
+    /// group: dragging the last visible panel away would leave an empty region.
+    #[gpui::test]
+    fn a_group_beside_only_hidden_ones_keeps_its_last_panel(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            beta.update(cx, |beta, cx| beta.set_visible(false, cx));
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta), None),
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        let node = child_node(&area, 0, cx);
+        let group = cx.read(|cx| area.read(cx).groups[&node].entity.clone());
+        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
+    }
+
+    fn split_shares(sizes: &[Pixels]) -> Vec<f32> {
+        let total: f32 = sizes.iter().map(|size| size.as_f32()).sum();
+        sizes.iter().map(|size| size.as_f32() / total).collect()
+    }
+
+    fn assert_shares_match(tree: &[Pixels], shown: &[Pixels]) {
+        let (tree, shown) = (split_shares(tree), split_shares(shown));
+        assert!(
+            tree.iter().zip(&shown).all(|(a, b)| (a - b).abs() < 0.01),
+            "the tree records {tree:?} but the split shows {shown:?} once the hidden slot is back"
+        );
+    }
+
+    /// Builds [A, B, C], hides B and drags A to 100px. Returns the hidden panel
+    /// and the root split.
+    fn three_slots_with_the_middle_hidden_and_resized(
+        area: &Entity<DockArea>,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<TestPanel>, NodeId) {
+        let beta = cx.update(|window, cx| {
+            let beta = TestPanel::new("Beta", cx);
+            let panels = [
+                TestPanel::new("Alpha", cx),
+                beta.clone(),
+                TestPanel::new("Gamma", cx),
+            ];
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    panels
+                        .into_iter()
+                        .fold(DockLayout::h_split(), |split, panel| {
+                            split.child(DockLayout::tabs().panel(panel), None)
+                        }),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(false, cx)));
+        cx.run_until_parked();
+
+        let root = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+        let state = cx.read(|cx| area.read(cx).splits[&root].entity.clone());
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.resize_panel(0, px(100.), window, cx))
+        });
+        cx.run_until_parked();
+        (beta, root)
+    }
+
+    fn tree_sizes(
+        area: &Entity<DockArea>,
+        node: NodeId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Pixels> {
+        cx.read(|cx| {
+            let area = area.read(cx);
+            let tree = area.layout(DockPlacement::Center).unwrap();
+            let PaneRef::Split { sizes, .. } = tree.find_node(node).unwrap().kind() else {
+                panic!("a split");
+            };
+            sizes.iter().map(|size| size.unwrap_or_default()).collect()
+        })
+    }
+
+    fn shown_sizes_after_showing(
+        area: &Entity<DockArea>,
+        beta: &Entity<TestPanel>,
+        node: NodeId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Pixels> {
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(true, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| area.read(cx).splits[&node].entity.read(cx).sizes().clone())
+    }
+
+    #[gpui::test]
+    fn a_drag_while_a_slot_is_hidden_records_the_layout_it_returns_to(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let (beta, root) = three_slots_with_the_middle_hidden_and_resized(&area, cx);
+
+        let tree = tree_sizes(&area, root, cx);
+        let shown = shown_sizes_after_showing(&area, &beta, root, cx);
+        assert_shares_match(&tree, &shown);
+    }
+
+    #[gpui::test]
+    fn adopting_while_a_slot_is_hidden_records_the_layout_it_returns_to(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let (beta, root) = three_slots_with_the_middle_hidden_and_resized(&area, cx);
+        // Discard what the drag wrote back, so only adoption fills the tree.
+        cx.update(|_, cx| {
+            area.update(cx, |area, cx| {
+                area.center.set_sizes(root, vec![None, None, None]);
+                area.adopt_measured_sizes(DockPlacement::Center, cx);
+            })
+        });
+
+        let tree = tree_sizes(&area, root, cx);
+        let shown = shown_sizes_after_showing(&area, &beta, root, cx);
+        assert_shares_match(&tree, &shown);
     }
 
     #[gpui::test]

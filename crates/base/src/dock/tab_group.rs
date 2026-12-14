@@ -641,11 +641,11 @@ impl TabGroup {
         };
 
         // Dropping a panel back onto its own group is a move only when it
-        // splits out of a group holding more than itself, or when it lands on
+        // splits out of a group showing more than itself, or when it lands on
         // a specific tab slot.
         if drag.source() == self.node
             && ix.is_none()
-            && (placement.is_none() || self.panels.len() == 1)
+            && (placement.is_none() || self.visible_panels(cx).count() <= 1)
         {
             cx.notify();
             return;
@@ -1326,6 +1326,35 @@ mod tests {
     fn a_lone_panel_cannot_split_out_of_its_own_group(cx: &mut TestAppContext) {
         let log = log_of();
         let (group, panels, cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, cx);
+
+        let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
+        cx.update(|_, cx| {
+            group.update(cx, |group, cx| {
+                group.sync_drop_placeholder(
+                    content_bounds(),
+                    Some(Placement::Right),
+                    drag.drag_session_id(),
+                    DropPlaceholderBounds::for_placement(content_bounds(), None),
+                    cx,
+                );
+                group.on_drop(&drag, None, true, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(events.borrow().is_empty());
+    }
+
+    /// Splitting the only visible panel out would leave the group holding
+    /// nothing but hidden panels: an invisible slot.
+    #[gpui::test]
+    fn the_last_visible_panel_cannot_split_out_beside_hidden_ones(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
+        cx.update(|_, cx| {
+            panels[1].update(cx, |panel, cx| panel.set_visible(false, cx));
+        });
         let events = record_events(&group, cx);
 
         let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
