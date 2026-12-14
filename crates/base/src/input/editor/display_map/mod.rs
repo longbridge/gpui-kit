@@ -8,6 +8,7 @@
 ///
 /// The goal is to provide a clean, unified API where Editor only needs to know
 /// about `BufferPoint ↔ DisplayPoint` mapping, without worrying about internal wrap/fold complexity.
+mod bidi_caret;
 mod cell_index;
 mod display_map;
 mod inline_line;
