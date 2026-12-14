@@ -3,7 +3,8 @@ use crate::{
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
 use gpui::{
-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
+    AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, IsZero as _, LayoutId, Pixels, SharedString, Window, WindowAppearance,
     prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{
@@ -49,6 +50,100 @@ impl ActiveTheme for App {
     #[inline(always)]
     fn theme(&self) -> &Theme {
         Theme::global(self)
+    }
+}
+
+/// Applies a theme to everything its child draws.
+///
+/// The theme is active while the child is laid out, prepainted and painted,
+/// not only while its element tree is built: a list's rows, built during
+/// prepaint, and a deferred popup, prepainted after the surrounding view, both
+/// read the scoped theme.
+pub struct ThemeScope {
+    theme: Theme,
+    child: AnyElement,
+}
+
+impl ThemeScope {
+    /// Wraps `child` in `theme`.
+    pub fn new(theme: Theme, child: impl IntoElement) -> Self {
+        Self {
+            theme,
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl Element for ThemeScope {
+    type RequestLayoutState = <AnyElement as Element>::RequestLayoutState;
+    type PrepaintState = <AnyElement as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.child.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.child.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        push_theme(cx, self.theme.clone());
+        let state = Element::request_layout(&mut self.child, id, inspector_id, window, cx);
+        pop_theme(cx);
+        state
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        push_theme(cx, self.theme.clone());
+        let state = Element::prepaint(
+            &mut self.child,
+            id,
+            inspector_id,
+            bounds,
+            layout,
+            window,
+            cx,
+        );
+        pop_theme(cx);
+        state
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        push_theme(cx, self.theme.clone());
+        Element::paint(
+            &mut self.child,
+            id,
+            inspector_id,
+            bounds,
+            layout,
+            prepaint,
+            window,
+            cx,
+        );
+        pop_theme(cx);
     }
 }
 
@@ -253,11 +348,51 @@ impl DerefMut for Theme {
 
 impl Global for Theme {}
 
+/// Themes entered by [`ThemeScope`], innermost last.
+///
+/// The stack lives in the app so a scope can be active across a whole
+/// request-layout, prepaint and paint pass, including the prepaint of elements
+/// that build their content late, such as a list's rows.
+#[derive(Default)]
+struct ThemeOverrides(Vec<Theme>);
+
+impl Global for ThemeOverrides {}
+
+fn push_theme(cx: &mut App, theme: Theme) {
+    if !cx.has_global::<ThemeOverrides>() {
+        cx.set_global(ThemeOverrides::default());
+    }
+    cx.global_mut::<ThemeOverrides>().0.push(theme);
+}
+
+fn pop_theme(cx: &mut App) {
+    if cx.has_global::<ThemeOverrides>() {
+        cx.global_mut::<ThemeOverrides>().0.pop();
+    }
+}
+
 impl Theme {
-    /// Returns the global theme reference
+    /// Returns the active theme reference.
+    ///
+    /// Inside a [`ThemeScope`] this is the scoped theme, otherwise the global
+    /// one.
     #[inline(always)]
     pub fn global(cx: &App) -> &Theme {
+        if let Some(theme) = cx
+            .try_global::<ThemeOverrides>()
+            .and_then(|overrides| overrides.0.last())
+        {
+            return theme;
+        }
         cx.global::<Theme>()
+    }
+
+    /// Runs `f` with `theme` active, restoring the previous theme afterwards.
+    pub fn with<R>(cx: &mut App, theme: Theme, f: impl FnOnce(&mut App) -> R) -> R {
+        push_theme(cx, theme);
+        let result = f(cx);
+        pop_theme(cx);
+        result
     }
 
     /// Returns the global theme mutable reference.

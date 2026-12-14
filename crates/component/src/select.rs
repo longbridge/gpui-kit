@@ -10,6 +10,7 @@ use rust_i18n::t;
 
 use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::theme::{Theme, ThemeScope};
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
     StyleSized, StyledExt,
@@ -96,6 +97,7 @@ struct SelectOptions {
     disabled: bool,
     appearance: bool,
     focus_ring_enabled: bool,
+    theme: Option<Theme>,
 }
 
 impl Default for SelectOptions {
@@ -116,6 +118,7 @@ impl Default for SelectOptions {
             focus_ring_enabled: true,
             search_placeholder: None,
             highlight_matches: false,
+            theme: None,
         }
     }
 }
@@ -136,6 +139,8 @@ where
     icon: Option<Icon>,
     title_prefix: Option<SharedString>,
     focus_ring_enabled: bool,
+    /// Theme for the dropdown, when the Select was given one.
+    theme: Option<Theme>,
     /// The menu just opened: reveal the committed item on its first frame.
     reveal_selected: bool,
 }
@@ -304,6 +309,7 @@ where
             icon: None,
             title_prefix: None,
             focus_ring_enabled: true,
+            theme: None,
             reveal_selected: false,
         }
     }
@@ -630,38 +636,42 @@ where
                         ),
                 )
                 .when(self.state.open, |this| {
+                    let popup_theme = self.theme.clone().unwrap_or_else(|| cx.theme().clone());
+                    let on_mouse_down_out = cx.listener(|this, _, window, cx| {
+                        this.escape(&Cancel, window, cx);
+                    });
+                    let popup = Theme::with(cx, popup_theme.clone(), |cx| {
+                        v_flex()
+                            .occlude()
+                            .map(|this| match self.state.menu_width {
+                                Length::Auto => this.w(bounds.size.width),
+                                Length::Definite(w) => this.w(w),
+                            })
+                            .popover_style(cx)
+                            .child(ThemeScope::new(
+                                popup_theme.clone(),
+                                List::new(&self.state.list)
+                                    .when_some(
+                                        self.state.search_placeholder.clone(),
+                                        |this, placeholder| this.search_placeholder(placeholder),
+                                    )
+                                    .with_size(self.state.size)
+                                    .max_h(menu_side.items_max_h(self.state.menu_max_h))
+                                    .hold_items_height(menu_side.is_above())
+                                    .when_some(self.state.scroll_bounce, |list, on| {
+                                        list.scroll_bounce(on)
+                                    })
+                                    .paddings(Edges::all(DROPDOWN_LIST_PADDING)),
+                            ))
+                            .on_mouse_down_out(on_mouse_down_out)
+                    });
                     this.child(
                         deferred(menu_popup(
                             &menu_side,
                             ("select-popup", cx.entity_id()),
                             bounds,
                             self.state.list.read(cx).items_height(),
-                            v_flex()
-                                .occlude()
-                                .map(|this| match self.state.menu_width {
-                                    Length::Auto => this.w(bounds.size.width),
-                                    Length::Definite(w) => this.w(w),
-                                })
-                                .popover_style(cx)
-                                .child(
-                                    List::new(&self.state.list)
-                                        .when_some(
-                                            self.state.search_placeholder.clone(),
-                                            |this, placeholder| {
-                                                this.search_placeholder(placeholder)
-                                            },
-                                        )
-                                        .with_size(self.state.size)
-                                        .max_h(menu_side.items_max_h(self.state.menu_max_h))
-                                        .hold_items_height(menu_side.is_above())
-                                        .when_some(self.state.scroll_bounce, |list, on| {
-                                            list.scroll_bounce(on)
-                                        })
-                                        .paddings(Edges::all(DROPDOWN_LIST_PADDING)),
-                                )
-                                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                                    this.escape(&Cancel, window, cx);
-                                })),
+                            popup,
                             cx,
                         ))
                         .with_priority(gpui_base::POPUP_PRIORITY)
@@ -689,6 +699,13 @@ where
     /// Sets an explicit identity for the select root.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Draw the dropdown and its rows with `theme` instead of the global
+    /// theme.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.options.theme = Some(theme);
         self
     }
 
@@ -875,6 +892,7 @@ where
             this.state.disabled = opts.disabled;
             this.state.appearance = opts.appearance;
             this.focus_ring_enabled = opts.focus_ring_enabled;
+            this.theme = opts.theme;
             this.icon = opts.icon;
             this.title_prefix = opts.title_prefix;
 
@@ -914,13 +932,96 @@ where
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, RenderOnce as _, TestAppContext};
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{
+        AppContext as _, Hsla, IntoElement, ParentElement as _, RenderOnce as _, SharedString,
+        Styled as _, TestAppContext,
+    };
 
     use crate::{
-        IndexPath,
-        searchable_list::{SearchableListDelegate as _, SearchableVec},
+        ActiveTheme as _, IndexPath, Theme,
+        searchable_list::{SearchableListDelegate as _, SearchableListItem, SearchableVec},
         select::{Select, SelectGroup, SelectState},
     };
+
+    /// An item that records the theme its row is rendered with.
+    #[derive(Clone)]
+    struct ThemeProbeItem {
+        title: SharedString,
+        seen: Rc<RefCell<Vec<Hsla>>>,
+    }
+
+    impl SearchableListItem for ThemeProbeItem {
+        type Value = SharedString;
+
+        fn title(&self) -> SharedString {
+            self.title.clone()
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.title
+        }
+
+        fn render(&self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+            self.seen.borrow_mut().push(cx.theme().background);
+            gpui::div().child(self.title.clone())
+        }
+    }
+
+    struct ThemeProbe {
+        state: gpui::Entity<SelectState<SearchableVec<ThemeProbeItem>>>,
+        theme: Theme,
+    }
+
+    impl gpui::Render for ThemeProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+                .w(gpui::px(300.))
+                .child(Select::new(&self.state).theme(self.theme.clone()))
+        }
+    }
+
+    /// The dropdown is drawn in a deferred popup, so its rows are built after
+    /// the Select's own render pass. They must still see the Select's theme.
+    #[gpui::test]
+    fn the_dropdown_rows_use_the_theme_given_to_the_select(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut theme = cx.theme().clone();
+            theme.colors.background = gpui::red();
+            ThemeProbe {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(vec![ThemeProbeItem {
+                            title: "One".into(),
+                            seen: seen.clone(),
+                        }]),
+                        None,
+                        window,
+                        cx,
+                    )
+                }),
+                theme,
+            }
+        });
+        let expected = view.read_with(cx, |view, _| view.theme.colors.background);
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let seen = seen.borrow();
+        assert!(!seen.is_empty(), "the dropdown drew no rows");
+        assert!(
+            seen.iter().all(|background| *background == expected),
+            "the dropdown rows did not use the Select theme: {seen:?}",
+        );
+    }
 
     struct MenuSideProbe {
         state: gpui::Entity<SelectState<SearchableVec<String>>>,
