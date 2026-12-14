@@ -259,13 +259,14 @@ impl TabBar {
     fn attach_drag_reorder(
         on_reorder: Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>,
         drop_after: Entity<bool>,
-        after: bool,
-        drop_color: gpui::Fill,
         rtl: bool,
         ix: usize,
         label: Option<SharedString>,
         tab: Tab,
+        cx: &App,
     ) -> Tab {
+        let after = *drop_after.read(cx);
+        let drop_color: gpui::Fill = cx.theme().tokens.drop_target.into();
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
 
@@ -747,12 +748,11 @@ impl RenderOnce for TabBar {
                 Self::attach_drag_reorder(
                     on_reorder.clone(),
                     drop_after.clone(),
-                    *drop_after.read(cx),
-                    cx.theme().tokens.drop_target.into(),
                     rtl,
                     ix,
                     meta_label,
                     tab,
+                    cx,
                 )
             } else {
                 tab
