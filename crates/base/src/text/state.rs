@@ -138,6 +138,7 @@ pub struct TextViewState {
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
+    pub(super) image_resolver: Option<std::sync::Arc<super::text_view::ImageResolverFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     // Only views with a selection handler build reports.
     reports_selection: bool,
@@ -273,6 +274,7 @@ impl TextViewState {
             link_tooltip_target: None,
             task_toggle_handler: None,
             image_source: None,
+            image_resolver: None,
             markdown_extensions: Arc::default(),
             is_selecting: false,
             preserve_inline_selection: false,
@@ -1420,6 +1422,7 @@ impl Render for TextViewState {
             link_hook: self.link_hook.clone(),
             task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
+            image_resolver: self.image_resolver.clone(),
             markdown_extensions: self.markdown_extensions.clone(),
             stream_fade,
             range_highlights: self.range_highlights.clone(),

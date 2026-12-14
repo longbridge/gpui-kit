@@ -10,14 +10,14 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
-    Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StyleRefinement, Styled,
-    StyledImage as _, TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
-    prelude::FluentBuilder as _, px, relative, size,
+    Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, StyledImage as _, TextAlign, TextRun, TextStyle, WhiteSpace, Window,
+    canvas, div, img, point, prelude::FluentBuilder as _, px, relative, size,
 };
 
 use super::node::VerticalAlign;
 use super::state::ParagraphRows;
-use crate::text::text_view::{LinkClickHandlerFn, linked_image};
+use crate::text::text_view::{LinkClickHandlerFn, image_reason_tooltip, linked_image};
 
 use super::{
     inline::{
@@ -74,6 +74,8 @@ pub(super) enum InlineFlowItem {
     },
     Image {
         source: ImageSource,
+        /// The reason the resolver declined this image, when it did.
+        not_loaded: Option<SharedString>,
         link: Option<LinkMark>,
         title: String,
         /// Shown, after a broken image icon, when the image cannot be loaded.
@@ -365,6 +367,7 @@ impl InlineFlow {
     fn image_element(
         ix: usize,
         source: &ImageSource,
+        not_loaded: Option<&SharedString>,
         link: &Option<LinkMark>,
         _title: &str,
         alt: &SharedString,
@@ -381,6 +384,10 @@ impl InlineFlow {
             .max_w(relative(1.))
             .w(size.width)
             .h(size.height)
+            .when_some(not_loaded.cloned(), |this, reason| {
+                this.aria_description(reason.clone())
+                    .tooltip(image_reason_tooltip(reason))
+            })
             .with_fallback(move || broken_image(alt.clone(), &text_style, rem_size))
             .when_some(link.clone(), |this, link| {
                 linked_image(this, link.url, link_click_handler)
@@ -800,6 +807,7 @@ impl Element for InlineFlow {
                 } => {
                     let InlineFlowItem::Image {
                         source,
+                        not_loaded,
                         link,
                         title,
                         alt,
@@ -815,6 +823,7 @@ impl Element for InlineFlow {
                     let mut element = Self::image_element(
                         elements.len(),
                         source,
+                        not_loaded.as_ref(),
                         link,
                         title.as_str(),
                         alt,
@@ -2998,6 +3007,7 @@ mod tests {
         fn items() -> Vec<InlineFlowItem> {
             vec![InlineFlowItem::Image {
                 source: failed_image(),
+                not_loaded: None,
                 link: None,
                 title: "The build graph".into(),
                 alt: "The build graph".into(),
