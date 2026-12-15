@@ -157,21 +157,7 @@ The first call returns `Option<KeyBinding>`; the second returns `Option<Kbd>`, r
 
 For the current window context, GPUI also offers `window.highest_precedence_binding_for_action(&action)` and `window.bindings_for_action(&action)`; the latter returns all visible bindings. For a known single context, use `window.highest_precedence_binding_for_action_in_context`. GPUI Kit offers `Kbd::binding_for_action(&action, Some("Editor"), window)` for the same simple context lookup, or `None` for the window's current context. Its `Some(...)` argument uses **Key Context declaration syntax**, such as `Editor mode=normal`, not predicate syntax such as `Editor && mode == normal`. An invalid context string silently falls back to the window lookup, so validate dynamic input before passing it. A concrete focus handle is the safer choice when contexts are nested or a menu has moved Focus. GPUI Kit's `Kbd::global_binding_for_action(&action, window)` offers a last-resort lookup against an empty Key Context, without reconstructing a nested focus path.
 
-`Kbd::binding_for_action_in` currently displays **only the first keystroke** of a chord. To show the entire chord, format every stroke of the returned `KeyBinding`:
-
-```rust
-use gpui_kit::AsKeystroke;
-use gpui_kit::component::kbd::Kbd;
-
-let shortcut = binding.map(|binding| {
-    binding.keystrokes().iter()
-        .map(|stroke| Kbd::format(stroke.as_keystroke()))
-        .collect::<Vec<_>>()
-        .join(" ")
-});
-```
-
-`Kbd::format` chooses platform-specific modifier symbols and key names: `secondary-s` displays as `⌘S` on macOS and `Ctrl+S` on Linux and Windows. `AsKeystroke` exposes each binding stroke as a `Keystroke`. Keep `shortcut` optional: an unbound Action should not show a made-up accelerator.
+`Kbd::binding_for_action_in` displays **every keystroke** of a chord, separated by a space: a binding for `secondary-k v` reads `⌘K V` on macOS and `Ctrl+K V` on Linux and Windows. `Kbd::format` chooses platform-specific modifier symbols and key names: `secondary-s` displays as `⌘S` on macOS and `Ctrl+S` on Linux and Windows. Keep the hint optional: an unbound Action should not show a made-up accelerator.
 
 ## Keep menus and displayed shortcuts in sync
 
