@@ -25,7 +25,7 @@ this with `cargo tree`.
 
 | Module | Role |
 | --- | --- |
-| `launch` | Pure start decision from feature, `debug_assertions` and `GPUI_KIT_DRIVER`; size parsing. |
+| `launch` | Pure start decision from the `driver` and `driver-in-release` features, `debug_assertions` and `GPUI_KIT_DRIVER`; size parsing. |
 | `command` | Line parser: tokenizer, selectors, targets and options. No GPUI state. |
 | `pointer` | Click counting (500 ms, 4 px, per button) and drag paths. |
 | `reply` | One-line JSON replies and element serialization. |
@@ -43,7 +43,9 @@ the same executor as the running driver. It and the recording types are
 
 `open_window` calls `prepare_window` before creating the window. The first
 call decides whether to start; a refused start in a release build logs one
-line. When the driver runs, every window opened through `open_window` is
+line. `driver-in-release` lifts the debug-build condition and is kept apart
+from `driver` so that feature unification alone never starts the driver in a
+release build. When the driver runs, every window opened through `open_window` is
 added to the session, and `GPUI_KIT_DRIVER_SIZE`, when given, sets the size
 of its window options. Windows opened with `cx.open_window` directly are not
 seen by the driver.
@@ -138,7 +140,7 @@ default pipes raw RGBA to `ffmpeg`.
 | Executor against headless windows | `crates/kit/tests/integration/driver.rs` | Same |
 | Screenshots, resize, appearance and recording with the real renderer | `crates/kit/tests/driver_rendering.rs` | `--test driver_rendering`, macOS and Linux CI |
 | A real application in a child process: pointer, frontmost application, activation, typing while inactive, covered capture, resize | `crates/kit/tests/driver_native.rs` | Manually, `--test driver_native` on macOS |
-| Driver stays off without debug assertions | `crates/kit/examples/driver_smoke.rs` | macOS CI |
+| Driver stays off without debug assertions, and starts with `driver-in-release` | `crates/kit/examples/driver_smoke.rs` | macOS CI |
 
 `driver_native` checks that the pointer did not move only when the hardware
 did not move it during the run, using the HID system's last pointer event

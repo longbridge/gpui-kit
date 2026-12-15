@@ -6,8 +6,13 @@
 //! running application. It starts only when all three hold:
 //!
 //! - the `driver` feature is enabled;
-//! - the build has `debug_assertions` (release builds ignore the request);
+//! - the build has `debug_assertions`, or enables the `driver-in-release`
+//!   feature (other release builds ignore the request);
 //! - `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`.
+//!
+//! With `driver-in-release`, any process run by the same user can take full
+//! control of the application through the environment variable or the socket.
+//! Enable it only in builds distributed internally to trusted machines.
 //!
 //! It starts when [`crate::open_window`] first opens a window and controls
 //! every window opened through it; the application needs no other change.

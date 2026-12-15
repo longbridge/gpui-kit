@@ -37,10 +37,39 @@ window opened through it. It starts only when all three hold:
 
 1. the `driver` feature is enabled;
 2. the build has debug assertions, as `cargo run` and `cargo build` do by
-   default — a release build ignores the request and logs one line;
+   default, or enables [`driver-in-release`](#drive-a-release-build) — any
+   other release build ignores the request and logs one line;
 3. `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`.
 
 With the feature off, the driver adds no code and no dependencies.
+
+### Drive a release build
+
+To drive an optimized build, enable `driver-in-release`, which includes
+`driver`:
+
+```toml
+[features]
+driver-in-release = ["gpui-kit/driver-in-release"]
+```
+
+The driver still starts only when `GPUI_KIT_DRIVER` is set, but any process
+run by the same user can set it or connect to the socket and take full
+control of the application. Enable it only in builds distributed internally
+to machines you trust, never in a build you publish; see
+[Security](#security).
+
+The feature is separate from `driver` on purpose: another crate in the
+dependency graph can turn `driver` on through feature unification without
+anyone choosing it for a release, so only a build that names
+`driver-in-release` starts the driver without debug assertions. An
+application's `--all-features` turns on every feature it declares, this one
+included, so build what you publish with an explicit feature list.
+
+The driver brings Kit's `test-support`: every observed element records its
+state each frame, whether or not the driver is running. Do not take
+performance measurements from such a build as those of the shipped
+application.
 
 ## Run a script
 
@@ -194,8 +223,16 @@ keeps its real duration.
 The driver gives whoever can write to its input full control of the
 application. Enable the feature only in builds you run yourself, and use the
 socket transport only on a machine you trust: its permissions keep other users
-out, not other processes of the same user. Release builds never start the
-driver, even with the feature and the variable set.
+out, not other processes of the same user.
+
+Without `driver-in-release`, release builds never start the driver, even with
+the `driver` feature and the variable set. With it, that safeguard is gone:
+any process run by the same user can launch the application with
+`GPUI_KIT_DRIVER` set, or connect to its socket, and then type into its
+windows, click anything in them, and read them through screenshots. Enable it
+only in builds distributed internally to trusted machines.
+[`deny_input`](#refuse-driver-input-to-a-window) keeps refusing input to the
+windows that call it, but they can still be queried and captured.
 
 ## Platform support
 
