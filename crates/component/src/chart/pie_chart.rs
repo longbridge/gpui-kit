@@ -636,6 +636,12 @@ fn spread_labels(items: &mut [LabelLayout], top: f32, bottom: f32) {
     // Sort by target position so neighbors in the slice are neighbors in y.
     items.sort_by(|a, b| a.y.total_cmp(&b.y));
 
+    // Keep the top-most label within bounds before enforcing the gaps:
+    // clamping it afterwards would push it back into its neighbor.
+    if items[0].y < top {
+        items[0].y = top;
+    }
+
     // Top-down: enforce the minimum gap by pushing labels down.
     for i in 1..n {
         let min_y = items[i - 1].y + TEXT_HEIGHT;
@@ -654,11 +660,6 @@ fn spread_labels(items: &mut [LabelLayout], top: f32, bottom: f32) {
             items[i].y = max_y;
         }
     }
-
-    // Keep the top-most label within bounds.
-    if items[0].y < top {
-        items[0].y = top;
-    }
 }
 
 #[cfg(test)]
@@ -666,6 +667,33 @@ mod tests {
     use gpui::size;
 
     use super::*;
+
+    /// A cluster above the top bound is clamped before the gaps are enforced.
+    /// Clamping the top-most label afterwards leaves it overlapping the next.
+    #[test]
+    fn labels_keep_their_gap_when_the_cluster_starts_above_the_top() {
+        let layout = |y: f32| LabelLayout {
+            arc_x: 0.,
+            arc_y: y,
+            label_x: 0.,
+            y,
+            text: "label".into(),
+            line_color: gpui::hsla(0., 0., 0., 1.),
+        };
+        let (top, bottom) = (-45., 45.);
+        let mut items = vec![layout(-50.), layout(-44.)];
+
+        spread_labels(&mut items, top, bottom);
+
+        assert_eq!(items[0].y, top);
+        assert!(
+            items[1].y - items[0].y >= TEXT_HEIGHT,
+            "gap {} is smaller than {}",
+            items[1].y - items[0].y,
+            TEXT_HEIGHT
+        );
+        assert!(items[1].y <= bottom);
+    }
 
     /// A chart left without an `outer_radius` lays its ring out at 40% of the
     /// height. Slices and hit-testing have to use that radius: reading the

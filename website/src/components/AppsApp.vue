@@ -56,9 +56,7 @@
                 <article v-for="app in section.apps" :key="app.id" class="app-card">
                     <a
                         class="app-card__shot"
-                        :href="app.hasReadme ? detailUrl(app.id) : (app.website ?? app.source)"
-                        :target="app.hasReadme ? undefined : '_blank'"
-                        rel="noopener noreferrer"
+                        :href="detailUrl(app.id)"
                         :aria-label="app.name"
                     >
                         <img :src="app.image" :alt="app.name" loading="lazy" decoding="async" />
@@ -131,7 +129,7 @@ import { computed, ref, watch } from "vue";
 import { ArrowRight, Boxes, ChevronLeft, ChevronRight, Github, Globe, Monitor, Search, SearchX, Star } from "lucide-vue-next";
 
 interface ShowcaseApp {
-    id: string; name: string; author: string; hasReadme: boolean; category: string; platforms: string[];
+    id: string; name: string; author: string; category: string; platforms: string[];
     website: string | null; source: string | null; image: string;
     description: string; building: boolean;
     featured: boolean; publishedAt: string | null; stars: number | null; starsUpdatedAt: string | null;

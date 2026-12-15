@@ -1,8 +1,8 @@
 //! Fades streamed text in: the rendered characters an update adds start
 //! transparent and reach full color over [`TextViewMotion::stream_fade`],
 //! as one chunk, or word by word (character by character for CJK) when
-//! [`TextViewMotion::stream_fade_stagger`] separates them. An update too
-//! large to light up within one fade goes back to fading as one chunk -- see
+//! [`TextViewMotion::stream_fade_stagger`] separates them. A long update
+//! compresses its stagger so the last word still starts within one fade -- see
 //! [`TextViewMotion::stagger_step`].
 //!
 //! The tracker compares rendered text, not source, so `**bo` completing into
@@ -74,24 +74,24 @@ impl TextViewMotion {
         &self.stream_fade_easing
     }
 
-    /// The start offset between consecutive words of an update `words` long: the stagger as
-    /// asked, or nothing.
-    ///
-    /// Staggering only reads as words arriving one after another while the whole update lights
-    /// up well within one [`Self::stream_fade`]. Once the last word would start later than
-    /// that, what is left is a sweep drawn across text that appeared at once -- and an update
-    /// that large (`stream_fade / stream_fade_stagger` words and up) was not typed anyway.
-    /// Squeezing the step to fit only makes the sweep faster, so drop it instead and let the
-    /// update fade as one chunk.
+    /// The start offset between consecutive words of an update `words` long:
+    /// the configured stagger, compressed to `stream_fade / (words - 1)` when
+    /// a long update would otherwise push the last word past
+    /// [`Self::stream_fade`].
     fn stagger_step(&self, words: usize) -> Duration {
+        const NANOS_PER_SEC: u128 = 1_000_000_000;
+
         if words < 2 {
             return Duration::ZERO;
         }
-        let span = self.stream_fade_stagger.as_nanos() * (words as u128 - 1);
-        if span > self.stream_fade.as_nanos() {
-            return Duration::ZERO;
+        let step_nanos = self.stream_fade.as_nanos() / (words as u128 - 1);
+        if step_nanos >= self.stream_fade_stagger.as_nanos() {
+            return self.stream_fade_stagger;
         }
-        self.stream_fade_stagger
+        Duration::new(
+            (step_nanos / NANOS_PER_SEC) as u64,
+            (step_nanos % NANOS_PER_SEC) as u32,
+        )
     }
 }
 
@@ -306,6 +306,13 @@ impl StreamFadeTracker {
             }
             let words = fade_units(leaf.chunks(), prefix, len);
             let step = self.motion.stagger_step(words.len());
+            if step.is_zero() {
+                segments.push(FadeSegment {
+                    range: prefix..len,
+                    started_at: now,
+                });
+                continue;
+            }
             for (ix, range) in words.into_iter().enumerate() {
                 segments.push(FadeSegment {
                     range,
@@ -611,6 +618,7 @@ mod tests {
         let motion = TextViewMotion::default()
             .with_stream_fade(Duration::from_millis(600))
             .with_stream_fade_stagger(Duration::from_millis(100));
+        assert_eq!(motion.stagger_step(0), Duration::ZERO);
         assert_eq!(motion.stagger_step(1), Duration::ZERO);
         assert_eq!(motion.stagger_step(3), Duration::from_millis(100));
         // The 7th word starts at 600 ms, exactly one fade in -- still the stagger as asked.
@@ -618,16 +626,30 @@ mod tests {
     }
 
     #[test]
-    fn an_update_too_large_to_light_up_in_one_fade_fades_as_one_chunk() {
+    fn stagger_compresses_so_the_last_word_starts_within_one_fade() {
         let motion = TextViewMotion::default()
             .with_stream_fade(Duration::from_millis(600))
             .with_stream_fade_stagger(Duration::from_millis(100));
-        // An 8th word would start past the fade: that is a sweep, not typing.
-        assert_eq!(motion.stagger_step(8), Duration::ZERO);
-        assert_eq!(motion.stagger_step(200), Duration::ZERO);
-        // Without a stagger nothing changes -- every update was already one chunk.
+        // Past the threshold, the step shrinks to stream_fade / (words - 1) so the last word
+        // still starts within one fade instead of collapsing to a single chunk.
+        let step_8 = motion.stagger_step(8);
+        assert_eq!(step_8, Duration::from_millis(600) / 7);
+        assert!(step_8 * 7 <= Duration::from_millis(600));
+        assert_eq!(motion.stagger_step(31), Duration::from_millis(20));
+        assert_eq!(motion.stagger_step(201), Duration::from_millis(3));
+
+        // Even a 2-word update clamps if the requested stagger exceeds stream_fade.
+        let wide = TextViewMotion::default()
+            .with_stream_fade(Duration::from_millis(500))
+            .with_stream_fade_stagger(Duration::from_millis(600));
+        assert_eq!(wide.stagger_step(2), Duration::from_millis(500));
+
+        // Without a stagger or without a fade nothing changes.
         let plain = TextViewMotion::default().with_stream_fade(Duration::from_millis(600));
         assert_eq!(plain.stagger_step(200), Duration::ZERO);
+        let zero_fade =
+            TextViewMotion::default().with_stream_fade_stagger(Duration::from_millis(100));
+        assert_eq!(zero_fade.stagger_step(10), Duration::ZERO);
     }
 
     #[test]

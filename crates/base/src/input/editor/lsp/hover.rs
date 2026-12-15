@@ -1,7 +1,7 @@
 use anyhow::Result;
 use gpui::{App, Context, MouseMoveEvent, Task, Window};
-use instant::Duration;
 use ropey::Rope;
+use std::time::Duration;
 
 use crate::input::{EditorMode, HoverPopoverState, InputBaseState, RopeExt, ShowHover};
 
@@ -157,7 +157,8 @@ impl InputBaseState<EditorMode> {
     /// Unlike [`Self::clear_hover_state`], this leaves the go-to-definition
     /// underline and its pending lookup alone, so a caret move made by the same
     /// click does not cancel them.
-    pub(crate) fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
+    #[doc(hidden)]
+    pub fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
         self.extras.lsp._show_hover_task = Task::ready(Ok(()));
         if self.extras.hover_popover.take().is_some() {
             cx.notify();
@@ -171,11 +172,13 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.modifiers.alt {
+        // An inactive window's mouse moves carry stale modifiers.
+        let modifiers = super::pointer_modifiers(event.modifiers, window);
+        if modifiers.alt {
             self.clear_hover_state(cx);
             return;
         }
-        if event.modifiers.secondary(cx) {
+        if modifiers.secondary(cx) {
             self.handle_hover_definition(offset, window, cx);
         } else {
             // Repaint only when the definition underline goes away; the hover

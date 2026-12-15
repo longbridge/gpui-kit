@@ -125,9 +125,10 @@ impl Render for Profile {
 }
 
 #[gpui_kit::test]
-fn saves_a_profile_through_the_ui(cx: &mut TestAppContext) {
+async fn saves_a_profile_through_the_ui(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (handle, profile) = cx.update(|cx| {
+    let (handle, profile) = cx
+        .update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -145,8 +146,9 @@ fn saves_a_profile_through_the_ui(cx: &mut TestAppContext) {
                 view
             },
         )
-        .expect("open test window")
-    });
+        })
+        .await
+        .expect("open test window");
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);

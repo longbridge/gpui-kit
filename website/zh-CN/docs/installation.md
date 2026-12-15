@@ -78,6 +78,10 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 `[patch]` 或 crate 别名。未启用时，Kit 继续使用下文介绍的上游快照。
 Fast 依赖允许通过 `cargo update` 更新到兼容的 `0.1.x` 版本。
 
+使用 GPUI Fast 时，菜单、Popover、Tooltip 和下拉列表可以像原生菜单一样超出窗口边缘，
+前提是平台能在窗口外显示内容：macOS、Windows、带合成管理器的 X11，以及 Wayland。
+Dialog、Sheet 和通知仍留在窗口内。
+
 Cargo features 是累加的，因此选择 Fast 后，上游包仍会参与编译。
 feature 组合和后端对比命令见 [Getting Started](./getting-started.md#使用-gpui-fast)。
 

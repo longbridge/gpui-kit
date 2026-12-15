@@ -141,6 +141,15 @@ DatePicker::new(&date_picker)
     .placeholder("Select a date...")
 ```
 
+### 可访问性
+
+给 Date Picker 一个不随日期变化的名称。所选日期是它的可访问值：
+
+```rust
+DatePicker::new(&date_picker)
+    .accessibility_label("Due date")
+```
+
 ### 可清空
 
 ```rust

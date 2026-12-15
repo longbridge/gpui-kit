@@ -651,6 +651,7 @@ pub struct Calendar {
     state: Entity<CalendarState>,
     number_of_months: usize,
     first_day_of_week: Weekday,
+    year_first: bool,
     style: StyleRefinement,
     item: ItemRenderer,
     label: Labeler,
@@ -663,6 +664,7 @@ impl Calendar {
             state: state.clone(),
             number_of_months: 1,
             first_day_of_week: Weekday::Sunday,
+            year_first: false,
             style: StyleRefinement::default(),
             item: Rc::new(|item, _, _, _| item.into_any_element()),
             label: Rc::new(|kind, value| match kind {
@@ -679,6 +681,12 @@ impl Calendar {
     }
     pub fn first_day_of_week(mut self, day: Weekday) -> Self {
         self.first_day_of_week = day;
+        self
+    }
+    /// Put the year before the month in the header, as locales such as
+    /// Japanese and Chinese write a date.
+    pub fn year_first(mut self, year_first: bool) -> Self {
+        self.year_first = year_first;
         self
     }
     pub fn item(
@@ -756,10 +764,14 @@ impl RenderOnce for Calendar {
                 let s = self.state.read(cx);
                 (s.current_month() as i32, s.current_year())
             };
-            for (kind, value, active) in [
+            let mut toggles = [
                 (CalendarItemKind::MonthToggle, month, view.is_month()),
                 (CalendarItemKind::YearToggle, year, view.is_year()),
-            ] {
+            ];
+            if self.year_first {
+                toggles.reverse();
+            }
+            for (kind, value, active) in toggles {
                 let st = CalendarItemState::new(kind).active(active);
                 let entity = self.state.clone();
                 let mut item = CalendarItem::new(format!("calendar-{kind:?}"), st)
@@ -789,13 +801,18 @@ impl RenderOnce for Calendar {
         } else {
             for offset in 0..count {
                 let (y, m) = self.state.read(cx).offset_year_month(offset);
+                let month = (self.label)(CalendarItemKind::MonthToggle, m as i32);
+                let year = SharedString::from(y.to_string());
+                let (first, second) = if self.year_first {
+                    (year, month)
+                } else {
+                    (month, year)
+                };
                 header = header.child(
-                    div().text_sm().font_medium().child(
-                        v_flex()
-                            .items_center()
-                            .child((self.label)(CalendarItemKind::MonthToggle, m as i32))
-                            .child(y.to_string()),
-                    ),
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .child(v_flex().items_center().child(first).child(second)),
                 );
             }
         }
@@ -945,11 +962,21 @@ impl RenderOnce for Calendar {
 
 fn days_in_month(year: i32, month: u32, first_day: Weekday) -> Vec<Vec<civil::Date>> {
     let total = year as i64 * 12 + month as i64 - 1;
-    let year = total.div_euclid(12) as i16;
+    let year = total.div_euclid(12);
     let month = total.rem_euclid(12) as i8 + 1;
-    let first = civil::date(year, month, 1);
+    // `civil::Date` represents a limited range of years. A month outside it
+    // has no grid to draw, and at the lower limit the first week may begin
+    // before the earliest representable day.
+    let Ok(year) = i16::try_from(year) else {
+        return Vec::new();
+    };
+    let Ok(first) = civil::Date::new(year, month, 1) else {
+        return Vec::new();
+    };
     let offset = first.weekday().since(first_day);
-    let start = first - jiff::Span::new().days(offset);
+    let start = first
+        .checked_sub(jiff::Span::new().days(offset))
+        .unwrap_or(civil::Date::MIN);
     let count = (first.days_in_month() + offset) as usize;
     start
         .series(jiff::Span::new().days(1))
@@ -1135,6 +1162,100 @@ mod tests {
             s.read_with(cx, |s, _| (s.current_year(), s.current_month())),
             (2025, 1)
         );
+    }
+
+    #[gpui::test]
+    fn months_at_the_date_limits_render_without_panicking(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_date(Date::Single(Some(civil::date(9999, 12, 31))));
+            s.number_of_months = 2;
+            let months = s.month_days();
+            assert_eq!(months.len(), 2);
+            let december = months[0]
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<civil::Date>>();
+            for day in 1..=31 {
+                let date = civil::date(9999, 12, day);
+                assert_eq!(
+                    december.iter().filter(|d| **d == date).count(),
+                    1,
+                    "{date} appears once"
+                );
+            }
+            assert!(
+                months[1].is_empty(),
+                "the month past the maximum has no days"
+            );
+
+            // Paging one month past the maximum date also draws nothing.
+            s.number_of_months = 1;
+            s.next_month();
+            assert!(s.month_days()[0].is_empty());
+
+            s.apply_date(Date::Single(Some(civil::date(-9999, 1, 1))));
+            let january = s.month_days()[0]
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<civil::Date>>();
+            for day in 1..=31 {
+                let date = civil::date(-9999, 1, day);
+                assert_eq!(
+                    january.iter().filter(|d| **d == date).count(),
+                    1,
+                    "{date} appears once"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn year_first_puts_the_year_toggle_before_the_month_toggle(cx: &mut gpui::TestAppContext) {
+        struct Header {
+            calendar: Entity<CalendarState>,
+            year_first: bool,
+            toggles: Rc<RefCell<Vec<CalendarItemKind>>>,
+        }
+        impl Render for Header {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let toggles = self.toggles.clone();
+                toggles.borrow_mut().clear();
+                Calendar::new("header-calendar", &self.calendar)
+                    .year_first(self.year_first)
+                    .item(move |item, state, _, _| {
+                        if matches!(
+                            state.kind(),
+                            CalendarItemKind::MonthToggle | CalendarItemKind::YearToggle
+                        ) {
+                            toggles.borrow_mut().push(state.kind());
+                        }
+                        item.into_any_element()
+                    })
+            }
+        }
+        for (year_first, expected) in [
+            (
+                false,
+                [CalendarItemKind::MonthToggle, CalendarItemKind::YearToggle],
+            ),
+            (
+                true,
+                [CalendarItemKind::YearToggle, CalendarItemKind::MonthToggle],
+            ),
+        ] {
+            let (view, cx) = cx.add_window_view(|window, cx| Header {
+                calendar: cx.new(|cx| CalendarState::new(window, cx)),
+                year_first,
+                toggles: Rc::new(RefCell::new(Vec::new())),
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(*view.read(cx).toggles.borrow(), expected);
+            });
+        }
     }
 
     #[gpui::test]

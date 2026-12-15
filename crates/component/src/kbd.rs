@@ -139,6 +139,17 @@ impl Kbd {
 
         let mut parts = vec![];
 
+        // `fn` is a modifier like the others. macOS writes it as the word
+        // printed on the key rather than a glyph, and GPUI spells it first in
+        // `Keystroke::unparse`, so it leads here too.
+        if key.modifiers.function {
+            #[cfg(target_os = "macos")]
+            parts.push("fn");
+
+            #[cfg(not(target_os = "macos"))]
+            parts.push("Fn");
+        }
+
         // The key map order in macOS is: ⌃⌥⇧⌘
         // And in Windows is: Ctrl+Alt+Shift+Win
 
@@ -337,6 +348,8 @@ mod tests {
                 Kbd::format(&Keystroke::parse("cmd-ctrl-shift-alt-a").unwrap()),
                 "⌃⌥⇧⌘A"
             );
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-a").unwrap()), "fnA");
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-ctrl-a").unwrap()), "fn⌃A");
         } else {
             assert_eq!(Kbd::format(&Keystroke::parse("a").unwrap()), "A");
             assert_eq!(Kbd::format(&Keystroke::parse("ctrl-a").unwrap()), "Ctrl+A");
@@ -367,6 +380,11 @@ mod tests {
             assert_eq!(
                 Kbd::format(&Keystroke::parse("alt-tab").unwrap()),
                 "Alt+Tab"
+            );
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-a").unwrap()), "Fn+A");
+            assert_eq!(
+                Kbd::format(&Keystroke::parse("fn-ctrl-a").unwrap()),
+                "Fn+Ctrl+A"
             );
         }
     }

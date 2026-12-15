@@ -296,6 +296,14 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// Slides decoration ranges along with a sorted, disjoint batch of
+    /// `(pre_edit_range, inserted_len)` edits.
+    fn adjust_annotations_batch(
+        _state: &mut InputBaseState<Self>,
+        _edits: &[(std::ops::Range<usize>, usize)],
+    ) {
+    }
+
     /// Refreshes language-server state after the text changed.
     fn refresh_language_features(
         _state: &mut InputBaseState<Self>,
@@ -429,6 +437,13 @@ impl InputModeKind for InputMode {
     ) {
         state.extras.adjust_for_edit(range, new_len);
     }
+
+    fn adjust_annotations_batch(
+        state: &mut InputBaseState<Self>,
+        edits: &[(std::ops::Range<usize>, usize)],
+    ) {
+        state.extras.adjust_for_edits(edits);
+    }
 }
 impl InputModeKind for TextareaMode {
     const MULTI_LINE: bool = true;
@@ -446,6 +461,13 @@ impl InputModeKind for TextareaMode {
         new_len: usize,
     ) {
         state.extras.adjust_for_edit(range, new_len);
+    }
+
+    fn adjust_annotations_batch(
+        state: &mut InputBaseState<Self>,
+        edits: &[(std::ops::Range<usize>, usize)],
+    ) {
+        state.extras.adjust_for_edits(edits);
     }
 }
 

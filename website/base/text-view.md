@@ -329,6 +329,10 @@ returns, convert to it with `rendered_text().range_for_source(range)`.
 view's own list, an enclosing `gpui::list`, or `TextView::on_reveal` for any
 other container; see [Highlight ranges](../component/text-view.md#highlight-ranges)
 and [Scroll to a range](../component/text-view.md#scroll-to-a-range).
+A `hit_testable` view keeps where it painted its text, so
+`source_offset_for_point` maps a window point to a source offset and
+`bounds_for_source_offset` maps a source offset back to the caret that showed;
+see [Points and source positions](../component/text-view.md#points-and-source-positions).
 
 Selection can copy rendered text or Markdown source through `SelectionFormat`; `SelectionFormat::SourceAcrossStyles` copies the source only when the selection takes in more than one style, such as text on both sides of a `**bold**` boundary or two blocks. Link routing, code-block actions, table actions, images, and custom Markdown plugins use the same builders as the compatibility API documented on the [gpui-component TextView page](../component/text-view.md).
 
@@ -345,6 +349,28 @@ cargo run -p gpui-base-examples -- text-view
 ## Selection across presentation changes
 
 Completed selections retain their logical text range and Copy payload when styles, syntax highlighting, inherited fonts, or width change. Current presentation and wrapping still apply. Moving the mounted view does not reinterpret the old pointer rectangle. A new selection gesture or explicit clear updates the selection normally. Replacing the source or Markdown parser configuration clears the selection. The owning view must keep the state and selection participant mounted; this behavior does not pin rows in an outer virtual list.
+
+## Settled selection
+
+`TextView::on_selection_change` calls its handler once a selection settles,
+instead of the application polling `selected_text()`: when the pointer is
+released after a drag, when a double or triple click has selected a word or
+paragraph, and after `select_all`. A double or triple click only becomes a
+range while its text paints, so the handler runs after the frame that painted
+it. It receives a `TextViewSelection` with the copied text (trimmed), the
+Markdown `source_range` when the selection maps back to the source, and the
+window `position` where the selection ended (`None` for select-all). When a
+reported selection is cleared, by a click elsewhere, `clear_selection`, or new
+text, the handler receives `None`. A drag in progress and a click that selects
+nothing are not reported. A selection made before the handler is attached is
+reported on its first frame; appending streamed text does not report again.
+
+```rust
+TextView::new(&state).on_selection_change(|selection, _, cx| match selection {
+    Some(selection) => show_quote_button(&selection.text, selection.position, cx),
+    None => hide_quote_button(cx),
+})
+```
 
 
 ## Build an external rich-text component

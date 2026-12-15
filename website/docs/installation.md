@@ -79,6 +79,11 @@ code; no application `[patch]` or crate alias is needed. Without this feature,
 Kit continues to use the upstream snapshot described below. Fast dependencies
 allow compatible `0.1.x` updates through `cargo update`.
 
+With GPUI Fast, menus, popovers, tooltips and dropdown lists may extend past
+the window's edges, as native menus do, where the platform can show content
+there: macOS, Windows, X11 with a compositing manager, and Wayland. Dialogs,
+sheets and notifications stay in the window.
+
 Cargo features are additive, so upstream packages still compile when Fast is
 selected. For feature combinations and backend comparison commands, see
 [Getting Started](./getting-started.md#use-gpui-fast).

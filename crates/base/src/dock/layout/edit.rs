@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gpui::Pixels;
 
-use crate::Placement;
+use crate::{PANEL_MIN_SIZE, Placement};
 
 use super::node::{NodeId, NodeKind, PaneNode, PanelId};
 use super::tree::PaneTree;
@@ -43,8 +43,10 @@ impl EditResult {
 }
 
 impl PaneTree {
+    /// A panel the tree already holds is left where it is: a panel appears
+    /// at most once, and [`Self::move_panel`] is how one changes place.
     pub fn insert_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
-        self.edit(|tree| tree.apply_insert(panel, target))
+        self.edit(|tree| !tree.contains_panel(panel) && tree.apply_insert(panel, target))
     }
 
     pub fn remove_panel(&mut self, panel: PanelId) -> EditResult {
@@ -52,8 +54,12 @@ impl PaneTree {
     }
 
     /// Move a panel to a new home without ever removing it from the tree's
-    /// perspective, so the caller never fires `on_removed` for a drag.
+    /// perspective, so the caller never fires `on_removed` for a drag. A
+    /// target this tree cannot resolve leaves the panel where it was.
     pub fn move_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
+        if !self.can_insert(target) {
+            return EditResult::default();
+        }
         self.edit(|tree| {
             let detached = tree.detach_panel(panel);
             let inserted = tree.apply_insert(panel, target);
@@ -186,6 +192,17 @@ impl PaneTree {
 }
 
 impl PaneTree {
+    /// Whether [`Self::apply_insert`] would land a panel at `target`, checked
+    /// before a move detaches anything.
+    pub(crate) fn can_insert(&self, target: InsertTarget) -> bool {
+        match target {
+            InsertTarget::Tabs { node, .. } => self
+                .find_node(node)
+                .is_some_and(|node| matches!(node.kind_ref(), NodeKind::Tabs { .. })),
+            InsertTarget::Split { node, .. } => self.path_of_node(node).is_some(),
+        }
+    }
+
     /// Returns whether the panel actually landed. A target this tree cannot
     /// resolve — a stale node id, or one whose kind does not match the
     /// target — is a no-op rather than an error, and reports `false`.
@@ -260,15 +277,23 @@ impl PaneTree {
                 // The new group splits the slot it landed beside, rather
                 // than the whole row being re-divided: drop a panel next to
                 // one neighbour and it is that neighbour's space you take.
-                // A caller that named a size gets exactly it, and the
-                // neighbour is left alone.
+                // A named size comes out of the neighbour, which keeps at
+                // least `PANEL_MIN_SIZE`, so the row's other slots keep their
+                // share when the sizes are rescaled to the container.
+                // Otherwise the two halve it; a half below the minimum is
+                // clamped where the split is drawn, not here.
                 //
                 // An unconstrained neighbour halves to another `None`, which
                 // is right for the same reason — the two of them go on
                 // sharing whatever the fixed slots leave over, now between
                 // themselves.
                 let share = match size {
-                    Some(size) => Some(size),
+                    Some(size) => {
+                        if let Some(slot) = &mut sizes[ix] {
+                            *slot = (*slot - size).max(PANEL_MIN_SIZE);
+                        }
+                        Some(size)
+                    }
                     None => {
                         let half = sizes[ix].map(|slot| slot / 2.);
                         sizes[ix] = half;
@@ -347,7 +372,7 @@ fn split_parent_of(path: &super::tree::NodePath) -> Option<(super::tree::NodePat
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::Placement;
+    use crate::{PANEL_MIN_SIZE, Placement};
     use gpui::{Axis, px};
 
     fn panel(n: u64) -> PanelId {
@@ -440,6 +465,35 @@ mod tests {
             panic!()
         };
         assert_eq!(panels, [panel(2)]);
+    }
+
+    fn root_sizes(tree: &PaneTree) -> Vec<Option<gpui::Pixels>> {
+        let PaneRef::Split { sizes, .. } = tree.root().kind() else {
+            panic!("the root is a split")
+        };
+        sizes.to_vec()
+    }
+
+    #[test]
+    fn a_named_split_size_comes_out_of_the_neighbour() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let root = tree.root().id();
+        tree.set_sizes(root, vec![Some(px(600.))]);
+
+        tree.split(tabs, panel(2), Placement::Right, Some(px(240.)));
+
+        assert_eq!(root_sizes(&tree), [Some(px(360.)), Some(px(240.))]);
+    }
+
+    #[test]
+    fn a_named_split_size_leaves_the_neighbour_its_minimum() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let root = tree.root().id();
+        tree.set_sizes(root, vec![Some(px(300.))]);
+
+        tree.split(tabs, panel(2), Placement::Right, Some(px(240.)));
+
+        assert_eq!(root_sizes(&tree), [Some(PANEL_MIN_SIZE), Some(px(240.))]);
     }
 
     #[test]
@@ -563,6 +617,55 @@ mod tests {
             tree.find_node(tabs).is_none(),
             "the emptied group collapses"
         );
+    }
+
+    #[test]
+    fn inserting_a_panel_the_tree_already_holds_is_a_no_op() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let before = tree.clone();
+
+        let into_group = tree.insert_panel(
+            panel(1),
+            InsertTarget::Tabs {
+                node: tabs,
+                ix: None,
+                activate: true,
+            },
+        );
+        let beside_group = tree.split(tabs, panel(1), Placement::Right, None);
+
+        assert!(!into_group.changed());
+        assert!(!beside_group.changed());
+        assert_eq!(tree, before, "a panel appears at most once in a tree");
+    }
+
+    #[test]
+    fn a_move_to_an_unresolvable_target_leaves_the_panel_in_place() {
+        let (mut tree, tabs) = tree_with_one_group();
+        tree.split(tabs, panel(2), Placement::Right, None);
+        let before = tree.clone();
+        let split = tree.root().id();
+
+        let onto_split = tree.move_panel(
+            panel(1),
+            InsertTarget::Tabs {
+                node: split,
+                ix: None,
+                activate: true,
+            },
+        );
+        let onto_stale = tree.move_panel(
+            panel(1),
+            InsertTarget::Split {
+                node: NodeId::from_u64(u64::MAX),
+                placement: Placement::Left,
+                size: None,
+            },
+        );
+
+        assert!(!onto_split.changed());
+        assert!(!onto_stale.changed());
+        assert_eq!(tree, before, "a move that cannot land detaches nothing");
     }
 
     #[test]

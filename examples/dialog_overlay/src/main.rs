@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{button::*, menu::ContextMenuExt, text::TextView, *};
 use gpui_kit::*;
@@ -111,6 +112,6 @@ fn main() {
         gpui_kit::open_window(TitleBar::window_options(), cx, |_, cx| {
             cx.new(|_| HelloWorld)
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

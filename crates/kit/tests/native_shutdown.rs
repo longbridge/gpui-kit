@@ -50,15 +50,14 @@ fn run_application(case: &str) {
                         })
                     },
                 )
-                .expect("open native text window")
-                .0
             });
             cx.spawn(async move |cx| {
                 // Poll initialization tasks before the ordinary quit request.
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                if let Some(window) = window {
+                if let Some(opening) = window {
+                    let window = opening.await.expect("open native text window").0;
                     window
                         .update(cx, |_, window, cx| {
                             // Hidden windows still shape and retain real text.

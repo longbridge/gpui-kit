@@ -8,6 +8,7 @@
 //! The example uses `gpui-kit` without its component feature and `gpui-fps`,
 //! so the HUD stands on its own without the styled component layer.
 
+extern crate gpui_kit as gpui;
 use std::time::Instant;
 
 use gpui_fps::fps_monitor;
@@ -420,6 +421,6 @@ fn main() {
             window.set_window_title("FPS Monitor");
             cx.new(|cx| Example::new(window, cx))
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }

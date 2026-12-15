@@ -1,5 +1,6 @@
 //! Column filters, collapsible groups, and inline editing for application-owned data.
 
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -557,7 +558,7 @@ fn main() {
                 cx,
                 |window, cx| cx.new(|cx| OrderTable::new(window, cx)),
             )
-            .expect("Failed to open the order table");
+            .detach_and_log_err(cx);
         });
 }
 

@@ -3,13 +3,14 @@ use gpui::{
 };
 
 use std::{
+    collections::HashMap,
     ops::{Range, RangeInclusive},
     sync::Arc,
 };
 
 use crate::text::{
     SelectionFormat,
-    node::{BlockNode, NodeContext, SelectionStyles, SourceRangeSelection},
+    node::{BlockNode, NodeContext, SelectionStyles, SourceRangeSelection, Span},
 };
 
 /// The parsed document AST.
@@ -17,6 +18,13 @@ use crate::text::{
 pub(crate) struct ParsedDocument {
     pub(crate) source: SharedString,
     pub(crate) blocks: Arc<Vec<BlockNode>>,
+    /// Where the target of each footnote link was written in the source, by
+    /// the fragment the link names (`fn-1`, `fnref-1`, `fnref-1-2`).
+    ///
+    /// `None` when the source defines no footnote. A Markdown source that
+    /// defines one is numbered and paired as a whole, so text appended to it
+    /// is parsed together with the rest rather than from the last block.
+    pub(crate) footnotes: Option<Arc<HashMap<SharedString, Span>>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -78,6 +86,20 @@ impl NodeRenderOptions {
 }
 
 impl ParsedDocument {
+    /// Whether text appended to this document has to be parsed together
+    /// with all of it rather than from its last block: its footnotes are
+    /// paired with their references and numbered across the whole source.
+    pub(crate) fn parses_whole(&self) -> bool {
+        self.footnotes.is_some()
+    }
+
+    /// The source a footnote link's target was drawn from, for a link to
+    /// `#fragment`.
+    pub(crate) fn footnote_target(&self, url: &str) -> Option<Range<usize>> {
+        let span = self.footnotes.as_ref()?.get(url.strip_prefix('#')?)?;
+        Some(span.start..span.end)
+    }
+
     pub(super) fn text(&self) -> String {
         let mut text = String::new();
         for block in self.blocks.iter() {

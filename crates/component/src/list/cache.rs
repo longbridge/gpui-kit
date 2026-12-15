@@ -88,6 +88,17 @@ impl RowsCache {
         self.items_count
     }
 
+    /// Returns the 1-based position of the Entry at `path` among all items,
+    /// counting across sections and skipping section headers and footers.
+    pub(crate) fn item_position_of(&self, path: &IndexPath) -> Option<usize> {
+        let items_count = *self.sections.get(path.section)?;
+        if path.row >= items_count {
+            return None;
+        }
+
+        Some(self.sections.iter().take(path.section).sum::<usize>() + path.row + 1)
+    }
+
     /// Returns the index of the  Entry with given path in the flattened rows.
     pub(crate) fn position_of(&self, path: &IndexPath) -> Option<usize> {
         self.entities
@@ -138,7 +149,12 @@ impl RowsCache {
     /// Empty rows section are skipped.
     pub(crate) fn next(&self, path: Option<IndexPath>) -> IndexPath {
         let Some(mut path) = path else {
-            return IndexPath::default();
+            return self
+                .entities
+                .iter()
+                .find(|entry| entry.is_entry())
+                .map(|entry| entry.index())
+                .unwrap_or_default();
         };
 
         let Some(pos) = self.position_of(&path) else {
@@ -265,6 +281,20 @@ mod tests {
         row_cache.entities = Rc::new(build_entities(&[2]));
 
         assert_eq!(row_cache.first_entry_position(), Some(1));
+    }
+
+    #[test]
+    fn next_from_nothing_skips_empty_leading_sections() {
+        let mut row_cache = RowsCache::default();
+        // The first section is empty, so IndexPath::default() names no row.
+        row_cache.sections = Rc::new(vec![0, 2, 1]);
+        row_cache.entities = Rc::new(build_entities(&[0, 2, 1]));
+        assert_eq!(row_cache.next(None), IndexPath::new(0).section(1));
+
+        // With rows in the first section, next from nothing stays on its first row.
+        row_cache.sections = Rc::new(vec![2, 1]);
+        row_cache.entities = Rc::new(build_entities(&[2, 1]));
+        assert_eq!(row_cache.next(None), IndexPath::default());
     }
 
     #[test]

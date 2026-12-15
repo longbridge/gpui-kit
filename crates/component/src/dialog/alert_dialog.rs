@@ -239,7 +239,7 @@ impl AlertDialog {
         self
     }
 
-    /// Sets the width of the alert dialog, defaults to 420px.
+    /// Sets the width of the alert dialog. Defaults to the [`Dialog`] width, 448px.
     pub fn width(mut self, width: impl Into<Pixels>) -> Self {
         self.base = self.base.width(width);
         self
@@ -577,5 +577,29 @@ mod tests {
             (bounds.center().y - px(300.)).abs() <= px(0.5),
             "expected the surface centered on y=300, got {bounds:?}"
         );
+    }
+
+    /// An alert dialog keeps Dialog's 448px default width, the value its
+    /// documentation names; only `width` replaces it.
+    #[gpui::test]
+    fn default_width_is_the_dialog_default(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, |alert, _, _| {
+                alert
+                    .title("Unsaved changes")
+                    .description("Discard the draft?")
+                    .confirm()
+            })
+        });
+        cx.run_until_parked();
+        // One frame mounts the layer, the next paints it at rest.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let bounds = cx
+            .debug_bounds("dialog-0")
+            .expect("the alert dialog surface was not painted");
+        assert_eq!(bounds.size.width, px(448.));
     }
 }

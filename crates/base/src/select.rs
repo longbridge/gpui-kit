@@ -227,7 +227,7 @@ impl RenderOnce for Select {
 
                 // Platform adapters may flatten the trigger child.
                 // Expose activation on the semantic root itself.
-                this.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                let activate = move |window: &mut Window, cx: &mut App| {
                     if open {
                         close(window, cx);
                         return;
@@ -239,7 +239,28 @@ impl RenderOnce for Select {
                     if let Some(handle) = content_focus_handle.as_ref() {
                         handle.focus(window, cx);
                     }
+                };
+
+                // Windows offers ExpandCollapse instead of Invoke for a combo box.
+                // Only the action that changes the current state should activate it.
+                let (change, unchanged) = if open {
+                    (AccessibleAction::Collapse, AccessibleAction::Expand)
+                } else {
+                    (AccessibleAction::Expand, AccessibleAction::Collapse)
+                };
+                let mut change_state = Some(activate.clone());
+                this.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                    activate(window, cx)
                 })
+                .on_a11y_action(change, move |_, window, cx| {
+                    // Coalesce duplicate requests until the next frame, even
+                    // when the owner declines the change.
+                    if let Some(activate) = change_state.take() {
+                        activate(window, cx);
+                        window.refresh();
+                    }
+                })
+                .on_a11y_action(unchanged, |_, _, _| {})
             })
             .on_action({
                 let on_open_change = on_open_change.clone();
@@ -588,8 +609,18 @@ mod tests {
                 Some(true),
                 "a disabled control still reports the state it is in"
             );
-            assert!(enabled.supports_action(accesskit::Action::Click));
-            assert!(!disabled.supports_action(accesskit::Action::Click));
+            let closed = info(Select::new("closed"));
+            let disabled_closed = info(Select::new("disabled-closed").disabled(true));
+            for action in [
+                AccessibleAction::Click,
+                AccessibleAction::Expand,
+                AccessibleAction::Collapse,
+            ] {
+                assert!(closed.supports_action(action), "{action:?} when closed");
+                assert!(enabled.supports_action(action), "{action:?} when open");
+                assert!(!disabled_closed.supports_action(action));
+                assert!(!disabled.supports_action(action));
+            }
         });
     }
 

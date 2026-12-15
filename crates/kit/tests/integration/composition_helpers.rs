@@ -130,9 +130,7 @@ fn multiline_composition_undo_restores_backward_unicode_selection(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn readonly_multiline_rejects_composition_without_consuming_committed_history(
-    cx: &mut TestAppContext,
-) {
+fn readonly_multiline_rejects_composition_and_clears_committed_history(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for editor in [false, true] {
         let (handle, field) = common::open_window(cx, None, |window, cx| {
@@ -174,8 +172,17 @@ fn readonly_multiline_rejects_composition_without_consuming_committed_history(
                 cx.notify();
             });
             window.render_frame(cx);
+            // Leaving the editable state cleared the committed history, and
+            // the rejected composition recorded nothing.
             undo(window, cx);
-            assert_eq!(window.find(id).value(), Some(""));
+            assert_eq!(window.find(id.clone()).value(), Some("first\n🦀"));
+            // History records again once editable.
+            field.read(cx).state.input(window).commit_text("!", cx);
+            assert_eq!(window.find(id.clone()).value(), Some("first\n🦀!"));
+            undo(window, cx);
+            assert_eq!(window.find(id.clone()).value(), Some("first\n🦀"));
+            undo(window, cx);
+            assert_eq!(window.find(id).value(), Some("first\n🦀"));
         })
         .unwrap();
     }

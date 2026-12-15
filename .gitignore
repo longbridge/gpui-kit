@@ -33,3 +33,5 @@ crates/story-web/www/bun.lockb
 crates/base/examples/wasm/www/dist/
 .worktrees
 __pycache__/
+
+/tests/fixtures/kit-only/Cargo.lock
