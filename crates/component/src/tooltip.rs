@@ -353,15 +353,21 @@ pub(crate) trait ManagedTooltipExt:
             let id = window.with_global_id("managed-tooltip-trigger".into(), |id, _| id.clone());
             // GPUI retains keyed element state for cached subtrees too, and
             // drops it after a frame that no longer contains the trigger.
-            let pointer = window.mouse_position();
             let (lifetime, moved) =
-                window.with_element_state(&id, |state: Option<TooltipLifetime>, _| {
+                window.with_element_state(&id, |state: Option<TooltipLifetime>, window| {
                     let state = state.unwrap_or_default();
                     // The tooltip is anchored to the bounds the pointer
                     // entered, so a trigger that moved away from under it
                     // contains the pointer before the move, not after.
+                    // Read the pointer only when the bounds changed: reading
+                    // it makes this frame depend on the mouse position, so
+                    // every mouse move would redraw the window.
                     let moved = state.last_bounds.get().is_some_and(|last| {
-                        last != bounds && (last.contains(&pointer) || bounds.contains(&pointer))
+                        if last == bounds {
+                            return false;
+                        }
+                        let pointer = window.mouse_position();
+                        last.contains(&pointer) || bounds.contains(&pointer)
                     });
                     state.last_bounds.set(Some(bounds));
                     ((Rc::downgrade(&state.keep_alive), moved), state)
