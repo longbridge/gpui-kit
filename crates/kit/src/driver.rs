@@ -8,7 +8,8 @@
 //! - the `driver` feature is enabled;
 //! - the build has `debug_assertions`, or enables the `driver-in-release`
 //!   feature (other release builds ignore the request);
-//! - `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`.
+//! - `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`, which names a Unix
+//!   socket or, on Windows, a named pipe only the current user can open.
 //!
 //! With `driver-in-release`, any process run by the same user can take full
 //! control of the application through the environment variable or the socket.
@@ -39,6 +40,8 @@ use crate::{App, Bounds, Window, WindowBounds, WindowOptions};
 mod activation;
 mod command;
 mod launch;
+#[cfg(windows)]
+mod pipe;
 mod pointer;
 mod record;
 mod reply;
