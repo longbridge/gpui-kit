@@ -27,10 +27,14 @@ fn main() {
             |_, cx| cx.new(|_| Empty),
         )
         .detach();
-        cx.spawn(async |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(500))
-                .await;
+        // A started stdin driver quits at the end of its input; the long
+        // timeout only ends a run where it did not start.
+        let quit_after = match std::env::var("GPUI_KIT_DRIVER").as_deref() {
+            Ok("stdin") => Duration::from_secs(10),
+            _ => Duration::from_millis(500),
+        };
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(quit_after).await;
             cx.update(|cx| cx.quit());
         })
         .detach();
