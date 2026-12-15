@@ -654,6 +654,11 @@ impl TextView {
     /// Call `f` with a link's URL when the pointer moves onto it, and with
     /// `None` when it leaves the link, for an application that shows the
     /// destination elsewhere, such as in a browser-style status line.
+    ///
+    /// `None` comes from the next paint of the text that holds the link, so
+    /// it does not come if that text stops painting while the link is
+    /// hovered, as when the view is removed or scrolled out of sight. Clear
+    /// what `f` showed then too, such as on scroll or when the view goes.
     pub fn on_link_hover<F>(mut self, f: F) -> Self
     where
         F: Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync + 'static,
