@@ -148,6 +148,16 @@ impl Link {
     }
 }
 
+/// `style` without the text cursor over the whole view: a view that asks
+/// for it shows it over its text, as a browser does (see `Inline`).
+fn text_cursor_over_text_only(style: &StyleRefinement) -> StyleRefinement {
+    let mut style = style.clone();
+    if style.mouse_cursor == Some(gpui::CursorStyle::IBeam) {
+        style.mouse_cursor = None;
+    }
+    style
+}
+
 pub(crate) type LinkClickHandlerFn =
     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
 
@@ -1066,7 +1076,7 @@ impl Element for TextView {
                     ),
                 )
             })
-            .refine_style(&self.style)
+            .refine_style(&text_cursor_over_text_only(&self.style))
             .into_any_element();
         let layout_id = el.request_layout(window, cx);
         (layout_id, TextViewLayoutState { state, element: el })

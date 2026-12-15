@@ -1220,6 +1220,13 @@ impl TextViewState {
         self.hover_cursor.is_none() || self.is_selecting
     }
 
+    /// Whether the [`super::TextView`] asked for the text cursor
+    /// (`cursor_text`): it shows over its text, as a browser shows it, even
+    /// when the view is not selectable on its own.
+    pub(crate) fn text_cursor_requested(&self) -> bool {
+        self.hover_cursor == Some(gpui::CursorStyle::IBeam)
+    }
+
     pub(crate) fn is_all_selected(&self) -> bool {
         self.select_all
     }
