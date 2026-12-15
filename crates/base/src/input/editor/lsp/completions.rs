@@ -397,8 +397,11 @@ impl InputBaseState<EditorMode> {
                 }
             }
 
-            editor
-                .update_in(cx, |editor, window, cx| {
+            // Resolve against the window that requested the completions.
+            // `update_in` would use the entity's current window, which is
+            // whichever window drew (and so read) the editor last.
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
                     if !editor.focus_handle.is_focused(window)
                         || editor.document_revision != revision
                         || editor.cursor() != new_offset
@@ -414,7 +417,8 @@ impl InputBaseState<EditorMode> {
                     editor.extras.context_menu_content.completion.bump();
                     cx.notify();
                 })
-                .ok();
+            })
+            .ok();
 
             Ok(())
         });

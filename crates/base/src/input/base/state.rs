@@ -6675,6 +6675,93 @@ mod tests {
             .unwrap();
     }
 
+    /// A completion request resolves against the window its editor lives in,
+    /// not the window that happened to draw (and so read) the editor last.
+    #[gpui::test]
+    fn completion_results_follow_the_editor_window_not_the_last_drawn_one(cx: &mut TestAppContext) {
+        use crate::input::{CompletionProvider, EditorState};
+        use gpui::Task;
+        use lsp_types::{CompletionContext, CompletionItem, CompletionResponse};
+        use std::cell::RefCell;
+
+        struct Provider;
+
+        impl CompletionProvider for Provider {
+            fn is_completion_trigger(&self, _: usize, _: &str, _: &mut App) -> bool {
+                true
+            }
+
+            fn completions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: CompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<CompletionResponse>> {
+                Task::ready(Ok(CompletionResponse::Array(vec![CompletionItem {
+                    label: "item".into(),
+                    ..Default::default()
+                }])))
+            }
+        }
+
+        /// Draws the editor entity without being the window that hosts it.
+        struct ReadsEditor(Entity<EditorState>);
+
+        impl Render for ReadsEditor {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = self.0.read(cx).value();
+                div()
+            }
+        }
+
+        cx.update(crate::init);
+
+        let editor_slot = Rc::new(RefCell::new(None));
+        let window_a = cx.add_window({
+            let editor_slot = editor_slot.clone();
+            move |window, cx| {
+                let editor = cx.new(|cx| EditorState::new(window, cx).default_value("aa"));
+                *editor_slot.borrow_mut() = Some(editor.clone());
+                TestRoot(editor)
+            }
+        });
+        let editor = editor_slot.borrow_mut().take().unwrap();
+        let window_b = cx.add_window({
+            let editor = editor.clone();
+            move |_, _cx| ReadsEditor(editor)
+        });
+
+        // Draw both windows, B last, so the editor maps to B.
+        for window in [window_a.into(), window_b.into()] {
+            cx.update_window(window, |_, window, cx| {
+                let _ = window.draw(cx);
+            })
+            .unwrap();
+        }
+
+        cx.update_window(window_a.into(), |_, window, cx| {
+            let focus_handle = editor.read(cx).focus_handle(cx).clone();
+            window.focus(&focus_handle, cx);
+            editor.update(cx, |state, cx| {
+                state.extras.lsp.completion_provider = Some(Rc::new(Provider));
+                state.replace_text_in_range(None, "b", window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let state = editor.read(cx);
+            assert!(
+                state.extras.context_menu_content.completion.open,
+                "the completion menu opens in the editor window"
+            );
+            assert_eq!(state.extras.context_menu_content.completion.items.len(), 1);
+        });
+    }
+
     #[gpui::test]
     fn selected_range_restores_unicode_direction_without_splitting_characters(
         cx: &mut TestAppContext,
