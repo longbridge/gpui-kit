@@ -202,7 +202,7 @@ driver, even with the feature and the variable set.
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | Input, `find`, windows | Yes | Yes | Yes |
-| Screenshots and recordings | Yes (Metal) | Yes (WGPU) | No |
+| Screenshots and recordings | Yes (Metal) | Yes (WGPU) | Yes (Direct3D 11) |
 | `socket:` transport | Yes | Yes | No; use `stdin` |
 | Keeping the application in the background | Yes | No | No |
 

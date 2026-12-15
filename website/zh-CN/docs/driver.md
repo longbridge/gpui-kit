@@ -145,7 +145,7 @@ gpui_kit::open_window(options, cx, |window, cx| {
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | 输入、`find`、窗口 | 支持 | 支持 | 支持 |
-| 截图和录像 | 支持（Metal） | 支持（WGPU） | 不支持 |
+| 截图和录像 | 支持（Metal） | 支持（WGPU） | 支持（Direct3D 11） |
 | `socket:` 传输 | 支持 | 支持 | 不支持，请用 `stdin` |
 | 让应用保持在后台 | 支持 | 不支持 | 不支持 |
 
