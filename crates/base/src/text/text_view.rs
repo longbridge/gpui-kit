@@ -4685,6 +4685,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_object_without_text_takes_no_part_in_selection(cx: &mut TestAppContext) {
+        struct Root {
+            state: Entity<TextViewState>,
+            text: &'static str,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let text = self.text;
+                let extensions = crate::text::MarkdownExtensions::default().plugin(
+                    crate::text::markdown_ext::TestInlinePlugin::new("mark")
+                        .parse_with(move |node, _| {
+                            matches!(node, markdown::mdast::Node::InlineMath(_))
+                                .then(|| super::super::MarkdownNode::new("mark", ()).text(text))
+                        })
+                        .render_with(|_, _, _, _| {
+                            Some(super::super::InlineElement::new(
+                                div().w(px(40.)).child("mark"),
+                            ))
+                        }),
+                );
+                div().w(px(300.)).child(crate::TextSelectionLayer).child(
+                    TextView::new(&self.state)
+                        .selectable(true)
+                        .markdown_extensions(extensions),
+                )
+            }
+        }
+        cx.update(crate::init);
+        // A marker drawn beside the words, such as "edited", copies nothing:
+        // it is not text a press or the text cursor finds, and a selection
+        // over it neither highlights it nor copies it. An object with text
+        // stays a selection target between the words around it.
+        let regions = |text: &'static str, cx: &mut TestAppContext| {
+            let (root, cx) = cx.add_window_view(move |_, cx| Root {
+                state: cx.new(|cx| TextViewState::markdown("before $x$ after", cx)),
+                text,
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            root.read_with(cx, |root, cx| {
+                root.state.read(cx).selection_adapter.text_bounds()
+            })
+        };
+        let with_text = regions("formula", cx);
+        assert_eq!(with_text.len(), 3, "{with_text:?}");
+        let object = with_text[1].center();
+        let without_text = regions("", cx);
+        assert_eq!(without_text.len(), 2, "{without_text:?}");
+        assert!(
+            without_text.iter().all(|bounds| !bounds.contains(&object)),
+            "{without_text:?} covers the object at {object:?}"
+        );
+    }
+
+    #[gpui::test]
     fn linked_image_handler_receives_left_middle_and_right_clicks(cx: &mut TestAppContext) {
         use std::sync::{Arc, Mutex};
 
