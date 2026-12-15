@@ -1481,7 +1481,13 @@ impl Element for Inline {
                     || view.text_cursor_requested()
             });
         if text_cursor {
-            for row in text_hitboxes.iter() {
+            // During a drag that selects, as in a browser, the text cursor
+            // stays over the whole paragraph, blank space included.
+            let dragging = GlobalState::global(cx)
+                .text_view_state()
+                .is_some_and(|view| view.read(cx).is_selecting());
+            let paragraph = dragging.then_some(&*hitbox);
+            for row in paragraph.into_iter().chain(text_hitboxes.iter()) {
                 #[cfg(test)]
                 text_cursor_tests::record(row.bounds);
                 window.set_cursor_style(CursorStyle::IBeam, row);
@@ -3967,6 +3973,51 @@ mod text_cursor_tests {
         assert!(
             rows[0].right() < view.right() - px(200.),
             "{rows:?} in {view:?}"
+        );
+    }
+
+    /// During a drag that selects, the text cursor stays over the blank
+    /// space the drag passes over, as in a browser, and goes back to the
+    /// text alone once the drag ends.
+    #[gpui::test]
+    fn the_text_cursor_stays_over_blank_space_during_a_drag(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| TextViewState::markdown("short words here", cx)))
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let view = root.read_with(cx, |root, cx| root.0.read(cx).bounds());
+        let widest = || {
+            ROWS.with_borrow(|rows| {
+                rows.iter()
+                    .map(|row| row.size.width)
+                    .fold(px(0.), Pixels::max)
+            })
+        };
+        let (on_text, past_end) = (
+            point(view.left() + px(4.), view.center().y),
+            point(view.right() - px(20.), view.center().y),
+        );
+        cx.simulate_mouse_down(on_text, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(past_end, Some(MouseButton::Left), Modifiers::default());
+        ROWS.with_borrow_mut(Vec::clear);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            widest() > view.size.width - px(40.),
+            "mid-drag: {:?}",
+            ROWS.with_borrow(Clone::clone)
+        );
+
+        cx.simulate_mouse_up(past_end, MouseButton::Left, Modifiers::default());
+        ROWS.with_borrow_mut(Vec::clear);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            widest() < view.size.width - px(200.),
+            "after: {:?}",
+            ROWS.with_borrow(Clone::clone)
         );
     }
 }
