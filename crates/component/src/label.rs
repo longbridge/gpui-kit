@@ -231,7 +231,7 @@ impl Styled for Label {
 }
 
 impl RenderOnce for Label {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut text = self.full_text();
 
         if self.masked {
@@ -242,7 +242,9 @@ impl RenderOnce for Label {
         // Plain text is not in the accessibility tree, so the label carries
         // it. A masked label keeps its text out of the tree.
         let accessible_text = (!self.masked && !text.is_empty()).then(|| text.clone());
-        let text_element = if self.selectable && accessible_text.is_some() {
+        let selectable =
+            self.selectable || crate::selection_area::SelectionArea::is_inside(window, cx);
+        let text_element = if selectable && accessible_text.is_some() {
             // The label's parent id namespaces the retained selection for this text run.
             SelectableText::new("selection", &text)
                 .in_paint_order()
