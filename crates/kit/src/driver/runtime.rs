@@ -2,7 +2,7 @@
 use super::{
     activation,
     command::{VideoFormat, is_blank, parse_line},
-    launch::{FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
+    launch::{Build, FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
     record::{FfmpegEncoder, Recording, RecordingSummary},
     reply::{Reply, error_line, is_error_line},
     session::{After, Session, pump_window},
@@ -65,15 +65,12 @@ pub(crate) fn start_once(cx: &mut App) {
         return;
     }
     let mode = std::env::var(MODE_VARIABLE).ok();
-    match launch(
-        cfg!(feature = "driver"),
-        cfg!(debug_assertions),
-        mode.as_deref(),
-    ) {
+    match launch(Build::CURRENT, mode.as_deref()) {
         Launch::Disabled => {}
-        Launch::Refused => {
-            eprintln!("gpui-kit driver: {MODE_VARIABLE} is ignored outside debug builds")
-        }
+        Launch::Refused => eprintln!(
+            "gpui-kit driver: {MODE_VARIABLE} is ignored outside debug builds; \
+             the `driver-in-release` feature lets a release build start it"
+        ),
         Launch::Invalid(message) => eprintln!("gpui-kit driver: {message}"),
         Launch::Start(transport) => {
             if let Err(error) = start(transport, cx) {

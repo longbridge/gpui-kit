@@ -1,6 +1,6 @@
-//! Opens one hidden window and quits. CI runs it with the `driver` feature and
-//! `GPUI_KIT_DRIVER` set, without debug assertions, to check that the driver
-//! stays off outside debug builds.
+//! Opens one hidden window and quits. CI runs it with `GPUI_KIT_DRIVER` set and
+//! without debug assertions, to check that the `driver` feature alone stays off
+//! and that `driver-in-release` starts it.
 
 extern crate gpui_kit as gpui;
 use gpui_kit::*;

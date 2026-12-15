@@ -17,22 +17,43 @@ pub(crate) enum Transport {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
     Disabled,
-    /// Requested, but refused because this is not a debug build.
+    /// Requested, but refused because this build has no debug assertions and
+    /// does not enable `driver-in-release`.
     Refused,
     Invalid(String),
     Start(Transport),
 }
 
-/// All three conditions must hold: the `driver` feature, a debug build, and
-/// `GPUI_KIT_DRIVER` naming a transport.
-pub(crate) fn launch(feature: bool, debug: bool, mode: Option<&str>) -> Launch {
+/// The compile-time facts that decide whether the driver may start.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Build {
+    driver: bool,
+    debug_assertions: bool,
+    driver_in_release: bool,
+}
+
+impl Build {
+    pub(crate) const CURRENT: Self = Self {
+        driver: cfg!(feature = "driver"),
+        debug_assertions: cfg!(debug_assertions),
+        driver_in_release: cfg!(feature = "driver-in-release"),
+    };
+
+    fn allows_start(self) -> bool {
+        self.debug_assertions || self.driver_in_release
+    }
+}
+
+/// All three conditions must hold: the `driver` feature, a debug build or the
+/// `driver-in-release` feature, and `GPUI_KIT_DRIVER` naming a transport.
+pub(crate) fn launch(build: Build, mode: Option<&str>) -> Launch {
     let Some(mode) = mode.map(str::trim).filter(|mode| !mode.is_empty()) else {
         return Launch::Disabled;
     };
-    if !feature {
+    if !build.driver {
         return Launch::Disabled;
     }
-    if !debug {
+    if !build.allows_start() {
         return Launch::Refused;
     }
     match mode.split_once(':') {
@@ -63,41 +84,73 @@ pub(crate) fn is_set(value: Option<&str>) -> bool {
 mod tests {
     use super::*;
 
+    fn build(driver: bool, debug_assertions: bool, driver_in_release: bool) -> Build {
+        Build {
+            driver,
+            debug_assertions,
+            driver_in_release,
+        }
+    }
+
     #[test]
-    fn starts_only_with_feature_debug_and_mode() {
+    fn starts_only_with_feature_allowed_build_and_mode() {
         let stdin = Launch::Start(Transport::Stdin);
         let socket = Launch::Start(Transport::Socket("/tmp/app.sock".into()));
-        for feature in [false, true] {
-            for debug in [false, true] {
-                for (mode, started) in [
-                    (None, None),
-                    (Some(""), None),
-                    (Some("stdin"), Some(&stdin)),
-                    (Some(" stdin "), Some(&stdin)),
-                    (Some("socket:/tmp/app.sock"), Some(&socket)),
-                ] {
-                    let expected = match started {
-                        None => &Launch::Disabled,
-                        Some(_) if !feature => &Launch::Disabled,
-                        Some(_) if !debug => &Launch::Refused,
-                        Some(started) => started,
-                    };
-                    assert_eq!(
-                        &launch(feature, debug, mode),
-                        expected,
-                        "feature={feature} debug={debug} mode={mode:?}"
-                    );
+        for driver in [false, true] {
+            for debug_assertions in [false, true] {
+                for driver_in_release in [false, true] {
+                    let build = build(driver, debug_assertions, driver_in_release);
+                    for (mode, started) in [
+                        (None, None),
+                        (Some(""), None),
+                        (Some("stdin"), Some(&stdin)),
+                        (Some(" stdin "), Some(&stdin)),
+                        (Some("socket:/tmp/app.sock"), Some(&socket)),
+                    ] {
+                        let expected = match started {
+                            None => &Launch::Disabled,
+                            Some(_) if !driver => &Launch::Disabled,
+                            Some(_) if !debug_assertions && !driver_in_release => &Launch::Refused,
+                            Some(started) => started,
+                        };
+                        assert_eq!(&launch(build, mode), expected, "{build:?} mode={mode:?}");
+                    }
                 }
             }
         }
     }
 
     #[test]
+    fn release_builds_start_only_with_driver_in_release() {
+        let stdin = Some("stdin");
+        assert_eq!(launch(build(false, false, false), stdin), Launch::Disabled);
+        assert_eq!(launch(build(true, false, false), stdin), Launch::Refused);
+        assert_eq!(
+            launch(build(true, false, true), stdin),
+            Launch::Start(Transport::Stdin)
+        );
+        assert_eq!(launch(build(true, false, true), None), Launch::Disabled);
+    }
+
+    #[test]
     fn rejects_unknown_modes_only_when_it_would_start() {
         for mode in ["socket:", "socket", "pipe", "stdin:x"] {
-            assert!(matches!(launch(true, true, Some(mode)), Launch::Invalid(_)));
-            assert_eq!(launch(true, false, Some(mode)), Launch::Refused);
-            assert_eq!(launch(false, true, Some(mode)), Launch::Disabled);
+            assert!(matches!(
+                launch(build(true, true, false), Some(mode)),
+                Launch::Invalid(_)
+            ));
+            assert!(matches!(
+                launch(build(true, false, true), Some(mode)),
+                Launch::Invalid(_)
+            ));
+            assert_eq!(
+                launch(build(true, false, false), Some(mode)),
+                Launch::Refused
+            );
+            assert_eq!(
+                launch(build(false, true, false), Some(mode)),
+                Launch::Disabled
+            );
         }
     }
 

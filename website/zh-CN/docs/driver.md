@@ -25,10 +25,25 @@ driver = ["gpui-kit/driver"]
 无需修改代码。[`gpui_kit::open_window`](./window) 打开第一个窗口时启动 driver，之后经它打开的每个窗口都受 driver 控制。只有同时满足以下三个条件才会启动：
 
 1. 启用了 `driver` feature；
-2. 构建带有 debug assertions，`cargo run` 和 `cargo build` 默认如此——release 构建会忽略请求，只输出一行日志；
+2. 构建带有 debug assertions（`cargo run` 和 `cargo build` 默认如此），或启用了 [`driver-in-release`](#驱动-release-构建)——其他 release 构建会忽略请求，只输出一行日志；
 3. `GPUI_KIT_DRIVER` 为 `stdin` 或 `socket:<path>`。
 
 不启用该 feature 时，driver 不引入任何代码和依赖。
+
+### 驱动 release 构建
+
+要驱动经过优化的构建，启用 `driver-in-release`，它已包含 `driver`：
+
+```toml
+[features]
+driver-in-release = ["gpui-kit/driver-in-release"]
+```
+
+driver 仍然只在设置了 `GPUI_KIT_DRIVER` 时启动，但同一用户运行的任何进程都能设置这个变量或连接 socket，从而完全控制应用。只在内部分发、运行于可信机器的构建中启用，不要用于对外发布的构建；参见[安全](#安全)。
+
+这个 feature 有意与 `driver` 分开：依赖图里的其他 crate 可能通过 feature 合并打开 `driver`，而没有人决定让它进入 release 构建；只有明确写出 `driver-in-release` 的构建，才会在没有 debug assertions 时启动 driver。应用的 `--all-features` 会打开它声明的所有 feature，包括这一个，所以对外发布的构建要明确列出 feature。
+
+driver 会带上 Kit 的 `test-support`：无论 driver 是否运行，每个被观测的元素每帧都会记录自身状态。不要把这种构建的性能数据当作正式发布应用的数据。
 
 ## 运行脚本
 
@@ -138,7 +153,9 @@ gpui_kit::open_window(options, cx, |window, cx| {
 
 ## 安全
 
-能向 driver 写入命令的人可以完全控制应用。只在自己运行的构建中启用该 feature，并且只在可信的机器上使用 socket：文件权限能挡住其他用户，挡不住同一用户的其他进程。release 构建即使启用了 feature 并设置了环境变量，也不会启动 driver。
+能向 driver 写入命令的人可以完全控制应用。只在自己运行的构建中启用该 feature，并且只在可信的机器上使用 socket：文件权限能挡住其他用户，挡不住同一用户的其他进程。
+
+不启用 `driver-in-release` 时，release 构建即使启用了 `driver` feature 并设置了环境变量，也不会启动 driver。启用后这道保护就不存在了：同一用户运行的任何进程都能带着 `GPUI_KIT_DRIVER` 启动应用，或连接它的 socket，然后向窗口输入文字、点击任意元素，并通过截图读取窗口内容。只在内部分发、运行于可信机器的构建中启用。[`deny_input`](#拒绝-driver-输入) 会继续拒绝向调用了它的窗口输入，但这些窗口依然可以被截图和查询。
 
 ## 平台支持
 

@@ -222,6 +222,14 @@ jobs:
             --features driver --locked \
             --config 'profile.dev.package.gpui-kit.debug-assertions=false'
           test ! -e "$socket"
+      # `driver-in-release` lifts that condition: the same build answers.
+      - name: Driver starts without debug assertions with driver-in-release
+        if: ${{ matrix.run_on == 'macos-latest' }}
+        run: |
+          printf 'windows\n' | GPUI_KIT_DRIVER=stdin cargo run -p gpui-kit --example driver_smoke \
+            --features driver-in-release --locked \
+            --config 'profile.dev.package.gpui-kit.debug-assertions=false' \
+            | grep -F '"ok":true'
 
   gpui-fast:
     name: GPUI Fast (${{ matrix.run_on }})
