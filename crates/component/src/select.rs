@@ -92,6 +92,7 @@ struct SelectOptions {
     highlight_matches: bool,
     menu_width: Length,
     menu_max_h: Length,
+    menu_style: StyleRefinement,
     scroll_bounce: Option<bool>,
     disabled: bool,
     appearance: bool,
@@ -110,6 +111,7 @@ impl Default for SelectOptions {
             title_prefix: None,
             menu_width: Length::Auto,
             menu_max_h: rems(20.).into(),
+            menu_style: StyleRefinement::default(),
             scroll_bounce: None,
             disabled: false,
             appearance: true,
@@ -138,6 +140,8 @@ where
     focus_ring_enabled: bool,
     /// The menu just opened: reveal the committed item on its first frame.
     reveal_selected: bool,
+    /// The popup surface style last given by [`Select::menu_style`].
+    menu_style: StyleRefinement,
 }
 
 /// A Select element.
@@ -305,6 +309,7 @@ where
             title_prefix: None,
             focus_ring_enabled: true,
             reveal_selected: false,
+            menu_style: StyleRefinement::default(),
         }
     }
 
@@ -643,6 +648,7 @@ where
                                     Length::Definite(w) => this.w(w),
                                 })
                                 .popover_style(cx)
+                                .refine_style(&self.menu_style)
                                 .child(
                                     List::new(&self.state.list)
                                         .when_some(
@@ -701,6 +707,16 @@ where
     /// Set the max height of the dropdown menu, default: 20rem.
     pub fn menu_max_h(mut self, max_h: impl Into<Length>) -> Self {
         self.options.menu_max_h = max_h.into();
+        self
+    }
+
+    /// Refine the style of the dropdown popup surface.
+    ///
+    /// Applied after the theme's popover style, so one select's list can
+    /// differ from the rest of the app. Item colors still come from the
+    /// global theme.
+    pub fn menu_style(mut self, style: StyleRefinement) -> Self {
+        self.options.menu_style = style;
         self
     }
 
@@ -871,6 +887,7 @@ where
             this.state.highlight_matches = opts.highlight_matches;
             this.state.menu_width = opts.menu_width;
             this.state.menu_max_h = opts.menu_max_h;
+            this.menu_style = opts.menu_style;
             this.state.scroll_bounce = opts.scroll_bounce;
             this.state.disabled = opts.disabled;
             this.state.appearance = opts.appearance;
@@ -939,6 +956,48 @@ mod tests {
                 .pt(self.top)
                 .child(Select::new(&self.state).w(gpui::px(200.)))
         }
+    }
+
+    struct MenuStyleProbe {
+        state: gpui::Entity<SelectState<SearchableVec<String>>>,
+    }
+
+    impl gpui::Render for MenuStyleProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::Styled as _;
+
+            Select::new(&self.state).menu_style(gpui::StyleRefinement::default().opacity(0.5))
+        }
+    }
+
+    #[gpui::test]
+    fn menu_style_reaches_the_state_that_draws_the_popup(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(vec!["One".to_string()]),
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            MenuStyleProbe { state }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.menu_style.opacity,
+                Some(0.5),
+                "the Select option is copied to the state that draws the popup",
+            );
+        });
     }
 
     #[gpui::test]
