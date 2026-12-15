@@ -250,8 +250,8 @@ macro_rules! map_base_root {
 }
 
 impl BaseDialogRoot {
-    fn layer(self, index: usize, topmost: bool) -> Self {
-        map_base_root!(self, layer(index, topmost))
+    fn stacked_layer(self, id: usize, index: usize, topmost: bool) -> Self {
+        map_base_root!(self, stacked_layer(id, index, topmost))
     }
     fn focus_handle(self, focus: FocusHandle) -> Self {
         map_base_root!(self, focus_handle(focus))
@@ -786,7 +786,7 @@ impl RenderOnce for Dialog {
                         self.base
                             .take()
                             .expect("Dialog base host is always present")
-                            .layer(self.id, is_topmost)
+                            .stacked_layer(self.id, layer_ix, is_topmost)
                             // Base anchors the host to the whole viewport, which includes the
                             // client-decoration shadow inset; keep it and its backdrop inside
                             // the visible window frame.

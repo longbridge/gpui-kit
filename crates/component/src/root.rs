@@ -304,9 +304,7 @@ impl WindowState {
             _ => (None, None, None, None),
         };
 
-        // Base dialogs are deferred at 10 + their layer index. Defer the whole
-        // notification stack after every dialog, including embedded Base forms.
-        let priority = 11 + root.read(cx).active_dialogs.len();
+        const NOTIFICATION_PRIORITY: usize = gpui_base::POPUP_PRIORITY - 1;
         // Keep toasts out from under the system bars and the on-screen keyboard.
         let safe_insets = window_border::window_safe_insets(window);
 
@@ -329,7 +327,7 @@ impl WindowState {
                             .child(root.read(cx).notification.clone()),
                     ),
             )
-            .with_priority(priority),
+            .with_priority(NOTIFICATION_PRIORITY),
         )
     }
 
@@ -1138,6 +1136,133 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[derive(Clone, Default)]
+    struct PaintOrder(Rc<std::cell::RefCell<Vec<&'static str>>>);
+
+    impl PaintOrder {
+        fn mark(&self, name: &'static str) -> impl IntoElement + use<> {
+            let order = self.clone();
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| order.0.borrow_mut().push(name),
+            )
+            .size(px(16.))
+        }
+
+        fn notify(&self, cx: &mut VisualTestContext) {
+            let order = self.clone();
+            cx.update(|window, cx| {
+                window.push_notification(
+                    crate::notification::Notification::new()
+                        .autohide(false)
+                        .content(move |_, _, _| order.mark("notification").into_any_element()),
+                    cx,
+                );
+            });
+        }
+
+        fn draw(&self, cx: &mut VisualTestContext) -> Vec<&'static str> {
+            cx.update(|window, cx| {
+                self.0.borrow_mut().clear();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                self.0.take()
+            })
+        }
+    }
+
+    fn after_closed_dialogs(cx: &mut TestAppContext, count: usize) -> &mut VisualTestContext {
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| FocusHost {
+                base: cx.focus_handle(),
+            });
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            for _ in 0..count {
+                window.open_dialog(cx, |dialog, _, _| dialog);
+                window.close_dialog(cx);
+            }
+        });
+        cx
+    }
+
+    #[gpui::test]
+    fn notifications_paint_above_the_fifth_dialog(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 4);
+        let order = PaintOrder::default();
+        cx.update(|window, cx| {
+            let dialog_order = order.clone();
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                dialog.child(dialog_order.mark("dialog"))
+            });
+        });
+        order.notify(cx);
+        settle(cx);
+        assert_eq!(order.draw(cx), ["dialog", "notification"]);
+    }
+
+    fn open_select_dialog(cx: &mut VisualTestContext, order: &PaintOrder) {
+        use crate::select::{SearchableVec, Select, SelectState};
+
+        let state = cx.update(|window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx)
+            });
+            let select = state.clone();
+            let order = order.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let popup = order.clone();
+                dialog
+                    .child(order.mark("dialog"))
+                    .child(Select::new(&select).empty(move |_, _| popup.mark("popup")))
+            });
+            state
+        });
+        settle(cx);
+        cx.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
+        cx.simulate_keystrokes("down");
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn a_select_popup_paints_above_its_dialog_after_many_opens(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 201);
+        let order = PaintOrder::default();
+        open_select_dialog(cx, &order);
+        assert_eq!(order.draw(cx), ["dialog", "popup"]);
+    }
+
+    #[gpui::test]
+    fn a_deep_stack_preserves_paint_order_below_notifications_and_popups(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 0);
+        let order = PaintOrder::default();
+        cx.update(|window, cx| {
+            for _ in 0..gpui_base::POPUP_PRIORITY {
+                window.open_dialog(cx, |dialog, _, _| dialog);
+            }
+            let lower = order.clone();
+            window.open_dialog(cx, move |dialog, _, _| dialog.child(lower.mark("lower")));
+        });
+        open_select_dialog(cx, &order);
+        order.notify(cx);
+        settle(cx);
+        assert_eq!(order.draw(cx), ["lower", "dialog", "notification", "popup"]);
+    }
+
+    #[derive(IntoElement)]
+    struct DialogField(Rc<Cell<Option<gpui::EntityId>>>);
+
+    impl gpui::RenderOnce for DialogField {
+        fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+            let state = window.use_keyed_state("field", cx, |_, _| ());
+            self.0.set(Some(state.entity_id()));
+            div()
+        }
+    }
+
     /// Two dialogs over a base element. Closing the buried one keeps focus on the top
     /// one; closing the top one then returns focus to the base element, not to the
     /// buried dialog's trigger (its `previous_focused_handle` was handed up).
@@ -1160,11 +1285,16 @@ mod tests {
         settle(cx);
 
         let mut ids = Vec::new();
-        for inner in [a, b.clone()] {
+        let upper = Rc::new(Cell::new(None));
+        for (inner, field) in [(a, Rc::default()), (b.clone(), upper.clone())] {
             let content = inner.clone();
             ids.push(cx.update(|window, cx| {
                 window.open_dialog(cx, move |dialog, _, _| {
-                    dialog.child(div().track_focus(&content))
+                    dialog.child(
+                        div()
+                            .track_focus(&content)
+                            .child(DialogField(field.clone())),
+                    )
                 })
             }));
             settle(cx);
@@ -1178,8 +1308,10 @@ mod tests {
         });
 
         // Buried dialog A closes; the top one keeps focus.
+        let field = upper.take().expect("upper dialog rendered");
         cx.update(|window, cx| window.close_dialog_by_id(id_a, cx));
         settle(cx);
+        assert_eq!(upper.get(), Some(field));
         cx.update(|window, cx| {
             let state = WindowState::read(window, cx);
             assert_eq!(state.active_dialogs.len(), 1);

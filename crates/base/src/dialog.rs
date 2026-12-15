@@ -16,6 +16,7 @@ use crate::actions::{Cancel, Confirm};
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
+const MAX_DIALOG_PRIORITY: usize = crate::POPUP_PRIORITY - 2;
 type Decision = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type Closed = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type CloseRequest = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -132,6 +133,7 @@ pub struct Dialog {
     role: Role,
     accessibility_label: Option<SharedString>,
     accessibility_description: Option<SharedString>,
+    layer_id: usize,
     layer: usize,
     keyboard: bool,
     overlay_closable: bool,
@@ -435,6 +437,7 @@ impl Dialog {
             role: Role::Dialog,
             accessibility_label: None,
             accessibility_description: None,
+            layer_id: 0,
             layer: 0,
             keyboard: true,
             overlay_closable: true,
@@ -532,7 +535,12 @@ impl Dialog {
         self
     }
     #[doc(hidden)]
-    pub fn layer(mut self, index: usize, topmost: bool) -> Self {
+    pub fn layer(self, index: usize, topmost: bool) -> Self {
+        self.stacked_layer(index, index, topmost)
+    }
+    #[doc(hidden)]
+    pub fn stacked_layer(mut self, id: usize, index: usize, topmost: bool) -> Self {
+        self.layer_id = id;
         self.layer = index;
         self.topmost = topmost;
         self
@@ -589,7 +597,7 @@ impl RenderOnce for Dialog {
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
                 div()
-                    .id(("dialog-host", self.layer))
+                    .id(("dialog-host", self.layer_id))
                     .test_support()
                     .absolute()
                     .top_0()
@@ -616,7 +624,7 @@ impl RenderOnce for Dialog {
                         this.a11y_synthetic_children(|builder| builder.parent_node().set_modal())
                     })
                     .track_focus(&self.focus)
-                    .focus_trap(format!("dialog-{}", self.layer), &self.focus)
+                    .focus_trap(format!("dialog-{}", self.layer_id), &self.focus)
                     .when(self.keyboard, |this| this.key_context(CONTEXT))
                     .map(|this| {
                         let request_cancel = request_close.clone();
@@ -694,7 +702,7 @@ impl RenderOnce for Dialog {
                     .refine_style(&self.style),
             ),
         )
-        .with_priority(10 + self.layer)
+        .with_priority((10 + self.layer).min(MAX_DIALOG_PRIORITY))
         .into_any_element()
     }
 }
