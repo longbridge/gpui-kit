@@ -4859,6 +4859,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_mouse_gesture(cx);
         self.revealed_viewport = None;
+        // Commit an in-progress IME composition. The marked text becomes
+        // plain text, so a field that lost focus stops reporting a preedit
+        // to the next input handler instead of leaving the composition
+        // pinned to it. Cancelling the platform composition itself is the
+        // platform layer's job.
+        if self.ime_marked_range.is_some() {
+            self.unmark_text(window, cx);
+        }
         if M::is_context_menu_open(self, cx) {
             return;
         }
@@ -11516,6 +11524,52 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(notify_count.get(), 1);
         assert_eq!(change_count.get(), 1);
+    }
+
+    /// Leaving a field commits an in-progress IME composition instead of
+    /// leaving it marked: the preedit becomes text, and the field no longer
+    /// reports a marked range to the next input handler.
+    #[gpui::test]
+    fn test_blur_commits_ime_composition(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let input_view = InputView::build_textarea(cx, |state| state.default_value(""));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        let changes = Rc::new(Cell::new(0usize));
+        let observed = changes.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                assert!(state.marked_text_range(window, cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        changes.set(0);
+
+        // Focus moves away, for example to a button or another field.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.on_blur(window, cx));
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(state.marked_text_range(window, cx).is_none());
+                assert_eq!(state.value(), "ni");
+            });
+        });
+        assert_eq!(changes.get(), 1);
     }
 
     #[gpui::test]
