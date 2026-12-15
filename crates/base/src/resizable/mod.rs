@@ -1566,6 +1566,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn losing_the_button_or_leaving_the_window_ends_the_drag(cx: &mut TestAppContext) {
+        for exit in [false, true] {
+            let (cx, state, resizes) = harness(cx);
+            let edge = cx.debug_bounds("second-panel").unwrap().left();
+            let at = |x| point(x, px(50.));
+            cx.simulate_mouse_down(at(edge - px(2.)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at(px(220.)), Some(MouseButton::Left), Modifiers::default());
+            redraw(cx);
+            assert!(cx.update(|_, cx| cx.has_active_drag()));
+            assert_eq!(
+                widths(cx, ["first-panel", "second-panel"]),
+                [px(220.), px(180.)]
+            );
+
+            if exit {
+                cx.simulate_event(gpui::MouseExitEvent::default());
+            } else {
+                cx.simulate_mouse_move(at(px(260.)), None, Modifiers::default());
+            }
+            redraw(cx);
+            assert!(!cx.update(|_, cx| cx.has_active_drag()));
+            state.read_with(cx, |state, _| {
+                assert!(!state.is_resizing());
+                assert_eq!(state.sizes(), &vec![px(220.), px(180.)]);
+            });
+            assert_eq!(resizes.get(), 1);
+        }
+    }
+
+    #[gpui::test]
     fn stopping_the_drag_ends_resizing(cx: &mut TestAppContext) {
         let (cx, state, resizes) = harness(cx);
         let boundary = cx.debug_bounds("second-panel").unwrap().left();

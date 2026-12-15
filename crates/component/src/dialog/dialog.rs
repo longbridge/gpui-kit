@@ -844,6 +844,7 @@ impl RenderOnce for Dialog {
                                         .pt(paddings.top)
                                         .pb(paddings.bottom)
                                         .gap(paddings.top.max(px(8.)))
+                                        .shadow(dialog_shadow(visibility))
                                         .refine_style(&self.style)
                                         .px_0()
                                         .occlude()
@@ -962,7 +963,6 @@ impl RenderOnce for Dialog {
                                         // Base paints its popup in a deferred pass; the
                                         // surface must apply opacity itself.
                                         .opacity(visibility)
-                                        .shadow(dialog_shadow(visibility))
                                         .text_selection_scope(selection_scope)
                                         .map(|surface| {
                                             if entrance == DialogEntrance::FadeSlide {
@@ -1152,6 +1152,32 @@ pub(crate) mod tests {
         let selector = ["dialog-0", "dialog-1"][layer_ix];
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("dialog layer {layer_ix} was not painted"))
+    }
+
+    #[gpui::test]
+    fn dialog_shadow_respects_the_callers_style(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(900.), px(600.)));
+        let mut custom = dialog_shadow(1.).remove(0);
+        custom.blur_radius = px(7.);
+        for shadows in [None, Some(vec![]), Some(vec![custom])] {
+            let expected = shadows.clone().unwrap_or_else(|| dialog_shadow(1.));
+            open(cx, move |dialog, _, _| match &shadows {
+                Some(shadows) => dialog.shadow(shadows.clone()),
+                None => dialog,
+            });
+            cx.update(|window, _| {
+                let painted = &window.rendered_scene().shadows;
+                assert_eq!(painted.len(), expected.len());
+                for (shadow, style) in painted.iter().zip(&expected) {
+                    assert_eq!(
+                        shadow.blur_radius,
+                        style.blur_radius.scale(window.scale_factor())
+                    );
+                }
+            });
+            cx.update(|window, cx| window.close_dialog(cx));
+            cx.run_until_parked();
+        }
     }
 
     /// The clamp must not touch a dialog that already fits: the default width

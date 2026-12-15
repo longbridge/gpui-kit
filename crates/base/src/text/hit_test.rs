@@ -15,10 +15,7 @@
 
 use std::ops::Range;
 
-use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    Pixels, Point, Window, point, size,
-};
+use gpui::{Bounds, Pixels, Point, point, size};
 
 use super::{
     RenderedText,
@@ -27,7 +24,6 @@ use super::{
     range_highlight::{RenderedIndex, RunSpan},
     selection_adapter::{CopyProjection, PaintedHitTest, PaintedText},
 };
-use crate::GlobalState;
 
 /// Where a window point falls in the Markdown source of a
 /// [`TextViewState`](super::TextViewState), as
@@ -70,72 +66,6 @@ impl SourceHit {
 /// Lives as long as the element that painted a hit-testable view stays in
 /// the window, as GPUI keeps an element's state.
 pub(super) struct PaintedMarker;
-
-/// An image outside an inline flow, which records where it painted for hit
-/// testing; a flow records its images itself.
-pub(super) struct PaintedImage {
-    image: AnyElement,
-    source: Range<usize>,
-}
-
-impl PaintedImage {
-    pub(super) fn new(image: AnyElement, source: Range<usize>) -> Self {
-        Self { image, source }
-    }
-}
-
-impl Element for PaintedImage {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.image.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.image.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(view) = GlobalState::global(cx).text_view_state() {
-            view.read(cx)
-                .selection_adapter
-                .register_image(bounds, self.source.clone());
-        }
-        self.image.paint(window, cx);
-    }
-}
 
 /// A painted piece a point can hit.
 enum Piece<'a> {

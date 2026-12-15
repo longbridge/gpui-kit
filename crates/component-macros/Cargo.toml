@@ -1,7 +1,7 @@
 [package]
 name = "gpui-component-macros"
 description = "Procedural macros for GPUI Component, the styled layer of GPUI Kit."
-version = "0.13.0"
+version = "1.0.0"
 license = "Apache-2.0"
 publish = true
 edition.workspace = true
@@ -22,4 +22,4 @@ syn = "2.0"
 ignored = ["proc-macro2", "core-text"]
 
 [dev-dependencies]
-gpui = { workspace = true, default-features = false }
+gpui = { workspace = true }

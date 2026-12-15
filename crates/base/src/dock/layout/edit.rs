@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gpui::Pixels;
 
-use crate::Placement;
+use crate::{PANEL_MIN_SIZE, Placement};
 
 use super::node::{NodeId, NodeKind, PaneNode, PanelId};
 use super::tree::PaneTree;
@@ -277,15 +277,23 @@ impl PaneTree {
                 // The new group splits the slot it landed beside, rather
                 // than the whole row being re-divided: drop a panel next to
                 // one neighbour and it is that neighbour's space you take.
-                // A caller that named a size gets exactly it, and the
-                // neighbour is left alone.
+                // A named size comes out of the neighbour, which keeps at
+                // least `PANEL_MIN_SIZE`, so the row's other slots keep their
+                // share when the sizes are rescaled to the container.
+                // Otherwise the two halve it; a half below the minimum is
+                // clamped where the split is drawn, not here.
                 //
                 // An unconstrained neighbour halves to another `None`, which
                 // is right for the same reason — the two of them go on
                 // sharing whatever the fixed slots leave over, now between
                 // themselves.
                 let share = match size {
-                    Some(size) => Some(size),
+                    Some(size) => {
+                        if let Some(slot) = &mut sizes[ix] {
+                            *slot = (*slot - size).max(PANEL_MIN_SIZE);
+                        }
+                        Some(size)
+                    }
                     None => {
                         let half = sizes[ix].map(|slot| slot / 2.);
                         sizes[ix] = half;
@@ -364,7 +372,7 @@ fn split_parent_of(path: &super::tree::NodePath) -> Option<(super::tree::NodePat
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::Placement;
+    use crate::{PANEL_MIN_SIZE, Placement};
     use gpui::{Axis, px};
 
     fn panel(n: u64) -> PanelId {
@@ -457,6 +465,35 @@ mod tests {
             panic!()
         };
         assert_eq!(panels, [panel(2)]);
+    }
+
+    fn root_sizes(tree: &PaneTree) -> Vec<Option<gpui::Pixels>> {
+        let PaneRef::Split { sizes, .. } = tree.root().kind() else {
+            panic!("the root is a split")
+        };
+        sizes.to_vec()
+    }
+
+    #[test]
+    fn a_named_split_size_comes_out_of_the_neighbour() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let root = tree.root().id();
+        tree.set_sizes(root, vec![Some(px(600.))]);
+
+        tree.split(tabs, panel(2), Placement::Right, Some(px(240.)));
+
+        assert_eq!(root_sizes(&tree), [Some(px(360.)), Some(px(240.))]);
+    }
+
+    #[test]
+    fn a_named_split_size_leaves_the_neighbour_its_minimum() {
+        let (mut tree, tabs) = tree_with_one_group();
+        let root = tree.root().id();
+        tree.set_sizes(root, vec![Some(px(300.))]);
+
+        tree.split(tabs, panel(2), Placement::Right, Some(px(240.)));
+
+        assert_eq!(root_sizes(&tree), [Some(PANEL_MIN_SIZE), Some(px(240.))]);
     }
 
     #[test]

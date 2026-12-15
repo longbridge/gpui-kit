@@ -321,8 +321,7 @@ mod tests {
     use super::*;
     use crate::root::WindowState;
     use gpui::{
-        AppContext as _, Context, Modifiers, Render, StatefulInteractiveElement as _,
-        TestAppContext, VisualTestContext, point, size,
+        AppContext as _, Context, Modifiers, Render, TestAppContext, VisualTestContext, point, size,
     };
     use std::cell::Cell;
 

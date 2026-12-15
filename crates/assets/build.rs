@@ -65,11 +65,13 @@ fn main() {
         writeln!(code, "            Self::{variant} => {path:?},").unwrap();
     }
     code.push_str("        }.into()\n    }\n}\n");
-    code.push_str("#[doc(hidden)]\n#[allow(non_upper_case_globals)]\npub mod embedded {\n");
-    for (variant, path) in &icons {
-        writeln!(code, "pub const {variant}: (&str, &[u8]) = ({path:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{path}\")));").unwrap();
+    if env::var_os("CARGO_FEATURE_BUNDLED").is_some() {
+        code.push_str("#[doc(hidden)]\n#[allow(non_upper_case_globals)]\npub mod embedded {\n");
+        for (variant, path) in &icons {
+            writeln!(code, "pub const {variant}: (&str, &[u8]) = ({path:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{path}\")));").unwrap();
+        }
+        code.push_str("}\n");
     }
-    code.push_str("}\n");
     let default_paths: BTreeSet<_> = fs::read_to_string("default-icons.txt")
         .expect("default component icon list")
         .lines()
@@ -90,7 +92,8 @@ fn main() {
         "default component icon list must not be empty"
     );
 
-    // The component compatibility enum keeps exactly the original variants,
+    // The component compatibility enum mirrors the default bundle (and is
+    // `#[non_exhaustive]` there, so growing the bundle stays compatible),
     // while the shared assets enum above exposes the complete catalog.
     // Exported only to cross the assets/component crate boundary, not as a
     // supported extension point for applications or other crates.

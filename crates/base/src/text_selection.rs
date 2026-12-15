@@ -4068,6 +4068,12 @@ fn retain_text_selection_state(
             .0
             .insert(window_id, state.downgrade());
     }
+    // Updated only to subscribe, once: an update while the window draws marks
+    // the state every selectable text reads as written, so a retained view or
+    // a scroll layer's rows (GPUI Fast) would draw again on every frame.
+    if !state.read(cx).mouse_lifecycle.is_empty() {
+        return state;
+    }
     state.update(cx, |state, cx| {
         if state.mouse_lifecycle.is_empty() {
             state.mouse_lifecycle = vec![
@@ -7371,5 +7377,68 @@ mod tests {
         press_at(text, 5, 1, false, cx);
         assert_eq!(drag_to(text, 9, cx), "wo t");
         release(1, cx);
+    }
+
+    /// A view showing selectable text, counting its renders.
+    #[cfg(feature = "gpui-fast")]
+    struct CountedTextView {
+        renders: Rc<Cell<usize>>,
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    impl Render for CountedTextView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .w(px(400.))
+                .child(crate::SelectableText::new("counted", "Hello"))
+        }
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    struct LayerOverCountedView {
+        text: Entity<CountedTextView>,
+        tick: usize,
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    impl Render for LayerOverCountedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.tick.to_string())
+                .child(self.text.clone())
+                .child(TextSelectionLayer)
+        }
+    }
+
+    /// The selection layer runs on every frame. It must not mark the state
+    /// every selectable text reads as written once it has subscribed, or a
+    /// retained view showing selectable text is built again on every frame.
+    /// The layer is drawn after the text, so its write follows the read.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn the_selection_layer_leaves_views_with_selectable_text_retained(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let (outer, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_, cx| LayerOverCountedView {
+                text: cx.new(|_| CountedTextView { renders }),
+                tick: 0,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rendered = renders.get();
+        for tick in 1..=3 {
+            cx.update(|window, cx| {
+                outer.update(cx, |outer, cx| {
+                    outer.tick = tick;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+        assert_eq!(renders.get(), rendered, "the text view was built again");
     }
 }

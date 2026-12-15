@@ -42,6 +42,8 @@ mod tests {
                 Err(error) => panic!("failed to accept HTTP request: {error}"),
             }
         };
+        // Windows hands out accepted sockets in the listener's non-blocking mode.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();

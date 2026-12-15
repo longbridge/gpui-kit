@@ -156,6 +156,15 @@ DatePicker::new(&date_picker)
     .placeholder("Select a date...")
 ```
 
+### Accessibility
+
+Give the picker a name that stays the same when the date changes. The selected date is its accessible value:
+
+```rust
+DatePicker::new(&date_picker)
+    .accessibility_label("Due date")
+```
+
 ### Cleanable Date Picker
 
 ```rust

@@ -36,6 +36,7 @@ pub struct RadioGroup {
     base: Stateful<Div>,
     style: StyleRefinement,
     axis: Axis,
+    synthetic_children: Option<Box<dyn FnOnce(&mut gpui::A11ySubtreeBuilder)>>,
     children: SmallVec<[AnyElement; 4]>,
 }
 
@@ -47,6 +48,7 @@ impl RadioGroup {
             id,
             style: StyleRefinement::default(),
             axis: Axis::Vertical,
+            synthetic_children: None,
             children: SmallVec::new(),
         }
     }
@@ -67,6 +69,7 @@ pub(crate) struct RadioEntry {
     pub(crate) checked: bool,
     pub(crate) disabled: bool,
     pub(crate) on_change: Option<ChangeHandler>,
+    pub(crate) size_of_set: Option<usize>,
 }
 
 #[derive(Default)]
@@ -277,7 +280,15 @@ impl InteractiveElement for RadioGroup {
     }
 }
 
-impl StatefulInteractiveElement for RadioGroup {}
+impl StatefulInteractiveElement for RadioGroup {
+    fn a11y_synthetic_children(
+        mut self,
+        f: impl FnOnce(&mut gpui::A11ySubtreeBuilder) + 'static,
+    ) -> Self {
+        self.synthetic_children = Some(Box::new(f));
+        self
+    }
+}
 
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -286,6 +297,7 @@ impl RenderOnce for RadioGroup {
             base,
             style,
             axis,
+            synthetic_children,
             children,
         } = self;
 
@@ -303,9 +315,20 @@ impl RenderOnce for RadioGroup {
         };
 
         RadioGroupScope {
-            registry,
+            registry: registry.clone(),
             inner: radio_group(base, axis)
                 .on_key_down(key_handler)
+                // The items register during layout. Use their declared total
+                // since the group may render only part of the set.
+                .a11y_synthetic_children(move |builder| {
+                    let entries = &registry.borrow().entries;
+                    if let Some(size) = entries.iter().find_map(|entry| entry.size_of_set) {
+                        builder.parent_node().set_size_of_set(size);
+                    }
+                    if let Some(build) = synthetic_children {
+                        build(builder);
+                    }
+                })
                 .children(children)
                 .refine_style(&style)
                 .into_any_element(),
@@ -326,6 +349,40 @@ mod tests {
     use super::*;
     use crate::Radio;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, px};
+
+    #[gpui::test]
+    fn radios_report_positions_and_group_size(cx: &mut gpui::TestAppContext) {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::new("group")
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_description("Choices")
+                    })
+                    .child(div().child(Radio::new("last").set_position(3, 3)))
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "RadioGroup")
+            .unwrap();
+        assert_eq!(group["aria"]["description"], "Choices");
+        assert_eq!(group["aria"]["size_of_set"], 3);
+        let item = &nodes[group["children"][0].as_str().unwrap()]["aria"];
+        assert_eq!(item["role"], "RadioButton");
+        assert_eq!(item["position_in_set"], 2);
+        assert!(item["size_of_set"].is_null());
+    }
 
     /// Four radios, the third disabled, between two plain focus stops.
     struct Harness {

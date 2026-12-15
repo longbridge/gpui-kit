@@ -818,11 +818,28 @@ mod tests {
     }
 
     #[cfg(feature = "test-support")]
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
     #[gpui::test]
     fn window_controls_are_named_buttons(cx: &mut TestAppContext) {
         use gpui::{ElementId, Role};
 
         let mut cx = open_bar(true, None, cx);
+        // The bar draws its own controls only for client-side decorations;
+        // the test window reports server-side ones by default.
+        #[cfg(target_os = "linux")]
+        {
+            let window_handle = cx.update(|window, _| window.window_handle());
+            cx.simulate_window_decorations_change(
+                window_handle,
+                Decorations::Client {
+                    tiling: gpui::Tiling::default(),
+                },
+            );
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
         cx.update(|window, _| {
             let controls = [
                 ("minimize", "Minimize"),
