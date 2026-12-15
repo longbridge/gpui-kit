@@ -317,6 +317,14 @@ impl DatePickerState {
         self
     }
 
+    /// Set the time zone whose date is today, or `None` for the system's.
+    pub fn set_time_zone(&mut self, time_zone: Option<TimeZone>, cx: &mut Context<Self>) {
+        self.time_zone = time_zone.clone();
+        self.calendar.update(cx, |state, cx| {
+            state.set_time_zone(time_zone, cx);
+        });
+    }
+
     /// Get the date part of the value.
     pub fn date(&self) -> Date {
         self.date
@@ -1039,6 +1047,36 @@ mod tests {
             let today = cx.update(|_, cx| state.read(cx).calendar.read(cx).today());
             let after = zone.to_datetime(jiff::Timestamp::now()).date();
             assert!(today == before || today == after, "today at UTC{hours:+}");
+        }
+    }
+
+    /// `DatePickerState::set_time_zone` moves the calendar's today at once,
+    /// and the next draw keeps it.
+    #[gpui::test]
+    fn state_set_time_zone_moves_today(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let today = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| state.read(cx).calendar.read(cx).today())
+        };
+        // As above, 14 hours ahead and 12 behind are never on the same date;
+        // then `None`, the system's zone.
+        let zones = [14, -12].map(|hours| Some(TimeZone::fixed(jiff::tz::offset(hours))));
+        for zone in zones.into_iter().chain([None]) {
+            let shown = zone.clone().unwrap_or_else(TimeZone::system);
+            let before = shown.to_datetime(jiff::Timestamp::now()).date();
+            state.update(cx, |state, cx| state.set_time_zone(zone.clone(), cx));
+            let set = today(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let drawn = today(cx);
+            let after = shown.to_datetime(jiff::Timestamp::now()).date();
+            for today in [set, drawn] {
+                assert!(today == before || today == after, "today in {zone:?}");
+            }
         }
     }
 

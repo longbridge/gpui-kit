@@ -304,6 +304,13 @@ use jiff::tz::TimeZone;
 let report_days = cx.new(|cx| DatePickerState::range(window, cx).time_zone(TimeZone::UTC));
 ```
 
+`set_time_zone` changes it later, for example when the user picks another zone for the report, and `None` goes back to the system's time zone:
+
+```rust
+let paris = TimeZone::get("Europe/Paris")?;
+report_days.update(cx, |state, cx| state.set_time_zone(Some(paris), cx));
+```
+
 ## Preset Ranges
 
 ### Single Date Presets
