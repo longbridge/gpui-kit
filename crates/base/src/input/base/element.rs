@@ -11660,4 +11660,41 @@ mod tests {
             }
         }
     }
+
+    /// Per-keystroke cost of a large editor while an accessibility client is
+    /// active (#4791). Run with `--ignored --nocapture` to print the timings.
+    #[gpui::test]
+    #[ignore]
+    fn typing_cost_with_an_accessibility_client(cx: &mut TestAppContext) {
+        for lines in [50usize, 500, 2_500, 5_000] {
+            let text: String = (0..lines)
+                .map(|i| format!("{i:06} {}\n", "lorem ipsum dolor sit amet ".repeat(4)))
+                .collect();
+            for a11y in [false, true] {
+                let (editor, window) = decoration_editor(cx, &text, false);
+                let mut cx = VisualTestContext::from_window(window.into(), cx);
+                if a11y {
+                    cx.simulate_accessibility_activation();
+                }
+                cx.update(|window, cx| {
+                    editor.update(cx, |state, _| {
+                        state.set_accessibility(crate::input::InputAccessibility::new(Some(
+                            gpui::Role::MultilineTextInput,
+                        )))
+                    });
+                    window.draw(cx).clear(cx);
+                    let start = std::time::Instant::now();
+                    for _ in 0..20 {
+                        editor.update(cx, |state, cx| state.insert("x", window, cx));
+                        window.draw(cx).clear(cx);
+                    }
+                    eprintln!(
+                        "#4791 bytes={} a11y={a11y} per_keystroke={:.2}ms",
+                        text.len(),
+                        start.elapsed().as_secs_f64() * 1000. / 20.
+                    );
+                });
+            }
+        }
+    }
 }
