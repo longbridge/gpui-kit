@@ -32,9 +32,9 @@
 //! set `GPUI_KIT_DRIVER_FOREGROUND=1` to keep normal activation.
 //! `GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows.
 //!
-//! Screenshots and recordings need GPUI's offscreen renderer: Metal on macOS,
-//! WGPU on Linux. Windows has none. See the "Driving an app" guide for the
-//! full protocol.
+//! Screenshots and recordings use GPUI's `render_to_image`: Metal on macOS,
+//! WGPU on Linux, Direct3D 11 on Windows. See the "Driving an app" guide for
+//! the full protocol.
 use crate::{App, Bounds, Window, WindowBounds, WindowOptions};
 
 mod activation;

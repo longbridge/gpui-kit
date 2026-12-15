@@ -158,5 +158,6 @@ time, so it can run on a machine in use.
 Events enter GPUI after the platform's event translation, so AppKit key
 equivalents, input method composition, native menus and WebView content are
 outside the driver. Real pointer movement over a driven window still produces
-hover events. Windows has no offscreen renderer in GPUI, so no screenshots or
-recordings there.
+hover events. Screenshots and recordings use `render_to_image`, which GPUI
+implements with Metal on macOS, WGPU on Linux and Direct3D 11 on Windows.
+On Windows background mode has no effect.
