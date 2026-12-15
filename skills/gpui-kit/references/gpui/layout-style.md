@@ -203,7 +203,7 @@ div()
 The scroll range of a raw `overflow_*_scroll()` pane comes from its direct
 children's bounds. A `size_full()` / `h_full()` direct child measures as the
 pane itself, so nothing scrolls. Keep the scrolled child content-sized, or use
-`overflow_y_scrollbar()` (`Scrollable`), which keeps a full-size child
+`overflow_*_scrollbar()` (`Scrollable`), which keeps a full-size child
 scrollable.
 
 ## Absolute Positioning

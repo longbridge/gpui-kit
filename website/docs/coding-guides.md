@@ -684,9 +684,9 @@ count. A direct child sized with a percentage (`size_full()`, `h_full()`,
 `w_full()` on the scrolled axis) resolves to the pane's own size, so the
 range collapses to zero and the content is clipped but cannot be scrolled.
 Keep the scrolled child content-sized (`v_flex()` without `size_full()`), or
-use `Scrollable` (`overflow_y_scrollbar()` and friends), which sizes its
-content wrapper with `min_h_full()` so a `size_full()` view still fills the
-pane and scrolls past it.
+use `Scrollable` (`overflow_*_scrollbar()`), which sizes its content wrapper
+with `min_h_full()` / `min_w_full()` on the scrolled axis so a `size_full()`
+view still fills the pane and scrolls past it.
 
 Attach `Scrollable` to the element that owns the full panel, editor, or window
 viewport so its scrollbar resolves against the region edge. Put content inset
