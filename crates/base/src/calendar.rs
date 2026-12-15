@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use jiff::civil::{self, Weekday};
+use jiff::{Timestamp, tz::TimeZone};
 
 /// A controlled calendar value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,8 @@ pub struct CalendarState {
     year_page: i32,
     number_of_months: usize,
     disabled_matcher: Option<Rc<Matcher>>,
+    /// The time zone whose date is today, or `None` for the system's.
+    time_zone: Option<TimeZone>,
     /// Day the keyboard cursor sits on (single tab stop, ARIA grid style).
     focused_day: Option<civil::Date>,
 }
@@ -195,6 +198,7 @@ impl CalendarState {
             year_page: 0,
             number_of_months: 1,
             disabled_matcher: None,
+            time_zone: None,
             focused_day: None,
         }
         .year_range((i32::from(today.year()) - 50, i32::from(today.year()) + 50))
@@ -216,6 +220,38 @@ impl CalendarState {
     }
     pub fn disabled_matcher_ref(&self) -> Option<&Matcher> {
         self.disabled_matcher.as_deref()
+    }
+    /// Set the time zone whose date is today: the day marked as today, the
+    /// month a calendar with no date opens on, and the day the keyboard
+    /// starts from. Default is the system's time zone.
+    pub fn time_zone(mut self, time_zone: TimeZone) -> Self {
+        self.apply_time_zone(Some(time_zone));
+        self
+    }
+    /// Set the time zone whose date is today, or `None` for the system's.
+    pub fn set_time_zone(&mut self, time_zone: Option<TimeZone>, cx: &mut Context<Self>) {
+        if self.apply_time_zone(time_zone) {
+            cx.notify();
+        }
+    }
+    fn apply_time_zone(&mut self, time_zone: Option<TimeZone>) -> bool {
+        if self.time_zone == time_zone {
+            return false;
+        }
+        let before = self.today();
+        self.time_zone = time_zone;
+        self.follow_today(before, self.today());
+        true
+    }
+    /// A calendar with no date that still shows the month of `before`, the
+    /// old today, moves to the month of `after`, the new one.
+    fn follow_today(&mut self, before: civil::Date, after: civil::Date) {
+        let shows_before = (self.current_year, self.current_month)
+            == (i32::from(before.year()), before.month() as u8);
+        if self.date.start().is_none() && shows_before {
+            self.current_year = after.year().into();
+            self.current_month = after.month() as u8;
+        }
     }
     pub fn set_date(&mut self, date: impl Into<Date>, _: &mut Window, cx: &mut Context<Self>) {
         if self.apply_date(date.into()) {
@@ -372,10 +408,13 @@ impl CalendarState {
     pub fn current_month(&self) -> u8 {
         self.current_month
     }
-    /// Today's date on the system clock, read on each call so that a
-    /// state kept open across midnight marks the new day.
+    /// Today's date in the calendar's time zone, read on each call so that
+    /// a state kept open across midnight marks the new day.
     pub fn today(&self) -> civil::Date {
-        jiff::ZonedDateTime::now().date()
+        match &self.time_zone {
+            Some(time_zone) => time_zone.to_datetime(Timestamp::now()).date(),
+            None => jiff::ZonedDateTime::now().date(),
+        }
     }
     pub fn years_on_page(&self) -> &[i32] {
         self.years
@@ -1117,6 +1156,60 @@ mod tests {
         let today = state.read_with(cx, |s, _| s.today());
         let after = jiff::ZonedDateTime::now().date();
         assert!(today == before || today == after);
+    }
+
+    #[gpui::test]
+    fn today_follows_the_time_zone(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(CalendarState::new);
+        // Fourteen hours ahead of UTC and twelve behind: 26 hours apart, so
+        // never on the same date, whatever the system's zone.
+        let zones = [
+            TimeZone::fixed(jiff::tz::offset(14)),
+            TimeZone::fixed(jiff::tz::offset(-12)),
+        ];
+        let mut days = Vec::new();
+        for zone in zones {
+            let before = zone.to_datetime(Timestamp::now()).date();
+            let today = state.update(cx, |s, cx| {
+                s.set_time_zone(Some(zone.clone()), cx);
+                s.today()
+            });
+            let after = zone.to_datetime(Timestamp::now()).date();
+            assert!(today == before || today == after, "today in {zone:?}");
+            days.push(today);
+        }
+        assert_ne!(days[0], days[1]);
+
+        state.update(cx, |s, cx| s.set_time_zone(None, cx));
+        let before = jiff::ZonedDateTime::now().date();
+        let today = state.read_with(cx, |s, _| s.today());
+        let after = jiff::ZonedDateTime::now().date();
+        assert!(
+            today == before || today == after,
+            "`None` is the system's zone"
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_today_moves_only_a_calendar_with_no_date(cx: &mut gpui::TestAppContext) {
+        // Today in the old zone, then in the new one.
+        let (before, after) = (civil::date(2026, 12, 31), civil::date(2027, 1, 1));
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            (s.current_year, s.current_month) = (2026, 12);
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2027, 1));
+
+            // A month paged to stays.
+            (s.current_year, s.current_month) = (2026, 6);
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2026, 6));
+
+            // A calendar with a date stays on it.
+            assert!(s.apply_date(Date::Single(Some(civil::date(2026, 12, 10)))));
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2026, 12));
+        });
     }
 
     #[gpui::test]
