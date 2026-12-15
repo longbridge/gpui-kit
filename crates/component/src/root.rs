@@ -575,7 +575,7 @@ impl WindowState {
         // selection so it cannot linger (or be copied) under the modal.
         gpui_base::TextSelection::clear(window, cx);
         cx.notify();
-        DialogId(id)
+        DialogId(window.window_handle().window_id(), id)
     }
 
     /// Closes the newest dialog that is not already closing.
@@ -635,6 +635,28 @@ impl WindowState {
         cx.notify();
     }
 
+    pub fn close_dialog_if_top(
+        &mut self,
+        id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, WindowState>,
+    ) -> bool {
+        let DialogId(window_id, index) = id;
+        if window_id != window.window_handle().window_id() {
+            return false;
+        }
+        let top = self
+            .active_dialogs
+            .iter()
+            .rev()
+            .find(|dialog| !dialog.closing);
+        if top.is_none_or(|dialog| dialog.id != index) {
+            return false;
+        }
+        self.close_dialog(window, cx);
+        true
+    }
+
     /// Closes the dialog `id` returned by [`WindowState::open_dialog`]. Does nothing
     /// when that dialog is already closed or closing.
     ///
@@ -648,10 +670,14 @@ impl WindowState {
         window: &mut Window,
         cx: &mut Context<'_, WindowState>,
     ) {
+        let DialogId(window_id, index) = id;
+        if window_id != window.window_handle().window_id() {
+            return;
+        }
         let Some(ix) = self
             .active_dialogs
             .iter()
-            .position(|dialog| !dialog.closing && dialog.id == id.0)
+            .position(|dialog| !dialog.closing && dialog.id == index)
         else {
             return;
         };
@@ -1136,6 +1162,88 @@ mod tests {
     fn settle(cx: &mut VisualTestContext) {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
+    }
+
+    fn dialog_window(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| FocusHost {
+                base: cx.focus_handle(),
+            });
+            crate::Root::new(view, window, cx)
+        })
+        .1
+    }
+
+    #[gpui::test]
+    fn close_dialog_if_top_leaves_both_dialogs_open_even_if_the_lower_one_has_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let cx = dialog_window(cx);
+        cx.update(|window, cx| {
+            let a = window.open_dialog(cx, |dialog, _, _| dialog);
+            let focus_a = window.focused(cx).unwrap();
+            let b = window.open_dialog(cx, |dialog, _, _| dialog);
+            let focus_b = window.focused(cx).unwrap();
+            assert!(!window.close_dialog_if_top(a, cx));
+            assert!(focus_b.is_focused(window));
+
+            focus_a.focus(window, cx);
+            assert!(focus_a.is_focused(window));
+            assert!(!window.close_dialog_if_top(a, cx));
+            assert!(focus_a.is_focused(window));
+            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 2);
+            assert!(window.close_dialog_if_top(b, cx));
+            assert!(window.close_dialog_if_top(a, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn close_dialog_if_top_restores_focus_and_rejects_stale_and_foreign_ids(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let foreign =
+            dialog_window(cx).update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
+        let cx = dialog_window(cx);
+        cx.update(|window, cx| {
+            let trigger = cx.focus_handle();
+            trigger.focus(window, cx);
+            let id = window.open_dialog(cx, |dialog, _, _| dialog);
+            assert_ne!(id, foreign);
+            assert!(!window.close_dialog_if_top(foreign, cx));
+            window.close_dialog_by_id(foreign, cx);
+            assert!(window.has_active_dialog(cx));
+            window.blur(cx);
+            assert!(window.close_dialog_if_top(id, cx));
+            assert!(trigger.is_focused(window));
+            assert!(!window.has_active_dialog(cx));
+            assert!(!window.close_dialog_if_top(id, cx));
+
+            let next = window.open_dialog(cx, |dialog, _, _| dialog);
+            assert!(!window.close_dialog_if_top(id, cx));
+            assert!(window.close_dialog_if_top(next, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn close_dialog_if_top_skips_exiting_dialogs(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let cx = dialog_window(cx);
+        let (a, b) = cx.update(|window, cx| {
+            let a = window.open_dialog(cx, |dialog, _, _| dialog);
+            let b = window.open_dialog(cx, |dialog, _, _| dialog);
+            (a, b)
+        });
+        settle(cx);
+        cx.update(|window, cx| {
+            assert!(window.close_dialog_if_top(b, cx));
+            assert!(WindowState::read(window, cx).active_dialogs[1].closing);
+            assert!(!window.close_dialog_if_top(b, cx));
+            assert!(window.close_dialog_if_top(a, cx));
+            assert!(!window.has_active_dialog(cx));
+        });
     }
 
     /// Two dialogs over a base element. Closing the buried one keeps focus on the top
