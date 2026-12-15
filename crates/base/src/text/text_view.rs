@@ -2891,6 +2891,46 @@ mod tests {
         );
     }
 
+    /// A paragraph that is only an image still lays the image on a line, as
+    /// a browser draws `<img>`: the line's room below the baseline is under
+    /// it, so the next paragraph starts where it would with a word beside
+    /// the image (#4787). The plain image path drew a bare image box, and
+    /// the next paragraph came up by that room.
+    #[gpui::test]
+    fn image_alone_in_a_paragraph_keeps_the_room_below_the_line(cx: &mut TestAppContext) {
+        use crate::test_support::sized_image_source;
+
+        fn next_paragraph_top(markdown: &str, cx: &mut TestAppContext) -> Pixels {
+            let image_source = Arc::new(sized_image_source(64, 64));
+            let markdown = markdown.to_string();
+            let (content, cx) = cx.add_window_view(move |_, cx| {
+                ImageSourceTestRoot::new(&markdown, image_source, cx)
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = content.read_with(cx, |content, cx| {
+                content.text_view.read(cx).selection_adapter.text_bounds()
+            });
+            bounds.last().expect("the next paragraph is painted").top()
+        }
+
+        cx.update(crate::init);
+        for height in [40, 20] {
+            let img = format!("<img src=\"test://a\" height=\"{height}\">");
+            let alone = next_paragraph_top(&format!("{img}\n\nNext"), cx);
+            let with_word = next_paragraph_top(&format!("{img} a\n\nNext"), cx);
+            assert_eq!(
+                alone, with_word,
+                "a {height}px image alone has the same room below it as one beside a word"
+            );
+            assert!(
+                alone > px(height as f32),
+                "the next paragraph starts below the {height}px image: {alone:?}"
+            );
+        }
+    }
+
     /// An image wider than the view is narrowed to the wrap width, so the
     /// text after it wraps to the next line instead of overflowing (#3707).
     #[gpui::test]

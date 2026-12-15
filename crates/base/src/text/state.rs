@@ -1429,7 +1429,6 @@ impl Render for TextViewState {
             foregrounds: Default::default(),
             reveal,
             body_font_size,
-            hit_testable: self.hit_testable,
         };
 
         let content = v_flex()

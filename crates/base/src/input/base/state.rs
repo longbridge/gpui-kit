@@ -604,6 +604,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
     pub(super) accessibility: Option<InputAccessibility>,
+    /// The multi-line text runs of the last frame, reused while their lines are unchanged.
+    pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -1160,6 +1162,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_placeholder_renderer: None,
             fold_background: None,
             accessibility: None,
+            a11y_text_cache: None,
             scrollbar_renderer: None,
             diagnostic_popover: None,
             spelling: None,
@@ -15323,6 +15326,38 @@ mod tests {
             cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
         }
         assert_eq!(selection(&mut cx).2, latin - 5);
+    }
+
+    /// The Input's own row layout maps the logical ends of an RTL line to the
+    /// visual edges of its text: the caret before the first character sits on
+    /// the right edge of its glyph, and the caret after the last one on the
+    /// left edge, instead of collapsing to x = 0 and the line width.
+    ///
+    /// The headless test text system does not reorder glyphs for bidi text, so
+    /// this checks the edges rather than exact positions.
+    #[gpui::test]
+    fn test_rtl_caret_uses_visual_edges(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
+        let text = "مرحبا";
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().expect("the input is laid out");
+            let row = &layout.line(0).expect("the first line").wrapped_lines[0];
+            assert!(
+                row.x_for_index(0) > px(0.),
+                "the start caret is not at the left edge"
+            );
+            assert!(
+                row.x_for_index(text.len()) < row.width,
+                "the end caret is not at the right edge"
+            );
+        });
     }
 
     #[gpui::test]

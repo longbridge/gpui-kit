@@ -604,6 +604,24 @@ mod tests {
         }
     }
 
+    /// The pointer anywhere on a candle hovers that candle, up to its right edge.
+    #[gpui::test]
+    fn hover_resolves_to_the_candle_under_the_pointer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let chart = chart(Rc::new(Cell::new(0)));
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.)));
+            let x = chart.x_scale(bounds).unwrap();
+            let left = x.tick(&SharedString::from("10")).unwrap();
+            let hovered = |offset: f32| {
+                chart
+                    .tooltip_state(point(px(left + offset), px(40.)), bounds, cx)
+                    .map(|state| state.index)
+            };
+            assert_eq!(hovered(0.5), Some(10));
+            assert_eq!(hovered(x.band_width() - 0.5), Some(10));
+        });
+    }
+
     /// Hovering a candle shows its tooltip without another pass over the
     /// data: the hit test, the highlight band and the candles share one scale.
     #[gpui::test]

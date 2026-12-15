@@ -344,6 +344,73 @@ mod tests {
         cx
     }
 
+    struct WideDelegate(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl TableDelegate for WideDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            500
+        }
+        fn rows_count(&self, _: &App) -> usize {
+            10
+        }
+        fn column(&self, ix: usize, _: &App) -> Column {
+            Column::new(format!("c{ix}"), format!("c{ix}")).width(px(120.))
+        }
+        fn render_th(
+            &mut self,
+            ix: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().child(format!("c{ix}"))
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    struct WideHarness(Entity<TableState<WideDelegate>>);
+
+    impl Render for WideHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    /// Issue #4801: the first frame, before the table knows its bounds, must
+    /// not build a header cell for every column.
+    #[gpui::test]
+    fn first_frame_builds_only_visible_header_columns(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let built = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let built = built.clone();
+            move |window, cx| {
+                WideHarness(cx.new(|cx| TableState::new(WideDelegate(built), window, cx)))
+            }
+        });
+        // The window draws its first frame while it is created.
+        let mut first = built.get();
+        if first == 0 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            first = built.get();
+        }
+        let viewport = cx.update(|window, _| window.viewport_size().width);
+        let fit = ((viewport + px(200.)) / px(120.)).ceil() as usize + 2;
+        assert!(first > 0, "header must render on the first frame");
+        assert!(
+            first <= fit,
+            "first frame built {first} header cells, expected <= {fit}"
+        );
+    }
+
     #[gpui::test]
     fn tab_scrolls_a_table_into_view(cx: &mut TestAppContext) {
         use crate::scroll::ScrollableElement as _;

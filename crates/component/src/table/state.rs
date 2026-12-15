@@ -1892,7 +1892,10 @@ where
         let candidates = match pointer_side {
             Some(ColumnFixed::Left) => 0..scrollable_cols.start,
             Some(ColumnFixed::Right) => scrollable_cols.end..self.col_groups.len(),
-            None => self.calculate_visible_leaf_col_range(scrollable_cols).0,
+            None => {
+                self.calculate_visible_leaf_col_range(scrollable_cols, None)
+                    .0
+            }
         };
 
         // The gap sits after the last candidate column whose center is left of `x`.
@@ -2515,21 +2518,26 @@ where
     /// - `left_spacer_width` is the total width of the off-screen left columns,
     ///   used as a spacer div to keep visible columns at the correct position.
     ///
-    /// On the first frame `self.bounds` is zero, so a fallback that covers all
-    /// columns is returned to avoid a blank header on initial paint.
+    /// On the first frame `self.bounds` is zero. `fallback_width` (the window
+    /// width when rendering) then bounds the range, so the header is painted
+    /// without building every column; with no fallback all columns are used.
     fn calculate_visible_leaf_col_range(
         &self,
         scrollable_cols: Range<usize>,
+        fallback_width: Option<Pixels>,
     ) -> (Range<usize>, Pixels) {
         let (left_columns_count, total_cols) = (scrollable_cols.start, scrollable_cols.end);
 
-        if self.bounds.size.width == px(0.) {
-            return (scrollable_cols, px(0.));
-        }
-
-        let fixed_width =
-            self.fixed_head_cols_bounds.size.width + self.fixed_right_head_cols_bounds.size.width;
-        let available_width = (self.bounds.size.width - fixed_width).max(px(0.));
+        let available_width = if self.bounds.size.width == px(0.) {
+            match fallback_width {
+                Some(width) if width > px(0.) => width,
+                _ => return (scrollable_cols, px(0.)),
+            }
+        } else {
+            let fixed_width = self.fixed_head_cols_bounds.size.width
+                + self.fixed_right_head_cols_bounds.size.width;
+            (self.bounds.size.width - fixed_width).max(px(0.))
+        };
         // The scroll handle offset is negative when scrolled right; negate it
         // to obtain a positive distance from the left edge of the scroll area.
         let scroll_x = (-self.horizontal_scroll_handle.offset().x).max(px(0.));
@@ -2591,8 +2599,10 @@ where
         let total_cols = self.col_groups.len();
         let left_columns_count = scrollable_cols.start;
         let right_columns_start = scrollable_cols.end;
-        let (visible_col_range, left_spacer) =
-            self.calculate_visible_leaf_col_range(scrollable_cols.clone());
+        let (visible_col_range, left_spacer) = self.calculate_visible_leaf_col_range(
+            scrollable_cols.clone(),
+            Some(window.viewport_size().width),
+        );
 
         let layout_len = self.header_layout.len();
         let header_row_height = self.header_row_height();
