@@ -128,13 +128,15 @@ pub(crate) trait OverlayMode: InputModeKind + Sized {
         None
     }
 
+    /// Syncs the language-feature popovers and returns the visible elements.
     fn sync_lsp(
         _lsp: &mut LspOverlays,
         _state: &Entity<InputBaseState<Self>>,
         _snapshot: &LspSnapshot,
         _window: &mut Window,
         _cx: &mut App,
-    ) {
+    ) -> Vec<AnyElement> {
+        Vec::new()
     }
 }
 
@@ -211,7 +213,7 @@ impl OverlayMode for crate::input::EditorMode {
         snapshot: &LspSnapshot,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Vec<AnyElement> {
         let cursor = snapshot.cursor;
 
         let highlight = state.read(cx).lsp().completion_highlighter().clone();
@@ -290,6 +292,21 @@ impl OverlayMode for crate::input::EditorMode {
                 .as_deref()
                 .map(|entry| DiagnosticPopover::new(entry, state.clone(), cx));
         }
+
+        let mut floating = Vec::with_capacity(4);
+        if snapshot.completion.open {
+            floating.push(lsp.completion.clone().into_any_element());
+        }
+        if snapshot.code_action.open {
+            floating.push(lsp.code_actions.clone().into_any_element());
+        }
+        if let Some(hover) = lsp.hover.as_ref() {
+            floating.push(hover.clone().into_any_element());
+        }
+        if let Some(diagnostic) = lsp.diagnostic.as_ref() {
+            floating.push(diagnostic.clone().into_any_element());
+        }
+        floating
     }
 }
 
@@ -387,26 +404,11 @@ impl<M: OverlayMode> InputOverlayHost<M> {
             }
         }
 
-        if let (Some(lsp), Some(snapshot)) = (self.lsp.as_mut(), snapshot.as_ref()) {
-            M::sync_lsp(lsp, state, snapshot, window, cx);
-        }
-
+        let floating = match (self.lsp.as_mut(), snapshot.as_ref()) {
+            (Some(lsp), Some(snapshot)) => M::sync_lsp(lsp, state, snapshot, window, cx),
+            _ => Vec::new(),
+        };
         let search = search_open.then(|| self.search.clone().into_any_element());
-        let mut floating = Vec::with_capacity(4);
-        if let (Some(lsp), Some(snapshot)) = (self.lsp.as_ref(), snapshot.as_ref()) {
-            if snapshot.completion.open {
-                floating.push(lsp.completion.clone().into_any_element());
-            }
-            if snapshot.code_action.open {
-                floating.push(lsp.code_actions.clone().into_any_element());
-            }
-            if let Some(hover) = lsp.hover.as_ref() {
-                floating.push(hover.clone().into_any_element());
-            }
-            if let Some(diagnostic) = lsp.diagnostic.as_ref() {
-                floating.push(diagnostic.clone().into_any_element());
-            }
-        }
         InputOverlays { search, floating }
     }
 }
