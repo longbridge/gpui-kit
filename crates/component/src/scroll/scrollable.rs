@@ -349,8 +349,8 @@ mod tests {
     use super::*;
     use crate::button::Button;
     use gpui::{
-        AppContext as _, Bounds, Context, KeyDownEvent, Keystroke, Pixels, Render, ScrollDelta,
-        ScrollEvent, TestAppContext, VisualTestContext, point, px,
+        AppContext as _, Bounds, Context, Entity, KeyDownEvent, Keystroke, Pixels, Render,
+        ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
     };
 
     fn draw(cx: &mut VisualTestContext) {
@@ -611,6 +611,68 @@ mod tests {
                             })
                         }))),
                 )
+        }
+    }
+
+    /// The shape from gpui-kit#4821: a flexible pane whose only child is an
+    /// entity view with a percentage-sized (`size_full`) render root.
+    struct SizeFullViewContent;
+
+    impl Render for SizeFullViewContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().size_full().children((0..4).map(|ix| {
+                div().h(px(50.)).flex_shrink_0().when(ix == 3, |this| {
+                    this.debug_selector(|| "view-last-row".to_string())
+                })
+            }))
+        }
+    }
+
+    struct SizeFullViewPaneTest {
+        content: Entity<SizeFullViewContent>,
+    }
+
+    impl Render for SizeFullViewPaneTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().w(px(100.)).h(px(100.)).child(
+                div()
+                    .id("pane")
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.content.clone())
+                    .overflow_y_scrollbar(),
+            )
+        }
+    }
+
+    struct ContentSizedViewContent;
+
+    impl Render for ContentSizedViewContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Content-sized root: no `size_full()`, so the pane measures the
+            // rows' natural height.
+            crate::v_flex().w_full().children((0..4).map(|ix| {
+                div().h(px(50.)).flex_shrink_0().when(ix == 3, |this| {
+                    this.debug_selector(|| "content-sized-last-row".to_string())
+                })
+            }))
+        }
+    }
+
+    struct ContentSizedViewPaneTest {
+        content: Entity<ContentSizedViewContent>,
+    }
+
+    impl Render for ContentSizedViewPaneTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().w(px(100.)).h(px(100.)).child(
+                div()
+                    .id("pane")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.content.clone()),
+            )
         }
     }
 
@@ -1126,6 +1188,36 @@ mod tests {
         scroll(cx, 10., 10., 0., -50.);
 
         assert!(cx.debug_bounds("last-row").unwrap().origin.y < initial_y);
+    }
+
+    #[gpui::test]
+    fn vertical_scrollbar_scrolls_a_size_full_entity_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| SizeFullViewPaneTest {
+            content: cx.new(|_| SizeFullViewContent),
+        });
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial_y = cx.debug_bounds("view-last-row").unwrap().origin.y;
+        scroll(cx, 10., 10., 0., -50.);
+
+        assert!(cx.debug_bounds("view-last-row").unwrap().origin.y < initial_y);
+    }
+
+    #[gpui::test]
+    fn raw_overflow_scroll_scrolls_a_content_sized_entity_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| ContentSizedViewPaneTest {
+            content: cx.new(|_| ContentSizedViewContent),
+        });
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial_y = cx.debug_bounds("content-sized-last-row").unwrap().origin.y;
+        scroll(cx, 10., 10., 0., -50.);
+
+        assert!(cx.debug_bounds("content-sized-last-row").unwrap().origin.y < initial_y);
     }
 
     #[gpui::test]
