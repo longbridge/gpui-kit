@@ -319,9 +319,10 @@ The `Icon` element does not include SVG files by default. You need to:
   compatibility against the previous release. Patch releases may include
   behavior changes, but must not require existing Rust consumers to change
   signatures, imports, exhaustive struct literals or associated-type bounds.
-  If the user explicitly authorizes an upstream GPUI API migration in a patch
-  release, list those upstream changes and migration steps in its release notes;
-  preserve Kit-owned API compatibility.
+  From 1.0, follow the "API Compatibility" section of CONTRIBUTING.md: no
+  breaking change to Kit-owned API in 1.x, and a GPUI upgrade that changes API
+  only in a minor release, with its changes and migration steps in the release
+  notes; preserve Kit-owned API compatibility.
 - Publish `gpui-shell` with the other release crates, after its Kit and WebView
   dependencies. Its QuickJS dependencies must come from crates.io, use the
   same release, and share one VM implementation without a local patch facade.

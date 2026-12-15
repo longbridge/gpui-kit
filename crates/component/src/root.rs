@@ -49,9 +49,18 @@ impl WindowStateHost {
         cx.default_global::<WindowStates>()
             .0
             .insert(window_id, state.downgrade());
-        let _release = cx.on_release(move |_, cx| {
+        // A window whose root is replaced builds the new host before the old
+        // one is released: remove the entry only while it is still this
+        // host's own, or the new root is left without its window state.
+        let _release = cx.on_release(move |this, cx| {
             if cx.has_global::<WindowStates>() {
-                cx.global_mut::<WindowStates>().0.remove(&window_id);
+                let states = &mut cx.global_mut::<WindowStates>().0;
+                if states
+                    .get(&window_id)
+                    .is_some_and(|state| state.entity_id() == this.state.entity_id())
+                {
+                    states.remove(&window_id);
+                }
             }
         });
         Self {
@@ -1192,6 +1201,36 @@ mod tests {
         cx.update(|window, cx| {
             assert!(WindowState::read(window, cx).active_dialogs.is_empty());
             assert!(base.is_focused(window));
+        });
+    }
+
+    /// A window whose root is replaced by another root keeps a window state:
+    /// the old root is released after the new one is built, and must not
+    /// take the new root's state with it.
+    #[gpui::test]
+    fn a_replaced_root_keeps_its_window_state(cx: &mut TestAppContext) {
+        use gpui::VisualContext as _;
+
+        cx.update(crate::init);
+        let (first, second) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| FocusHost { base: first });
+            crate::Root::new(view, window, cx)
+        });
+        settle(cx);
+
+        cx.replace_root_view(move |window, cx| {
+            let view = cx.new(|_| FocusHost { base: second });
+            crate::Root::new(view, window, cx)
+        });
+        settle(cx);
+
+        cx.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.child("Dialog"));
+        });
+        settle(cx);
+        cx.update(|window, cx| {
+            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 1);
         });
     }
 

@@ -259,6 +259,15 @@ jobs:
           cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml --no-default-features --features fast
       - name: Test Component with GPUI Fast
         run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
+      # The headless UI integration tests run on gpui-pre in the `test` job;
+      # this runs them on Fast too, where focus and redraw differ. The skipped
+      # test fails on Fast on main as well (a hovered row's content keeps
+      # `foreground`) and is left out until that is fixed.
+      - name: Test Component's UI integration with GPUI Fast
+        run: >-
+          cargo test -p gpui-component --no-default-features --features gpui-fast
+          --test integration --locked --
+          --skip accent_fill_rows::searchable_list_cursor_and_hover_rows_use_accent_foreground
       - name: Test WebView
         run: cargo test -p gpui-webview --features gpui-fast,gpui-kit/gpui-fast --locked
 

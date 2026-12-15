@@ -570,6 +570,10 @@ impl Element for WebViewElement {
         let clip = window.surface_clip();
         #[cfg(not(feature = "gpui-fast"))]
         let clip = window.content_mask().bounds;
+        // The Windows web view is a child window, not a composition surface, so a composited
+        // scroll frame would leave it in place unless its container keeps prepainting it.
+        #[cfg(all(feature = "gpui-fast", target_os = "windows"))]
+        window.note_native_view_placement();
         if let Err(error) = parent.set_geometry(bounds, clip) {
             if !parent.geometry_failed.replace(true) {
                 log::warn!("WebView geometry update failed: {error:#}");

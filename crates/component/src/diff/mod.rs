@@ -29,7 +29,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
     point, prelude::FluentBuilder as _, px,
 };
-use gpui_base::{ElementExt as _, TestSupportExt as _, TestTextExt as _};
+use gpui_base::{A11yDisabledExt as _, ElementExt as _, TestSupportExt as _, TestTextExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -950,7 +950,6 @@ fn render_diff(
             .size_full(),
         )
         .test_support()
-        .track_focus(&state.focus_handle(cx))
         .key_context("Diff")
         // A key alone changes what the pointer is over: with it held, the
         // word beneath may be a link. Heard only while the diff has focus.
@@ -968,7 +967,8 @@ fn render_diff(
             })
         })
         .role(gpui::accesskit::Role::Document)
-        .aria_label(label);
+        .aria_label(label)
+        .track_control_focus(&state.focus_handle(cx));
     v_flex()
         .id(("diff", cx.entity_id()))
         .size_full()

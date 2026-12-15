@@ -804,6 +804,11 @@ impl Element for VirtualList {
     ) {
         if let Some(hitbox) = hitbox.as_ref() {
             self.paint_scroll_claim(hitbox, window);
+            crate::reveal_tab_focus::viewport(
+                window,
+                Rc::new(self.scroll_handle.clone()),
+                self.axis.into(),
+            );
         }
         self.base.interactivity().paint(
             global_id,
