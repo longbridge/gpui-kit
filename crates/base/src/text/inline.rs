@@ -1904,7 +1904,12 @@ fn selection_for_multi_click(
         return None;
     }
 
-    let offset = text_layout.index_for_position(pos).ok()?;
+    let offset = match text_layout.index_for_position(pos) {
+        Ok(offset) => offset,
+        // Beside the text, as past a line's end: the nearest word or line,
+        // as a browser selects.
+        Err(nearest) => crate::text_boundary::offset_beside_text(text, nearest),
+    };
 
     match kind {
         TextViewMultiClickKind::Word => word_range_at(text, offset),
