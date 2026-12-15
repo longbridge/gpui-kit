@@ -7,6 +7,7 @@ use gpui::{
     StyleRefinement, Styled, Subscription, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 use jiff::civil::{self, Weekday};
+use jiff::tz::TimeZone;
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
@@ -172,6 +173,8 @@ pub struct DatePickerState {
     _subscriptions: Vec<Subscription>,
     /// The first day of the week. Defaults to Sunday.
     first_day_of_week: Weekday,
+    /// The time zone whose date is today, or `None` for the system's.
+    time_zone: Option<TimeZone>,
     bounds: Bounds<Pixels>,
 }
 
@@ -246,6 +249,7 @@ impl DatePickerState {
             time_field_pushed: false,
             _subscriptions,
             first_day_of_week: Weekday::Sunday,
+            time_zone: None,
             bounds: Bounds::default(),
         }
     }
@@ -302,6 +306,14 @@ impl DatePickerState {
     /// Set the first day of the week.
     pub fn first_day_of_week(mut self, day: Weekday) -> Self {
         self.first_day_of_week = day;
+        self
+    }
+
+    /// Set the time zone whose date is today in the calendar: the day it
+    /// marks as today, and the month it opens on with no date. Default is
+    /// the system's time zone.
+    pub fn time_zone(mut self, time_zone: TimeZone) -> Self {
+        self.time_zone = Some(time_zone);
         self
     }
 
@@ -433,8 +445,10 @@ impl DatePickerState {
     /// Sync the builder configuration into the child states before they render.
     fn sync_children(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let matcher = self.disabled_matcher.clone();
-        self.calendar.update(cx, |state, _| {
+        let time_zone = self.time_zone.clone();
+        self.calendar.update(cx, |state, cx| {
             state.set_disabled_matcher_shared(matcher);
+            state.set_time_zone(time_zone, cx);
         });
         // Builders cannot reach the field, so apply them before the first render.
         if !self.time_field_pushed {
@@ -993,6 +1007,26 @@ mod tests {
             cx.update(|_, cx| state.read(cx).calendar.read(cx).number_of_months()),
             2
         );
+    }
+
+    /// `DatePickerState::time_zone` reaches the calendar at the first draw.
+    #[gpui::test]
+    fn state_time_zone_reaches_the_calendar(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        // Fourteen hours ahead of UTC and twelve behind: 26 hours apart, so
+        // never on the same date, and one of them is not the system's.
+        for hours in [14, -12] {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            let (view, cx) = cx.add_window_view(|window, cx| Harness {
+                state: cx.new(|cx| DatePickerState::new(window, cx).time_zone(zone.clone())),
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let state = cx.update(|_, cx| view.read(cx).state.clone());
+            let before = zone.to_datetime(jiff::Timestamp::now()).date();
+            let today = cx.update(|_, cx| state.read(cx).calendar.read(cx).today());
+            let after = zone.to_datetime(jiff::Timestamp::now()).date();
+            assert!(today == before || today == after, "today at UTC{hours:+}");
+        }
     }
 
     struct DisabledHarness {
