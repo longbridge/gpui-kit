@@ -132,6 +132,9 @@ pub enum BlockNode {
 pub struct BlockState {
     // None is unobserved, allowing virtualized copy to include enclosed blocks.
     selection: Arc<Mutex<Option<BlockSelection>>>,
+    /// Whether the plugin drew nothing (zero height) when last laid out. An
+    /// empty block takes no gap below it, like `display: none` in a browser.
+    empty: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,15 @@ enum BlockSelection {
 }
 
 impl BlockState {
+    fn is_empty(&self) -> bool {
+        self.empty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records whether the block drew nothing; returns `true` when that changed.
+    fn set_empty(&self, empty: bool) -> bool {
+        self.empty.swap(empty, std::sync::atomic::Ordering::Relaxed) != empty
+    }
+
     fn selection(&self) -> Option<BlockSelection> {
         self.selection.lock().ok().and_then(|selection| *selection)
     }
@@ -325,6 +337,11 @@ impl Element for CustomBlockElement {
         cx: &mut App,
     ) {
         self.content.prepaint(window, cx);
+        // The gap below the block is chosen when it renders, so a change in
+        // emptiness is applied on the next frame.
+        if self.state.set_empty(bounds.size.height <= Pixels::ZERO) {
+            window.refresh();
+        }
         if let Some(reveal) = &self.reveal {
             // A list scrolls to its edge, which layout may miss by a fraction of
             // a pixel.
@@ -4815,26 +4832,23 @@ impl BlockNode {
                     Some(rendered) => rendered,
                     None => div().child(node.as_text().to_string()).into_any_element(),
                 };
-                let mb = if node_cx.markdown_extensions.block_gap_below(node) {
-                    mb
-                } else {
-                    rems(0.)
-                };
 
-                gapped(
-                    div()
-                        .child(CustomBlockElement {
-                            content: inner,
-                            state: state.clone(),
-                            reveal: node_cx.reveal_at(
-                                node.span.map(|span| TextLeafKey::block(span.start)),
-                                0,
-                                1,
-                            ),
-                        })
-                        .into_any_element(),
-                    mb,
-                )
+                let mb = if state.is_empty() { rems(0.) } else { mb };
+                let mut block = div().pb(mb);
+                if let Some(style) = node_cx.style.block_style(node.name()) {
+                    block = block.refine_style(style);
+                }
+                block
+                    .child(CustomBlockElement {
+                        content: inner,
+                        state: state.clone(),
+                        reveal: node_cx.reveal_at(
+                            node.span.map(|span| TextLeafKey::block(span.start)),
+                            0,
+                            1,
+                        ),
+                    })
+                    .into_any_element()
             }
             BlockNode::Table { .. } => {
                 // Tables are data and read a step denser than the body. The
