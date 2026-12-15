@@ -98,14 +98,18 @@ fn start(transport: Transport, cx: &mut App) -> Result<(), String> {
         Transport::Stdin => spawn_stdin(requests),
         Transport::Socket(path) => {
             spawn_socket(path, requests)?;
-            let path = path.clone();
-            cx.on_app_quit(move |_| {
+            // A named pipe leaves no path behind: it ends with its handle.
+            #[cfg(unix)]
+            {
                 let path = path.clone();
-                async move {
-                    std::fs::remove_file(path).ok();
-                }
-            })
-            .detach();
+                cx.on_app_quit(move |_| {
+                    let path = path.clone();
+                    async move {
+                        std::fs::remove_file(path).ok();
+                    }
+                })
+                .detach();
+            }
         }
     }
     if !is_set(std::env::var(FOREGROUND_VARIABLE).ok().as_deref()) {
@@ -217,9 +221,37 @@ fn bind_private(path: &std::path::Path) -> std::io::Result<std::os::unix::net::U
     result
 }
 
-#[cfg(not(unix))]
-fn spawn_socket(_: &std::path::Path, _: Sender<Request>) -> Result<(), String> {
-    Err("the socket transport needs a Unix platform; use GPUI_KIT_DRIVER=stdin".into())
+#[cfg(windows)]
+fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(), String> {
+    let mut pipe = super::pipe::Pipe::listen(path)?;
+    thread::Builder::new()
+        .name("gpui-kit-driver".into())
+        .spawn(move || {
+            loop {
+                if !pipe.accept() {
+                    continue;
+                }
+                let Ok(reader) = pipe.reader() else {
+                    pipe.disconnect();
+                    continue;
+                };
+                for line in reader.lines() {
+                    let Ok(line) = line else { break };
+                    if is_blank(&line) {
+                        continue;
+                    }
+                    let Some(reply) = request(&requests, line) else {
+                        return;
+                    };
+                    if pipe.reply(&reply).is_err() {
+                        break;
+                    }
+                }
+                pipe.disconnect();
+            }
+        })
+        .expect("spawn the driver thread");
+    Ok(())
 }
 
 impl Runtime {

@@ -37,7 +37,7 @@ test-support = ["gpui?/test-support", "gpui_platform?/test-support", "gpui-base/
 # script or a local socket (input, screenshots, recordings) for verification.
 # It starts only in debug builds, unless `driver-in-release` is enabled, and
 # only when `GPUI_KIT_DRIVER` is set.
-driver = ["test-support", "dep:anyhow", "dep:image", "dep:serde_json", "dep:smol", "dep:objc2", "dep:objc2-app-kit"]
+driver = ["test-support", "dep:anyhow", "dep:image", "dep:serde_json", "dep:smol", "dep:objc2", "dep:objc2-app-kit", "dep:windows"]
 # Lets the driver start in builds without debug assertions. Any process run by
 # the same user can then take full control of the application by setting
 # `GPUI_KIT_DRIVER` or connecting to its socket, so enable it only in builds
@@ -110,6 +110,18 @@ smol = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# The named pipe the driver serves on Windows, restricted to the current user.
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 gpui_platform = { workspace = true, optional = true }

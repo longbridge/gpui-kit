@@ -10,7 +10,8 @@ pub(crate) const SIZE_VARIABLE: &str = "GPUI_KIT_DRIVER_SIZE";
 pub(crate) enum Transport {
     /// Reads a script from standard input and quits when it ends.
     Stdin,
-    /// Serves connections on a Unix domain socket until `quit`.
+    /// Serves connections on a Unix domain socket, or on Windows on a named
+    /// pipe named after the path, until `quit`.
     Socket(PathBuf),
 }
 

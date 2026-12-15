@@ -106,7 +106,7 @@ jobs:
       # leave it off.
       - name: Driver adds no dependencies when off
         run: |
-          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol) v'; then
+          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol|windows) v'; then
             exit 1
           fi
 
