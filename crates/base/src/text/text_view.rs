@@ -171,6 +171,7 @@ pub(crate) type SelectionChangeHandlerFn =
 
 pub(crate) type LinkTooltipFn =
     dyn Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync;
+pub(crate) type LinkHoverFn = dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync;
 pub(crate) type TaskToggleHandlerFn = dyn Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync;
 
 /// A click on the checkbox of a Markdown task list item, passed to the
@@ -294,6 +295,7 @@ pub struct TextView {
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_hook: Option<Arc<LinkFn>>,
     link_tooltip: Option<Arc<LinkTooltipFn>>,
+    link_hover: Option<Arc<LinkHoverFn>>,
     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     image_source: Option<Arc<ImageSourceFn>>,
     reveal_handler: Option<Rc<RevealHandlerFn>>,
@@ -348,6 +350,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -379,6 +382,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -410,6 +414,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -643,6 +648,17 @@ impl TextView {
         F: Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync + 'static,
     {
         self.link_tooltip = Some(Arc::new(builder));
+        self
+    }
+
+    /// Call `f` with a link's URL when the pointer moves onto it, and with
+    /// `None` when it leaves the link, for an application that shows the
+    /// destination elsewhere, such as in a browser-style status line.
+    pub fn on_link_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync + 'static,
+    {
+        self.link_hover = Some(Arc::new(f));
         self
     }
 
@@ -989,6 +1005,7 @@ impl Element for TextView {
             state.link_click_handler = self.link_click_handler.clone();
             state.link_hook = self.link_hook.clone();
             state.link_tooltip = self.link_tooltip.clone();
+            state.link_hover = self.link_hover.clone();
             state.task_toggle_handler = self.task_toggle_handler.clone();
             state.image_source = self.image_source.clone();
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
@@ -4513,6 +4530,56 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("link-destination-preview").is_none());
+    }
+
+    #[gpui::test]
+    fn link_hover_reports_entering_and_leaving_a_link(cx: &mut TestAppContext) {
+        type Seen = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+        struct Root {
+            view: Entity<TextViewState>,
+            seen: Seen,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let seen = self.seen.clone();
+                div().child(TextView::new(&self.view).w(px(400.)).on_link_hover(
+                    move |url, _, _| {
+                        seen.lock().unwrap().push(url.map(|url| url.to_string()));
+                    },
+                ))
+            }
+        }
+        cx.update(crate::init);
+        let seen: Seen = Arc::default();
+        let (root, cx) = cx.add_window_view({
+            let seen = seen.clone();
+            move |_, cx| Root {
+                seen,
+                view: cx.new(|cx| {
+                    TextViewState::markdown("[a link](https://example.com/a) and text", cx)
+                }),
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rows = root.read_with(cx, |root, cx| {
+            root.view.read(cx).selection_adapter.text_bounds()
+        });
+        let row = rows[0];
+        let on_link = point(row.left() + px(4.), row.center().y);
+        cx.update(|window, cx| window.simulate_mouse_move(on_link, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            seen.lock().unwrap().last(),
+            Some(&Some("https://example.com/a".to_string()))
+        );
+        cx.update(|window, cx| window.simulate_mouse_move(point(px(390.), px(300.)), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(seen.lock().unwrap().last(), Some(&None));
     }
 
     #[gpui::test]

@@ -148,6 +148,7 @@ pub struct TextViewState {
     pub(super) link_hook: Option<std::sync::Arc<LinkFn>>,
     pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
     pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
+    pub(super) link_hover: Option<std::sync::Arc<super::text_view::LinkHoverFn>>,
     /// The link under the pointer and the rendering it is in. Two renderings
     /// of one document share a paragraph's state, so its key alone does not
     /// tell them apart; their bounds do.
@@ -270,6 +271,7 @@ impl TextViewState {
             link_hook: None,
             link_tooltip: None,
             hovered_link_tooltip: None,
+            link_hover: None,
             link_tooltip_target: None,
             task_toggle_handler: None,
             image_source: None,
