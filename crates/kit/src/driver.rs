@@ -6,8 +6,14 @@
 //! running application. It starts only when all three hold:
 //!
 //! - the `driver` feature is enabled;
-//! - the build has `debug_assertions` (release builds ignore the request);
-//! - `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`.
+//! - the build has `debug_assertions`, or enables the `driver-in-release`
+//!   feature (other release builds ignore the request);
+//! - `GPUI_KIT_DRIVER` is `stdin` or `socket:<path>`, which names a Unix
+//!   socket or, on Windows, a named pipe only the current user can open.
+//!
+//! With `driver-in-release`, any process run by the same user can take full
+//! control of the application through the environment variable or the socket.
+//! Enable it only in builds distributed internally to trusted machines.
 //!
 //! It starts when [`crate::open_window`] first opens a window and controls
 //! every window opened through it; the application needs no other change.
@@ -27,14 +33,15 @@
 //! `GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows.
 //!
 //! Screenshots and recordings use GPUI's `render_to_image`: Metal on macOS,
-//! WGPU on Linux, Direct3D 11 on Windows. The `socket:` transport needs a
-//! Unix platform, so use `stdin` on Windows. See the "Driving an app" guide for the
-//! full protocol.
+//! WGPU on Linux, Direct3D 11 on Windows. See the "Driving an app" guide for
+//! the full protocol.
 use crate::{App, Bounds, Window, WindowBounds, WindowOptions};
 
 mod activation;
 mod command;
 mod launch;
+#[cfg(windows)]
+mod pipe;
 mod pointer;
 mod record;
 mod reply;

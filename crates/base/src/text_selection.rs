@@ -315,9 +315,11 @@ impl TextSelectionRegistration {
         self
     }
 
-    /// Uses the order of the TextViews in a complete painted frame. A cached
-    /// view keeps that order while only some of its siblings paint again.
-    pub(crate) fn in_paint_order(mut self) -> Self {
+    /// Uses the order the participants registered in during a complete
+    /// painted frame, as the TextViews do, instead of a document order. A
+    /// cached view keeps that order while only some of its siblings paint
+    /// again. Register from `paint` so the order is the paint order.
+    pub fn in_paint_order(mut self) -> Self {
         self.paint_order = true;
         self
     }

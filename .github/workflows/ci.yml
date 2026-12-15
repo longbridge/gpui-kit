@@ -106,7 +106,7 @@ jobs:
       # leave it off.
       - name: Driver adds no dependencies when off
         run: |
-          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol) v'; then
+          if cargo tree -p gpui-kit -e normal --depth 1 --locked | grep -E ' (anyhow|image|objc2|objc2-app-kit|serde_json|smol|windows) v'; then
             exit 1
           fi
 
@@ -222,6 +222,14 @@ jobs:
             --features driver --locked \
             --config 'profile.dev.package.gpui-kit.debug-assertions=false'
           test ! -e "$socket"
+      # `driver-in-release` lifts that condition: the same build answers.
+      - name: Driver starts without debug assertions with driver-in-release
+        if: ${{ matrix.run_on == 'macos-latest' }}
+        run: |
+          printf 'windows\n' | GPUI_KIT_DRIVER=stdin cargo run -p gpui-kit --example driver_smoke \
+            --features driver-in-release --locked \
+            --config 'profile.dev.package.gpui-kit.debug-assertions=false' \
+            | grep -F '"ok":true'
 
   gpui-fast:
     name: GPUI Fast (${{ matrix.run_on }})

@@ -18,14 +18,14 @@ with a Checkbox, two Buttons and a Label per row, observation adds about
 5–15% to mean frame time in debug builds and nothing measurable to p95.
 
 With the feature off there is no driver code and none of its dependencies
-(`anyhow`, `image`, `serde_json`, `smol`, `objc2`, `objc2-app-kit`). CI checks
+(`anyhow`, `image`, `serde_json`, `smol`, `objc2`, `objc2-app-kit`, `windows`). CI checks
 this with `cargo tree`.
 
 ## Modules
 
 | Module | Role |
 | --- | --- |
-| `launch` | Pure start decision from feature, `debug_assertions` and `GPUI_KIT_DRIVER`; size parsing. |
+| `launch` | Pure start decision from the `driver` and `driver-in-release` features, `debug_assertions` and `GPUI_KIT_DRIVER`; size parsing. |
 | `command` | Line parser: tokenizer, selectors, targets and options. No GPUI state. |
 | `pointer` | Click counting (500 ms, 4 px, per button) and drag paths. |
 | `reply` | One-line JSON replies and element serialization. |
@@ -33,6 +33,7 @@ this with `cargo tree`.
 | `runtime` | Transport threads, the main-thread serve loop, frame settling, recording and quit. |
 | `record` | Fixed-rate timeline over captured frames and the `ffmpeg` encoder. |
 | `activation` | macOS activation policy. |
+| `pipe` | The Windows transport: a named pipe named after the path, restricted to the current user. |
 
 `Session::execute` runs one line synchronously and completes frames itself.
 Integration tests use it against `TestAppContext` windows, so they exercise
@@ -43,7 +44,9 @@ the same executor as the running driver. It and the recording types are
 
 `open_window` calls `prepare_window` before creating the window. The first
 call decides whether to start; a refused start in a release build logs one
-line. When the driver runs, every window opened through `open_window` is
+line. `driver-in-release` lifts the debug-build condition and is kept apart
+from `driver` so that feature unification alone never starts the driver in a
+release build. When the driver runs, every window opened through `open_window` is
 added to the session, and `GPUI_KIT_DRIVER_SIZE`, when given, sets the size
 of its window options. Windows opened with `cx.open_window` directly are not
 seen by the driver.
@@ -57,10 +60,16 @@ back in order. The main thread runs a GPUI task that waits up to 10 s for the
 first window, then serves requests.
 
 `stdin` quits when input ends and exits with status 1 if any reply was an
-error. The socket transport is Unix-only: an existing socket at the path is
-replaced, any other file is an error, and it is removed on quit. The socket is
-bound inside a new `0700` directory beside the path, made `0600`, then renamed
-into place, so it is never reachable with looser permissions.
+error. On Unix the socket transport replaces an existing socket at the path,
+refuses any other file and removes it on quit; the socket is bound inside a new
+`0700` directory beside the path, made `0600`, then renamed into place, so it
+is never reachable with looser permissions. On Windows the same
+`socket:<path>` serves the named pipe `\\.\pipe\<path with every `\`
+replaced by `/`>`: it is created with a DACL that grants the current user and
+nobody else, refuses a name another process already serves, rejects remote
+clients and leaves no file behind. One connection is served at a time on both;
+the pipe has a single instance, so a second Windows client is refused until
+the first connection ends, where a Unix socket would queue it.
 
 ## Activation
 
@@ -138,7 +147,7 @@ default pipes raw RGBA to `ffmpeg`.
 | Executor against headless windows | `crates/kit/tests/integration/driver.rs` | Same |
 | Screenshots, resize, appearance and recording with the real renderer | `crates/kit/tests/driver_rendering.rs` | `--test driver_rendering`, macOS and Linux CI |
 | A real application in a child process: pointer, frontmost application, activation, typing while inactive, covered capture, resize | `crates/kit/tests/driver_native.rs` | Manually, `--test driver_native` on macOS |
-| Driver stays off without debug assertions | `crates/kit/examples/driver_smoke.rs` | macOS CI |
+| Driver stays off without debug assertions, and starts with `driver-in-release` | `crates/kit/examples/driver_smoke.rs` | macOS CI |
 
 `driver_native` checks that the pointer did not move only when the hardware
 did not move it during the run, using the HID system's last pointer event
@@ -151,5 +160,4 @@ equivalents, input method composition, native menus and WebView content are
 outside the driver. Real pointer movement over a driven window still produces
 hover events. Screenshots and recordings use `render_to_image`, which GPUI
 implements with Metal on macOS, WGPU on Linux and Direct3D 11 on Windows.
-On Windows the `socket:` transport is not available yet (use `stdin`), and
-background mode has no effect.
+On Windows background mode has no effect.
