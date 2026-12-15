@@ -3706,7 +3706,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let target = self.paste_target();
         cx.spawn_in(window, async move |this, cx| match read.await {
             Ok(Some(clipboard)) => {
-                this.update_in(cx, |this, window, cx| {
+                crate::input::update_in_task_window(&this, cx, |this, window, cx| {
                     // The read can sit behind a permission prompt for as
                     // long as the user likes. If they edited, moved the
                     // caret or left the input meanwhile, the paste would
@@ -13388,6 +13388,83 @@ mod tests {
                     assert_eq!(state.selected_range(), 0..5);
                 }
             });
+        });
+    }
+
+    #[gpui::test]
+    fn test_completions_apply_when_another_window_reads_editor(cx: &mut TestAppContext) {
+        use crate::input::CompletionProvider;
+        use gpui::Task;
+        use lsp_types::{CompletionContext, CompletionItem, CompletionResponse};
+
+        struct Provider;
+
+        impl CompletionProvider for Provider {
+            fn is_completion_trigger(&self, _: usize, _: &str, _: &mut App) -> bool {
+                false
+            }
+
+            fn completions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: CompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<CompletionResponse>> {
+                Task::ready(Ok(CompletionResponse::Array(vec![CompletionItem {
+                    label: "hello".into(),
+                    ..Default::default()
+                }])))
+            }
+        }
+
+        /// A second window whose render reads the editor, which makes it the
+        /// editor's "current window" in GPUI after it draws.
+        struct Reader<M: InputModeKind>(Entity<InputBaseState<M>>);
+
+        impl<M: InputModeKind> Render for Reader<M> {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = self.0.read(cx).cursor();
+                div()
+            }
+        }
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = view.input.clone();
+        let reader =
+            cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| Reader(input))));
+        let reader = cx.foreground_executor().block_test(reader).unwrap();
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.extras.lsp.completion_provider = Some(Rc::new(Provider));
+                state.focus(window, cx);
+                state.set_value("he", window, cx);
+                state.set_selected_range(2..2, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Let the other window draw last, then request completions in the
+        // editor's own window.
+        cx.update(|_, cx| {
+            cx.update_window(reader.into(), |_, window, cx| {
+                window.refresh();
+                let frame = window.draw(cx);
+                frame.clear(cx);
+            })
+            .unwrap();
+        });
+        cx.update(|window, cx| {
+            view.input
+                .update(cx, |state, cx| state.show_completions(window, cx));
+        });
+        cx.run_until_parked();
+
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.extras.context_menu_content.completion.open);
+            assert_eq!(state.extras.context_menu_content.completion.items.len(), 1);
         });
     }
 

@@ -65,6 +65,8 @@ mod lsp;
 mod mask_pattern;
 #[path = "base/mode.rs"]
 mod mode;
+mod task_window;
+pub(crate) use task_window::update_in_task_window;
 #[path = "base/movement.rs"]
 mod movement;
 #[path = "base/native.rs"]
