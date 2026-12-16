@@ -341,6 +341,9 @@ Uses `rust-i18n` crate.
 
 ## Documentation
 
+- Follow [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) when writing or
+  revising site documentation (Diátaxis page roles, scannable prose, progressive
+  disclosure, AI retrieval clarity, and sidebar grouping).
 - The documentation site source is in `website/`.
 - Site docs have two locales: English (`website/docs/`) and Chinese (`website/zh-CN/docs/`).
 - When modifying any documentation file, always sync changes to both `en` and `zh-CN` versions.

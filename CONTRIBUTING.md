@@ -163,6 +163,7 @@ fixed or, for the exceptions above, documented in the release notes.
 Before you start to write code, please read the existing code to follow the same coding style and code organization.
 
 - Inspired by existing code or refer to macOS/Windows controls API design to name your functions, properties, structs etc.
+- When writing or revising documentation in `website/`, follow the [Documentation Guide](docs/DOCUMENTATION.md) so pages stay scannable for humans and structured for AI agents, and update both `en` and `zh-CN` versions together.
 
 ## Development and Testing
 
