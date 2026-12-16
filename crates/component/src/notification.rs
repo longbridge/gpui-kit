@@ -325,10 +325,12 @@ impl Notification {
         self
     }
 
-    /// Set whether the user can close the notification, default is true.
+    /// Set whether the user can dismiss the in-app toast, default is true.
     ///
-    /// When false, the close button is hidden and middle-click does nothing;
-    /// autohide, the click handler and programmatic close still apply.
+    /// When false, the close button is hidden and middle-click is ignored. An
+    /// [`Notification::on_click`] handler, autohide and programmatic close still
+    /// dismiss it. It has no effect on the system notification, which the OS
+    /// notification center lets the user clear.
     pub fn closable(mut self, closable: bool) -> Self {
         self.closable = closable;
         self
