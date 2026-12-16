@@ -3064,6 +3064,130 @@ mod tests {
         }
     }
 
+    struct SidewaysCodeRoot {
+        text_view: Entity<TextViewState>,
+        actions: bool,
+    }
+
+    impl Render for SidewaysCodeRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Long lines stay whole and scroll instead of wrapping.
+            let mut code_block = StyleRefinement::default()
+                .px(px(16.))
+                .border_1()
+                .whitespace_nowrap();
+            code_block.overflow.x = Some(Overflow::Scroll);
+
+            div().w(px(320.)).h(px(200.)).child(
+                TextView::new(&self.text_view)
+                    .style(TextViewStyle::default().with_code_block(code_block))
+                    .when(self.actions, |this| {
+                        this.code_block_actions(|_, _, _| {
+                            div().debug_selector(|| "code-action".into()).child("Copy")
+                        })
+                    })
+                    .scrollable(true),
+            )
+        }
+    }
+
+    /// A window with a code block of `code`, its `overflow.x` set to scroll,
+    /// first in a scrolling view with paragraphs below it.
+    fn sideways_code_block<'a>(
+        cx: &'a mut TestAppContext,
+        code: &str,
+        actions: bool,
+    ) -> (Entity<SidewaysCodeRoot>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        let tail = "Paragraph after the code.\n\n".repeat(20);
+        let markdown = format!("```\n{code}\n```\n\n{tail}");
+        let (root, cx) = cx.add_window_view(|_, cx| SidewaysCodeRoot {
+            text_view: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+            actions,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (root, cx)
+    }
+
+    /// Where the code's first character is painted, clipped or not.
+    fn first_char(
+        root: &Entity<SidewaysCodeRoot>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        root.read_with(cx, |root, cx| {
+            root.text_view
+                .read(cx)
+                .selection_adapter
+                .first_text_position(0)
+        })
+    }
+
+    fn wheel_over_code(cx: &mut VisualTestContext, delta: gpui::Point<Pixels>) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(40.), px(20.)),
+            delta: gpui::ScrollDelta::Pixels(delta),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn short_code_block_does_not_scroll_sideways(cx: &mut TestAppContext) {
+        // The actions sit in the block's padding; they must not count as
+        // content wider than the code.
+        for actions in [false, true] {
+            let (root, cx) = sideways_code_block(cx, "let x = 1;", actions);
+            let line = first_char(&root, cx);
+
+            wheel_over_code(cx, point(px(-40.), px(0.)));
+            assert_eq!(first_char(&root, cx).x, line.x, "actions: {actions}");
+        }
+    }
+
+    #[gpui::test]
+    fn vertical_wheel_over_a_code_block_scrolls_the_view(cx: &mut TestAppContext) {
+        let long = "x".repeat(200);
+        for (code, actions) in [
+            ("let x = 1;", false),
+            ("let x = 1;", true),
+            (long.as_str(), false),
+            (long.as_str(), true),
+        ] {
+            let (root, cx) = sideways_code_block(cx, code, actions);
+            let line = first_char(&root, cx);
+            let action = cx.debug_bounds("code-action");
+
+            // The view scrolls; the code doesn't move sideways.
+            wheel_over_code(cx, point(px(0.), px(-10.)));
+            let moved = first_char(&root, cx);
+            assert_eq!(moved.x, line.x, "{code:.10} actions: {actions}");
+            assert_eq!(moved.y, line.y - px(10.), "{code:.10} actions: {actions}");
+            assert_eq!(
+                cx.debug_bounds("code-action").map(|b| b.left()),
+                action.map(|b| b.left()),
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn horizontal_wheel_scrolls_a_wide_code_block(cx: &mut TestAppContext) {
+        for actions in [false, true] {
+            let (root, cx) = sideways_code_block(cx, &"x".repeat(200), actions);
+            let line = first_char(&root, cx);
+            let action = cx.debug_bounds("code-action");
+
+            wheel_over_code(cx, point(px(-40.), px(0.)));
+            let moved = first_char(&root, cx);
+            assert_eq!(moved.x, line.x - px(40.), "actions: {actions}");
+            assert_eq!(moved.y, line.y, "actions: {actions}");
+            // The actions hold their corner while the code moves.
+            assert_eq!(cx.debug_bounds("code-action"), action);
+        }
+    }
+
     /// Draw a Markdown table with a `table_actions` hook installed, and return
     /// the painted bounds of the actions element plus the data it received.
     /// `scroll` opts into the horizontally scrollable table layout.
