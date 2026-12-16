@@ -130,10 +130,6 @@ impl Kbd {
     /// Return the Platform specific keybinding string by KeyStroke using the
     /// compile-time target OS.
     ///
-    /// Prefer [`Self::format_for_os`] when a runtime [`OperatingSystem`] is
-    /// available (for example `cx.platform_info().os` on `wasm32`, where the
-    /// compile-time target is never macOS).
-    ///
     /// macOS: https://support.apple.com/en-us/HT201236
     /// Windows: https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec
     pub fn format(key: &Keystroke) -> String {
@@ -152,7 +148,7 @@ impl Kbd {
     ///
     /// macOS/iOS: https://support.apple.com/en-us/HT201236
     /// Windows/Linux: https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec
-    pub fn format_for_os(key: &Keystroke, os: OperatingSystem) -> String {
+    pub(crate) fn format_for_os(key: &Keystroke, os: OperatingSystem) -> String {
         let is_apple = matches!(os, OperatingSystem::Mac | OperatingSystem::Ios);
         let separator = if is_apple { "" } else { "+" };
 
