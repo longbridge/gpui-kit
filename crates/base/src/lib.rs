@@ -13,6 +13,7 @@ extern crate gpui_fast as gpui;
 #[cfg(all(feature = "gpui-fast", test))]
 extern crate gpui_fast_platform as gpui_platform;
 
+mod a11y_cache;
 mod a11y_disabled;
 mod accordion;
 pub mod actions;
@@ -125,6 +126,8 @@ pub use dialog::{
 pub use element_ext::ElementExt;
 // Shared with `gpui-component`'s rows (menu items, command palette); not a
 // public API.
+#[doc(hidden)]
+pub use a11y_cache::cached_unless_a11y;
 #[doc(hidden)]
 pub use a11y_disabled::A11yDisabledExt;
 #[doc(hidden)]

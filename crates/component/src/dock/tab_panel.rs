@@ -19,7 +19,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
-    LogicalStyledExt as _,
+    LogicalStyledExt as _, cached_unless_a11y,
     dock::{
         AnyDrag, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId,
         TabGroupContext, TabGroupRenderer,
@@ -928,7 +928,7 @@ impl TabGroupRenderer for TabGroupSkin {
         &self,
         panel: AnyView,
         group: &TabGroupContext,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) -> AnyElement {
         if group.is_collapsed() {
@@ -940,7 +940,11 @@ impl TabGroupRenderer for TabGroupSkin {
             .overflow_y_scroll()
             .overflow_x_hidden()
             .flex_1()
-            .child(panel.cached(StyleRefinement::default().absolute().size_full()))
+            .child(cached_unless_a11y(
+                panel,
+                StyleRefinement::default().absolute().size_full(),
+                window,
+            ))
             .into_any_element()
     }
 

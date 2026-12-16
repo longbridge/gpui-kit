@@ -181,6 +181,10 @@ pub(crate) type SelectionChangeHandlerFn =
 
 pub(crate) type LinkTooltipFn =
     dyn Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync;
+/// Lives while a [`TextView`] that reports link hovers is painted.
+pub(crate) struct LinkHoverMarker;
+
+pub(crate) type LinkHoverFn = dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync;
 pub(crate) type TaskToggleHandlerFn = dyn Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync;
 
 /// A click on the checkbox of a Markdown task list item, passed to the
@@ -304,6 +308,7 @@ pub struct TextView {
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_hook: Option<Arc<LinkFn>>,
     link_tooltip: Option<Arc<LinkTooltipFn>>,
+    link_hover: Option<Arc<LinkHoverFn>>,
     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     image_source: Option<Arc<ImageSourceFn>>,
     reveal_handler: Option<Rc<RevealHandlerFn>>,
@@ -358,6 +363,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -389,6 +395,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -420,6 +427,7 @@ impl TextView {
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
+            link_hover: None,
             task_toggle_handler: None,
             image_source: None,
             reveal_handler: None,
@@ -653,6 +661,20 @@ impl TextView {
         F: Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync + 'static,
     {
         self.link_tooltip = Some(Arc::new(builder));
+        self
+    }
+
+    /// Call `f` with a link's URL when the pointer moves onto it, and with
+    /// `None` when it leaves the link, for an application that shows the
+    /// destination elsewhere, such as in a browser-style status line.
+    /// `None` also comes when the link goes away under the pointer: when its
+    /// text scrolls out, or the view stops being painted, as when it is
+    /// removed.
+    pub fn on_link_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync + 'static,
+    {
+        self.link_hover = Some(Arc::new(f));
         self
     }
 
@@ -999,6 +1021,7 @@ impl Element for TextView {
             state.link_click_handler = self.link_click_handler.clone();
             state.link_hook = self.link_hook.clone();
             state.link_tooltip = self.link_tooltip.clone();
+            state.link_hover = self.link_hover.clone();
             state.task_toggle_handler = self.task_toggle_handler.clone();
             state.image_source = self.image_source.clone();
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
@@ -1196,6 +1219,19 @@ impl Element for TextView {
             state.read(cx).selection_adapter.begin_frame(hit_test);
         }
 
+        // While this view reports link hovers, a marker lives as long as it
+        // is painted, and the link under the pointer must be painted under it.
+        if state.read(cx).link_hover.is_some() {
+            let marker = window.use_keyed_state(
+                ElementId::NamedInteger("text-view-link-hover".into(), state.entity_id().as_u64()),
+                cx,
+                |_, _| LinkHoverMarker,
+            );
+            state.update(cx, |state, _| {
+                state.link_hover_marker = Some(marker.downgrade());
+                state.link_hover_painted = false;
+            });
+        }
         GlobalState::global(cx).push_text_view_state(state.clone());
         if let Some(clip_bottom) = prepaint.clip_bottom {
             // Snap the `max_lines` clip to the last whole line that fits, so a
@@ -1210,6 +1246,25 @@ impl Element for TextView {
             request_layout.element.paint(window, cx);
         }
         GlobalState::global(cx).pop_text_view_state();
+
+        // The link under the pointer in this rendering of the view was not
+        // painted under it, as when its paragraph scrolled out: it is gone.
+        let lost = {
+            let state = state.read(cx);
+            state.link_hover.is_some()
+                && !state.link_hover_painted
+                && state
+                    .link_tooltip_target
+                    .as_ref()
+                    .is_some_and(|((_, owner), _)| bounds.intersects(owner))
+        };
+        if lost {
+            let window_handle = window.window_handle();
+            state.update(cx, |state, cx| {
+                state.link_hover_watch = None;
+                state.report_link_hover_gone(window_handle, cx);
+            });
+        }
 
         // A multi-click becomes a range only as its text paints, so
         // the selection is read after the document has painted.
@@ -4523,6 +4578,150 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("link-destination-preview").is_none());
+    }
+
+    #[gpui::test]
+    fn link_hover_reports_entering_and_leaving_a_link(cx: &mut TestAppContext) {
+        type Seen = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+        struct Root {
+            view: Entity<TextViewState>,
+            seen: Seen,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let seen = self.seen.clone();
+                div().child(TextView::new(&self.view).w(px(400.)).on_link_hover(
+                    move |url, _, _| {
+                        seen.lock().unwrap().push(url.map(|url| url.to_string()));
+                    },
+                ))
+            }
+        }
+        cx.update(crate::init);
+        let seen: Seen = Arc::default();
+        let (root, cx) = cx.add_window_view({
+            let seen = seen.clone();
+            move |_, cx| Root {
+                seen,
+                view: cx.new(|cx| {
+                    TextViewState::markdown("[a link](https://example.com/a) and text", cx)
+                }),
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rows = root.read_with(cx, |root, cx| {
+            root.view.read(cx).selection_adapter.text_bounds()
+        });
+        let row = rows[0];
+        let on_link = point(row.left() + px(4.), row.center().y);
+        cx.update(|window, cx| window.simulate_mouse_move(on_link, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            seen.lock().unwrap().last(),
+            Some(&Some("https://example.com/a".to_string()))
+        );
+        cx.update(|window, cx| window.simulate_mouse_move(point(px(390.), px(300.)), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(seen.lock().unwrap().last(), Some(&None));
+    }
+
+    /// A view reporting link hovers in a 200px scrolling box, shown or not.
+    struct LinkHoverRoot {
+        view: Entity<TextViewState>,
+        seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        shown: bool,
+    }
+
+    impl Render for LinkHoverRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.seen.clone();
+            div().w(px(400.)).h(px(200.)).when(self.shown, |root| {
+                root.child(
+                    TextView::new(&self.view)
+                        .on_link_hover(move |url, _, _| {
+                            seen.lock().unwrap().push(url.map(|url| url.to_string()));
+                        })
+                        .scrollable(true),
+                )
+            })
+        }
+    }
+
+    /// The window and root of a [`LinkHoverRoot`] with the pointer on its
+    /// first link, which it has reported.
+    fn hover_first_link(
+        cx: &mut TestAppContext,
+    ) -> (Entity<LinkHoverRoot>, &mut VisualTestContext) {
+        cx.update(crate::init);
+        let tail = "Another paragraph to scroll past.\n\n".repeat(40);
+        let markdown = format!("[a link](https://example.com/a) and text\n\n{tail}");
+        let (root, cx) = cx.add_window_view(move |_, cx| LinkHoverRoot {
+            view: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+            seen: Arc::default(),
+            shown: true,
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = root.read_with(cx, |root, cx| {
+            root.view.read(cx).selection_adapter.text_bounds()
+        })[0];
+        let on_link = point(row.left() + px(4.), row.center().y);
+        cx.update(|window, cx| window.simulate_mouse_move(on_link, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let seen = root.read_with(cx, |root, _| root.seen.lock().unwrap().clone());
+        assert_eq!(
+            seen.last(),
+            Some(&Some("https://example.com/a".to_string()))
+        );
+        (root, cx)
+    }
+
+    /// A link that scrolls out from under the pointer reports `None`, though
+    /// the pointer never left it.
+    #[gpui::test]
+    fn link_hover_reports_none_when_the_link_scrolls_out(cx: &mut TestAppContext) {
+        let (root, cx) = hover_first_link(cx);
+        for _ in 0..10 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(20.), px(100.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let seen = root.read_with(cx, |root, _| root.seen.lock().unwrap().clone());
+        assert_eq!(seen.last(), Some(&None), "{seen:?}");
+        assert_eq!(
+            seen.iter().filter(|url| url.is_none()).count(),
+            1,
+            "{seen:?}"
+        );
+    }
+
+    /// A view removed while a link of it is hovered reports `None`.
+    #[gpui::test]
+    fn link_hover_reports_none_when_the_view_is_removed(cx: &mut TestAppContext) {
+        let (root, cx) = hover_first_link(cx);
+        root.update(cx, |root, cx| {
+            root.shown = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let seen = root.read_with(cx, |root, _| root.seen.lock().unwrap().clone());
+        assert_eq!(seen.last(), Some(&None), "{seen:?}");
     }
 
     #[gpui::test]
