@@ -69,7 +69,7 @@ gpui-kit = "{{gpui_kit_version}}"
 这一个依赖会自动引入配套版本的 GPUI、`gpui-base`、`gpui-component` 与默认图标资源，无需单独声明 GPUI。代码中通过 `use gpui_kit::*;` 使用 GPUI，通过 `gpui_kit::component`、`gpui_kit::base`、`gpui_kit::assets` 与 `gpui_kit::platform` 访问各层。
 
 - **新建自己的应用？** 直接进入 [Getting Started](./getting-started.md)。
-- **已检出本仓库？** 可在仓库根目录运行 `cargo run -p hello_world` 验证构建环境（首次编译需要数分钟）。
+- **已检出本仓库？** 在仓库根目录运行 `cargo run -p hello_world`（首次编译需要数分钟）。窗口会显示 “Hello, World!” 和 **Let's Go!** 按钮，点击后终端输出 `Clicked!`。
 
 ## 常见问题
 
@@ -132,4 +132,4 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 
 文档中的 **GPUI** 指 [Zed 的 GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)。由于 Zed 未在 crates.io 定期发布 GPUI，GPUI Kit 锁定了一组以 `gpui-pre` 为包名发布的版本对齐快照（当前为 `{{gpui_pre_version}}`）。
 
-`gpui-pre` 就是上游 GPUI，并非另一套渲染引擎。常规应用只需依赖 `gpui-kit`，无需直接引用 `gpui-pre`。完整背景见 [FAQ](./faq.md)。
+`gpui-pre` 就是上游 GPUI，并非另一套渲染引擎。常规应用只需依赖 `gpui-kit`，无需直接引用 `gpui-pre`。crates.io 上出现更新的 `gpui-pre` 快照，并不代表当前 `gpui-kit` 版本已支持它；完整背景见 [FAQ](./faq.md)。

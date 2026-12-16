@@ -112,7 +112,7 @@ Every GPUI Kit view follows one short loop:
     <text x="358" y="170" font-size="11.5" fill="var(--muted-foreground)">composed from</text>
     <rect x="200" y="178" width="290" height="58" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.5" />
     <text x="345" y="203" text-anchor="middle" font-size="14" font-weight="650" fill="var(--foreground)">RenderOnce components</text>
-    <text x="345" y="221" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Button, Input, Checkbox — stateless builders</text>
+    <text x="345" y="221" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Button, Input, Checkbox — rebuilt each render</text>
     <path d="M200 125 H148 Q136 125 136 113 V55 Q136 43 148 43 H196" stroke="var(--data-2)" stroke-width="1.5" fill="none" marker-end="url(#mm-arrow-en)" />
     <text x="126" y="79" text-anchor="end" font-size="11.5" fill="var(--foreground)">click / input</text>
     <text x="126" y="96" text-anchor="end" font-size="11.5" font-family="var(--font-mono)" fill="var(--muted-foreground)">cx.notify()</text>
@@ -126,13 +126,13 @@ Every GPUI Kit view follows one short loop:
 
 - **Entities live across frames.** Your view (`Entity<View>`) and shared models (`Entity<Model>`) hold lasting state. See [Entity](./entity.md).
 - **Elements are rebuilt each redraw.** `render` returns a fresh element tree; call `cx.notify()` whenever state changes. See [Render](./render.md).
-- **Components are stateless values.** `Button`, `Input`, and friends implement [`RenderOnce`](./render-once.md). When a control needs persistent state (such as text in an `Input`), your view owns an `Entity<InputState>` and passes it in.
+- **Components are values rebuilt each render.** `Button`, `Input`, and friends implement [`RenderOnce`](./render-once.md). They can keep small keyed element state (such as focus or animation); application-owned state, like the text in an `Input`, lives in an `Entity<InputState>` that your view owns and passes in.
 
 ## Next steps
 
 - **Own and update state:** continue to [Entity](./entity.md), [Context](./context.md), and [Render](./render.md).
 - **Pick ready-made controls:** explore the [GPUI Component catalog](../component/index.md) and [Icons & Assets](./assets.md).
-- **Structure a real app:** read the [Design Guides](./design-guides.md) and [Coding Guides](./coding-guides.md).
+- **Structure a real app:** read the [Design Guides](./design-guides.md) and [Organize large applications by capability](./coding-guides.md#organize-large-applications-by-capability) in the Coding Guides.
 - **Test and ship:** check [Testing](./test.md), [Accessibility](./accessibility.md), and [Packaging](./packaging.md).
 
 ## Complete stateful example

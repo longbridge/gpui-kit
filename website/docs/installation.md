@@ -69,7 +69,7 @@ gpui-kit = "{{gpui_kit_version}}"
 This pulls in matching GPUI crates, `gpui-base`, `gpui-component`, and default icon assets—no separate GPUI entry is needed. Import GPUI with `use gpui_kit::*;` and reach layers via `gpui_kit::component`, `gpui_kit::base`, `gpui_kit::assets`, and `gpui_kit::platform`.
 
 - **Starting a new app?** Continue straight to [Getting Started](./getting-started.md).
-- **Working from a repo checkout?** Verify your toolchain with `cargo run -p hello_world` from the repository root (the first build takes a few minutes).
+- **Working from a repo checkout?** Run `cargo run -p hello_world` from the repository root (the first build takes a few minutes). A window opens with “Hello, World!” and a **Let's Go!** button that prints `Clicked!` in the terminal.
 
 ## Troubleshooting
 
@@ -132,4 +132,4 @@ gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
 
 In these docs, **GPUI** means [Zed's GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). Because Zed does not publish regular crates.io releases of GPUI, GPUI Kit pins version-aligned crates.io snapshots published under the `gpui-pre` name (currently `{{gpui_pre_version}}`).
 
-`gpui-pre` is upstream GPUI—not a separate rendering engine. Most applications only list `gpui-kit` and never need to name `gpui-pre` directly. See the [FAQ](./faq.md) for the full background.
+`gpui-pre` is upstream GPUI—not a separate rendering engine. Most applications only list `gpui-kit` and never need to name `gpui-pre` directly. A newer `gpui-pre` snapshot on crates.io does not by itself mean the current `gpui-kit` release supports it; see the [FAQ](./faq.md) for the full background.

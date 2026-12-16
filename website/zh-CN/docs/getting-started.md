@@ -112,7 +112,7 @@ cargo run
     <text x="358" y="170" font-size="11.5" fill="var(--muted-foreground)">由组件拼装</text>
     <rect x="200" y="178" width="290" height="58" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.5" />
     <text x="345" y="203" text-anchor="middle" font-size="14" font-weight="650" fill="var(--foreground)">RenderOnce 组件</text>
-    <text x="345" y="221" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Button、Input、Checkbox 等无状态构建器</text>
+    <text x="345" y="221" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Button、Input、Checkbox — 每次重绘重建</text>
     <path d="M200 125 H148 Q136 125 136 113 V55 Q136 43 148 43 H196" stroke="var(--data-2)" stroke-width="1.5" fill="none" marker-end="url(#mm-arrow-zh)" />
     <text x="126" y="79" text-anchor="end" font-size="11.5" fill="var(--foreground)">点击 / 输入</text>
     <text x="126" y="96" text-anchor="end" font-size="11.5" font-family="var(--font-mono)" fill="var(--muted-foreground)">cx.notify()</text>
@@ -126,13 +126,13 @@ cargo run
 
 - **Entity 跨帧存活**：你的视图（`Entity<View>`）与共享数据模型（`Entity<Model>`）负责持有持久状态。见 [Entity](./entity.md)。
 - **Element 每次重绘新建**：`render` 返回一棵新的元素树；状态变化后调用 `cx.notify()` 通知重绘。见 [Render](./render.md)。
-- **组件是无状态的值**：`Button`、`Input` 等控件实现了 [`RenderOnce`](./render-once.md)。控件需要持久状态（如输入框文本）时，由所属视图持有 `Entity<InputState>` 并传入。
+- **组件是每次重绘重建的值**：`Button`、`Input` 等控件实现了 [`RenderOnce`](./render-once.md)。它们仍可保留少量带 key 的元素状态（如焦点或动效）；而应用持有的持久状态（如输入框文本）放在由视图持有的 `Entity<InputState>` 中传入。
 
 ## 接下来读什么
 
 - **持有与更新状态**：继续阅读 [Entity](./entity.md)、[Context](./context.md) 与 [Render](./render.md)。
 - **选用现成控件**：浏览 [GPUI Component 组件目录](../component/index.md)与[图标与资源](./assets.md)。
-- **组织真实应用**：查阅[设计指南](./design-guides.md)与[编码指南](./coding-guides.md)。
+- **组织真实应用**：查阅[设计指南](./design-guides.md)与编码指南中的[大型应用按业务能力组织 crate](./coding-guides.md#大型应用按业务能力组织-crate)。
 - **测试与发布**：查看[测试](./test.md)、[无障碍](./accessibility.md)与[打包发布](./packaging.md)。
 
 ## 完整的有状态示例
