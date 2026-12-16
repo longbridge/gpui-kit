@@ -1502,12 +1502,29 @@ impl Element for Inline {
                     .map(|(_, link)| (key, link.url.clone()))
             });
             let hovered = target.as_ref().map(|(_, url)| url.clone());
-            let changed = view.update(cx, |state, _| {
+            let window_handle = window.window_handle();
+            let changed = view.update(cx, |state, cx| {
                 let owns_target = state
                     .link_tooltip_target
                     .as_ref()
                     .is_some_and(|(owner, _)| *owner == key);
+                if target.is_some() && state.link_tooltip_target == target {
+                    state.link_hover_painted = true;
+                }
                 if (target.is_some() || owns_target) && state.link_tooltip_target != target {
+                    state.link_hover_painted = target.is_some();
+                    // A link entered reports `None` if the view stops being
+                    // painted while it is hovered.
+                    state.link_hover_watch = target
+                        .as_ref()
+                        .zip(state.link_hover.as_ref())
+                        .and(state.link_hover_marker.as_ref())
+                        .and_then(gpui::WeakEntity::upgrade)
+                        .map(|marker| {
+                            cx.observe_release(&marker, move |state, _, cx| {
+                                state.report_link_hover_gone(window_handle, cx);
+                            })
+                        });
                     state.link_tooltip_target = target;
                     true
                 } else {
