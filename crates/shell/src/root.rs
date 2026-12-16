@@ -27,7 +27,7 @@ use gpui_base::{
     ToastOptions, ToastStack, ToastStackState, TooltipOverlay, TooltipTransition,
     active_focus_trap,
     animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
-    v_flex,
+    cached_unless_a11y, v_flex,
 };
 
 use crate::{scope, view::ScriptView};
@@ -932,10 +932,11 @@ impl Render for ShellRoot {
             .child(if self.fit_content {
                 self.content.clone().into_any_element()
             } else {
-                self.content
-                    .clone()
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element()
+                cached_unless_a11y(
+                    self.content.clone(),
+                    StyleRefinement::default().size_full(),
+                    window,
+                )
             })
             // Its content's spinners, so a step does not rebuild the content.
             .child({
