@@ -4858,7 +4858,13 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_mouse_gesture(cx);
-        self.revealed_viewport = None;
+        // An input that is no longer drawn is blurred while the window's
+        // focus stays with it: an item scrolled out of a virtual list. It
+        // has been revealed already, and must not ask again when it is
+        // drawn again, or the list jumps back to it.
+        if !self.focus_handle.is_focused(window) {
+            self.revealed_viewport = None;
+        }
         // Commit an in-progress IME composition. The marked text becomes
         // plain text, so a field that lost focus stops reporting a preedit
         // to the next input handler instead of leaving the composition
