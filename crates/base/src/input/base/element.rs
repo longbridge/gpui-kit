@@ -7297,6 +7297,26 @@ mod tests {
         draw(&mut cx);
         assert!(at_top());
 
+        // An input that stops being drawn while the window's focus stays with
+        // it, as an item scrolled out of a virtual list does, has not lost
+        // the focus to anything. Drawn again, it does not ask again.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.show_input = false;
+                cx.notify();
+            });
+        });
+        draw(&mut cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.show_input = true;
+                cx.notify();
+            });
+        });
+        draw(&mut cx);
+        draw(&mut cx);
+        assert!(at_top());
+
         // A temporarily unmounted input does not prepaint while unfocused.
         // Its blur event must still reset the reveal cache before remounting.
         cx.update(|window, cx| {
