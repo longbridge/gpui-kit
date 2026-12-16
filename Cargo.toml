@@ -14,6 +14,7 @@ members = [
     "crates/fps",
     "crates/webview",
     "examples/app_assets",
+    "examples/accordion",
     "examples/fps_monitor",
     "examples/hello_world",
     "examples/input",

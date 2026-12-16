@@ -163,6 +163,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "accordion"
+version = "1.0.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
