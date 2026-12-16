@@ -132,6 +132,7 @@ pub struct Dialog {
     role: Role,
     accessibility_label: Option<SharedString>,
     accessibility_description: Option<SharedString>,
+    layer_id: usize,
     layer: usize,
     keyboard: bool,
     overlay_closable: bool,
@@ -435,6 +436,7 @@ impl Dialog {
             role: Role::Dialog,
             accessibility_label: None,
             accessibility_description: None,
+            layer_id: 0,
             layer: 0,
             keyboard: true,
             overlay_closable: true,
@@ -532,7 +534,12 @@ impl Dialog {
         self
     }
     #[doc(hidden)]
-    pub fn layer(mut self, index: usize, topmost: bool) -> Self {
+    pub fn layer(self, index: usize, topmost: bool) -> Self {
+        self.stacked_layer(index, index, topmost)
+    }
+    #[doc(hidden)]
+    pub fn stacked_layer(mut self, id: usize, index: usize, topmost: bool) -> Self {
+        self.layer_id = id;
         self.layer = index;
         self.topmost = topmost;
         self
@@ -593,7 +600,7 @@ impl RenderOnce for Dialog {
                 .child(crate::popup::LayerScope {
                     base: layer_base,
                     inner: div()
-                        .id(("dialog-host", self.layer))
+                        .id(("dialog-host", self.layer_id))
                         .test_support()
                         .absolute()
                         .top_0()
@@ -622,7 +629,7 @@ impl RenderOnce for Dialog {
                             })
                         })
                         .track_focus(&self.focus)
-                        .focus_trap(format!("dialog-{}", self.layer), &self.focus)
+                        .focus_trap(format!("dialog-{}", self.layer_id), &self.focus)
                         .when(self.keyboard, |this| this.key_context(CONTEXT))
                         .map(|this| {
                             let request_cancel = request_close.clone();

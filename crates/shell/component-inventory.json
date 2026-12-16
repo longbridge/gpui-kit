@@ -2245,6 +2245,12 @@
     },
     {
       "source": "story",
+      "name": "reveal_tab_focus",
+      "classification": "infrastructure",
+      "explanation": "The Reveal Tab Focus story demonstrates how gpui-kit scroll areas keep the focused control in view during keyboard navigation across existing components rather than a component constructor."
+    },
+    {
+      "source": "story",
       "name": "scrollbar",
       "classification": "component",
       "registration": {

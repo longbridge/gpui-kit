@@ -402,8 +402,13 @@ pub struct PopupMenu {
 
 impl PopupMenu {
     pub(crate) fn new(cx: &mut App) -> Self {
+        Self::with_focus_handle(cx.focus_handle())
+    }
+
+    /// A menu focused through `focus_handle` rather than a handle of its own.
+    pub(crate) fn with_focus_handle(focus_handle: FocusHandle) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             action_context: None,
             previous_focus_handle: None,
             trigger_focus_handle: None,

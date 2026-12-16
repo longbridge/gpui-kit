@@ -466,6 +466,99 @@ mod tests {
         assert_eq!(selected.trim(), "Plain adapter\nTextView adapter");
     }
 
+    struct LabelSelectionView {
+        text_view: Entity<TextViewState>,
+        label: fn(&str) -> crate::label::Label,
+    }
+
+    impl Render for LabelSelectionView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .pt(px(10.))
+                .child(
+                    div()
+                        .h(px(40.))
+                        .child((self.label)("Label before").id("before")),
+                )
+                .child(
+                    div()
+                        .h(px(40.))
+                        .child(TextView::new(&self.text_view).selectable(true)),
+                )
+                .child(
+                    div()
+                        .h(px(40.))
+                        .child((self.label)("Label after").id("after")),
+                )
+        }
+    }
+
+    fn drag_across_labels(
+        label: fn(&str) -> crate::label::Label,
+        cx: &mut TestAppContext,
+    ) -> String {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let content = cx.new(|cx| LabelSelectionView {
+                text_view: cx.new(|cx| TextViewState::markdown("TextView body", cx)),
+                label,
+            });
+            Root::new(content, window, cx)
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        cx.simulate_mouse_down(
+            point(px(1.), px(15.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(300.), px(110.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(300.), px(110.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        cx.update(|window, cx| TextSelection::selected_text(window, cx))
+    }
+
+    #[gpui::test]
+    fn selectable_labels_share_a_selection_with_text_view(cx: &mut TestAppContext) {
+        let selected =
+            drag_across_labels(|text| crate::label::Label::new(text).selectable(true), cx);
+        // `TextView` already preserves a Markdown paragraph boundary on copy.
+        assert_eq!(selected, "Label before\nTextView body\n\nLabel after");
+    }
+
+    #[gpui::test]
+    fn ordinary_labels_do_not_start_a_selection(cx: &mut TestAppContext) {
+        assert_eq!(
+            drag_across_labels(|text| crate::label::Label::new(text), cx),
+            ""
+        );
+    }
+
+    #[gpui::test]
+    fn masked_labels_cannot_opt_into_selection(cx: &mut TestAppContext) {
+        let selected = drag_across_labels(
+            |text| crate::label::Label::new(text).selectable(true).masked(true),
+            cx,
+        );
+        assert_eq!(selected, "");
+    }
+
     #[gpui::test]
     fn clearing_base_state_leaves_no_root_owned_text_view_selection(cx: &mut TestAppContext) {
         cx.update(crate::init);

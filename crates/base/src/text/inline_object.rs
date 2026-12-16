@@ -339,9 +339,13 @@ impl Element for InlineObject {
         cx: &mut App,
     ) {
         let view = GlobalState::global(cx).text_view_state();
-        let selectable = view
+        // An object without text, such as a marker drawn after the words,
+        // copies nothing, so it is not highlighted or selected either, and
+        // it keeps its own cursor.
+        let view_selectable = view
             .as_ref()
             .is_some_and(|view| view.read(cx).is_selectable());
+        let selectable = view_selectable && !self.text.is_empty();
         let selected = view.as_ref().is_some_and(|view| {
             let state = view.read(cx);
             if selectable && state.preserve_inline_selection && !state.is_all_selected() {
@@ -400,7 +404,7 @@ impl Element for InlineObject {
         // A view that is not selectable records its objects only for hit
         // testing.
         if let Some(view) = &view
-            && (selectable || view.read(cx).selection_adapter.records_hit_test())
+            && (view_selectable || view.read(cx).selection_adapter.records_hit_test())
         {
             view.read(cx).selection_adapter.register_copy_projection(
                 super::selection_adapter::CopyProjection::InlineObject(

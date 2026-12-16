@@ -9,7 +9,7 @@ exclude = ["examples/"]
 repository = "https://github.com/longbridge/gpui-kit"
 homepage = "https://gpui-kit.com"
 documentation = "https://docs.rs/gpui-base"
-version = "0.13.0"
+version = "1.0.0"
 publish = true
 edition.workspace = true
 
@@ -96,7 +96,7 @@ gpui-base = { path = ".", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
 gpui_platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
-gpui-fast-platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
+gpui-fast-platform = { workspace = true, features = ["bench-support", "multithreaded", "x11", "windows-manifest-provided-by-host"] }
 # Same minor version as `gpui`'s own, so the crate is shared instead of
 # compiled twice: the test-support image helpers build `Frame`s.
 image = "0.25"

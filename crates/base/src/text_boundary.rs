@@ -119,6 +119,33 @@ pub(crate) fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
     ))
 }
 
+/// Where a click beside the text at the nearest `offset` lands for a word
+/// selection: on the word that ends there, as a browser selects the last
+/// word of a line for a double click past its end.
+pub(crate) fn offset_beside_text(text: &str, offset: usize) -> usize {
+    let offset = clip_offset_left(text, offset);
+    if !text[offset..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+    {
+        return offset;
+    }
+    // Back over the punctuation that ends the line, such as a full stop, to
+    // the word before it; on punctuation alone, that.
+    let mut last = None;
+    for (index, character) in text[..offset].char_indices().rev() {
+        if character.is_whitespace() {
+            break;
+        }
+        last.get_or_insert(index);
+        if is_word_character(character) {
+            return index;
+        }
+    }
+    last.unwrap_or(offset)
+}
+
 pub(crate) fn line_range_at(text: &str, offset: usize) -> Range<usize> {
     let offset = clip_offset_left(text, offset);
     let start = text[..offset].rfind('\n').map_or(0, |newline| newline + 1);
@@ -216,5 +243,25 @@ pub(crate) mod tests {
             let actual = word_range_at(text, offset).map(|range| &text[range]);
             assert_eq!(actual, Some(expected), "{text:?} at {offset}");
         }
+    }
+}
+
+#[cfg(test)]
+mod beside_text_tests {
+    use super::{offset_beside_text, word_range_at};
+
+    #[test]
+    fn a_click_beside_the_text_lands_on_the_last_word_before_it() {
+        let text = "see the notes.\nnext";
+        // Past "notes." at the line's end: on "notes", not the full stop.
+        let end = text.find('\n').unwrap();
+        assert_eq!(
+            word_range_at(text, offset_beside_text(text, end)),
+            Some(8..13)
+        );
+        // On text, a click stays where it is.
+        assert_eq!(offset_beside_text(text, 4), 4);
+        // Punctuation alone keeps it.
+        assert_eq!(offset_beside_text("a !?", 4), 3);
     }
 }

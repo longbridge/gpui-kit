@@ -35,6 +35,7 @@ pub const fn key_context() -> &'static str {
 struct TreeItemState {
     expanded: bool,
     disabled: bool,
+    folder: bool,
 }
 
 /// A tree item with a stable id, display label, children, and shared state.
@@ -105,6 +106,7 @@ impl TreeItem {
             state: Rc::new(RefCell::new(TreeItemState {
                 expanded: false,
                 disabled: false,
+                folder: false,
             })),
         }
     }
@@ -129,9 +131,19 @@ impl TreeItem {
         self
     }
 
+    /// Marks this item as a folder even when it has no children yet, such as
+    /// an empty directory or a branch whose children are loaded on expand.
+    ///
+    /// Passing `false` clears the explicit flag; an item with children is
+    /// still treated as a folder.
+    pub fn folder(self, folder: bool) -> Self {
+        self.state.borrow_mut().folder = folder;
+        self
+    }
+
     #[inline]
     pub fn is_folder(&self) -> bool {
-        !self.children.is_empty()
+        self.state.borrow().folder || !self.children.is_empty()
     }
 
     pub fn is_disabled(&self) -> bool {
@@ -1164,6 +1176,58 @@ mod tests {
             vec![
                 TreeEvent::Expanded("src".into()),
                 TreeEvent::Collapsed("src".into()),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn empty_declared_folder_expands_and_emits_events(cx: &mut TestAppContext) {
+        let lazy = TreeItem::new("lazy", "Lazy").folder(true);
+        lazy.clone().folder(false);
+        assert!(!lazy.is_folder());
+        let leaf = TreeItem::new("leaf", "Leaf");
+        assert!(!leaf.is_folder());
+        assert!(folder().folder(false).is_folder());
+
+        let (state, cx, entry) = open_tree(cx, vec![lazy.clone().folder(true), leaf], false);
+        let collector = cx.new(|cx| EventCollector::new(&state, cx));
+        cx.update(|_, cx| init(cx));
+
+        cx.simulate_click(entry, Modifiers::default());
+        assert!(lazy.is_expanded());
+        cx.simulate_click(entry, Modifiers::default());
+        assert!(!lazy.is_expanded());
+
+        // A second Right has no child to select and must not move to the next row.
+        cx.simulate_keystrokes("right right");
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(0));
+            assert!(state.entry(0).unwrap().is_expanded());
+        });
+        cx.simulate_keystrokes("left");
+        assert!(!lazy.is_expanded());
+        cx.dispatch_action(Confirm { secondary: false });
+        assert!(lazy.is_expanded());
+
+        let leaf = cx
+            .debug_bounds("tree-entry-1")
+            .expect("the second entry is painted")
+            .center();
+        cx.simulate_click(leaf, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(1));
+            assert!(!state.entry(1).unwrap().is_expanded());
+        });
+
+        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
+        assert_eq!(
+            events,
+            vec![
+                TreeEvent::Expanded("lazy".into()),
+                TreeEvent::Collapsed("lazy".into()),
+                TreeEvent::Expanded("lazy".into()),
+                TreeEvent::Collapsed("lazy".into()),
+                TreeEvent::Expanded("lazy".into()),
             ]
         );
     }

@@ -4,14 +4,14 @@ One dependency for building desktop applications with GPUI:
 
 ```toml
 [dependencies]
-gpui-kit = "0.12"
+gpui-kit = "1"
 ```
 
 Enable the optional GPUI Fast backend without changing application imports:
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", features = ["gpui-fast"] }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
 ```
 
 This selects GPUI Fast 0.1.x for the core, platforms, and every enabled Kit layer.
@@ -22,7 +22,7 @@ explicitly enable the backend and layers you use:
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 ```
 
 Cargo features are additive: upstream packages still compile if any dependency

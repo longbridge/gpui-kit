@@ -21,10 +21,12 @@ pub trait ScrollableElement: InteractiveElement + Styled + ParentElement + Eleme
         scroll_handle: &H,
         axis: impl Into<ScrollbarAxis>,
     ) -> Self {
-        self.child(ScrollbarLayer {
+        let axis = axis.into();
+        let scroll_handle = Rc::new(scroll_handle.clone());
+        Scrollbar::bind_scroll_parent(self, scroll_handle.clone(), axis).child(ScrollbarLayer {
             id: caller_id(),
-            axis: axis.into(),
-            scroll_handle: Rc::new(scroll_handle.clone()),
+            axis,
+            scroll_handle,
         })
     }
 
@@ -345,8 +347,10 @@ impl<E> ScrollableElement for gpui_base::test_support::Observed<E> where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::button::Button;
     use gpui::{
-        Context, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+        AppContext as _, Bounds, Context, Entity, KeyDownEvent, Keystroke, Pixels, Render,
+        ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
     };
 
     fn draw(cx: &mut VisualTestContext) {
@@ -388,6 +392,208 @@ mod tests {
         div().w(px(width)).h(px(20.)).flex_shrink_0()
     }
 
+    struct FocusForm {
+        axis: ScrollbarAxis,
+        nested: bool,
+        overlay: Option<ScrollHandle>,
+    }
+
+    impl Render for FocusForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let target = Button::new("target")
+                .label("Save")
+                .flex_none()
+                .w(px(64.))
+                .h(px(32.));
+            let body = div()
+                .w(px(if self.axis.has_horizontal() {
+                    280.
+                } else {
+                    120.
+                }))
+                .h(px(if self.axis.has_vertical() { 240. } else { 64. }))
+                .flex_none()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(12.))
+                        .child(target),
+                );
+            let area = div().w(px(120.)).h(px(64.)).flex_none();
+            let form = if let Some(handle) = &self.overlay {
+                let owner = area.id("manual").track_scroll(handle).child(body);
+                let frame = div().relative().w(px(120.)).h(px(64.));
+                match self.axis {
+                    ScrollbarAxis::Vertical => frame
+                        .child(owner.overflow_y_scroll())
+                        .vertical_scrollbar(handle),
+                    ScrollbarAxis::Horizontal => frame
+                        .child(owner.overflow_x_scroll())
+                        .horizontal_scrollbar(handle),
+                    ScrollbarAxis::Both => frame
+                        .child(owner.overflow_scroll())
+                        .scrollbar(handle, self.axis),
+                }
+                .into_any_element()
+            } else {
+                let area = match self.axis {
+                    ScrollbarAxis::Vertical => area.overflow_y_scrollbar(),
+                    ScrollbarAxis::Horizontal => area.overflow_x_scrollbar(),
+                    ScrollbarAxis::Both => area.overflow_scrollbar(),
+                };
+                area.child(body).into_any_element()
+            };
+            if self.nested {
+                crate::v_flex()
+                    .w(px(120.))
+                    .h(px(80.))
+                    .overflow_y_scrollbar()
+                    .child(plain_row(120.))
+                    .child(form)
+                    .child(plain_row(40.))
+                    .into_any_element()
+            } else {
+                form
+            }
+        }
+    }
+
+    fn tab_into_form(cx: &mut TestAppContext, form: FocusForm) -> Bounds<Pixels> {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| form);
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        let target =
+            |window: &Window| gpui_base::test_support::find(window, &[], &"target".into()).unwrap();
+        let before = cx.update(|window, _| target(window).bounds());
+        assert!(before.bottom() > px(80.) || before.right() > px(120.));
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("tab").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        draw(cx);
+        cx.update(|window, _| {
+            let target = target(window);
+            assert_eq!(target.focused(), Some(true));
+            target.bounds()
+        })
+    }
+
+    #[gpui::test]
+    fn overflow_y_scrollbar_reveals_keyboard_focus(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Vertical,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(64.));
+        assert_eq!(bounds.right(), px(104.));
+    }
+
+    #[gpui::test]
+    fn overflow_x_scrollbar_reveals_keyboard_focus(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Horizontal,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(52.));
+        assert_eq!(bounds.right(), px(120.));
+    }
+
+    #[gpui::test]
+    fn overflow_scrollbar_reveals_keyboard_focus_on_both_axes(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Both,
+                nested: false,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom_right(), point(px(120.), px(64.)));
+    }
+
+    #[gpui::test]
+    fn nested_scrollables_reveal_the_translated_target(cx: &mut TestAppContext) {
+        let bounds = tab_into_form(
+            cx,
+            FocusForm {
+                axis: ScrollbarAxis::Vertical,
+                nested: true,
+                overlay: None,
+            },
+        );
+        assert_eq!(bounds.bottom(), px(80.));
+    }
+
+    #[gpui::test]
+    fn scrollbar_decorations_reveal_keyboard_focus(cx: &mut TestAppContext) {
+        for axis in [
+            ScrollbarAxis::Vertical,
+            ScrollbarAxis::Horizontal,
+            ScrollbarAxis::Both,
+        ] {
+            let handle = ScrollHandle::new();
+            let bounds = tab_into_form(
+                cx,
+                FocusForm {
+                    axis,
+                    nested: false,
+                    overlay: Some(handle.clone()),
+                },
+            );
+            assert_eq!(handle.offset().x < px(0.), axis.has_horizontal());
+            assert_eq!(handle.offset().y < px(0.), axis.has_vertical());
+            assert!(bounds.right() <= px(120.) && bounds.bottom() <= px(64.));
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reveals_the_whole_input_frame(cx: &mut TestAppContext) {
+        use crate::input::{Input, InputState};
+        struct Form(gpui::Entity<InputState>);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::v_flex()
+                    .w(px(220.))
+                    .h(px(92.))
+                    .overflow_y_scrollbar()
+                    .child(plain_row(180.))
+                    .child(
+                        div()
+                            .debug_selector(|| "field".into())
+                            .child(Input::new(&self.0)),
+                    )
+                    .child(plain_row(80.))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let view = cx.new(|_| Form(input));
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        assert!(cx.debug_bounds("field").unwrap().top() >= px(180.));
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        assert_eq!(cx.debug_bounds("field").unwrap().bottom(), px(92.));
+    }
+
     struct SizeFullChildTest;
 
     impl Render for SizeFullChildTest {
@@ -405,6 +611,68 @@ mod tests {
                             })
                         }))),
                 )
+        }
+    }
+
+    /// The shape from gpui-kit#4821: a flexible pane whose only child is an
+    /// entity view with a percentage-sized (`size_full`) render root.
+    struct SizeFullViewContent;
+
+    impl Render for SizeFullViewContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().size_full().children((0..4).map(|ix| {
+                div().h(px(50.)).flex_shrink_0().when(ix == 3, |this| {
+                    this.debug_selector(|| "view-last-row".to_string())
+                })
+            }))
+        }
+    }
+
+    struct SizeFullViewPaneTest {
+        content: Entity<SizeFullViewContent>,
+    }
+
+    impl Render for SizeFullViewPaneTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().w(px(100.)).h(px(100.)).child(
+                div()
+                    .id("pane")
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.content.clone())
+                    .overflow_y_scrollbar(),
+            )
+        }
+    }
+
+    struct ContentSizedViewContent;
+
+    impl Render for ContentSizedViewContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Content-sized root: no `size_full()`, so the pane measures the
+            // rows' natural height.
+            crate::v_flex().w_full().children((0..4).map(|ix| {
+                div().h(px(50.)).flex_shrink_0().when(ix == 3, |this| {
+                    this.debug_selector(|| "content-sized-last-row".to_string())
+                })
+            }))
+        }
+    }
+
+    struct ContentSizedViewPaneTest {
+        content: Entity<ContentSizedViewContent>,
+    }
+
+    impl Render for ContentSizedViewPaneTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::v_flex().w(px(100.)).h(px(100.)).child(
+                div()
+                    .id("pane")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.content.clone()),
+            )
         }
     }
 
@@ -920,6 +1188,36 @@ mod tests {
         scroll(cx, 10., 10., 0., -50.);
 
         assert!(cx.debug_bounds("last-row").unwrap().origin.y < initial_y);
+    }
+
+    #[gpui::test]
+    fn vertical_scrollbar_scrolls_a_size_full_entity_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| SizeFullViewPaneTest {
+            content: cx.new(|_| SizeFullViewContent),
+        });
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial_y = cx.debug_bounds("view-last-row").unwrap().origin.y;
+        scroll(cx, 10., 10., 0., -50.);
+
+        assert!(cx.debug_bounds("view-last-row").unwrap().origin.y < initial_y);
+    }
+
+    #[gpui::test]
+    fn raw_overflow_scroll_scrolls_a_content_sized_entity_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| ContentSizedViewPaneTest {
+            content: cx.new(|_| ContentSizedViewContent),
+        });
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+
+        let initial_y = cx.debug_bounds("content-sized-last-row").unwrap().origin.y;
+        scroll(cx, 10., 10., 0., -50.);
+
+        assert!(cx.debug_bounds("content-sized-last-row").unwrap().origin.y < initial_y);
     }
 
     #[gpui::test]

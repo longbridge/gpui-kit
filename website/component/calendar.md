@@ -192,6 +192,18 @@ let state = cx.new(|cx| {
 Calendar::new(&state)
 ```
 
+### Time Zone of Today
+
+The calendar marks today, and opens on today's month when no date is set. By default, today is the date in the system's time zone. Use `time_zone` to take it from another zone:
+
+```rust
+use jiff::tz::TimeZone;
+
+let state = cx.new(|cx| CalendarState::new(window, cx).time_zone(TimeZone::UTC));
+```
+
+`set_time_zone` changes it later, and `None` goes back to the system's time zone.
+
 ## Handle Selection Events
 
 ```rust

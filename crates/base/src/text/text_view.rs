@@ -148,6 +148,16 @@ impl Link {
     }
 }
 
+/// `style` without the text cursor over the whole view: a view that asks
+/// for it shows it over its text, as a browser does (see `Inline`).
+fn text_cursor_over_text_only(style: &StyleRefinement) -> StyleRefinement {
+    let mut style = style.clone();
+    if style.mouse_cursor == Some(gpui::CursorStyle::IBeam) {
+        style.mouse_cursor = None;
+    }
+    style
+}
+
 pub(crate) type LinkClickHandlerFn =
     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
 
@@ -1066,7 +1076,7 @@ impl Element for TextView {
                     ),
                 )
             })
-            .refine_style(&self.style)
+            .refine_style(&text_cursor_over_text_only(&self.style))
             .into_any_element();
         let layout_id = el.request_layout(window, cx);
         (layout_id, TextViewLayoutState { state, element: el })
@@ -2689,6 +2699,46 @@ mod tests {
             gap > px(180.),
             "the image reserves its intrinsic width, not a line-height placeholder; gap {gap:?}"
         );
+    }
+
+    /// A paragraph that is only an image still lays the image on a line, as
+    /// a browser draws `<img>`: the line's room below the baseline is under
+    /// it, so the next paragraph starts where it would with a word beside
+    /// the image (#4787). The plain image path drew a bare image box, and
+    /// the next paragraph came up by that room.
+    #[gpui::test]
+    fn image_alone_in_a_paragraph_keeps_the_room_below_the_line(cx: &mut TestAppContext) {
+        use crate::test_support::sized_image_source;
+
+        fn next_paragraph_top(markdown: &str, cx: &mut TestAppContext) -> Pixels {
+            let image_source = Arc::new(sized_image_source(64, 64));
+            let markdown = markdown.to_string();
+            let (content, cx) = cx.add_window_view(move |_, cx| {
+                ImageSourceTestRoot::new(&markdown, image_source, cx)
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = content.read_with(cx, |content, cx| {
+                content.text_view.read(cx).selection_adapter.text_bounds()
+            });
+            bounds.last().expect("the next paragraph is painted").top()
+        }
+
+        cx.update(crate::init);
+        for height in [40, 20] {
+            let img = format!("<img src=\"test://a\" height=\"{height}\">");
+            let alone = next_paragraph_top(&format!("{img}\n\nNext"), cx);
+            let with_word = next_paragraph_top(&format!("{img} a\n\nNext"), cx);
+            assert_eq!(
+                alone, with_word,
+                "a {height}px image alone has the same room below it as one beside a word"
+            );
+            assert!(
+                alone > px(height as f32),
+                "the next paragraph starts below the {height}px image: {alone:?}"
+            );
+        }
     }
 
     /// An image wider than the view is narrowed to the wrap width, so the
@@ -4642,6 +4692,62 @@ mod tests {
         });
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         assert_eq!(captured.lock().unwrap().len(), 3);
+    }
+
+    #[gpui::test]
+    fn inline_object_without_text_takes_no_part_in_selection(cx: &mut TestAppContext) {
+        struct Root {
+            state: Entity<TextViewState>,
+            text: &'static str,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let text = self.text;
+                let extensions = crate::text::MarkdownExtensions::default().plugin(
+                    crate::text::markdown_ext::TestInlinePlugin::new("mark")
+                        .parse_with(move |node, _| {
+                            matches!(node, markdown::mdast::Node::InlineMath(_))
+                                .then(|| super::super::MarkdownNode::new("mark", ()).text(text))
+                        })
+                        .render_with(|_, _, _, _| {
+                            Some(super::super::InlineElement::new(
+                                div().w(px(40.)).child("mark"),
+                            ))
+                        }),
+                );
+                div().w(px(300.)).child(crate::TextSelectionLayer).child(
+                    TextView::new(&self.state)
+                        .selectable(true)
+                        .markdown_extensions(extensions),
+                )
+            }
+        }
+        cx.update(crate::init);
+        // A marker drawn beside the words, such as "edited", copies nothing:
+        // it is not text a press or the text cursor finds, and a selection
+        // over it neither highlights it nor copies it. An object with text
+        // stays a selection target between the words around it.
+        let regions = |text: &'static str, cx: &mut TestAppContext| {
+            let (root, cx) = cx.add_window_view(move |_, cx| Root {
+                state: cx.new(|cx| TextViewState::markdown("before $x$ after", cx)),
+                text,
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            root.read_with(cx, |root, cx| {
+                root.state.read(cx).selection_adapter.text_bounds()
+            })
+        };
+        let with_text = regions("formula", cx);
+        assert_eq!(with_text.len(), 3, "{with_text:?}");
+        let object = with_text[1].center();
+        let without_text = regions("", cx);
+        assert_eq!(without_text.len(), 2, "{without_text:?}");
+        assert!(
+            without_text.iter().all(|bounds| !bounds.contains(&object)),
+            "{without_text:?} covers the object at {object:?}"
+        );
     }
 
     #[gpui::test]

@@ -25,10 +25,25 @@ driver = ["gpui-kit/driver"]
 无需修改代码。[`gpui_kit::open_window`](./window) 打开第一个窗口时启动 driver，之后经它打开的每个窗口都受 driver 控制。只有同时满足以下三个条件才会启动：
 
 1. 启用了 `driver` feature；
-2. 构建带有 debug assertions，`cargo run` 和 `cargo build` 默认如此——release 构建会忽略请求，只输出一行日志；
+2. 构建带有 debug assertions（`cargo run` 和 `cargo build` 默认如此），或启用了 [`driver-in-release`](#驱动-release-构建)——其他 release 构建会忽略请求，只输出一行日志；
 3. `GPUI_KIT_DRIVER` 为 `stdin` 或 `socket:<path>`。
 
 不启用该 feature 时，driver 不引入任何代码和依赖。
+
+### 驱动 release 构建
+
+要驱动经过优化的构建，启用 `driver-in-release`，它已包含 `driver`：
+
+```toml
+[features]
+driver-in-release = ["gpui-kit/driver-in-release"]
+```
+
+driver 仍然只在设置了 `GPUI_KIT_DRIVER` 时启动，但同一用户运行的任何进程都能设置这个变量或连接 socket，从而完全控制应用。只在内部分发、运行于可信机器的构建中启用，不要用于对外发布的构建；参见[安全](#安全)。
+
+这个 feature 有意与 `driver` 分开：依赖图里的其他 crate 可能通过 feature 合并打开 `driver`，而没有人决定让它进入 release 构建；只有明确写出 `driver-in-release` 的构建，才会在没有 debug assertions 时启动 driver。应用的 `--all-features` 会打开它声明的所有 feature，包括这一个，所以对外发布的构建要明确列出 feature。
+
+driver 会带上 Kit 的 `test-support`：无论 driver 是否运行，每个被观测的元素每帧都会记录自身状态。不要把这种构建的性能数据当作正式发布应用的数据。
 
 ## 运行脚本
 
@@ -66,6 +81,18 @@ printf 'windows\nscreenshot /tmp/now.png\n' | nc -U /tmp/app.sock
 ```
 
 socket 文件权限为 `0600`。路径上已有 socket 时会被替换；若是其他文件，driver 不会启动。应用退出时删除 socket。
+
+在 Windows 上，同一个变量改为监听 named pipe：`socket:C:\tmp\app.sock` 监听 `\\.\pipe\C:/tmp/app.sock`，
+即把路径中每个 `\` 换成 `/`。该管道只授权当前用户，拒绝其他进程已占用的名字，拒绝远程客户端，也不在该路径上创建或删除文件。
+与 Unix 一样，同一时间只服务一个连接。不同于 Unix socket，管道只有一个实例：第一个连接结束前，第二个客户端会被拒绝（busy），需要等待后重试。用任意 named pipe 客户端连接即可，例如：
+
+```powershell
+$pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "C:/tmp/app.sock", "InOut")
+$pipe.Connect()
+$out = [System.IO.StreamWriter]::new($pipe); $out.AutoFlush = $true
+$out.WriteLine("windows")
+[System.IO.StreamReader]::new($pipe).ReadLine()
+```
 
 ## 命令
 
@@ -138,15 +165,17 @@ gpui_kit::open_window(options, cx, |window, cx| {
 
 ## 安全
 
-能向 driver 写入命令的人可以完全控制应用。只在自己运行的构建中启用该 feature，并且只在可信的机器上使用 socket：文件权限能挡住其他用户，挡不住同一用户的其他进程。release 构建即使启用了 feature 并设置了环境变量，也不会启动 driver。
+能向 driver 写入命令的人可以完全控制应用。只在自己运行的构建中启用该 feature，并且只在可信的机器上使用 socket：文件权限能挡住其他用户，挡不住同一用户的其他进程。
+
+不启用 `driver-in-release` 时，release 构建即使启用了 `driver` feature 并设置了环境变量，也不会启动 driver。启用后这道保护就不存在了：同一用户运行的任何进程都能带着 `GPUI_KIT_DRIVER` 启动应用，或连接它的 socket，然后向窗口输入文字、点击任意元素，并通过截图读取窗口内容。只在内部分发、运行于可信机器的构建中启用。[`deny_input`](#拒绝-driver-输入) 会继续拒绝向调用了它的窗口输入，但这些窗口依然可以被截图和查询。
 
 ## 平台支持
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | 输入、`find`、窗口 | 支持 | 支持 | 支持 |
-| 截图和录像 | 支持（Metal） | 支持（WGPU） | 不支持 |
-| `socket:` 传输 | 支持 | 支持 | 不支持，请用 `stdin` |
+| 截图和录像 | 支持（Metal） | 支持（WGPU） | 支持（Direct3D 11） |
+| `socket:` 传输 | 支持 | 支持 | 支持（named pipe） |
 | 让应用保持在后台 | 支持 | 不支持 | 不支持 |
 
 ## 已知局限

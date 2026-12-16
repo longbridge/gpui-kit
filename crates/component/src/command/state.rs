@@ -982,19 +982,13 @@ impl CommandState {
                     }
                 }
                 Some(&CommandRow::Item(matched_ix)) => {
-                    let is_custom = self
-                        .item_at(matched_ix)
-                        .is_some_and(|item| item.content.is_some());
-                    if known_width || is_custom {
+                    // Before the list width is known, every row keeps its
+                    // template height; prepaint measures the visible ones at
+                    // the real width, so measuring custom rows here would
+                    // build their content twice.
+                    if known_width {
                         let binding = self.item_binding(matched_ix, window, cx);
-                        self.update_measured_row(
-                            row_ix,
-                            binding,
-                            available,
-                            known_width,
-                            window,
-                            cx,
-                        );
+                        self.update_measured_row(row_ix, binding, available, true, window, cx);
                     }
                 }
             }
