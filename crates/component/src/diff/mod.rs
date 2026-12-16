@@ -609,8 +609,20 @@ fn render_diff(
     state.set_window(window.window_handle().window_id());
     state.ensure_presentation(cx);
     let rem = window.rem_size();
-    let font_size = rem * (f32::from(cx.theme().mono_font_size) / 16.);
-    let font_family = cx.theme().mono_font_family.clone();
+    // The caller's `text_size` / `font_family` win over the theme's
+    // monospace font, so a diff of prose can use a proportional face.
+    let font_size = props
+        .style
+        .text
+        .font_size
+        .map(|size| size.to_pixels(rem))
+        .unwrap_or_else(|| rem * (f32::from(cx.theme().mono_font_size) / 16.));
+    let font_family = props
+        .style
+        .text
+        .font_family
+        .clone()
+        .unwrap_or_else(|| cx.theme().mono_font_family.clone());
     let row_height = font_size * 1.6;
     let digits = state
         .files()
@@ -681,6 +693,7 @@ fn render_diff(
         modified_width,
         split_offset,
         font_size,
+        font_family: font_family.clone(),
         row_height,
         gutter_width,
         rem,
@@ -1004,6 +1017,7 @@ struct CodePresentation {
     modified_width: Pixels,
     split_offset: Option<Pixels>,
     font_size: Pixels,
+    font_family: SharedString,
     row_height: Pixels,
     gutter_width: Pixels,
     rem: Pixels,
@@ -2241,7 +2255,7 @@ fn code_line(
                 this.h(code.row_height).whitespace_nowrap()
             }
         })
-        .font_family(cx.theme().mono_font_family.clone())
+        .font_family(code.font_family.clone())
         .text_size(code.font_size)
         .line_height(code.row_height)
         .when(changed && code.change_background, |this| {
