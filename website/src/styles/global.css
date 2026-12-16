@@ -504,6 +504,7 @@ html.dark .astro-code span {
 
 .doc-content {
   color: var(--foreground);
+  font-size: 1rem;
 
   h1 { margin-bottom: 1rem; }
 
@@ -564,7 +565,7 @@ html.dark .astro-code span {
 
   h3 {
     margin-top: 2rem;
-    font-size: 1.02rem;
+    font-size: 1.1rem;
     font-weight: 640;
     letter-spacing: -0.012em;
   }
@@ -664,6 +665,78 @@ html.dark .astro-code span {
   .callout--caution,
   .callout--important { --callout-accent: var(--warning); }
   .callout--danger { --callout-accent: var(--destructive); }
+
+  details {
+    max-width: 46rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: color-mix(in srgb, var(--secondary) 45%, var(--background));
+  }
+
+  details > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.7rem 1rem;
+    color: var(--foreground);
+    font-size: 0.9375rem;
+    font-weight: 560;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+
+  details > summary::-webkit-details-marker { display: none; }
+
+  details > summary::before {
+    content: "▸";
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    transition: transform 150ms ease;
+  }
+
+  details[open] > summary::before { transform: rotate(90deg); }
+
+  details[open] > summary {
+    border-bottom: 1px solid var(--border);
+  }
+
+  details > summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+    border-radius: var(--radius-card);
+  }
+
+  details > :not(summary) {
+    margin-inline: 1rem;
+  }
+
+  details > :last-child {
+    margin-bottom: 1rem;
+  }
+
+  .mental-model-figure {
+    max-width: 46rem;
+    margin-block: 1.5rem;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--card);
+  }
+
+  .mental-model-figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: var(--font-sans);
+  }
+
+  .mental-model-figure figcaption {
+    margin-top: 0.65rem;
+    color: var(--muted-foreground);
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
 
   .doc-tabs {
     margin-block: 1rem;
@@ -1205,9 +1278,9 @@ html.dark .astro-code span {
   tfoot { color: var(--muted-foreground); }
 
   th, td {
-    padding: 0.25rem 0.5rem;
+    padding: 0.5rem 0.75rem;
     border: 0;
-    line-height: 1.5;
+    line-height: 1.55;
     text-align: left;
     vertical-align: top;
   }
@@ -1251,7 +1324,7 @@ html.dark .astro-code span {
     font-size: 0.875rem;
   }
 
-  pre code { display: block; padding: 1rem; overflow-x: auto; font-size: 0.875em; line-height: 1.7; }
+  pre code { display: block; padding: 1rem; overflow-x: auto; font-size: 1em; line-height: 1.65; }
 
   /* Shiki provides the token boundaries; theme tokens supply the colours. */
   .astro-code { color: var(--code-fg) !important; }

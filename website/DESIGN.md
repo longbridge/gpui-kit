@@ -86,11 +86,14 @@ Rules that follow from this:
 The platform font, because that is what the library itself renders with: SF Pro
 on macOS, Segoe UI Variable on Windows, with `Noto Sans SC` / `PingFang SC` for
 Chinese. Monospace prefers `ui-monospace` / SF Mono and falls back to
-`JetBrains Mono`. No webfont is downloaded for body text. Base size 15px.
+`JetBrains Mono`. No webfont is downloaded for body text. Base chrome size is
+15px; documentation article prose (`.doc-content`) renders at `1rem` (16px)
+and fenced code blocks render at `0.875rem` (14px, without nested shrinking on
+`pre code`).
 
 - **Display** — `clamp(2.2rem, 4.3vw, 3.6rem)`, weight 660, tracking `-0.042em`.
 - **Section heading** — `clamp(2rem, 3.6vw, 3rem)`, weight 660, tracking `-0.045em`.
-- **Body** — 1rem, line-height 1.7; docs prose is capped at `46rem`.
+- **Body** — `1rem` in `.doc-content`, line-height 1.75; docs prose is capped at `46rem`.
 - **Kicker / label** — 0.66–0.68rem mono, uppercase, wide tracking, muted.
   Small mono labels, not colour, mark structure.
 - **Maturity labels** (`maturity` frontmatter) sit between a page title and its
@@ -317,7 +320,8 @@ apps through PRs in [longbridge/gpui-kit-showcases](https://github.com/longbridg
 | `src/components/AppsApp.vue` | App Stories page: the showcase list, bilingual copy, page-scoped styles |
 | `src/components/Nav.astro` | Docs/base/shell navbar: search, GitHub star, language, appearance, mobile drawer |
 | `src/components/ComponentExample.vue` | Windowed live example on component pages |
-| `src/lib/sidebar.ts` | Sidebar generation from the docs content collection |
+| `src/lib/docs-taxonomy.ts` | Shared Diátaxis/learning-path groups for `sidebar.ts` and `llms.ts` |
+| `src/lib/sidebar.ts` | Sidebar generation and Prev/Next traversal from the docs content collection |
 | `src/lib/site.ts` | Shared `SITE_URL` for canonical links and OG tags |
 | `src/light.theme.json` / `src/dark.theme.json` | Shiki syntax themes; the source of `--code-*` |
 
