@@ -74,14 +74,14 @@ gpui-kit = { path = "../kit", version = "1.0.0", default-features = false, featu
 wry = { version = "0.57.3", optional = true }
 
 # Keep bindings, JIT runtime and vendored standard modules on the same crates.io release.
-rquickjs = { package = "quickjs-jit", version = "=0.14.1", features = [
+rquickjs = { package = "quickjs-jit", version = "=0.15.0", features = [
     "macro",
     "loader",
     "jit-abi",
 ], optional = true }
-rquickjs-jit = { package = "quickjs-jit-runtime", version = "=0.14.1", features = ["compiler"], optional = true }
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "=0.15.0", features = ["compiler"], optional = true }
 # Standard modules are vendored and use the same QuickJS VM as the bindings.
-quickjs-jit-stdlib = { version = "=0.14.1", default-features = false, features = ["buffer", "crypto", "path", "url", "zlib"], optional = true }
+quickjs-jit-stdlib = { version = "=0.15.0", default-features = false, features = ["buffer", "crypto", "path", "url", "zlib"], optional = true }
 # The date type `gpui_base::Date` is built from, for the calendar binding. Same
 # version as `gpui-base`'s, because the two exchange `civil::Date` values.
 jiff = "1.0"
