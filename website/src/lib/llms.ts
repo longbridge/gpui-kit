@@ -1,13 +1,15 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { expandDocVariables } from './doc-variables.js';
+import { DOCS_FALLBACK_GROUP_LABEL, DOCS_GROUPS } from './docs-taxonomy';
 
 const SITE_TITLE = 'GPUI Kit';
 const SITE_DESCRIPTION =
   'A comprehensive Rust framework for building fantastic, high-performance desktop apps with GPUI.';
-const BASE_URL = import.meta.env.BASE_URL.replace(/\/$/, '');
+const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/$/, '');
 
 interface PageEntry {
+  slug: string;
   title: string;
   url: string;
   body: string;
@@ -163,14 +165,15 @@ function scanDir(
         content.match(/^#\s+(.+)$/m)?.[1]?.trim() ||
         name.replace(/\.md$/, '');
 
-      const relPath = relative(baseDir, fullPath)
-        .replace(/\.md$/, '')
-        .replace(/index$/, '');
+      const rawRel = relative(baseDir, fullPath).replace(/\\/g, '/').replace(/\.md$/, '');
+      const slug = rawRel === 'index' ? 'index' : rawRel.replace(/\/index$/, '');
+      const relPath = rawRel.replace(/(?:^|\/)index$/, '');
       const url = `${BASE_URL}/${urlPrefix}/${relPath}`.replace(/\/+/g, '/').replace(/\/$/, '');
       const body = expandDocVariables(expandSnippets(bodyWithoutFrontmatter(content), dir));
 
       try {
         results.push({
+          slug,
           title,
           url,
           body,
@@ -185,54 +188,131 @@ function scanDir(
   return results;
 }
 
-const SECTIONS = (root: string) => [
-  { dir: join(root, 'docs'), prefix: 'docs' },
-  { dir: join(root, 'component'), prefix: 'component' },
-  { dir: join(root, 'shell'), prefix: 'shell' },
-  { dir: join(root, 'base'), prefix: 'base' },
-  { dir: join(root, 'zh-CN/docs'), prefix: 'zh-CN/docs' },
-  { dir: join(root, 'zh-CN/component'), prefix: 'zh-CN/component' },
-  { dir: join(root, 'zh-CN/shell'), prefix: 'zh-CN/shell' },
-  { dir: join(root, 'zh-CN/base'), prefix: 'zh-CN/base' },
-];
+function formatIndexLine(entry: PageEntry): string {
+  return `- [${entry.title}](${entry.url}.md)${entry.description ? `: ${entry.description}` : ''}${
+    entry.recipes.length ? ` — ${TESTED_RECIPE_LABEL}: ${entry.recipes.join(', ')}` : ''
+  }`;
+}
+
+function sortNonDocsEntries(entries: PageEntry[]): PageEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.slug === 'index') return -1;
+    if (b.slug === 'index') return 1;
+    const aPrim = a.slug.startsWith('primitives/');
+    const bPrim = b.slug.startsWith('primitives/');
+    if (aPrim !== bPrim) return aPrim ? 1 : -1;
+    return a.title.localeCompare(b.title, 'en') || a.url.localeCompare(b.url);
+  });
+}
+
+function groupDocsEntries(
+  entries: PageEntry[],
+  locale: 'en' | 'zh-CN',
+): Array<{ heading: string; entries: PageEntry[] }> {
+  const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
+  const used = new Set<string>();
+  const groups: Array<{ heading: string; entries: PageEntry[] }> = [];
+
+  for (const group of DOCS_GROUPS) {
+    const items: PageEntry[] = [];
+    for (const slug of group.slugs) {
+      const entry = bySlug.get(slug);
+      if (!entry) continue;
+      used.add(slug);
+      items.push(entry);
+    }
+    if (items.length > 0) {
+      groups.push({ heading: group.label[locale], entries: items });
+    }
+  }
+
+  const remaining = entries
+    .filter((entry) => !used.has(entry.slug))
+    .sort((a, b) => a.title.localeCompare(b.title, 'en') || a.url.localeCompare(b.url));
+  if (remaining.length > 0) {
+    groups.push({ heading: DOCS_FALLBACK_GROUP_LABEL[locale], entries: remaining });
+  }
+
+  return groups;
+}
+
+function renderLocaleIndex(
+  websiteRoot: string,
+  locale: 'en' | 'zh-CN',
+  recipePaths: Map<string, string[]>,
+): string[] {
+  const prefixBase = locale === 'zh-CN' ? 'zh-CN/' : '';
+  const headingPrefix = locale === 'zh-CN' ? '###' : '##';
+  const blocks: string[] = [];
+
+  if (locale === 'zh-CN') {
+    blocks.push('## 中文文档 (zh-CN)');
+  }
+
+  const docsEntries = scanDir(
+    join(websiteRoot, `${prefixBase}docs`),
+    join(websiteRoot, `${prefixBase}docs`),
+    `${prefixBase}docs`,
+    recipePaths,
+  );
+  for (const group of groupDocsEntries(docsEntries, locale)) {
+    blocks.push(
+      `${headingPrefix} ${locale === 'zh-CN' ? `文档 — ${group.heading}` : `Docs — ${group.heading}`}\n\n${group.entries.map(formatIndexLine).join('\n')}`,
+    );
+  }
+
+  const otherSections: Array<{ dir: string; prefix: string; label: string }> = [
+    { dir: `${prefixBase}component`, prefix: `${prefixBase}component`, label: 'GPUI Component' },
+    { dir: `${prefixBase}base`, prefix: `${prefixBase}base`, label: 'GPUI Base' },
+    { dir: `${prefixBase}shell`, prefix: `${prefixBase}shell`, label: 'GPUI Shell' },
+  ];
+
+  for (const section of otherSections) {
+    const entries = sortNonDocsEntries(
+      scanDir(join(websiteRoot, section.dir), join(websiteRoot, section.dir), section.prefix, recipePaths),
+    );
+    if (entries.length === 0) continue;
+    blocks.push(`${headingPrefix} ${section.label}\n\n${entries.map(formatIndexLine).join('\n')}`);
+  }
+
+  return blocks;
+}
 
 /**
- * `llms.txt`: the site's table of contents, one line per page pointing at the
- * markdown behind it. A model reads this to decide what to fetch, where
- * `llms-full.txt` is everything at once.
+ * `llms.txt`: the site's table of contents, grouped by learning path and layer
+ * so a model can locate the right `.md` page without scanning a flat list.
  */
 export function buildLlmsIndex(websiteRoot: string): string {
   const recipePaths = recipeDestinations(websiteRoot);
-  const entries = SECTIONS(websiteRoot).flatMap(({ dir, prefix }) => scanDir(dir, dir, prefix, recipePaths));
-  const lines = entries
-    .sort((a, b) => a.title.localeCompare(b.title, 'en') || a.url.localeCompare(b.url))
-    .map((entry) =>
-      `- [${entry.title}](${entry.url}.md)${entry.description ? `: ${entry.description}` : ''}${
-        entry.recipes.length ? ` — ${TESTED_RECIPE_LABEL}: ${entry.recipes.join(', ')}` : ''
-      }`,
-    );
+  const blocks = [
+    ...renderLocaleIndex(websiteRoot, 'en', recipePaths),
+    ...renderLocaleIndex(websiteRoot, 'zh-CN', recipePaths),
+  ];
 
-  return `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION}\n\n${documentationLicenseNotice('en', 'https://gpui-kit.com')}\n\n## Table of Contents\n\n${lines.join('\n')}\n`;
+  return `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION}\n\n${documentationLicenseNotice('en', 'https://gpui-kit.com')}\n\n${blocks.join('\n\n')}\n`;
 }
 
 export function buildLlmsContent(websiteRoot: string): string {
   const recipePaths = recipeDestinations(websiteRoot);
-  const sections = [
-    { dir: join(websiteRoot, 'docs'), prefix: 'docs' },
-    { dir: join(websiteRoot, 'component'), prefix: 'component' },
-    { dir: join(websiteRoot, 'shell'), prefix: 'shell' },
-    { dir: join(websiteRoot, 'base'), prefix: 'base' },
-    { dir: join(websiteRoot, 'zh-CN/docs'), prefix: 'zh-CN/docs' },
-    { dir: join(websiteRoot, 'zh-CN/component'), prefix: 'zh-CN/component' },
-    { dir: join(websiteRoot, 'zh-CN/shell'), prefix: 'zh-CN/shell' },
-    { dir: join(websiteRoot, 'zh-CN/base'), prefix: 'zh-CN/base' },
+  const sections: Array<{ dir: string; prefix: string; isDocs?: boolean; locale: 'en' | 'zh-CN' }> = [
+    { dir: join(websiteRoot, 'docs'), prefix: 'docs', isDocs: true, locale: 'en' },
+    { dir: join(websiteRoot, 'component'), prefix: 'component', locale: 'en' },
+    { dir: join(websiteRoot, 'base'), prefix: 'base', locale: 'en' },
+    { dir: join(websiteRoot, 'shell'), prefix: 'shell', locale: 'en' },
+    { dir: join(websiteRoot, 'zh-CN/docs'), prefix: 'zh-CN/docs', isDocs: true, locale: 'zh-CN' },
+    { dir: join(websiteRoot, 'zh-CN/component'), prefix: 'zh-CN/component', locale: 'zh-CN' },
+    { dir: join(websiteRoot, 'zh-CN/base'), prefix: 'zh-CN/base', locale: 'zh-CN' },
+    { dir: join(websiteRoot, 'zh-CN/shell'), prefix: 'zh-CN/shell', locale: 'zh-CN' },
   ];
 
   const header = `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION}\n\n${documentationLicenseNotice('en', 'https://gpui-kit.com')}\n\n---\n`;
 
   const pages: string[] = [];
-  for (const { dir, prefix } of sections) {
-    const entries = scanDir(dir, dir, prefix, recipePaths);
+  for (const { dir, prefix, isDocs, locale } of sections) {
+    const rawEntries = scanDir(dir, dir, prefix, recipePaths);
+    const entries = isDocs
+      ? groupDocsEntries(rawEntries, locale).flatMap((group) => group.entries)
+      : sortNonDocsEntries(rawEntries);
     for (const entry of entries) {
       const body = forPlainText(withoutLeadingHeading(entry.body, entry.title), entry.url);
       const provenance = entry.recipes.length
