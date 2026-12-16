@@ -1,182 +1,146 @@
 ---
 title: Getting Started
-description: 通过一个依赖和一个视图构建首个 GPUI Kit 桌面应用。
+description: 用四个简短步骤创建、运行并理解你的第一个 GPUI Kit 桌面应用。
 order: -2
 ---
 
 # Getting Started
 
-本指南从一个空目录开始，创建一个带文字和按钮的桌面窗口。开始前先安装 Rust 和对应平台的系统库，详见[安装](./installation.md)。
+用大约 40 行 Rust 代码构建一个带文字和按钮的桌面窗口，并掌握每个 GPUI Kit 应用背后的三步心智模型。
 
-## 创建项目
+开始前请先在[安装](./installation.md)中准备好 Rust 和对应平台的系统构建库。
 
-1. 新建 Cargo 项目：
+## 1. 创建项目
 
-   ```sh
-   cargo new gpui-hello
-   cd gpui-hello
-   ```
-
-2. 在生成的 `Cargo.toml` 中加入 GPUI Kit：
-
-   ```toml
-   [dependencies]
-   gpui-kit = "{{gpui_kit_version}}"
-   ```
-
-这一个依赖就包含了 GPUI、GPUI Base、带样式的 GPUI Component 和默认图标。代码通过 `use gpui_kit::*;` 使用 GPUI，通过 `gpui_kit::component` 使用组件。以后如需调整 feature 选择，见[图标与资源](./assets.md)。
-
-## 添加视图并运行
-
-1. 将 `src/main.rs` 替换为：
-
-   ```rust
-   use gpui_kit::component::{
-       button::{Button, ButtonVariants},
-       label::Label,
-   };
-   use gpui_kit::*;
-
-   struct HelloWorld;
-
-   impl Render for HelloWorld {
-       fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-           div()
-               .flex()
-               .flex_col()
-               .size_full()
-               .items_center()
-               .justify_center()
-               .gap_2()
-               .child(Label::new("Hello, World!"))
-               .child(
-                   Button::new("hello")
-                       .primary()
-                       .label("Click me")
-                       .on_click(|_, _, _| println!("Clicked!")),
-               )
-       }
-   }
-
-   fn main() {
-       application()
-           .with_assets(assets::Assets)
-           .run(|cx| {
-               init(cx);
-
-               open_window(WindowOptions::default(), cx, |_, cx| {
-                   cx.new(|_| HelloWorld)
-               })
-               .detach_and_log_err(cx);
-           });
-   }
-   ```
-
-2. 在项目目录运行：
-
-   ```sh
-   cargo run
-   ```
-
-   首次构建需要编译全部依赖，会花一些时间。
-
-窗口打开后，"Hello, World!" 下方是 **Click me** 按钮。点击按钮，终端会输出 `Clicked!`。
-
-### 代码做了什么
-
-1. `application()` 创建桌面应用；`.with_assets(...)` 注册默认图标资源。
-2. `init(cx)` 初始化启用的 Kit 层，包括组件主题。只调用一次，并且要先于打开窗口或构造组件。
-3. `open_window(...)` 从闭包创建 `Entity<HelloWorld>`，再用 [`Root`](./window) 包裹它。`Root` 承载窗口的对话框、抽屉和通知。闭包返回内容视图，不要再返回一个 `Root`。
-
-`HelloWorld` 实现了 GPUI 的 [`Render`](./render) trait。GPUI 每次渲染这个视图时，`render` 都会返回一棵[元素树](./element)：一个包含 `Label` 和 `Button` 的 `div`。
-
-问候语用 `Label` 而不是直接写字符串，是为了让读屏软件能读到。`.child("Hello")` 显示效果一样，但辅助技术读不到。
-
-## 一个简短的心智模型
-
-- [Entity<T>](./entity) 保存跨帧状态，也可以只持有不参与绘制的 model。
-- 当 `T` 实现 `Render` 且被挂载时，这个 Entity 就是持久的 **View**，每次渲染都会生成新的元素树。
-- 上面的 `Button` 这类元素只是为一次渲染构建的值。如果控件需要持久状态，比如输入框文字，就由所属视图保存对应的状态 [Entity](./entity)，不要在 `render` 中重新创建。
-- [RenderOnce](./render-once) 组件把输入作为一个值，描述树中可复用的一部分。调用方提供状态和 handler 时适合用它；它仍可保留少量带 key 的元素状态。复杂状态、订阅和任务需要持久的 owner。
-
-```text
-Application entry → feature units (model, command, view)
-                    ├─ Entity<Model>       retains state
-                    └─ Entity<View>        persistent view; View implements Render
-                          └─ Element tree   rebuilt on each render
-                               └─ RenderOnce values compose reusable parts
+```sh
+cargo new gpui-hello
+cd gpui-hello
 ```
 
-应用增长后，拥有独立流程的功能可以把 model 和 View 放在同一个 feature crate 内。只有真正面向整个应用的状态，才使用私有 [Global](./global)。功能之间通过小型公开接口、event 或 `Entity` handle 协作，可复用部分容易接入，团队成员或 AI 代理并行修改时也有清晰边界。何时拆分以及如何确定所有权和依赖方向，详见[编码指南](./coding-guides)。
+## 2. 添加 GPUI Kit
 
-## 可选配置
-
-上面的示例不需要以下任何配置。需要切换渲染后端，或不通过 Kit 直接依赖 GPUI 时，再回来看。
-
-### 使用 GPUI Fast
-
-GPUI Kit 默认使用固定版本的上游 GPUI 快照。启用 `gpui-fast` 可切换到 GPUI Fast 的保留渲染和布局引擎：
+在 `Cargo.toml` 中加入一行依赖：
 
 ```toml
 [dependencies]
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
+gpui-kit = "{{gpui_kit_version}}"
 ```
 
-- 这个 feature 会统一切换 GPUI、原生平台、WebAssembly 后端和所有已启用的 Kit 层。
-- 代码无需改动：继续使用 `gpui_kit::*`、`gpui_kit::component` 和 `#[gpui_kit::test]`，不需要 `[patch]`、额外的引擎依赖或 crate 别名。
-- 如需跳过上游 GPUI 的编译，请设置 `default-features = false`，再显式开启 `gpui-fast` 和所需的层。也可与 `assets`、`test-support`、`inspector`、`profiler` 配合使用。
-- GPUI Fast 依赖采用 `0.1.0` 版本要求，`cargo update` 可以更新到兼容的 `0.1.x` 版本。
-- Cargo features 是累加的：如果依赖图中的任一 crate 启用了 `gpui-pre`，上游包仍会参与编译。不要将 Kit 的 Fast 类型与直接依赖上游 GPUI 得到的类型混用。
-- 单独使用 Base、Component、资源、FPS、WebView 或 Shell 时，显式选择后端也要启用各自的 `gpui-fast` feature。`gpui-kit-assets` 还需开启 `bundled` 才能使用 `Assets`、`AllAssets` 和 `icon_assets!`。
+这一个 crate 同时包含 GPUI、`gpui-base`、`gpui-component` 与默认图标。代码通过 `use gpui_kit::*;` 导入 GPUI，通过 `gpui_kit::component` 使用带样式组件。
 
-在此仓库中，可以分别运行 `cargo run` 和 `cargo run --features gpui-fast` 对比组件展厅。WebAssembly 构建使用 [WebAssembly](./webassembly.md) 中说明的 nightly 工具链。
+## 3. 编写第一个视图
 
-### macOS 文字渲染：`font-kit`
+将 `src/main.rs` 替换为：
 
-**如果依赖的是 `gpui-kit`，可以跳过本节：它已经启用了 `font-kit`。** 本节只适用于直接依赖 GPUI 的应用。
+```rust
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    label::Label,
+};
+use gpui_kit::*;
 
-GPUI 以固定版本的快照 crate 发布在 crates.io 上：`gpui-pre` 是 GPUI 本身，`gpui-pre-platform` 包含各原生平台后端。`gpui-kit` 已替你依赖了版本匹配的这两个 crate。在 macOS 上，文字渲染需要 `gpui-pre-platform` 的 `font-kit` feature，它默认不启用。未启用时，后端会退回 `NoopTextSystem`：窗口可以打开但不显示文字，`all_font_names()` 也返回空列表。
+struct HelloWorld;
 
-在直接使用 GPUI 的应用中启用它：
+impl Render for HelloWorld {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(Label::new("Hello, World!"))
+            .child(
+                Button::new("hello")
+                    .primary()
+                    .label("Click me")
+                    .on_click(|_, _, _| println!("Clicked!")),
+            )
+    }
+}
 
-1. 在 `gpui_platform` 依赖上加入这个 feature。仅面向 macOS 的应用可以这样写：
+fn main() {
+    application()
+        .with_assets(assets::Assets)
+        .run(|cx| {
+            init(cx);
 
-   ```toml
-   [dependencies]
-   gpui = { package = "gpui-pre", version = "={{gpui_pre_version}}" }
-   gpui_platform = { package = "gpui-pre-platform", version = "={{gpui_pre_version}}", features = ["font-kit"] }
-   ```
+            open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| HelloWorld)
+            })
+            .detach_and_log_err(cx);
+        });
+}
+```
 
-   保留应用原有的其他平台 features，并保持两个快照版本一致。
+## 4. 运行
 
-2. 运行 `cargo run` 重新构建。
-3. 如需确认，在 macOS 上运行 `cargo tree -e features -i gpui-pre-macos`，检查其中包含 `font-kit`。
+```sh
+cargo run
+```
 
-这个 feature 属于 `gpui-pre-platform`，会启用 `gpui-pre-macos/font-kit`。不要把 `features = ["font-kit"]` 加到 `gpui` 或 `gpui-kit` 上，不要单独添加 `font-kit` 依赖，也不要在已使用 `gpui-kit` 的项目中加入上述配置。
+首次构建会编译所有依赖，需要几分钟。窗口打开后会看到 **Hello, World!** 和 **Click me** 按钮；点击按钮，终端会输出 `Clicked!`。
+
+## 代码是如何工作的
+
+1. **`application().with_assets(assets::Assets)`** 创建桌面应用并注册内置图标资源。
+2. **`init(cx)`** 初始化 GPUI Kit 各层与组件主题。在打开窗口或构造组件前调用一次即可。
+3. **`open_window(...)`** 将闭包返回的 `Entity<HelloWorld>` 放进 [`Root`](./window.md) 承载的窗口中，`Root` 会自动托管对话框、抽屉与通知。闭包直接返回你的业务视图，不要再包一层 `Root`。
+4. **`impl Render for HelloWorld`** 每次重绘时返回一棵[元素树](./element.md)。使用 `Label` 而不是裸字符串，可以让读屏软件识别这段文字。
+
+## 核心心智模型
+
+每个 GPUI Kit 视图都遵循同一条简洁的循环：
+
+<figure class="mental-model-figure">
+  <svg viewBox="0 0 720 250" role="img" aria-label="GPUI 渲染循环：Entity<View> 通过 render() 生成由 RenderOnce 组件构成的元素树，持久状态由 Entity 持有，事件触发 cx.notify() 驱动重绘。">
+    <defs>
+      <marker id="mm-arrow-zh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0 1L9 5L0 9z" fill="var(--muted-foreground)" />
+      </marker>
+    </defs>
+    <rect x="200" y="14" width="290" height="58" rx="8" fill="var(--secondary)" stroke="var(--data-2)" stroke-width="1.5" />
+    <text x="345" y="39" text-anchor="middle" font-size="14" font-weight="650" fill="var(--foreground)">Entity&lt;View&gt;</text>
+    <text x="345" y="57" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">跨帧存活，持有视图状态</text>
+    <path d="M345 72 v22" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#mm-arrow-zh)" />
+    <text x="358" y="88" font-size="11.5" font-family="var(--font-mono)" fill="var(--muted-foreground)">render()</text>
+    <rect x="200" y="96" width="290" height="58" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.5" />
+    <text x="345" y="121" text-anchor="middle" font-size="14" font-weight="650" fill="var(--foreground)">Element 树</text>
+    <text x="345" y="139" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">每次重绘重新构建，用完即丢弃</text>
+    <path d="M345 154 v22" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#mm-arrow-zh)" />
+    <text x="358" y="170" font-size="11.5" fill="var(--muted-foreground)">由组件拼装</text>
+    <rect x="200" y="178" width="290" height="58" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.5" />
+    <text x="345" y="203" text-anchor="middle" font-size="14" font-weight="650" fill="var(--foreground)">RenderOnce 组件</text>
+    <text x="345" y="221" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Button、Input、Checkbox — 每次重绘重建</text>
+    <path d="M200 125 H148 Q136 125 136 113 V55 Q136 43 148 43 H196" stroke="var(--data-2)" stroke-width="1.5" fill="none" marker-end="url(#mm-arrow-zh)" />
+    <text x="126" y="79" text-anchor="end" font-size="11.5" fill="var(--foreground)">点击 / 输入</text>
+    <text x="126" y="96" text-anchor="end" font-size="11.5" font-family="var(--font-mono)" fill="var(--muted-foreground)">cx.notify()</text>
+    <rect x="526" y="185" width="180" height="44" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="4 3" />
+    <text x="616" y="204" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">Entity&lt;InputState&gt;</text>
+    <text x="616" y="220" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">由视图持有的持久状态</text>
+    <path d="M526 207 H494" stroke="var(--muted-foreground)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#mm-arrow-zh)" />
+  </svg>
+  <figcaption>视图通过 Entity 持有持久状态；<code>render()</code> 返回一次性元素树；事件回调调用 <code>cx.notify()</code> 触发下一帧重绘。</figcaption>
+</figure>
+
+- **Entity 跨帧存活**：你的视图（`Entity<View>`）与共享数据模型（`Entity<Model>`）负责持有持久状态。见 [Entity](./entity.md)。
+- **Element 每次重绘新建**：`render` 返回一棵新的元素树；状态变化后调用 `cx.notify()` 通知重绘。见 [Render](./render.md)。
+- **组件是每次重绘重建的值**：`Button`、`Input` 等控件实现了 [`RenderOnce`](./render-once.md)。它们仍可保留少量带 key 的元素状态（如焦点或动效）；而应用持有的持久状态（如输入框文本）放在由视图持有的 `Entity<InputState>` 中传入。
 
 ## 接下来读什么
 
-随着应用扩展，可按顺序阅读：
+- **持有与更新状态**：继续阅读 [Entity](./entity.md)、[Context](./context.md) 与 [Render](./render.md)。
+- **选用现成控件**：浏览 [GPUI Component 组件目录](../component/index.md)与[图标与资源](./assets.md)。
+- **组织真实应用**：查阅[设计指南](./design-guides.md)与编码指南中的[大型应用按业务能力组织 crate](./coding-guides.md#大型应用按业务能力组织-crate)。
+- **测试与发布**：查看[测试](./test.md)、[无障碍](./accessibility.md)与[打包发布](./packaging.md)。
 
-1. [Entity](./entity.md)、[Context](./context.md) 和 [Render](./render.md)：持有一个值，在按钮回调中修改它，并确认窗口显示新值。[Window](./window.md) 说明 `Root` 如何承载视图和浮层。
-2. [Element](./element.md) 和 [RenderOnce](./render-once.md)：区分每次重建的元素树与持久状态。运行 [Paint](./paint.md) 中的 Brush 练习，确认按下指针会改变绘制结果。
-3. [Focus](./focus.md)、[Action](./action.md) 和 [Event](./event.md)：用 Tab 到达交互目标，触发一个命令并观察状态变化。运行 [Task](./task.md) 中的流式示例；连续点击两次 Replay，确认旧分片不会重新出现。
-4. [无障碍](./accessibility.md)和[测试](./test.md)：用键盘完成 Save 流程，检查焦点与可见结果，再运行文档中的 UI 测试，确认渲染状态和保存的模型值。在各目标平台上另行检查辅助技术的实际表现。
-5. [组件目录](../component/index.md)：选择应用需要的控件，再按界面需求阅读[图标与资源](./assets.md)和[字体](./fonts.md)。
+## 完整的有状态示例
 
-如需浏览器目标，请继续阅读 [WebAssembly](./webassembly.md)。持久输入状态与订阅的测试用例见[应用示例](https://github.com/longbridge/gpui-kit/tree/main/examples/ai_recipes)，[编码指南](./coding-guides.md)说明了这些示例遵循的约定。
+想看看持久输入状态、事件订阅、复选框、开关和对话框如何组合在同一个视图中？下面的示例直接同步自经过编译和测试的 [`examples/ai_recipes/src/settings.rs`](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs)（可在仓库根目录运行 `cargo test -p gpui-kit-recipes --test settings` 验证）。
 
-## 完整且经过测试的 View
-
-以下设置界面展示如何持有输入状态并管理订阅。它是可编译的示例，与[对应的 Rust 源文件](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs)保持同步。
-
-如需验证，在仓库根目录运行[设置界面交互测试](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/tests/settings.rs)，它会在 GPUI 测试窗口中挂载 `Settings`：
-
-```sh
-cargo test -p gpui-kit-recipes --test settings
-```
-
-测试通过时，输入后预览值先变为 `a`；在一次无关的重新绘制后继续输入，预览值变为 `ab`，变更次数依次为 1 和 2。这验证的是输入订阅和状态生命周期，不等同于原生界面的视觉验收。仓库中的 `gpui-kit-recipes` 默认可执行程序只打开一个简单的 bootstrap 视图，不会显示这个设置界面。
+<details>
+<summary>展开查看完整 Settings 示例（119 行）</summary>
 
 <!-- recipe:settings:start -->
 ```rust
@@ -301,3 +265,45 @@ impl Render for Settings {
 }
 ```
 <!-- recipe:settings:end -->
+
+</details>
+
+## 可选配置
+
+常规 `gpui-kit` 桌面应用无需以下任何配置。
+
+### 使用 GPUI Fast
+
+启用 `gpui-fast` 可将渲染、布局与平台层从默认的上游 GPUI 快照切换为 [GPUI Fast](https://github.com/longbridge/gpui-fast)：
+
+```toml
+[dependencies]
+gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
+```
+
+业务代码与 `gpui_kit::*` 导入保持不变，无需 `[patch]` 或 crate 别名。在仓库根目录可分别运行 `cargo run` 与 `cargo run --features gpui-fast` 对比两个后端。
+
+<details>
+<summary>自定义依赖与多 crate 组合说明</summary>
+
+- **跳过编译上游 GPUI**：设置 `default-features = false`，再显式开启 `gpui-fast` 和所需层（如 `component`、`assets`、`test-support`、`inspector`、`profiler`）。
+- **Cargo feature 累加规则**：若 workspace 中其他 crate 启用了 `gpui-pre`，上游包仍会参与编译。不要把 `gpui-kit` 的 Fast 类型与直接依赖上游 GPUI 得到的类型混用。
+- **单独依赖子 crate**：直接依赖 `gpui-base`、`gpui-component`、`gpui-kit-assets`、`gpui-fps`、`gpui-webview` 或 `gpui-shell` 时，也需开启各自的 `gpui-fast` feature（`gpui-kit-assets` 还需启用 `bundled` 才能使用 `Assets`、`AllAssets` 与 `icon_assets!`）。
+
+</details>
+
+### macOS 文字渲染：`font-kit`
+
+:::note 使用 `gpui-kit` 可直接跳过
+`gpui-kit` 已默认启用 macOS 文字渲染。本节**仅适用于**不经过 `gpui-kit`、直接依赖 `gpui-pre` 的应用。
+:::
+
+直接依赖 GPUI 时，请在 `gpui-pre-platform` 上开启 `font-kit`（并保持两个快照版本一致），否则 macOS 窗口会打开但不显示文字：
+
+```toml
+[dependencies]
+gpui = { package = "gpui-pre", version = "={{gpui_pre_version}}" }
+gpui_platform = { package = "gpui-pre-platform", version = "={{gpui_pre_version}}", features = ["font-kit"] }
+```
+
+可在 macOS 运行 `cargo tree -e features -i gpui-pre-macos` 确认列表中包含 `font-kit`。不要把 `features = ["font-kit"]` 加到 `gpui` 或 `gpui-kit` 上，也不要在 `gpui-kit` 项目中加入上述配置。
