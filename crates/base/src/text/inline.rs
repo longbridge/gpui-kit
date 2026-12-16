@@ -1029,10 +1029,13 @@ impl Inline {
         let Some(view) = GlobalState::global(cx).text_view_state() else {
             return;
         };
-        let Some(builder) = view.read(cx).link_tooltip.clone() else {
+        // A hover listener needs the hovered link tracked as a tooltip does.
+        let hover = view.read(cx).link_hover.is_some();
+        let builder = view.read(cx).link_tooltip.clone();
+        self.link_tooltip = !self.links.is_empty() && (builder.is_some() || hover);
+        let Some(builder) = builder else {
             return;
         };
-        self.link_tooltip = !self.links.is_empty();
         // Hit testing is unavailable during prepaint, as with native GPUI tooltips.
         let position = window.mouse_position();
         if !self.link_tooltip
@@ -1535,12 +1538,30 @@ impl Element for Inline {
                     .find(|(candidate, _)| candidate == range)
                     .map(|(_, link)| (key, link.url.clone()))
             });
-            let changed = view.update(cx, |state, _| {
+            let hovered = target.as_ref().map(|(_, url)| url.clone());
+            let window_handle = window.window_handle();
+            let changed = view.update(cx, |state, cx| {
                 let owns_target = state
                     .link_tooltip_target
                     .as_ref()
                     .is_some_and(|(owner, _)| *owner == key);
+                if target.is_some() && state.link_tooltip_target == target {
+                    state.link_hover_painted = true;
+                }
                 if (target.is_some() || owns_target) && state.link_tooltip_target != target {
+                    state.link_hover_painted = target.is_some();
+                    // A link entered reports `None` if the view stops being
+                    // painted while it is hovered.
+                    state.link_hover_watch = target
+                        .as_ref()
+                        .zip(state.link_hover.as_ref())
+                        .and(state.link_hover_marker.as_ref())
+                        .and_then(gpui::WeakEntity::upgrade)
+                        .map(|marker| {
+                            cx.observe_release(&marker, move |state, _, cx| {
+                                state.report_link_hover_gone(window_handle, cx);
+                            })
+                        });
                     state.link_tooltip_target = target;
                     true
                 } else {
@@ -1549,7 +1570,14 @@ impl Element for Inline {
             });
             if changed {
                 cx.notify(current_view);
-                window.request_animation_frame();
+                if let Some(hover) = view.read(cx).link_hover.clone() {
+                    // After the paint, which application code must not
+                    // re-enter.
+                    window.defer(cx, move |window, cx| hover(hovered.as_ref(), window, cx));
+                }
+                if view.read(cx).link_tooltip.is_some() {
+                    window.request_animation_frame();
+                }
             }
         }
 
