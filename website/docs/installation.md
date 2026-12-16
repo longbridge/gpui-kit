@@ -1,14 +1,14 @@
 ---
 title: Installation
-description: Install GPUI Kit and the platform dependencies required to build Rust desktop applications on macOS, Windows, and Linux.
+description: Install Rust, platform build tools, and the gpui-kit crate for macOS, Windows, and Linux desktop apps.
 order: -1
 ---
 
 # Installation
 
-Install the native toolchain for your operating system, then add the `gpui-kit` crate to a Rust application. The steps below are for desktop development; [WebAssembly](./webassembly) and [Mobile](./mobile) have separate target setup.
+Prepare your platform build tools and Rust toolchain, then add `gpui-kit` to your project. This guide covers desktop targets; see [WebAssembly](./webassembly.md) or [Mobile](./mobile.md) for other targets.
 
-## Platform requirements
+## 1. Install platform build tools
 
 <div class="doc-tabs" role="group" aria-label="Operating system">
   <input class="doc-tabs__input" type="radio" name="install-platform-en" id="install-macos-en" checked>
@@ -21,118 +21,71 @@ Install the native toolchain for your operating system, then add the `gpui-kit` 
   </div>
   <div class="doc-tabs__panels">
     <section class="doc-tabs__panel">
-      <ul><li>macOS 15 or later</li><li>Xcode Command Line Tools, installed with <code>xcode-select --install</code>. Run <code>xcode-select -p</code> afterward; it should print the selected developer directory.</li></ul>
+      <ul>
+        <li><strong>macOS 15 or later</strong></li>
+        <li><strong>Xcode Command Line Tools:</strong> install with <code>xcode-select --install</code>, then verify with <code>xcode-select -p</code>.</li>
+      </ul>
     </section>
     <section class="doc-tabs__panel">
-      <ul><li>Windows 10 or later</li><li>Visual Studio 2022 Build Tools or Community with the <strong>Desktop development with C++</strong> workload, including MSVC and a Windows SDK. Use the MSVC Rust toolchain, not the GNU toolchain.</li><li>CMake available on <code>PATH</code>; check with <code>cmake --version</code> in the terminal where you will run Cargo.</li></ul>
+      <ul>
+        <li><strong>Windows 10 or later</strong></li>
+        <li><strong>Visual Studio 2022 Build Tools</strong> (or Community) with the <strong>Desktop development with C++</strong> workload (MSVC + Windows SDK). Use the <code>msvc</code> Rust toolchain, not <code>gnu</code>.</li>
+        <li><strong>CMake on <code>PATH</code>:</strong> verify with <code>cmake --version</code> in the same terminal you use for Cargo.</li>
+      </ul>
     </section>
     <section class="doc-tabs__panel">
-      <p>The following packages are verified on Ubuntu 24.04:</p>
+      <p>Verified on Ubuntu 24.04 (matches <code>script/install-linux.sh</code>; install equivalent dev packages on other distros):</p>
       <pre><code class="language-bash">sudo apt update
 sudo apt install -y gcc g++ clang libfontconfig-dev libwayland-dev \
   libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libssl-dev libzstd-dev libasound2-dev vulkan-validationlayers libvulkan1</code></pre>
-      <p>This matches the repository's <code>script/install-linux.sh</code> for Ubuntu 24.04. Other distributions need equivalent development packages. <code>libasound2-dev</code> (ALSA) is needed only by the <code>speech</code> feature. To display a window, run in a graphical Wayland or X11 session with a working Vulkan driver; installing <code>libvulkan1</code> alone does not install a GPU driver.</p>
+      <p><code>libasound2-dev</code> is only needed for the <code>speech</code> feature. Running a window requires a graphical Wayland or X11 session with a working Vulkan GPU driver.</p>
     </section>
   </div>
 </div>
 
-## Rust and Cargo
+## 2. Install Rust and Cargo
 
-Install Rust and Cargo with the [official Rust installer](https://rust-lang.org/tools/install/). Use Rust 1.100 or later for this repository's current locked dependency graph: `gpui-pre-macros` {{gpui_pre_version}} calls `str::trim_prefix`, which became stable in Rust 1.100, so older toolchains fail with `E0658`. Then check the tools in the same terminal that will build the app:
+Install Rust via [rustup](https://rust-lang.org/tools/install/) (**Rust 1.100 or later** is required for the current dependency graph, because `gpui-pre-macros` {{gpui_pre_version}} uses `str::trim_prefix`).
+
+Verify in the terminal you will build from:
 
 ```sh
 rustc --version
 cargo --version
 ```
 
-Both commands should print a version. On Windows, <code>rustup show active-toolchain</code> should identify an <code>msvc</code> target. If a terminal cannot find Cargo immediately after installation, open a new terminal and run the checks again.
+On Windows, confirm `rustup show active-toolchain` reports an `msvc` target.
 
-Add GPUI Kit to the application's `Cargo.toml` under `[dependencies]`:
+## 3. Add `gpui-kit`
+
+Add one dependency under `[dependencies]` in your `Cargo.toml`:
 
 ```toml
+[dependencies]
 gpui-kit = "{{gpui_kit_version}}"
 ```
 
-The `{{gpui_kit_version}}` requirement selects a compatible Kit release. Kit's default features include the styled components and default icon assets. It brings in matching GPUI crates, so an application using this setup does not need to list GPUI separately. `use gpui_kit::*;` imports GPUI's re-exported API; the layers are reachable as `gpui_kit::component`, `gpui_kit::base`, `gpui_kit::assets`, and `gpui_kit::platform`.
+This pulls in matching GPUI crates, `gpui-base`, `gpui-component`, and default icon assets—no separate GPUI entry is needed. Import GPUI with `use gpui_kit::*;` and reach layers via `gpui_kit::component`, `gpui_kit::base`, `gpui_kit::assets`, and `gpui_kit::platform`.
 
-### Wayland-only Linux builds
-
-Linux builds include Wayland and X11 by default. To build for Wayland only while keeping the styled components and icons, use this dependency. The resulting app can start without `libxkbcommon-x11`. If you already disable default features and need X11, add `"x11"` to your feature list. Cargo combines features across dependencies, so another crate can enable X11 for the same build.
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }
-```
-
-### Optional GPUI Fast backend
-
-Enable `gpui-fast` to use [GPUI Fast](https://github.com/longbridge/gpui-fast)
-for rendering, layout, and platforms:
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-This selects `gpui-fast`, `gpui-fast-platform`, and the matching web backend
-across all enabled Kit layers. Keep the same `gpui_kit::*` imports and startup
-code; no application `[patch]` or crate alias is needed. Without this feature,
-Kit continues to use the upstream snapshot described below. Fast dependencies
-allow compatible `0.1.x` updates through `cargo update`.
-
-With GPUI Fast, menus, popovers, tooltips and dropdown lists may extend past
-the window's edges, as native menus do, where the platform can show content
-there: macOS, Windows, X11 with a compositing manager, and Wayland. Dialogs,
-sheets and notifications stay in the window.
-
-Cargo features are additive, so upstream packages still compile when Fast is
-selected. For feature combinations and backend comparison commands, see
-[Getting Started](./getting-started.md#use-gpui-fast).
-
-### Why the dependency is named `gpui-pre`
-
-Throughout these docs, **GPUI** means [Zed's GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). `gpui-pre` is the crates.io package name used to publish a snapshot of GPUI from a recorded Zed commit, alongside its related GPUI crates. It provides a reproducible publication and version alignment path for GPUI Kit; it is not another rendering implementation. The publication process adjusts package names and dependency manifests for crates.io, so API references in this manual target the GPUI version pinned by this Kit release. In this repository that is `gpui-pre = {{gpui_pre_version}}`; application code normally depends only on `gpui-kit` and imports GPUI through `gpui_kit::*`. A newer `gpui-pre` snapshot does not by itself mean that the current GPUI Kit release supports it.
-
-## Verify the installation
-
-If you checked out this repository, run its existing example from the repository root:
-
-```sh
-cargo run -p hello_world
-```
-
-The first build downloads and compiles dependencies and may take several minutes. Once it starts, a window shows “Hello, World!” and a “Let's Go!” button. Clicking the button prints `Clicked!` in the terminal. Close the window to end the process. This checks the build toolchain, window creation, rendering, and input on your machine; it is not a performance benchmark.
-
-For a new project instead, follow [Getting Started](./getting-started). It creates an application with the same single dependency and explains each part of the first [View](./render) and [Window](./window).
+- **Starting a new app?** Continue straight to [Getting Started](./getting-started.md).
+- **Working from a repo checkout?** Verify your toolchain with `cargo run -p hello_world` from the repository root (the first build takes a few minutes).
 
 ## Troubleshooting
 
-| Symptom | Check |
+| Symptom | Fix |
 | --- | --- |
-| `cargo` or `rustc` is not found. | Install Rust with rustup, open a new terminal, and rerun the version checks above. |
-| A build reports an unsupported Rust version. | Check `rustc --version`; update the active Rust toolchain. A dependency may require a newer compiler than this guide's baseline. |
-| Windows reports `link.exe` missing or cannot find a Windows SDK. | Confirm the Visual Studio C++ workload and SDK are installed, then build with an MSVC Rust toolchain from a Visual Studio Developer PowerShell if needed. |
-| Linux reports a missing `pkg-config` executable, X11, Wayland, fontconfig, or WebKit header. | Install the Ubuntu packages above, or their equivalents for your distribution. If `pkg-config` itself is missing, install the `pkg-config` package too. The error identifies the missing tool or system library. |
-| The program compiles but no window appears on Linux. | Check that the process is running in a graphical Wayland or X11 session and that a Vulkan driver works for that session. A headless shell or Vulkan loader without a driver is insufficient. |
-| A window opens on macOS, but no text is rendered. | If you depend on GPUI directly, enable `font-kit` on `gpui-pre-platform` and rebuild. `gpui-kit` already enables it. See [Getting Started](./getting-started.md#macos-text-rendering-font-kit) for the manifest and feature check. |
-| Cargo cannot resolve `gpui-pre` or APIs differ from these examples. | Keep the `gpui-kit` requirement and update dependencies together. Kit pins a matching `gpui-pre-*` snapshot; do not override one GPUI package to a different version. In a repository checkout, use the checked-in `Cargo.lock`. |
-
-For errors after a window opens, continue with [Getting Started](./getting-started) and inspect the relevant guide for the feature you are using.
+| `cargo` or `rustc` not found | Install via rustup, open a new terminal, and rerun `rustc --version`. |
+| Unsupported Rust version (`E0658`) | Update your active toolchain with `rustup update` (Rust 1.100+ required). |
+| Windows missing `link.exe` or Windows SDK | Install the Visual Studio C++ workload and switch to the `msvc` Rust toolchain. |
+| Linux missing `pkg-config`, X11, Wayland, fontconfig, or WebKit headers | Install the Ubuntu packages above (plus `pkg-config` if missing), or your distro's equivalents. |
+| Linux compiles but shows no window | Run inside a Wayland or X11 graphical session with an active Vulkan GPU driver (`libvulkan1` alone is not a GPU driver). |
+| macOS opens a window with no text | Only affects direct GPUI dependencies (`gpui-kit` already enables text rendering). See [macOS text rendering: `font-kit`](./getting-started.md#macos-text-rendering-font-kit). |
+| Cargo cannot resolve `gpui-pre` or APIs mismatch | Keep `gpui-kit` as the single version source; do not override individual `gpui-pre-*` crates. In a repo checkout, use the checked-in `Cargo.lock`. |
 
 ## Improve development runtime performance
 
-Rust Debug builds leave GPUI, the component library, layout, and text rendering
-largely unoptimized. As a result, an application started with `cargo run` can
-render and respond much more slowly than its release build. The profile below
-optimizes those framework dependencies while your application code remains in
-Debug mode and keeps its normal debugging workflow. Leave proc-macro crates such
-as `gpui-pre-macros` out: they only run inside the compiler, so optimizing them
-adds compile time without making the application faster.
-
-This setting does **not** make compilation faster. Compiling the optimized
-dependencies can take longer, especially on the first build; the benefit is
-better runtime performance while developing and running the application.
-Cargo's [package profile overrides](https://doc.rust-lang.org/cargo/reference/profiles.html#overrides) only take effect in the root `Cargo.toml` of your application
-or workspace:
+Debug builds leave GPUI, layout, and text shaping unoptimized, which makes `cargo run` feel sluggish. Optimize just the framework crates in your root `Cargo.toml` while keeping your own code in Debug mode:
 
 ```toml
 [profile.dev.package]
@@ -145,3 +98,38 @@ rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 ```
+
+:::note Runtime speed, not compile speed
+This makes your running app much smoother during development, at the cost of a slightly longer first compile. Leave proc-macro crates like `gpui-pre-macros` out—they only run inside the compiler.
+:::
+
+## Optional configurations
+
+Skip these for a standard desktop setup. Come back when you need a narrower Linux dependency set or a different rendering backend.
+
+### Wayland-only Linux builds
+
+Linux enables both Wayland and X11 by default. To drop the `libxkbcommon-x11` runtime requirement while keeping components and icons:
+
+```toml
+gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }
+```
+
+Add `"x11"` back to `features` if you later need X11 alongside `default-features = false`.
+
+### Optional GPUI Fast backend
+
+Enable `gpui-fast` to switch rendering, layout, and platform layers to [GPUI Fast](https://github.com/longbridge/gpui-fast) without changing application imports:
+
+```toml
+gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
+```
+
+- Popups (menus, popovers, tooltips, dropdowns) can extend beyond window edges on macOS, Windows, Wayland, and composited X11; dialogs, sheets, and notifications stay inside the window.
+- For feature combinations and side-by-side comparison commands, see [Use GPUI Fast](./getting-started.md#use-gpui-fast).
+
+### Why the dependency is named `gpui-pre`
+
+In these docs, **GPUI** means [Zed's GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). Because Zed does not publish regular crates.io releases of GPUI, GPUI Kit pins version-aligned crates.io snapshots published under the `gpui-pre` name (currently `{{gpui_pre_version}}`).
+
+`gpui-pre` is upstream GPUI—not a separate rendering engine. Most applications only list `gpui-kit` and never need to name `gpui-pre` directly. See the [FAQ](./faq.md) for the full background.
