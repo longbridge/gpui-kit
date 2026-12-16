@@ -337,7 +337,7 @@ export const zhDocsSidebar = generateSidebar({
   labelContentDir: join(WEBSITE_ROOT, 'docs'),
   baseUrl: `${BASE}/zh-CN/docs`,
   rootGroupText: 'GPUI Kit',
-  rootLinkText: 'Overview',
+  rootLinkText: '概览',
   groups: DOCS_GROUPS,
   locale: 'zh-CN',
 });

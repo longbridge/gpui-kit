@@ -37,7 +37,7 @@ test('docs sidebars are grouped in reading order without dropping pages', () => 
     labelContentDir: join(websiteRoot, 'docs'),
     baseUrl: '/zh-CN/docs',
     rootGroupText: 'GPUI Kit',
-    rootLinkText: 'Overview',
+    rootLinkText: '概览',
     groups: DOCS_GROUPS,
     locale: 'zh-CN',
   });
@@ -46,6 +46,8 @@ test('docs sidebars are grouped in reading order without dropping pages', () => 
   assert.equal(zhSidebar.length, DOCS_GROUPS.length);
   assert.equal(enSidebar[0].text, 'Get Started');
   assert.equal(zhSidebar[0].text, '快速开始');
+  assert.equal(enSidebar[0].items?.[0]?.text, 'Overview');
+  assert.equal(zhSidebar[0].items?.[0]?.text, '概览');
   assert.deepEqual(
     enSidebar[0].items?.map((item) => item.link),
     ['/docs', '/docs/installation', '/docs/getting-started'],

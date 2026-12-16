@@ -320,7 +320,7 @@ apps through PRs in [longbridge/gpui-kit-showcases](https://github.com/longbridg
 | `src/components/AppsApp.vue` | App Stories page: the showcase list, bilingual copy, page-scoped styles |
 | `src/components/Nav.astro` | Docs/base/shell navbar: search, GitHub star, language, appearance, mobile drawer |
 | `src/components/ComponentExample.vue` | Windowed live example on component pages |
-| `src/lib/docs-taxonomy.ts` | Shared Diátaxis/learning-path groups for `sidebar.ts` and `llms.ts` |
+| `src/lib/docs-taxonomy.ts` | Shared Diátaxis/learning-path groups (`DOCS_GROUPS`) for `sidebar.ts` and `llms.ts`; controls `docs/` and `zh-CN/docs/` order (`order:` frontmatter applies to `component/`, `base/`, and `shell/`) |
 | `src/lib/sidebar.ts` | Sidebar generation and Prev/Next traversal from the docs content collection |
 | `src/lib/site.ts` | Shared `SITE_URL` for canonical links and OG tags |
 | `src/light.theme.json` / `src/dark.theme.json` | Shiki syntax themes; the source of `--code-*` |
