@@ -75,31 +75,30 @@ or FAQ page) and link to it.
    tables, lifecycle rules, and troubleshooting matrices parse cleanly for both
    eyes and models. Avoid filler transitions or repeating every caveat in every
    paragraph.
-3. **Keep Markdown clean.** Standard headings, lists, tables, fenced code
-   blocks, and `<details>` survive HTML rendering, `.md` endpoints, and
-   `llms-full.txt` cleanly. Avoid unnecessary raw HTML markup.
+3. **Keep Markdown clean.** Standard headings, lists, tables, and fenced code
+   blocks survive HTML rendering, `.md` endpoints, and `llms-full.txt` cleanly.
+   Avoid unnecessary raw HTML markup; theme-aware inline SVG diagrams and native
+   `<details>` disclosures are the accepted exceptions.
 4. **Keep tested recipes synchronized.** Load-bearing initialization and state
    patterns live in `examples/ai_recipes/` and are synced into docs via
    `script/check-ai-recipes`. Keep their `<!-- recipe:<id>:start/end -->`
    markers intact.
-5. **Preserve shared discovery structure.** `website/src/lib/sidebar.ts` and
-   `website/src/lib/llms.ts` share the same section taxonomy for `website/docs/`,
-   so human navigation and `/llms.txt` expose the same learning order.
+5. **Align human and AI discovery.** Keep sidebar navigation
+   (`website/src/lib/sidebar.ts`) and `/llms.txt` (`website/src/lib/llms.ts`)
+   organized around the same learning order so both readers can locate the right
+   page without scanning an unstructured list.
 
 ## Information Architecture and Links
 
-- **Sidebar grouping:** `website/docs/` pages are grouped in `DOCS_GROUPS` in
-  `website/src/lib/docs-taxonomy.ts` (consumed by both `sidebar.ts` and
-  `llms.ts`) rather than flattened into a single list. When adding a new guide
-  under `website/docs/`, add its slug to the matching group in `DOCS_GROUPS`
-  instead of relying on arbitrary fractional `order` values.
+- **Sidebar placement:** Place new guides in the matching learning-path group
+  following the current ordering convention in `website/src/lib/sidebar.ts`.
+  Prefer explicit grouping over proliferating ad-hoc fractional `order` values.
 - **Stable URLs and anchors:** Reorganizing navigation must not move page URLs
   or break inbound heading anchors (`#...`). Verify inbound links across
   `website/` before renaming any heading.
-- **Relative links and version variables:** Link to other docs with relative
-  `.md` paths (`[Entity](./entity.md)`) and use `{{gpui_kit_version}}` and
-  `{{gpui_pre_version}}` instead of hard-coded versions. See
-  [website/README.md](../website/README.md).
+- **Links, version variables, and maturity:** Follow the relative-link,
+  placeholder-variable, and `maturity` frontmatter rules in
+  [website/README.md](../website/README.md#writing-documentation).
 - **Bilingual parity (`en` + `zh-CN`):** Keep `website/docs/` and
   `website/zh-CN/docs/` aligned in structure, steps, anchors, and maturity
   labels. Keep canonical framework and API names (`Entity`, `Render`, `Context`,
