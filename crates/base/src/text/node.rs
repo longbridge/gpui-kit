@@ -2886,6 +2886,31 @@ impl CodeBlock {
                     .child(lang)
             });
 
+        let scroll_x = matches!(style.code_block().overflow.x, Some(Overflow::Scroll));
+        let scroll_y = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
+        let code = Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(
+                node_cx
+                    .code_block_highlighter
+                    .as_ref()
+                    .map(|highlighter| self.highlighted_styles(highlighter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+                    .collect(),
+                node_cx.stream_fades(leaf_key),
+            ),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()));
+        // In a block the code is only ever as wide as the block, so lines
+        // that don't wrap would paint past its edge with nothing to scroll.
+        // As the only item of a flex row, the code is at least as wide as its
+        // longest line and still fills the block.
+        let unwrapped = scroll_x && style.code_block().text.white_space == Some(WhiteSpace::Nowrap);
         let block = div()
             .w_full()
             .min_w_0()
@@ -2904,26 +2929,12 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
+            .when(unwrapped, |this| this.flex())
+            .child(if unwrapped {
+                div().flex_grow_1().child(code).into_any_element()
+            } else {
+                code.into_any_element()
+            });
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
@@ -2937,7 +2948,7 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
+        let block = if scroll_x || scroll_y {
             let scroll_handle = window
                 .use_keyed_state(
                     block_element_id("codeblock-scroll", self.span, options.ix),
@@ -2947,24 +2958,45 @@ impl CodeBlock {
                 .read(cx)
                 .clone();
             // Scroll mode is opted in by setting `style.code_block`'s
-            // `overflow.y` to `Overflow::Scroll`.
-            // The mask consumes the wheel in the capture phase, so an ancestor
-            // `gpui::list` doesn't scroll on the same event. Mask, scrollbar
+            // `overflow.x` or `overflow.y` to `Overflow::Scroll`.
+            // The masks consume the wheel in the capture phase, so an ancestor
+            // `gpui::list` doesn't scroll on the same event. Masks, scrollbar
             // and actions are siblings of the scrolled block, so they stay
-            // pinned to the viewport instead of moving with the code.
+            // pinned to the viewport instead of moving with the code, and
+            // stay out of the content size: absolute children count toward
+            // it, and actions inset less than the padding would make every
+            // block scroll sideways by the difference.
+            //
+            // Sideways the block clips instead of scrolling: gpui turns a
+            // plain wheel's vertical lines into horizontal scrolling of an
+            // `overflow_x_scroll` element, taking the wheel from the view
+            // around it. The horizontal mask scrolls it on horizontal deltas
+            // only (shift and a wheel give those), as it does a table.
+            let block = block.id("scroll").track_scroll(&scroll_handle);
             div()
                 .id(id.clone())
                 .w_full()
                 .min_w_0()
                 .relative()
-                .child(block.id("scroll").track_scroll(&scroll_handle))
-                .child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&scroll_handle)),
-                )
+                .child(if scroll_x {
+                    block.overflow_x_hidden()
+                } else {
+                    block
+                })
+                .when(scroll_x, |this| {
+                    this.child(ScrollableMask::new(Axis::Horizontal, &scroll_handle).id(
+                        block_element_id("codeblock-scroll-x", self.span, options.ix),
+                    ))
+                })
+                .when(scroll_y, |this| {
+                    this.child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(Scrollbar::vertical(&scroll_handle)),
+                        )
+                })
                 .children(actions)
                 .children(lang_label)
                 .into_any_element()

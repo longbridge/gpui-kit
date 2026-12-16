@@ -188,6 +188,12 @@ impl TextViewStyle {
     /// scroll long code inside the block: it gets its own scrollbar, and wheel
     /// input over it no longer scrolls an ancestor list until the code reaches
     /// its edge.
+    ///
+    /// Set `overflow.x` to `Overflow::Scroll` together with `whitespace_nowrap`
+    /// to keep long lines whole and scroll them sideways. Only horizontal
+    /// deltas (a trackpad, or shift and a wheel) scroll the block; a plain
+    /// wheel keeps scrolling the view around it. A block whose code fits does
+    /// not scroll at all.
     pub fn with_code_block(mut self, style: StyleRefinement) -> Self {
         self.code_block = style;
         self
