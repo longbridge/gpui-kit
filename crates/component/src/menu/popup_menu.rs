@@ -4,14 +4,16 @@ use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::{
+    ActiveTheme, ElementExt, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
     Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, anchored, canvas,
+    deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
@@ -361,6 +363,7 @@ pub struct PopupMenu {
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
     max_height: Option<Pixels>,
+    menu_style: StyleRefinement,
     bounds: Bounds<Pixels>,
     size: Size,
     check_side: Side,
@@ -419,6 +422,7 @@ impl PopupMenu {
             min_width: None,
             max_width: None,
             max_height: None,
+            menu_style: StyleRefinement::default(),
             check_side: Side::Left,
             checkable: HashSet::new(),
             bounds: Bounds::default(),
@@ -531,6 +535,16 @@ impl PopupMenu {
     /// at most 28.125rem (450px at the default 16px rem)
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
+        self
+    }
+
+    /// Refine the style of the popup surface.
+    ///
+    /// Applied after the theme's popover style, so an app can restyle one
+    /// menu's surface (background, border, radius, padding) without changing
+    /// the global theme. Item colors still come from the theme.
+    pub fn menu_style(mut self, style: StyleRefinement) -> Self {
+        self.menu_style = style;
         self
     }
 
@@ -1780,6 +1794,7 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
+            .refine_style(&self.menu_style)
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
@@ -1895,6 +1910,25 @@ mod tests {
 
         let unsized_icon = Icon::new(IconName::Search);
         assert!(item_icon(unsized_icon).same_layout(&Icon::new(IconName::Search).xsmall()));
+    }
+
+    #[gpui::test]
+    fn menu_style_sets_the_popup_surface_width(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .menu_style(StyleRefinement::default().w(px(240.)))
+                .item(PopupMenuItem::new("One"))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(
+                menu.bounds.size.width,
+                px(240.),
+                "the menu surface keeps the width given by menu_style",
+            );
+        });
     }
 
     #[gpui::test]
