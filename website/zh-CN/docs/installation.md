@@ -80,7 +80,7 @@ gpui-kit = "{{gpui_kit_version}}"
 | Windows 缺少 `link.exe` 或 Windows SDK | 安装 Visual Studio C++ workload，并切换到 `msvc` Rust 工具链。 |
 | Linux 缺少 `pkg-config`、X11、Wayland、fontconfig 或 WebKit 头文件 | 安装上方 Ubuntu 开发包（缺少 `pkg-config` 时一并安装）或对应发行版的等价包。 |
 | Linux 编译通过但不显示窗口 | 确认处于 Wayland 或 X11 图形会话且 Vulkan 驱动正常（仅装 `libvulkan1` 不含 GPU 驱动）。 |
-| macOS 窗口打开但没有文字 | 仅影响直接依赖 GPUI 的项目（`gpui-kit` 已默认启用）。详见 [macOS 文字渲染：`font-kit`](./getting-started.md#macos-文字渲染font-kit)。 |
+| macOS 窗口打开但没有文字 | 仅影响直接依赖 GPUI 的项目（`gpui-kit` 已默认启用）。详见 [FAQ：直接依赖 GPUI 时的 macOS 文字渲染](./faq.md#直接依赖-gpui-时的-macos-文字渲染font-kit)。 |
 | Cargo 无法解析 `gpui-pre` 或 API 不匹配 | 只通过 `gpui-kit` 统一管理版本，不要单独覆盖某个 `gpui-pre-*` crate；在仓库中请保留已提交的 `Cargo.lock`。 |
 
 ## 提升开发模式运行性能
@@ -105,31 +105,5 @@ ttf-parser = { opt-level = 3 }
 
 ## 可选配置
 
-常规桌面开发无需以下配置；需要精简 Linux 依赖或切换渲染后端时再看即可。
-
-### 仅使用 Wayland 的 Linux 构建
-
-Linux 默认同时启用 Wayland 和 X11。如需去掉 `libxkbcommon-x11` 运行时依赖同时保留组件与图标：
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }
-```
-
-如果禁用默认特性后又需要 X11，把 `"x11"` 加回 `features` 即可。
-
-### 可选的 GPUI Fast 后端
-
-开启 `gpui-fast` 可在不改动业务导入的前提下，将渲染、布局与平台层切换为 [GPUI Fast](https://github.com/longbridge/gpui-fast)：
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-- 菜单、Popover、Tooltip 与下拉列表可在 macOS、Windows、Wayland 及带合成器的 X11 上自然超出窗口边界显示；Dialog、Sheet 与通知仍留在窗口内。
-- 更多 feature 组合与对比运行方式见[使用 GPUI Fast](./getting-started.md#使用-gpui-fast)。
-
-### 为什么依赖名是 `gpui-pre`
-
-文档中的 **GPUI** 指 [Zed 的 GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)。由于 Zed 未在 crates.io 定期发布 GPUI，GPUI Kit 锁定了一组以 `gpui-pre` 为包名发布的版本对齐快照（当前为 `{{gpui_pre_version}}`）。
-
-`gpui-pre` 就是上游 GPUI，并非另一套渲染引擎。常规应用只需依赖 `gpui-kit`，无需直接引用 `gpui-pre`。crates.io 上出现更新的 `gpui-pre` 快照，并不代表当前 `gpui-kit` 版本已支持它；完整背景见 [FAQ](./faq.md)。
+- **仅使用 Wayland 的 Linux 构建**：Linux 默认同时启用 Wayland 和 X11。如需去掉 `libxkbcommon-x11` 运行时依赖同时保留组件与图标，改为 `gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }`（需要 X11 时加回 `"x11"`）。
+- **GPUI Fast 后端、`gpui-pre` 与直接依赖 GPUI**：见 [FAQ](./faq.md#配置-gpui-fast)，包含 `gpui-fast` feature 组合、`gpui-pre` 命名说明以及直接依赖 GPUI 时的 macOS `font-kit` 配置。

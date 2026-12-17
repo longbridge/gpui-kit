@@ -1,6 +1,6 @@
 ---
 title: Getting Started
-description: 用四个简短步骤创建、运行并理解你的第一个 GPUI Kit 桌面应用。
+description: 用三个简短步骤创建、运行并理解你的第一个 GPUI Kit 桌面应用。
 order: -2
 ---
 
@@ -8,27 +8,19 @@ order: -2
 
 用大约 40 行 Rust 代码构建一个带文字和按钮的桌面窗口，并掌握每个 GPUI Kit 应用背后的三步心智模型。
 
-开始前请先在[安装](./installation.md)中准备好 Rust 和对应平台的系统构建库。
+如果尚未配置 Rust 和对应平台的系统构建库，请先完成[安装](./installation.md)。
 
-## 1. 创建项目
+## 1. 创建项目并添加 `gpui-kit`
 
 ```sh
 cargo new gpui-hello
 cd gpui-hello
+cargo add gpui-kit@{{gpui_kit_version}}
 ```
 
-## 2. 添加 GPUI Kit
+或者在 `Cargo.toml` 的 `[dependencies]` 中加入 `gpui-kit = "{{gpui_kit_version}}"`（包含的模块见[安装](./installation.md#3-添加-gpui-kit)）。
 
-在 `Cargo.toml` 中加入一行依赖：
-
-```toml
-[dependencies]
-gpui-kit = "{{gpui_kit_version}}"
-```
-
-这一个 crate 同时包含 GPUI、`gpui-base`、`gpui-component` 与默认图标。代码通过 `use gpui_kit::*;` 导入 GPUI，通过 `gpui_kit::component` 使用带样式组件。
-
-## 3. 编写第一个视图
+## 2. 编写第一个视图
 
 将 `src/main.rs` 替换为：
 
@@ -74,7 +66,7 @@ fn main() {
 }
 ```
 
-## 4. 运行
+## 3. 运行
 
 ```sh
 cargo run
@@ -126,20 +118,13 @@ cargo run
 
 - **Entity 跨帧存活**：你的视图（`Entity<View>`）与共享数据模型（`Entity<Model>`）负责持有持久状态。见 [Entity](./entity.md)。
 - **Element 每次重绘新建**：`render` 返回一棵新的元素树；状态变化后调用 `cx.notify()` 通知重绘。见 [Render](./render.md)。
-- **组件是每次重绘重建的值**：`Button`、`Input` 等控件实现了 [`RenderOnce`](./render-once.md)。它们仍可保留少量带 key 的元素状态（如焦点或动效）；而应用持有的持久状态（如输入框文本）放在由视图持有的 `Entity<InputState>` 中传入。
-
-## 接下来读什么
-
-- **持有与更新状态**：继续阅读 [Entity](./entity.md)、[Context](./context.md) 与 [Render](./render.md)。
-- **选用现成控件**：浏览 [GPUI Component 组件目录](../component/index.md)与[图标与资源](./assets.md)。
-- **组织真实应用**：查阅[设计指南](./design-guides.md)与编码指南中的[大型应用按业务能力组织 crate](./coding-guides.md#大型应用按业务能力组织-crate)。
-- **测试与发布**：查看[测试](./test.md)、[无障碍](./accessibility.md)与[打包发布](./packaging.md)。
+- **组件是每次重绘重建的值**：`Button`、`Input` 等控件实现了 [`RenderOnce`](./render-once.md)。应用持有的持久状态（如输入框文本）放在由视图持有的 `Entity<InputState>` 中传入。
 
 ## 完整的有状态示例
 
-想看看持久输入状态、事件订阅、复选框、开关和对话框如何组合在同一个视图中？下面的示例直接同步自经过编译和测试的 [`examples/ai_recipes/src/settings.rs`](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs)（可在仓库根目录运行 `cargo test -p gpui-kit-recipes --test settings` 验证）。
+如需查看持久 `InputState`、`cx.subscribe_in`、`Checkbox`、`Switch`、`RadioGroup` 与 `window.open_dialog` 在同一视图中的组合写法，可展开下方经编译测试的示例，或直接查看 [`examples/ai_recipes/src/settings.rs`](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs)（`cargo test -p gpui-kit-recipes --test settings`）。
 
-<details>
+<details data-llms-summary="*(精简 Markdown 导出已省略 119 行完整 Settings 示例；完整源码见 examples/ai_recipes/src/settings.rs。)*">
 <summary>展开查看完整 Settings 示例（119 行）</summary>
 
 <!-- recipe:settings:start -->
@@ -268,42 +253,10 @@ impl Render for Settings {
 
 </details>
 
-## 可选配置
+## 接下来读什么
 
-常规 `gpui-kit` 桌面应用无需以下任何配置。
-
-### 使用 GPUI Fast
-
-启用 `gpui-fast` 可将渲染、布局与平台层从默认的上游 GPUI 快照切换为 [GPUI Fast](https://github.com/longbridge/gpui-fast)：
-
-```toml
-[dependencies]
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-业务代码与 `gpui_kit::*` 导入保持不变，无需 `[patch]` 或 crate 别名。在仓库根目录可分别运行 `cargo run` 与 `cargo run --features gpui-fast` 对比两个后端。
-
-<details>
-<summary>自定义依赖与多 crate 组合说明</summary>
-
-- **跳过编译上游 GPUI**：设置 `default-features = false`，再显式开启 `gpui-fast` 和所需层（如 `component`、`assets`、`test-support`、`inspector`、`profiler`）。
-- **Cargo feature 累加规则**：若 workspace 中其他 crate 启用了 `gpui-pre`，上游包仍会参与编译。不要把 `gpui-kit` 的 Fast 类型与直接依赖上游 GPUI 得到的类型混用。
-- **单独依赖子 crate**：直接依赖 `gpui-base`、`gpui-component`、`gpui-kit-assets`、`gpui-fps`、`gpui-webview` 或 `gpui-shell` 时，也需开启各自的 `gpui-fast` feature（`gpui-kit-assets` 还需启用 `bundled` 才能使用 `Assets`、`AllAssets` 与 `icon_assets!`）。
-
-</details>
-
-### macOS 文字渲染：`font-kit`
-
-:::note 使用 `gpui-kit` 可直接跳过
-`gpui-kit` 已默认启用 macOS 文字渲染。本节**仅适用于**不经过 `gpui-kit`、直接依赖 `gpui-pre` 的应用。
-:::
-
-直接依赖 GPUI 时，请在 `gpui-pre-platform` 上开启 `font-kit`（并保持两个快照版本一致），否则 macOS 窗口会打开但不显示文字：
-
-```toml
-[dependencies]
-gpui = { package = "gpui-pre", version = "={{gpui_pre_version}}" }
-gpui_platform = { package = "gpui-pre-platform", version = "={{gpui_pre_version}}", features = ["font-kit"] }
-```
-
-可在 macOS 运行 `cargo tree -e features -i gpui-pre-macos` 确认列表中包含 `font-kit`。不要把 `features = ["font-kit"]` 加到 `gpui` 或 `gpui-kit` 上，也不要在 `gpui-kit` 项目中加入上述配置。
+- **持有与更新状态**：继续阅读 [Entity](./entity.md)、[Context](./context.md) 与 [Render](./render.md)。
+- **选用现成控件**：浏览 [GPUI Component 组件目录](../component/index.md)与[图标与资源](./assets.md)。
+- **组织真实应用**：查阅[设计指南](./design-guides.md)与[大型应用按业务能力组织 crate](./coding-guides.md#大型应用按业务能力组织-crate)。
+- **测试与发布**：查看[测试](./test.md)、[无障碍](./accessibility.md)与[打包发布](./packaging.md)。
+- **可选后端与直接依赖 GPUI**：见 [FAQ](./faq.md#配置-gpui-fast)，包含 `gpui-fast` 后端、`gpui-pre` 与直接依赖 GPUI 时的 macOS `font-kit` 配置。

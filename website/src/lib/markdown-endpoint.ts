@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { bodyWithoutFrontmatter, documentationLicenseNotice, expandSnippets } from './llms';
+import {
+  bodyWithoutFrontmatter,
+  documentationLicenseNotice,
+  expandSnippets,
+  formatMarkdownForLlm,
+} from './llms';
 import { isLatestVersion } from './versions';
 import { expandDocVariables } from './doc-variables.js';
 import { rewriteDocLinks } from './remark-doc-links.js';
@@ -40,8 +45,13 @@ export function markdownResponse(options: {
     base,
     extension: '.md',
   });
-  const body = expandDocVariables(expandSnippets(rewritten, fileDir));
   const lang = options.route.startsWith('/zh-CN/') ? 'zh-CN' : 'en';
+  // Single-page `.md` endpoints strip visual HTML noise (SVG XML, radio tabs,
+  // HTML comments) while unwrapping `<details>` so external agents fetching one
+  // page directly still receive complete, self-contained examples.
+  const body = formatMarkdownForLlm(expandDocVariables(expandSnippets(rewritten, fileDir)), lang, {
+    compactDetails: false,
+  });
   const notice = documentationLicenseNotice(lang, `https://gpui-kit.com${basePrefix}${options.route}`);
   const text = `---\n${front.join('\n')}\n---\n\n${body.trimEnd()}\n\n> ${notice}\n`;
 
