@@ -9,6 +9,8 @@ import {
   buildLlmsIndex,
   formatMarkdownForLlm,
 } from '../src/lib/llms.ts';
+import { markdownResponse } from '../src/lib/markdown-endpoint.ts';
+import { rewriteDocLinks } from '../src/lib/remark-doc-links.js';
 import { adjacentSidebarItems, generateSidebar, type SidebarItem } from '../src/lib/sidebar.ts';
 
 const websiteRoot = new URL('..', import.meta.url).pathname;
@@ -228,4 +230,108 @@ test('LLM exports keep compact llms-full.txt and complete noise-free single-page
   const fullNoCode = stripFencedCodeBlocks(fullBundle);
   assert.ok(!/<svg\b/i.test(fullNoCode), 'llms-full.txt must not include raw inline <svg> outside code fences');
   assert.ok(!/<details\b/i.test(fullNoCode), 'llms-full.txt must not include raw <details> outside code fences');
+});
+
+test('markdown endpoints rewrite relative links against the source directory to .md routes', async () => {
+  const docsIndex = await markdownResponse({
+    filePath: 'docs/index.md',
+    route: '/docs',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(docsIndex.includes('[Installation](/docs/installation.md)'));
+  assert.ok(docsIndex.includes('[Getting Started](/docs/getting-started.md)'));
+  assert.ok(docsIndex.includes('[GPUI Component catalog](/component.md)'));
+  assert.ok(docsIndex.includes('[GPUI Base](/base.md)'));
+  assert.ok(docsIndex.includes('[FPS Monitor](/docs/fps.md#120-hz-is-a-frame-budget-not-a-refresh-promise)'));
+  assert.ok(!docsIndex.includes('](./installation.md)'));
+  assert.ok(!docsIndex.includes('](../component/index.md)'));
+
+  const primitivesIndex = await markdownResponse({
+    filePath: 'base/primitives/index.md',
+    route: '/base/primitives',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(primitivesIndex.includes('[Accordion](/base/primitives/accordion.md)'));
+  assert.ok(!primitivesIndex.includes('](./accordion.md)'));
+
+  const componentIndex = await markdownResponse({
+    filePath: 'component/index.md',
+    route: '/component',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(componentIndex.includes('[Accordion](/component/accordion.md)'));
+  assert.ok(!componentIndex.includes('](accordion)'));
+
+  const contextDoc = await markdownResponse({
+    filePath: 'docs/context.md',
+    route: '/docs/context',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(contextDoc.includes('[Entity]: /docs/entity.md'));
+  assert.ok(!contextDoc.includes('[Entity]: ./entity.md'));
+
+  const versionedDocsIndex = await markdownResponse({
+    filePath: 'docs/index.md',
+    route: '/docs',
+    siteRoot: websiteRoot,
+    base: '/versions/test/',
+  }).text();
+  assert.ok(versionedDocsIndex.includes('url: /versions/test/docs.md'));
+  assert.ok(versionedDocsIndex.includes('[Installation](/versions/test/docs/installation.md)'));
+  assert.ok(versionedDocsIndex.includes('[GPUI Component catalog](/versions/test/component.md)'));
+});
+
+test('llms-full.txt resolves index, extensionless, and reference links against source directories', () => {
+  const full = buildLlmsContent(websiteRoot);
+  assert.ok(full.includes('[Installation](/docs/installation)'));
+  assert.ok(full.includes('[Getting Started](/docs/getting-started)'));
+  assert.ok(!full.includes('](/installation)'));
+  assert.ok(!full.includes('](/getting-started)'));
+
+  assert.ok(full.includes('[Accordion](/base/primitives/accordion)'));
+  assert.ok(!full.includes('](/base/accordion)'));
+
+  assert.ok(full.includes('[Accordion](/component/accordion)'));
+  assert.ok(!full.includes('](accordion)'));
+
+  assert.ok(full.includes('[Context](/docs/context)'));
+  assert.ok(!full.includes('](./context)'));
+  assert.ok(full.includes('[Entity]: /docs/entity'));
+  assert.ok(!full.includes('[Entity]: ./entity.md'));
+
+  assert.ok(full.includes('](/zh-CN/docs/installation)'));
+  assert.ok(!full.includes('](/zh-CN/installation)'));
+});
+
+test('rewriteDocLinks preserves code, external links, titles, and non-doc root links', () => {
+  const sample = [
+    'See [Install](./installation.md "Setup") and [`Context<T>`](./context#top).',
+    'Leave `[Fake](./installation.md)` and [Gallery](/gallery/) and [Web](https://example.com) and [Here](#local).',
+    '',
+    '```markdown',
+    '[InCode](./installation.md)',
+    '```',
+    '',
+    '[Entity]: ./entity.md "Entity Guide"',
+  ].join('\n');
+
+  const rewritten = rewriteDocLinks(sample, {
+    fromDir: join(websiteRoot, 'docs'),
+    siteRoot: websiteRoot,
+    extension: '.md',
+  });
+
+  assert.equal(
+    rewritten,
+    [
+      'See [Install](/docs/installation.md "Setup") and [`Context<T>`](/docs/context.md#top).',
+      'Leave `[Fake](./installation.md)` and [Gallery](/gallery/) and [Web](https://example.com) and [Here](#local).',
+      '',
+      '```markdown',
+      '[InCode](./installation.md)',
+      '```',
+      '',
+      '[Entity]: /docs/entity.md "Entity Guide"',
+    ].join('\n'),
+  );
 });
