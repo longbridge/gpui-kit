@@ -1,5 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
+use crate::styled::concentric_radius;
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
@@ -123,7 +124,7 @@ impl ParentElement for CompletionMenuItem {
     }
 }
 impl RenderOnce for CompletionMenuItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
@@ -151,7 +152,11 @@ impl RenderOnce for CompletionMenuItem {
             .px_2()
             .h(rems(26. / 16.))
             .mb_0p5()
-            .rounded(cx.theme().radius)
+            // Rows sit `editor_popover`'s `p_1` inside the popup's corners.
+            .rounded(concentric_radius(
+                cx.theme().radius,
+                rems(0.25).to_pixels(window.rem_size()),
+            ))
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
             .child(
                 h_flex()

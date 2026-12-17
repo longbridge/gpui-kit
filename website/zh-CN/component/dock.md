@@ -143,6 +143,7 @@ Dock 状态兼容旧版本保存的布局。对于已经从应用移除的 Panel
 ```rust
 self.dock_skin.set_panel_style(PanelStyle::default(), cx);
 self.dock_skin.set_toggle_button_visible(true, cx);
+self.dock_skin.set_tab_variant(TabVariant::Underline, cx);
 ```
 
 如果需要完全不同的视觉，可以实现 `gpui-base` 的渲染器 traits；同一份布局数据和操作逻辑仍然可以复用。

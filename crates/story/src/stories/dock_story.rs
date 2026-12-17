@@ -8,6 +8,7 @@ use gpui_kit::component::{
         PanelStyle, panel_handle, register_panel,
     },
     menu::PopupMenuItem,
+    tab::TabVariant,
     v_flex,
 };
 use gpui_kit::{
@@ -139,6 +140,7 @@ pub struct DockStory {
     dock_area: Entity<DockArea>,
     skin: Rc<DockSkin>,
     close_button_visible: bool,
+    tab_variant: TabVariant,
     saved_layout: Option<DockAreaState>,
 }
 
@@ -209,6 +211,7 @@ impl super::Story for DockStory {
             dock_area,
             skin,
             close_button_visible: false,
+            tab_variant: TabVariant::default(),
             saved_layout: None,
         })
     }
@@ -218,6 +221,7 @@ impl Render for DockStory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_button_visible = self.close_button_visible;
         let collapsed_tab_bar_visible = self.skin.is_collapsed_tab_bar_visible();
+        let tab_variant = self.tab_variant;
         let panel_style = self.skin.panel_style();
         let split_divider_line_visible = self.skin.is_split_divider_line_visible();
         let toggle_button_visible = self.skin.is_toggle_button_visible();
@@ -284,6 +288,37 @@ impl Render for DockStory {
                                     cx.notify();
                                 }),
                             ))
+                            .submenu("Tab variant", window, cx, {
+                                let story = story.clone();
+                                move |menu, window, _| {
+                                    [
+                                        ("Tab", TabVariant::Tab),
+                                        ("Outline", TabVariant::Outline),
+                                        ("Pill", TabVariant::Pill),
+                                        ("Segmented", TabVariant::Segmented),
+                                        ("Underline", TabVariant::Underline),
+                                        ("Folder", TabVariant::Folder),
+                                    ]
+                                    .into_iter()
+                                    .fold(
+                                        menu,
+                                        |menu, (label, variant)| {
+                                            menu.item(
+                                                PopupMenuItem::new(label)
+                                                    .checked(tab_variant == variant)
+                                                    .on_click(window.listener_for(
+                                                        &story,
+                                                        move |this, _, _, cx| {
+                                                            this.tab_variant = variant;
+                                                            this.skin.set_tab_variant(variant, cx);
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                        },
+                                    )
+                                }
+                            })
                             .separator()
                             .item(
                                 PopupMenuItem::new("Tab close buttons")
