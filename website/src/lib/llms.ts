@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { expandDocVariables } from './doc-variables.js';
 import { DOCS_FALLBACK_GROUP_LABEL, DOCS_GROUPS } from './docs-taxonomy';
+import { rewriteDocLinks } from './remark-doc-links.js';
 
 const SITE_TITLE = 'GPUI Kit';
 const SITE_DESCRIPTION =
@@ -12,6 +13,7 @@ interface PageEntry {
   slug: string;
   title: string;
   url: string;
+  fileDir: string;
   body: string;
   description?: string;
   recipes: string[];
@@ -90,22 +92,20 @@ function withoutLeadingHeading(body: string, title: string): string {
 /**
  * Cleans up markup a reader of the plain-text bundle cannot resolve:
  * VitePress container fences, which are noise without their renderer, and
- * in-repo `.md` links, which point at source paths rather than pages.
+ * in-repo relative links, which point at source paths rather than pages.
  */
-function forPlainText(body: string, url: string): string {
-  const dir = url.replace(/\/[^/]*$/, '');
-  return body
+function forPlainText(body: string, fileDir: string, websiteRoot: string): string {
+  const withoutCallouts = body
     // `:::tip` / `::: warning Title` open a callout; `:::` closes it. Keep any
     // title as a plain line so the emphasis is not lost entirely.
     .replace(/^:::[ \t]*[a-z]+[ \t]*(.*)$/gim, (_, title: string) => (title.trim() ? `**${title.trim()}**` : ''))
-    .replace(/^:::[ \t]*$/gm, '')
-    .replace(/\]\(([^)]+?)\.md(#[^)]*)?\)/g, (whole: string, target: string, hash = '') => {
-      if (/^[a-z][a-z\d+.-]*:/i.test(target) || target.startsWith('//')) return whole;
-      const path = target.startsWith('/')
-        ? target
-        : new URL(target, `https://x${dir}/`).pathname.replace(/\/index$/, '');
-      return `](${path}${hash})`;
-    })
+    .replace(/^:::[ \t]*$/gm, '');
+  const rewritten = rewriteDocLinks(withoutCallouts, {
+    fromDir: fileDir,
+    siteRoot: websiteRoot,
+    base: BASE_URL || '/',
+  });
+  return expandDocVariables(expandSnippets(rewritten, fileDir))
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -169,13 +169,14 @@ function scanDir(
       const slug = rawRel === 'index' ? 'index' : rawRel.replace(/\/index$/, '');
       const relPath = rawRel.replace(/(?:^|\/)index$/, '');
       const url = `${BASE_URL}/${urlPrefix}/${relPath}`.replace(/\/+/g, '/').replace(/\/$/, '');
-      const body = expandDocVariables(expandSnippets(bodyWithoutFrontmatter(content), dir));
+      const body = bodyWithoutFrontmatter(content);
 
       try {
         results.push({
           slug,
           title,
           url,
+          fileDir: dir,
           body,
           description: parseFrontmatterField(content, 'description'),
           recipes: recipePaths.get(resolve(fullPath)) ?? [],
@@ -314,7 +315,11 @@ export function buildLlmsContent(websiteRoot: string): string {
       ? groupDocsEntries(rawEntries, locale).flatMap((group) => group.entries)
       : sortNonDocsEntries(rawEntries);
     for (const entry of entries) {
-      const body = forPlainText(withoutLeadingHeading(entry.body, entry.title), entry.url);
+      const body = forPlainText(
+        withoutLeadingHeading(entry.body, entry.title),
+        entry.fileDir,
+        websiteRoot,
+      );
       const provenance = entry.recipes.length
         ? `\n\n${TESTED_RECIPE_LABEL}: ${entry.recipes.join(', ')}`
         : '';
