@@ -1,3 +1,4 @@
+use gpui_kit::TaskExt as _;
 use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div,
@@ -13,7 +14,7 @@ pub fn run() {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| BootstrapView)
             })
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
         });
 }
 

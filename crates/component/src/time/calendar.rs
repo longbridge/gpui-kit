@@ -29,6 +29,10 @@ fn month_name(month: i32) -> SharedString {
     .into()
 }
 
+fn year_first(locale: &str) -> bool {
+    t!("Calendar.year_first", locale = locale) == "true"
+}
+
 fn uses_compact_text(kind: CalendarItemKind) -> bool {
     kind == CalendarItemKind::Month
 }
@@ -84,6 +88,7 @@ impl RenderOnce for Calendar {
         BaseCalendar::new(self.id, &self.state)
             .number_of_months(self.number_of_months)
             .first_day_of_week(self.first_day_of_week)
+            .year_first(year_first(&crate::locale()))
             .label(|kind, value| match kind {
                 CalendarItemKind::Previous => "‹".into(),
                 CalendarItemKind::Next => "›".into(),
@@ -228,7 +233,7 @@ fn end_chevron(cx: &App) -> IconName {
 
 #[cfg(test)]
 mod tests {
-    use super::{CalendarItemKind, Date, uses_compact_text};
+    use super::{CalendarItemKind, Date, uses_compact_text, year_first};
 
     #[test]
     fn date_display_is_stable() {
@@ -244,5 +249,15 @@ mod tests {
         assert!(uses_compact_text(CalendarItemKind::Month));
         assert!(!uses_compact_text(CalendarItemKind::MonthToggle));
         assert!(!uses_compact_text(CalendarItemKind::Day));
+    }
+
+    #[test]
+    fn year_first_follows_the_locale() {
+        for locale in ["ja", "zh-CN", "zh-HK", "zh-TW"] {
+            assert!(year_first(locale), "{locale} puts the year first");
+        }
+        for locale in ["en", "fr", "ru"] {
+            assert!(!year_first(locale), "{locale} puts the month first");
+        }
     }
 }

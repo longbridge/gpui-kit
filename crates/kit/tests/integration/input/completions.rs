@@ -1878,6 +1878,106 @@ fn second_keyboard_definition_cancels_older_request_at_same_caret(cx: &mut TestA
     cx.update(|cx| assert_eq!(fixture.state.read(cx).selected_range(), 6..6));
 }
 
+/// Rest the pointer on `source` until its hover popover shows, then press
+/// the secondary modifier and click without moving: the press outside the
+/// popover closes it but leaves the armed definition, so the click follows
+/// it (#4491).
+#[gpui_kit::test]
+fn secondary_click_follows_definition_while_a_hover_popover_is_showing(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        InputEvent, Modifiers, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    };
+    use lsp_types::{Hover, HoverContents, MarkedString};
+
+    let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
+    let at = cx.update(|cx| {
+        fixture
+            .state
+            .read(cx)
+            .range_to_bounds(&(2..3))
+            .expect("source is laid out")
+            .center()
+    });
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    cx.update(|cx| {
+        fixture.state.update(cx, |state, cx| {
+            state.present_hover(
+                0..6,
+                Hover {
+                    contents: HoverContents::Scalar(MarkedString::String(
+                        "Documentation for source.".into(),
+                    )),
+                    range: None,
+                },
+                cx,
+            )
+        })
+    });
+    fixture.settle(cx);
+    cx.update(|cx| assert!(fixture.state.read(cx).hover_popover().is_some()));
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            ModifiersChangedEvent {
+                modifiers: secondary,
+                capslock: window.capslock(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(provider.requests.borrow().len(), 1);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    cx.update(|cx| {
+        let state = fixture.state.read(cx);
+        assert!(
+            state.hover_popover().is_none(),
+            "the press closes the popover"
+        );
+        assert_eq!(state.selected_value(), "target");
+    });
+}
+
 /// Point at `source` with no modifier, then press the secondary modifier and
 /// click without moving: the click follows the definition (#4318).
 #[gpui_kit::test]

@@ -5,6 +5,7 @@
 //! `cargo run -p speech` opens the app; `cargo run -p speech -- --check`
 //! prints the same checks to the terminal and exits.
 
+extern crate gpui_kit as gpui;
 mod demo;
 #[cfg(target_os = "macos")]
 mod responsibility;
@@ -912,6 +913,6 @@ fn main() {
         gpui_kit::open_window(window_options, cx, |window, cx| {
             cx.new(|cx| SpeechApp::new(window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }

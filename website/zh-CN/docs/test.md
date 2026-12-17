@@ -13,6 +13,7 @@ example: false
 - [Entity](./entity)、[Action](./action)、[订阅](./event)和异步 [Task](./task) 使用 `#[gpui_kit::test]` 与 `TestAppContext`，按需创建窗口。
 - UI 集成测试渲染真实应用视图，通过 `gpui_kit::test` 派发[事件](./event)，再检查控件状态、布局和业务结果。
 - 像素检查使用独立的离屏渲染器；原生窗口和平台集成保留相应测试。
+- 要在运行中的应用里查看改动，用 [`gpui_kit::driver`](./driver) 驱动它的真实窗口。
 
 类型和 `#[gpui_kit::test]` 均由 Kit 根模块提供，应用无需再添加 GPUI 依赖。测试模块应显式导入用到的类型：`use gpui_kit::*;` 也会引入 GPUI 的 `test` 宏，可能遮蔽 Rust 原生的 `#[test]`。下方完整示例使用显式导入。
 
@@ -91,6 +92,13 @@ cargo test --test ui --locked
 ```sh
 cargo test -p gpui-kit --features test-support --test ui --locked
 ```
+
+对于设置 `default-features = false` 且未启用 `component` 的测试项目，`test-support`
+仍可能把 `gpui-component` 及其依赖写入 `Cargo.lock`。这是 Cargo 处理弱可选依赖 feature 时的限制
+（[rust-lang/cargo#10801](https://github.com/rust-lang/cargo/issues/10801)），并不意味着会额外编译或链接它。运行
+`cargo tree -i gpui-component`；如果 `gpui-component` 不在构建依赖图中，Cargo 会报告
+`nothing to print`。`cargo vendor`、`cargo audit` 和 `cargo deny` 等基于锁文件的工具仍会看到这些未使用的条目，
+因此 `cargo audit` 和 `cargo deny` 可能需要为未构建的包配置忽略或跳过规则。
 
 ## 选择稳定的测试目标
 

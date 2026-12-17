@@ -246,8 +246,19 @@ impl SegmentEditor {
     }
 
     /// Step the selected segment by `delta`, wrapping within the segment.
+    ///
+    /// On a 12-hour clock the displayed hour wraps through 12 into the other
+    /// half of the day, so the hour of the day is stepped: 11 AM steps to
+    /// 12 PM, and 11 PM to 12 AM.
     fn step(&mut self, delta: i32) -> bool {
         self.pending_digit = None;
+        if self.segment == TimeSegment::Hour && self.hour_cycle == HourCycle::H12 {
+            let hour = (self.time.hour() as i32 + delta).rem_euclid(24) as i8;
+            let time = self.time.with().hour(hour).build().unwrap_or(self.time);
+            let changed = time != self.time;
+            self.time = time;
+            return changed;
+        }
         let (min, max) = self.bounds(self.segment);
         let span = (max - min + 1) as i32;
         let value = (self.value(self.segment) as i32 - min as i32 + delta).rem_euclid(span);
@@ -795,16 +806,30 @@ mod tests {
     }
 
     #[test]
-    fn twelve_hour_stepping_wraps_within_the_period() {
+    fn twelve_hour_stepping_crosses_the_period_at_twelve() {
         let mut editor = editor(TimePrecision::Minute, HourCycle::H12);
         editor.set_time(hms(11, 0, 0));
         editor.step(1);
-        assert_eq!(editor.time, hms(0, 0, 0), "11 AM steps to 12 AM");
+        assert_eq!(editor.time, hms(12, 0, 0), "11 AM steps to 12 PM");
+        editor.step(1);
+        assert_eq!(editor.time, hms(13, 0, 0), "12 PM steps to 1 PM");
+        editor.step(-1);
+        assert_eq!(editor.time, hms(12, 0, 0));
+        editor.step(-1);
+        assert_eq!(editor.time, hms(11, 0, 0), "12 PM steps back to 11 AM");
+
+        editor.set_time(hms(23, 0, 0));
+        editor.step(1);
+        assert_eq!(editor.time, hms(0, 0, 0), "11 PM steps to 12 AM");
+        editor.step(-1);
+        assert_eq!(editor.time, hms(23, 0, 0), "12 AM steps back to 11 PM");
+
+        editor.set_time(hms(12, 0, 0));
         editor.select_segment(TimeSegment::Period);
         editor.step(1);
-        assert_eq!(editor.time, hms(12, 0, 0));
-        editor.step(1);
         assert_eq!(editor.time, hms(0, 0, 0));
+        editor.step(1);
+        assert_eq!(editor.time, hms(12, 0, 0));
         assert!(!editor.input_digit(1), "digits do not edit the period");
     }
 

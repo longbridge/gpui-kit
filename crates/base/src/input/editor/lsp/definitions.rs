@@ -120,7 +120,7 @@ impl InputBaseState<EditorMode> {
         self.extras.lsp._definition_task = cx.spawn_in(window, async move |editor, cx| {
             let _blur_subscription = blur_subscription;
             let locations = response.await?;
-            editor.update_in(cx, |editor, window, cx| {
+            crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
                 if editor.cursor() != offset
                     || editor.text != text
                     || !editor.focus_handle.is_focused(window)
@@ -143,7 +143,9 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) -> bool {
-        if !event.modifiers.secondary(cx) || event.modifiers.alt {
+        // A click into an inactive window may carry stale modifiers.
+        let modifiers = super::pointer_modifiers(event.modifiers, window);
+        if !modifiers.secondary(cx) || modifiers.alt {
             return false;
         }
 

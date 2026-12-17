@@ -1,7 +1,7 @@
 use anyhow::Result;
 use gpui::{App, Context, MouseMoveEvent, Task, Window};
-use instant::Duration;
 use ropey::Rope;
+use std::time::Duration;
 
 use crate::input::{EditorMode, HoverPopoverState, InputBaseState, RopeExt, ShowHover};
 
@@ -56,7 +56,7 @@ impl InputBaseState<EditorMode> {
                     .await;
             }
 
-            let task = this.update_in(cx, |_, window, cx| {
+            let task = crate::input::update_in_task_window(&this, cx, |_, window, cx| {
                 provider.hover(&text, offset, window, cx)
             })?;
             let result = task.await?;
@@ -138,7 +138,7 @@ impl InputBaseState<EditorMode> {
         let task = provider.hover(&self.text, offset, window, cx);
         self.extras.lsp._show_hover_task = cx.spawn_in(window, async move |editor, cx| {
             let result = task.await?;
-            editor.update_in(cx, |editor, window, cx| {
+            crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
                 if !editor.focus_handle.is_focused(window)
                     || editor.document_revision != revision
                     || editor.cursor() != offset
@@ -157,7 +157,8 @@ impl InputBaseState<EditorMode> {
     /// Unlike [`Self::clear_hover_state`], this leaves the go-to-definition
     /// underline and its pending lookup alone, so a caret move made by the same
     /// click does not cancel them.
-    pub(crate) fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
+    #[doc(hidden)]
+    pub fn dismiss_hover_popover(&mut self, cx: &mut Context<Self>) {
         self.extras.lsp._show_hover_task = Task::ready(Ok(()));
         if self.extras.hover_popover.take().is_some() {
             cx.notify();
@@ -171,11 +172,13 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.modifiers.alt {
+        // An inactive window's mouse moves carry stale modifiers.
+        let modifiers = super::pointer_modifiers(event.modifiers, window);
+        if modifiers.alt {
             self.clear_hover_state(cx);
             return;
         }
-        if event.modifiers.secondary(cx) {
+        if modifiers.secondary(cx) {
             self.handle_hover_definition(offset, window, cx);
         } else {
             // Repaint only when the definition underline goes away; the hover

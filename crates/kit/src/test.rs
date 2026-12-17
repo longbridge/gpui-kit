@@ -171,7 +171,7 @@ fn target_position(
     }
 }
 
-fn move_pointer(
+pub(crate) fn move_pointer(
     window: &mut Window,
     position: Point<Pixels>,
     pressed_button: Option<MouseButton>,
@@ -190,7 +190,7 @@ fn move_pointer(
     window.render_frame(cx);
 }
 
-fn mouse_down(
+pub(crate) fn mouse_down(
     window: &mut Window,
     position: Point<Pixels>,
     button: MouseButton,
@@ -212,7 +212,7 @@ fn mouse_down(
     window.render_frame(cx);
 }
 
-fn mouse_up(
+pub(crate) fn mouse_up(
     window: &mut Window,
     position: Point<Pixels>,
     button: MouseButton,
@@ -256,7 +256,7 @@ fn click_target(
     }
 }
 
-fn change_modifiers(window: &mut Window, modifiers: Modifiers, cx: &mut App) {
+pub(crate) fn change_modifiers(window: &mut Window, modifiers: Modifiers, cx: &mut App) {
     if window.modifiers() != modifiers {
         window.dispatch_event(
             ModifiersChangedEvent {
@@ -528,7 +528,7 @@ fn require_scope_focus(window: &Window, scope: &[ElementId]) {
     );
 }
 
-fn press_key(window: &mut Window, key: Keystroke, cx: &mut App) {
+pub(crate) fn press_key(window: &mut Window, key: Keystroke, cx: &mut App) {
     // GPUI's simulated IME supplies text for Enter and Tab. Native control
     // keys should only dispatch their bindings: an intentionally propagated
     // submit/completion action must not insert an extra newline afterward.
@@ -559,13 +559,23 @@ fn input_text(window: &mut Window, text: &str, scope: Option<&[ElementId]>, cx: 
         if let Some(scope) = scope {
             require_scope_focus(window, scope);
         }
-        let text = character.to_string();
-        let mut key = Keystroke::parse_with_os(&text, cx.platform_info().os)
+        type_character(window, character, cx)
             .expect("a Unicode character is a valid GPUI keystroke");
-        key.key_char = Some(text);
-        window.dispatch_keystroke(key, cx);
-        window.render_frame(cx);
     }
+}
+
+/// Dispatches one character as a keystroke carrying it as text, then completes a frame.
+pub(crate) fn type_character(
+    window: &mut Window,
+    character: char,
+    cx: &mut App,
+) -> Result<(), crate::InvalidKeystrokeError> {
+    let text = character.to_string();
+    let mut key = Keystroke::parse_with_os(&text, cx.platform_info().os)?;
+    key.key_char = Some(text);
+    window.dispatch_keystroke(key, cx);
+    window.render_frame(cx);
+    Ok(())
 }
 
 /// Executor-aware operations which must run outside a borrowed window update.

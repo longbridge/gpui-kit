@@ -1,11 +1,11 @@
 import { div, View, Background, type Element, type NativeElement, type Context, type BoxShadowSpec } from 'gpui-kit';
 import { Button, Spinner, Separator, Skeleton, HForm, Field, type SpinnerElement } from 'gpui-component';
 import { Clipboard, SidebarToggleButton } from 'gpui-component';
-import { TextView } from 'gpui-base';
+import { TextView, InputState as BaseInputState } from 'gpui-base';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from 'gpui-component';
 import {
   InputState, TextareaState, InputGroup, InputGroupInput, InputGroupTextarea,
-  InputGroupAddon, InputGroupButton, InputGroupText,
+  InputGroupAddon, InputGroupButton, InputGroupText, EditorState, type InputRange,
 } from 'gpui-component';
 
 function padded(element: Element): Element {
@@ -15,10 +15,23 @@ function padded(element: Element): Element {
 export default class FluentContracts extends View {
   query!: ReturnType<typeof InputState>;
   message!: ReturnType<typeof TextareaState>;
+  editor!: ReturnType<typeof EditorState>;
 
   init() {
     this.query = InputState('Search');
     this.message = TextareaState();
+    this.editor = EditorState('fn main() {}', 'rust');
+    this.editor.set_tab_size(4);
+    this.editor.set_tab_size(8, true);
+    this.editor.set_soft_wrap(true);
+    this.editor.set_selected_range({ start: 3, end: 7 });
+    const selected: InputRange = this.editor.selected_range();
+    const text: string = this.editor.value().slice(selected.start, selected.end);
+    this.editor.replace(text.toUpperCase());
+    const caret: InputRange = this.query.selected_range();
+    if (caret.start !== caret.end) throw new Error('a fresh input has a caret, not a selection');
+    const baseCaret: InputRange = BaseInputState.new({}).selected_range();
+    if (baseCaret.start !== 0) throw new Error('an empty input has its caret at the start');
   }
 
   render(_cx: Context): Element {

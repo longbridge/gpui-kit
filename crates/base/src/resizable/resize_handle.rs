@@ -235,8 +235,7 @@ impl SharedHandleState {
         self.state.get()
     }
 
-    /// Reports whether the state actually changed, so a listener repaints the
-    /// window only when there is something new to paint.
+    /// Reports whether the handle needs repainting.
     fn set(&self, state: ResizeHandleState) -> bool {
         let changed = self.state.get() != state;
         self.state.set(state);
@@ -422,6 +421,8 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         // handle, so a divider under a sheet lit up as the pointer crossed
         // where it lay; the hitbox is occluded by that sheet and says no.
         let hitbox = hitbox.clone();
+        // Refreshing the window would also redraw unrelated cached views.
+        let view = window.current_view();
 
         window.with_element_state(id.unwrap(), |state: Option<SharedHandleState>, window| {
             let state = state.unwrap_or_default();
@@ -443,13 +444,13 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
             window.on_mouse_event({
                 let state = state.clone();
                 let hitbox = hitbox.clone();
-                move |ev: &MouseDownEvent, phase, window, _| {
+                move |ev: &MouseDownEvent, phase, window, cx| {
                     if phase.bubble()
                         && ev.button == MouseButton::Left
                         && hitbox.is_hovered_at(ev.position, window)
                         && state.set(ResizeHandleState::Pressed)
                     {
-                        window.refresh();
+                        cx.notify(view);
                     }
                 }
             });
@@ -464,7 +465,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                     {
                         state.set(ResizeHandleState::Idle);
                         cx.stop_active_drag(window);
-                        window.refresh();
+                        cx.notify(view);
                     }
                     if !phase.bubble() {
                         return;
@@ -482,7 +483,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                         _ => ResizeHandleState::Idle,
                     };
                     if state.set(next) {
-                        window.refresh();
+                        cx.notify(view);
                     }
                 }
             });
@@ -493,7 +494,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                     if phase.capture() && state.get().is_active() {
                         state.set(ResizeHandleState::Idle);
                         cx.stop_active_drag(window);
-                        window.refresh();
+                        cx.notify(view);
                     }
                 }
             });
@@ -501,7 +502,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
             window.on_mouse_event({
                 let state = state.clone();
                 let hitbox = hitbox.clone();
-                move |ev: &MouseUpEvent, _, window, _| {
+                move |ev: &MouseUpEvent, _, window, cx| {
                     if !state.get().is_active() {
                         return;
                     }
@@ -515,7 +516,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                         ResizeHandleState::Idle
                     };
                     if state.set(next) {
-                        window.refresh();
+                        cx.notify(view);
                     }
                 }
             });
@@ -611,6 +612,89 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             Empty
         }
+    }
+
+    struct HandleView(Rc<Cell<ResizeHandleState>>);
+
+    impl Render for HandleView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let state = self.0.clone();
+            div().relative().size_full().child(
+                // Isolate the handle's own invalidations. GPUI's drag listener
+                // also refreshes the window on press and release.
+                resize_handle::<(), NoDrag>("edge", Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .with_appearance(Rc::new(move |handle, _, _| {
+                        state.set(handle.state());
+                        Some(div().size_full().into_any_element())
+                    })),
+            )
+        }
+    }
+
+    struct Sibling(Rc<Cell<usize>>);
+
+    impl Render for Sibling {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct CachedPair {
+        handle: gpui::AnyView,
+        sibling: gpui::AnyView,
+    }
+
+    impl Render for CachedPair {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let style = gpui::StyleRefinement::default().w(px(200.)).h(px(100.));
+            div()
+                .flex()
+                .child(self.handle.clone().cached(style.clone()))
+                .child(self.sibling.clone().cached(style))
+        }
+    }
+
+    #[gpui::test]
+    fn handle_state_changes_leave_a_cached_sibling_alone(cx: &mut TestAppContext) {
+        use ResizeHandleState::{Hovered, Idle, Pressed};
+
+        let state = Rc::new(Cell::new(Idle));
+        let renders = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, cx| CachedPair {
+            handle: cx.new(|_| HandleView(state.clone())).into(),
+            sibling: cx.new(|_| Sibling(renders.clone())).into(),
+        });
+        let draw = |cx: &mut VisualTestContext, expected| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(state.get(), expected);
+            renders.replace(0)
+        };
+        let edge = point(px(198.), px(50.));
+        let outside = point(px(250.), px(50.));
+        assert!(draw(cx, Idle) > 0);
+        assert_eq!(draw(cx, Idle), 0);
+
+        cx.simulate_mouse_move(edge, None, Modifiers::default());
+        let enter = draw(cx, Hovered);
+        cx.simulate_mouse_move(outside, None, Modifiers::default());
+        let leave = draw(cx, Idle);
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        let press = draw(cx, Pressed);
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        let release = draw(cx, Idle);
+        assert_eq!([enter, leave, press, release], [0; 4]);
+
+        // A lost button or a window exit can end a press without a mouse up.
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        assert_eq!(draw(cx, Pressed), 0);
+        cx.simulate_mouse_move(outside, None, Modifiers::default());
+        assert_eq!(draw(cx, Idle), 0);
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        assert_eq!(draw(cx, Pressed), 0);
+        cx.simulate_event(gpui::MouseExitEvent::default());
+        assert_eq!(draw(cx, Idle), 0);
     }
 
     /// A dock-shaped box: 200px along the axis, clipped to itself the way

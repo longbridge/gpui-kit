@@ -199,13 +199,14 @@ impl<T> Line<T> {
                 }
             }
             Curve::StepAfter => {
-                builder.move_to(dots[0]);
-                for (i, p) in dots.windows(2).enumerate() {
-                    builder.line_to(Point::new(p[1].x, p[0].y));
-                    // Don't draw the vertical line for the last point
-                    if i < dots.len() - 2 {
-                        builder.line_to(p[1]);
-                    }
+                // Each step runs at the previous value to the next x, then
+                // turns to the next value - the last point included, as in
+                // d3's `curveStepAfter`: without its final turn the last
+                // datum's value would never be drawn.
+                let vertices = super::step_after_vertices(&dots);
+                builder.move_to(vertices[0]);
+                for p in &vertices[1..] {
+                    builder.line_to(*p);
                 }
             }
         }

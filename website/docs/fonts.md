@@ -182,7 +182,7 @@ fn main() {
 
         Theme::update(cx, |theme| theme.font_family = "Inter Variable".into());
         open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| FontLab))
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
     });
 }
 ```

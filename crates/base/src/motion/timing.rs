@@ -152,10 +152,17 @@ impl Timing {
     }
 
     fn after_sample(&self, count: u64) -> TimingSample {
-        let iteration = count.saturating_sub(1);
+        // A zero iteration count never played an iteration, so it holds the
+        // start of the first one: Web Animations only moves the simple
+        // iteration progress to the end of an iteration when one exists.
+        let (iteration, progress) = if count == 0 {
+            (0, 0.0)
+        } else {
+            (count - 1, 1.0)
+        };
         TimingSample {
             phase: MotionPhase::After,
-            directed_progress: self.easing.sample(self.directed(iteration, 1.0)),
+            directed_progress: self.easing.sample(self.directed(iteration, progress)),
             iteration,
             active: false,
             finished: true,

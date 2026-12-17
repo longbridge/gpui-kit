@@ -78,7 +78,7 @@ impl Tab {
     /// Sets this tab's one-based position and the tab list's total size, so
     /// assistive technology can announce "tab 2 of 5".
     pub fn set_position(mut self, position: usize, size: usize) -> Self {
-        self.position_in_set = Some(position);
+        self.position_in_set = position.checked_sub(1);
         self.size_of_set = Some(size);
         self
     }
@@ -157,7 +157,9 @@ impl RenderOnce for Tab {
         // Join the enclosing tab list, if any. The handle is keyed by the
         // tab's id so focus survives rerenders and controlled selection
         // changes; the list decides which tab is the single tab stop.
-        let focus_handle = TabListScope::current().map(|registry| {
+        let registry = TabListScope::current();
+        let standalone_size = self.size_of_set.filter(|_| registry.is_none());
+        let focus_handle = registry.map(|registry| {
             let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(false)
             });
@@ -167,6 +169,7 @@ impl RenderOnce for Tab {
                 focus_handle: handle.clone(),
                 selected: self.selected,
                 disabled,
+                size_of_set: self.size_of_set,
             });
             handle
         });
@@ -192,7 +195,7 @@ impl RenderOnce for Tab {
             .when_some(self.position_in_set, |this, position| {
                 this.aria_position_in_set(position)
             })
-            .when_some(self.size_of_set, |this, size| this.aria_size_of_set(size))
+            .when_some(standalone_size, |this, size| this.aria_size_of_set(size))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 // Stopping propagation skips Div's automatic focus handler.
                 // A nested control may already have claimed the pointer focus.
@@ -226,6 +229,7 @@ impl RenderOnce for Tab {
 ///
 /// - The list is one tab stop. `Tab` enters it on the selected tab (the first
 ///   enabled tab when none is selected) and leaves it with the next `Tab`.
+///   [`Tabs::tab_stop`] can take the list out of the `Tab` order.
 /// - Left and Right move focus to the previous or next enabled tab, wrapping
 ///   at either end; in a right-to-left layout the next tab sits to the left.
 ///   A vertical list ([`Tabs::axis`]) uses Up and Down instead.
@@ -241,6 +245,8 @@ pub struct Tabs {
     base: gpui::Stateful<Div>,
     style: StyleRefinement,
     axis: Axis,
+    synthetic_children: Option<Box<dyn FnOnce(&mut gpui::A11ySubtreeBuilder)>>,
+    tab_stop: bool,
     children: SmallVec<[AnyElement; 2]>,
 }
 
@@ -251,6 +257,8 @@ impl Tabs {
             base: div().id(id.clone()),
             style: StyleRefinement::default(),
             axis: Axis::Horizontal,
+            synthetic_children: None,
+            tab_stop: true,
             children: SmallVec::new(),
             id,
         }
@@ -260,6 +268,15 @@ impl Tabs {
     /// vertical (Up/Down). Assistive technology hears the same orientation.
     pub fn axis(mut self, axis: Axis) -> Self {
         self.axis = axis;
+        self
+    }
+
+    /// Whether the list is reachable with the `Tab` key, default is true.
+    ///
+    /// When false, no tab is a tab stop: `Tab` skips the list, while a pointer
+    /// press and the arrow keys still move focus between its tabs.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
 }
@@ -272,6 +289,7 @@ struct TabEntry {
     focus_handle: FocusHandle,
     selected: bool,
     disabled: bool,
+    size_of_set: Option<usize>,
 }
 
 type TabRegistry = Rc<RefCell<Vec<TabEntry>>>;
@@ -289,6 +307,7 @@ thread_local! {
 /// matches what was rendered last.
 struct TabListScope {
     registry: TabRegistry,
+    tab_stop: bool,
     inner: AnyElement,
 }
 
@@ -333,7 +352,11 @@ impl Element for TabListScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stops(&self.registry.borrow(), window, cx);
+        if sync_tab_stops(&self.registry.borrow(), self.tab_stop, window, cx) {
+            // `window.refresh()` is ignored while drawing, so schedule the
+            // follow-up refresh on the next frame for tabs to pick up the flag.
+            window.on_next_frame(|window, _| window.refresh());
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -353,14 +376,20 @@ impl Element for TabListScope {
 
 /// Make exactly one enabled tab the list's tab stop: the focused tab while
 /// the list has focus, otherwise the selected tab, otherwise the first.
-fn sync_tab_stops(entries: &[TabEntry], window: &mut Window, cx: &mut App) {
+/// A list that is not a tab stop leaves every tab out of the `Tab` order.
+/// Returns `true` when any tab's flag changed and tabs need another render.
+fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &Window, cx: &mut App) -> bool {
     let enabled = |entry: &&TabEntry| !entry.disabled;
-    let stop = entries
-        .iter()
-        .filter(enabled)
-        .find(|entry| entry.focus_handle.is_focused(window))
-        .or_else(|| entries.iter().filter(enabled).find(|entry| entry.selected))
-        .or_else(|| entries.iter().find(|entry| !entry.disabled))
+    let stop = tab_stop
+        .then(|| {
+            entries
+                .iter()
+                .filter(enabled)
+                .find(|entry| entry.focus_handle.is_focused(window))
+                .or_else(|| entries.iter().filter(enabled).find(|entry| entry.selected))
+                .or_else(|| entries.iter().find(|entry| !entry.disabled))
+        })
+        .flatten()
         .map(|entry| entry.focus_handle.clone());
 
     let mut changed = false;
@@ -373,10 +402,7 @@ fn sync_tab_stops(entries: &[TabEntry], window: &mut Window, cx: &mut App) {
             }
         });
     }
-    // Tabs pick up their new flag when they next render.
-    if changed {
-        window.refresh();
-    }
+    changed
 }
 
 enum Step {
@@ -388,6 +414,7 @@ enum Step {
 
 fn handle_key_down(
     axis: Axis,
+    tab_stop: bool,
     registry: &TabRegistry,
     event: &KeyDownEvent,
     window: &mut Window,
@@ -443,7 +470,9 @@ fn handle_key_down(
     };
 
     window.focus(&target, cx);
-    sync_tab_stops(&registry.borrow(), window, cx);
+    if sync_tab_stops(&registry.borrow(), tab_stop, window, cx) {
+        window.refresh();
+    }
     cx.stop_propagation();
 }
 
@@ -465,7 +494,15 @@ impl InteractiveElement for Tabs {
     }
 }
 
-impl StatefulInteractiveElement for Tabs {}
+impl StatefulInteractiveElement for Tabs {
+    fn a11y_synthetic_children(
+        mut self,
+        f: impl FnOnce(&mut gpui::A11ySubtreeBuilder) + 'static,
+    ) -> Self {
+        self.synthetic_children = Some(Box::new(f));
+        self
+    }
+}
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -474,6 +511,8 @@ impl RenderOnce for Tabs {
             base,
             style,
             axis,
+            synthetic_children,
+            tab_stop,
             children,
         } = self;
 
@@ -486,14 +525,26 @@ impl RenderOnce for Tabs {
         let key_handler = {
             let registry = registry.clone();
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                handle_key_down(axis, &registry, event, window, cx);
+                handle_key_down(axis, tab_stop, &registry, event, window, cx);
             }
         };
 
         TabListScope {
-            registry,
+            registry: registry.clone(),
+            tab_stop,
             inner: tab_list(base, axis)
                 .on_key_down(key_handler)
+                // The items register during layout. Use their declared total
+                // since the group may render only part of the set.
+                .a11y_synthetic_children(move |builder| {
+                    let entries = registry.borrow();
+                    if let Some(size) = entries.iter().find_map(|entry| entry.size_of_set) {
+                        builder.parent_node().set_size_of_set(size);
+                    }
+                    if let Some(build) = synthetic_children {
+                        build(builder);
+                    }
+                })
                 .children(children)
                 .refine_style(&style)
                 .into_any_element(),
@@ -610,6 +661,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn standalone_tab_keeps_its_set_size(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut node = accesskit::Node::new(Role::Tab);
+            Tab::new("last")
+                .set_position(3, 3)
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+            assert_eq!(node.position_in_set(), Some(2));
+            assert_eq!(node.size_of_set(), Some(3));
+        });
+    }
+
+    #[gpui::test]
     fn exposes_tab_accessibility_state(cx: &mut gpui::TestAppContext) {
         type Captured = Arc<Mutex<Option<(accesskit::Node, accesskit::Node)>>>;
 
@@ -630,6 +695,7 @@ mod tests {
                         let selected = info(
                             Tab::new("selected")
                                 .selected(true)
+                                .set_position(1, 3)
                                 .accessibility_label("Account")
                                 .on_click(|_, _, _| {}),
                         );
@@ -650,6 +716,7 @@ mod tests {
 
         assert_eq!(selected.role(), Role::Tab);
         assert_eq!(selected.label(), Some("Account"));
+        assert_eq!(selected.position_in_set(), Some(0));
         assert_eq!(selected.is_selected(), Some(true));
         assert!(selected.supports_action(accesskit::Action::Click));
         assert!(!disabled.supports_action(accesskit::Action::Click));
@@ -673,6 +740,40 @@ mod tests {
         assert_eq!(tab.resolved_style().background, Some(expected.into()));
     }
 
+    #[gpui::test]
+    fn tabs_report_positions_and_list_size(cx: &mut gpui::TestAppContext) {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Tabs::new("group")
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_description("Choices")
+                    })
+                    .child(div().child(Tab::new("last").set_position(3, 3)))
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "TabList")
+            .unwrap();
+        assert_eq!(group["aria"]["description"], "Choices");
+        assert_eq!(group["aria"]["size_of_set"], 3);
+        let item = &nodes[group["children"][0].as_str().unwrap()]["aria"];
+        assert_eq!(item["role"], "Tab");
+        assert_eq!(item["position_in_set"], 2);
+        assert!(item["size_of_set"].is_null());
+    }
+
     mod keyboard {
         use super::*;
         use gpui::{FocusHandle, TestAppContext};
@@ -680,6 +781,7 @@ mod tests {
         /// Four tabs, the third disabled, between two plain focus stops.
         struct KeyHarness {
             axis: Axis,
+            tab_stop: bool,
             selected: usize,
             activated: Rc<RefCell<Vec<usize>>>,
             before: FocusHandle,
@@ -705,7 +807,12 @@ mod tests {
                 });
                 div()
                     .child(div().id("before").size(px(10.)).track_focus(&self.before))
-                    .child(Tabs::new("tabs").axis(self.axis).children(tabs))
+                    .child(
+                        Tabs::new("tabs")
+                            .axis(self.axis)
+                            .tab_stop(self.tab_stop)
+                            .children(tabs),
+                    )
                     .child(div().id("after").size(px(10.)).track_focus(&self.after))
             }
         }
@@ -734,6 +841,15 @@ mod tests {
         }
 
         fn fixture(cx: &mut TestAppContext, axis: Axis, selected: usize) -> Fixture<'_> {
+            fixture_with_tab_stop(cx, axis, selected, true)
+        }
+
+        fn fixture_with_tab_stop(
+            cx: &mut TestAppContext,
+            axis: Axis,
+            selected: usize,
+            tab_stop: bool,
+        ) -> Fixture<'_> {
             let activated: Rc<RefCell<Vec<usize>>> = Rc::default();
             let (view, cx) = cx.add_window_view({
                 let activated = activated.clone();
@@ -742,6 +858,7 @@ mod tests {
                     before.focus(window, cx);
                     KeyHarness {
                         axis,
+                        tab_stop,
                         selected,
                         activated,
                         before,
@@ -750,9 +867,12 @@ mod tests {
                 }
             });
             let after = view.read_with(cx, |this, _| this.after.clone());
-            // The second frame applies the roving tab stop chosen by the first.
+            // The first frame chooses the roving tab stop and schedules a next-frame refresh.
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
             // Enter the list from the stop before it. `Tab` itself is bound by
             // the window root; moving to the next tab stop is what it does.
             cx.update(|window, cx| window.focus_next(cx));
@@ -775,6 +895,13 @@ mod tests {
                 window.focus_next(cx);
             });
             f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+        }
+
+        #[gpui::test]
+        fn tab_skips_a_list_that_is_not_a_tab_stop(cx: &mut TestAppContext) {
+            let mut f = fixture_with_tab_stop(cx, Axis::Horizontal, 1, false);
+            f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+            assert_eq!(f.focused_tab(), None);
         }
 
         #[gpui::test]
@@ -848,6 +975,61 @@ mod tests {
             assert_eq!(f.focused_tab(), Some(1), "the next tab sits to the left");
             f.cx.simulate_keystrokes("right");
             assert_eq!(f.focused_tab(), Some(0));
+        }
+
+        #[gpui::test]
+        fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
+            let activated: Rc<RefCell<Vec<usize>>> = Rc::default();
+            let (view, cx) = cx.add_window_view({
+                let activated = activated.clone();
+                move |window, cx| {
+                    let before = cx.focus_handle().tab_stop(true);
+                    before.focus(window, cx);
+                    KeyHarness {
+                        axis: Axis::Horizontal,
+                        tab_stop: true,
+                        selected: 1,
+                        activated,
+                        before,
+                        after: cx.focus_handle().tab_stop(true),
+                    }
+                }
+            });
+            let after = view.read_with(cx, |this, _| this.after.clone());
+
+            cx.run_until_parked();
+            let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert!(
+                scheduled > 0,
+                "prepaint must schedule a follow-up frame when the tab stop changes"
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "once installed, the tab list stops requesting frames"
+            );
+
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(
+                    !after.is_focused(window),
+                    "Tab enters the tab list instead of skipping it"
+                );
+            });
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            assert_eq!(
+                *activated.borrow(),
+                vec![1],
+                "Tab landed on the selected tab"
+            );
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(after.is_focused(window));
+            });
         }
     }
 

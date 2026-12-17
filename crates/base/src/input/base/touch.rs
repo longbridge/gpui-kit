@@ -192,7 +192,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     // Whitespace or an empty field: the press places the caret,
                     // and the menu offers Paste and Select All.
                     self.move_to_with_affinity(offset, None, line_end_affinity, cx);
-                    self.selected_word_range = None;
+                    self.selected_unit = None;
                 }
                 self.selecting = true;
                 self.retain_touch_selection();
@@ -201,7 +201,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             TouchPhase::Moved => {
                 let (offset, line_end_affinity, _) = self.resolve_mouse_position(event.position);
-                if self.selected_word_range.is_some() {
+                if self.selected_unit.is_some() {
                     // The press took a word; the sweep grows it a word at a time.
                     self.select_to_with_affinity(offset, line_end_affinity, cx);
                 } else {
@@ -213,7 +213,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 self.selecting = false;
-                self.selected_word_range = None;
+                self.selected_unit = None;
                 if self.touch_selection.range.is_some() {
                     self.touch_selection.menu_open = true;
                 }
@@ -237,7 +237,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         };
         self.undo_manager.break_transaction_coalescing();
-        self.selected_word_range = None;
+        self.selected_unit = None;
         self.active_selection_mut().reversed = edge == SelectionEdge::Start;
         self.touch_selection.drag = Some(EdgeDrag::begin(edge, snapshot.edge(edge), finger));
         self.touch_selection.menu_open = false;
@@ -423,6 +423,25 @@ mod tests {
             let snapshot = state.touch_selection().expect("touch selection is live");
             assert!(snapshot.is_menu_open());
             assert!(snapshot.start().left() < snapshot.end().left());
+        });
+    }
+
+    #[gpui::test]
+    fn long_press_sweep_grows_by_whole_words(cx: &mut TestAppContext) {
+        let (input, cx) = open_input(cx, "quick select value");
+        let start = caret_at(&input, cx, 8);
+        long_press(cx, TouchPhase::Started, start, start);
+
+        let into_value = caret_at(&input, cx, 15);
+        long_press(cx, TouchPhase::Moved, start, into_value);
+        input.read_with(cx, |state, _| {
+            assert_eq!(state.selected_text().to_string(), "select value");
+        });
+
+        let into_quick = caret_at(&input, cx, 2);
+        long_press(cx, TouchPhase::Moved, start, into_quick);
+        input.read_with(cx, |state, _| {
+            assert_eq!(state.selected_text().to_string(), "quick select");
         });
     }
 

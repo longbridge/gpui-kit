@@ -901,3 +901,154 @@ impl gpui::Render for Empty {
         gpui::div()
     }
 }
+
+// `frames()` and `spin()`: repeating motion that never re-enters the script.
+// Each test runs one simulated second at the spinner's own step and counts
+// what it costs: script renders (VM), materializations (rebuilding the view's
+// elements) and redraws of the window.
+
+/// The same spinner inside an element whose opacity changes on hover: the
+/// root's layer could not honour that, so the spinner is turned in place and
+/// its view is woken per step. This is also what every spinner cost before
+/// the root layer.
+const INLINE_SPINNER: &str = r#"
+import { div, svg, View } from "gpui-kit";
+
+export default class Spinner extends View {
+  render() {
+    return div()
+      .hover((el) => el.opacity(0.9))
+      .child(svg("icons/loader.svg").size(16).spin(1000));
+  }
+}
+"#;
+
+const NATIVE_SPINNER: &str = r#"
+import { div, svg, View } from "gpui-kit";
+
+export default class Spinner extends View {
+  render() {
+    return div().child(svg("icons/loader.svg").size(16).spin(1000));
+  }
+}
+"#;
+
+const NATIVE_FRAMES: &str = r#"
+import { div, View } from "gpui-kit";
+
+export default class Spinner extends View {
+  render() {
+    return div().id("dots").frames(["⠋", "⠙", "⠹", "⠸"], 100);
+  }
+}
+"#;
+
+const IDLE: &str = r#"
+import { div, View } from "gpui-kit";
+
+export default class Idle extends View {
+  render() {
+    return div().child("idle");
+  }
+}
+"#;
+
+/// What one simulated second of a spinner costs, in the root a window shows.
+struct SpinnerCost {
+    script_renders: u64,
+    materializations: u64,
+    root_redraws: usize,
+}
+
+fn spinner_cost(cx: &mut TestAppContext, source: &str, step_ms: u64) -> SpinnerCost {
+    let (runtime, mut context, view) = script_view(cx, source);
+    let root = context.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            crate::root::ShellRoot::new(view.clone().into(), window, cx)
+        })
+    });
+    let redraws = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let _observe = context.update(|_, cx| {
+        let redraws = redraws.clone();
+        cx.observe(&root, move |_, _| redraws.set(redraws.get() + 1))
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.run_until_parked();
+    // The toast clock wakes the root on its own; count only what the
+    // spinner adds by measuring from a settled first frame.
+    let first = runtime.metrics().read();
+    redraws.set(0);
+    for _ in 0..(1000 / step_ms) {
+        context
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(step_ms));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let spent = runtime.metrics().read().since(&first);
+    SpinnerCost {
+        script_renders: spent.script_renders(),
+        materializations: spent.materializations(),
+        root_redraws: redraws.get(),
+    }
+}
+
+#[gpui::test]
+fn an_idle_view_costs_nothing_per_second(cx: &mut TestAppContext) {
+    let idle = spinner_cost(cx, IDLE, 33);
+    eprintln!(
+        "idle: script_renders={} materializations={} root_notifies={}",
+        idle.script_renders, idle.materializations, idle.root_redraws
+    );
+    assert_eq!(idle.script_renders, 0);
+    assert_eq!(idle.materializations, 0);
+}
+
+#[gpui::test]
+fn an_inline_spin_rebuilds_its_view_every_step(cx: &mut TestAppContext) {
+    let cost = spinner_cost(cx, INLINE_SPINNER, 33);
+    eprintln!(
+        "inline spin: script_renders={} materializations={} root_notifies={}",
+        cost.script_renders, cost.materializations, cost.root_redraws
+    );
+    assert_eq!(cost.script_renders, 0, "a spin never re-enters the script");
+    assert!(
+        cost.materializations >= 25,
+        "an inline spin rebuilds its view per step: {}",
+        cost.materializations
+    );
+}
+
+#[gpui::test]
+fn a_native_spin_turns_without_rebuilding_the_view(cx: &mut TestAppContext) {
+    let cost = spinner_cost(cx, NATIVE_SPINNER, 33);
+    eprintln!(
+        "native spin: script_renders={} materializations={} root_notifies={}",
+        cost.script_renders, cost.materializations, cost.root_redraws
+    );
+    assert_eq!(cost.script_renders, 0, "a spin never re-enters the script");
+    assert_eq!(
+        cost.materializations, 0,
+        "a spin in the root's content is painted by the root and never rebuilds the view"
+    );
+    assert!(
+        cost.root_redraws >= 25,
+        "the root keeps waking itself to turn the spinner: {}",
+        cost.root_redraws
+    );
+}
+
+#[gpui::test]
+fn native_frames_redraw_only_when_the_next_string_is_due(cx: &mut TestAppContext) {
+    let cost = spinner_cost(cx, NATIVE_FRAMES, 10);
+    eprintln!(
+        "native frames (100ms): script_renders={} materializations={} root_notifies={}",
+        cost.script_renders, cost.materializations, cost.root_redraws
+    );
+    assert_eq!(cost.script_renders, 0, "frames never re-enter the script");
+    assert!(
+        (9..=11).contains(&cost.materializations),
+        "a 100 ms frame list rebuilds its view ten times a second, not per display frame: {}",
+        cost.materializations
+    );
+}

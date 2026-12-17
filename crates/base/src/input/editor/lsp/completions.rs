@@ -397,24 +397,23 @@ impl InputBaseState<EditorMode> {
                 }
             }
 
-            editor
-                .update_in(cx, |editor, window, cx| {
-                    if !editor.focus_handle.is_focused(window)
-                        || editor.document_revision != revision
-                        || editor.cursor() != new_offset
-                        || editor.ime_marked_range.is_some()
-                        || editor.disabled
-                        || editor.readonly
-                    {
-                        return;
-                    }
+            crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
+                if !editor.focus_handle.is_focused(window)
+                    || editor.document_revision != revision
+                    || editor.cursor() != new_offset
+                    || editor.ime_marked_range.is_some()
+                    || editor.disabled
+                    || editor.readonly
+                {
+                    return;
+                }
 
-                    editor.extras.context_menu_content.completion.open = !completions.is_empty();
-                    editor.extras.context_menu_content.completion.items = completions;
-                    editor.extras.context_menu_content.completion.bump();
-                    cx.notify();
-                })
-                .ok();
+                editor.extras.context_menu_content.completion.open = !completions.is_empty();
+                editor.extras.context_menu_content.completion.items = completions;
+                editor.extras.context_menu_content.completion.bump();
+                cx.notify();
+            })
+            .ok();
 
             Ok(())
         });
@@ -480,7 +479,7 @@ impl InputBaseState<EditorMode> {
             background_executor.timer(debounce).await;
 
             // Now fetch the inline completion after the debounce period
-            let task = editor.update_in(cx, |editor, window, cx| {
+            let task = crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
                 // Check if cursor has moved during debounce
                 if editor.cursor() != offset {
                     return None;
@@ -505,7 +504,7 @@ impl InputBaseState<EditorMode> {
 
             let response = task.await?;
 
-            editor.update_in(cx, |editor, _window, cx| {
+            crate::input::update_in_task_window(&editor, cx, |editor, _window, cx| {
                 // Only apply if cursor still hasn't moved
                 if editor.cursor() != offset {
                     return;

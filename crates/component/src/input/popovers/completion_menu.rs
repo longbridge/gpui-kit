@@ -48,6 +48,7 @@ fn retained_highlight_ranges(
     merged
 }
 
+use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
 use crate::{
     ActiveTheme, IndexPath, Selectable, ThemeStyled as _, actions, h_flex,
     input::{
@@ -301,7 +302,6 @@ impl CompletionMenu {
             return false;
         }
 
-        cx.propagate();
         if input::Enter::is_primary(&*action) {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
@@ -311,6 +311,7 @@ impl CompletionMenu {
         } else if action.partial_eq(&input::MoveDown) {
             self.on_action_down(window, cx);
         } else {
+            cx.propagate();
             return false;
         }
 
@@ -357,11 +358,16 @@ impl CompletionMenu {
         .detach();
     }
 
-    /// Sets the trigger start offset if it is not already set.
+    /// Records the query and the offset its replacement starts at.
+    ///
+    /// The state is the source of truth for the trigger offset: it moves when
+    /// a menu is opened for another word, and keeping the first offset would
+    /// make accepting the new item replace from the previous word. The
+    /// overlay may never see the menu in between close and reopen, because a
+    /// fast provider answers within the same update as the keystroke that
+    /// closed it, so the offset is assigned rather than latched.
     pub(crate) fn update_query(&mut self, start_offset: usize, query: impl Into<SharedString>) {
-        if self.trigger_start_offset.is_none() {
-            self.trigger_start_offset = Some(start_offset);
-        }
+        self.trigger_start_offset = Some(start_offset);
         self.query = query.into();
     }
 
@@ -434,10 +440,11 @@ impl Render for CompletionMenu {
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
-                let max_width = configured_max.min(window.bounds().size.width - anchor.x);
+                let right = beyond_window_area(window)
+                    .map_or(window.bounds().size.width, |area| area.right());
+                let max_width = configured_max.min(right - anchor.x);
                 let vertical_layout =
-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
-                        > window.bounds().size.width;
+                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP > right;
 
                 let selected_documentation = list
                     .read(cx)
@@ -494,6 +501,7 @@ impl Render for CompletionMenu {
             },
         ))
         .with_priority(gpui_base::POPUP_PRIORITY)
+        .extend_beyond_window(cx)
         .into_any_element()
     }
 }
@@ -501,6 +509,23 @@ impl Render for CompletionMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct EditorHarness {
+        editor: Entity<EditorState>,
+        propagated_down: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for EditorHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let propagated_down = self.propagated_down.clone();
+            div()
+                .size_full()
+                .on_action(move |_: &input::MoveDown, _, _| {
+                    propagated_down.set(propagated_down.get() + 1);
+                })
+                .child(crate::input::Editor::new(&self.editor))
+        }
+    }
 
     #[test]
     fn highlight_ranges_are_ordered_and_do_not_overlap() {
@@ -564,5 +589,87 @@ mod tests {
             assert_eq!(completion.items[0].label, "const");
         });
         drop(menu);
+    }
+
+    #[gpui::test]
+    fn one_down_selects_the_next_completion(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let propagated_down = Rc::new(std::cell::Cell::new(0));
+        let count = propagated_down.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: count,
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_completion_items(
+                    0,
+                    "",
+                    ["alpha", "beta", "gamma"]
+                        .into_iter()
+                        .map(|label| CompletionItem {
+                            label: label.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(
+            propagated_down.get(),
+            0,
+            "completion navigation is handled by its menu"
+        );
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.value().trim().to_string()),
+            "beta"
+        );
+    }
+
+    #[gpui::test]
+    fn one_down_does_not_propagate_from_the_code_action_menu(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let propagated_down = Rc::new(std::cell::Cell::new(0));
+        let count = propagated_down.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: count,
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_code_actions(
+                    vec![gpui_base::input::CodeActionItem {
+                        provider_id: "test".into(),
+                        action: lsp_types::CodeAction {
+                            title: "Fix".into(),
+                            ..Default::default()
+                        },
+                    }],
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down");
+
+        assert_eq!(
+            propagated_down.get(),
+            0,
+            "code-action navigation is handled by its menu"
+        );
     }
 }

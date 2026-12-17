@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_component_story::{Gallery, create_new_window, init};
 use gpui_kit::assets::AllAssets;
 

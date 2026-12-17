@@ -15,7 +15,10 @@ use super::{
     layout::{self, GridArea},
     state::{DragGridItem, GridDrag, GridGesture, GridLayoutState, GridMetrics},
 };
-use crate::{StyledExt as _, Transition, actions::Cancel, state_style::StateStyle, transition};
+use crate::{
+    A11yDisabledExt as _, StyledExt as _, Transition, actions::Cancel, state_style::StateStyle,
+    transition,
+};
 
 /// The side of the square, at an item's trailing-bottom corner, that the
 /// pointer resizes the item by.
@@ -467,7 +470,6 @@ impl RenderOnce for GridLayout {
                 .role(Role::Group)
                 .aria_label(self.accessibility_label)
                 .key_context(CONTEXT)
-                .track_focus(&focus_handle)
                 .relative()
                 .w_full()
                 .h(height)
@@ -576,7 +578,8 @@ impl RenderOnce for GridLayout {
                             },
                         )
                         .children(rendered),
-                ),
+                )
+                .track_control_focus(&focus_handle),
         )
     }
 }

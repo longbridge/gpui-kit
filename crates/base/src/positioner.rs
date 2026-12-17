@@ -10,7 +10,7 @@ use gpui::{
     Position, Size, Style, Window, point, px,
 };
 
-use crate::{LayoutDirection, Placement};
+use crate::{LayoutDirection, Placement, beyond_window::beyond_window_area};
 use std::{cell::Cell, rc::Rc};
 
 /// Alignment of a popup along the side it is placed on.
@@ -217,6 +217,22 @@ fn boundary_margin(
         bottom: margin.bottom.max(viewport_size.height - boundary.bottom()),
         left: margin.left.max(boundary.left()),
     }
+}
+
+/// `margin` kept inside `area`, a layer's room beyond its window in window
+/// coordinates, expressed as the viewport size and margin the resolver takes:
+/// a viewport that ends where `area` does, with margins that start where it
+/// starts.
+fn area_limits(area: Bounds<Pixels>, margin: Pixels) -> (Size<Pixels>, Edges<Pixels>) {
+    (
+        Size::new(area.right(), area.bottom()),
+        Edges {
+            top: area.top() + margin,
+            right: margin,
+            bottom: margin,
+            left: area.left() + margin,
+        },
+    )
 }
 
 /// The part of the window's viewport that is frame rather than content, per
@@ -454,18 +470,25 @@ impl Element for Positioner {
         }
 
         let popup_size = (child_max - child_min).into();
-        let frame = frame_insets(
-            window.window_decorations(),
-            window.client_inset().unwrap_or(px(0.)),
-        );
         let mut strategy = self.strategy;
         if let (Strategy::Corner { position, .. }, Some(tracked)) =
             (&mut strategy, &self.corner_position)
         {
             *position = tracked.get();
         }
-        let viewport_size = window.viewport_size();
-        let margin = frame.map(|inset| *inset + self.margin);
+        // A layer shown beyond the window fits the area around it instead,
+        // where the window's frame takes no room.
+        let (viewport_size, margin) = match beyond_window_area(window) {
+            Some(area) => area_limits(area, self.margin),
+            None => (
+                window.viewport_size(),
+                frame_insets(
+                    window.window_decorations(),
+                    window.client_inset().unwrap_or(px(0.)),
+                )
+                .map(|inset| *inset + self.margin),
+            ),
+        };
         let position = resolve_in(
             strategy,
             popup_size,
@@ -556,6 +579,34 @@ mod tests {
 
         assert_eq!(position.placement, Some(Placement::Top));
         assert_eq!(position.bounds.bottom(), px(200.));
+    }
+
+    /// A layer shown beyond the window keeps the side it prefers where the
+    /// area around the window has room, and clamps to the area's edges.
+    #[test]
+    fn an_area_beyond_the_window_replaces_the_viewport() {
+        // The 500x400 viewport, in an area reaching 50 above it, 100 before
+        // it and 200 past its bottom.
+        let area = Bounds::new(point(px(-100.), px(-50.)), Size::new(px(800.), px(650.)));
+        let (viewport_size, margin) = area_limits(area, MARGIN);
+        let below = |width: f32| {
+            resolve(
+                Strategy::Side {
+                    trigger_bounds: trigger(10., 380., 40., 20.),
+                    placement: Some(Placement::Bottom),
+                    align: Align::End,
+                    offset: px(0.),
+                },
+                Size::new(px(width), px(100.)),
+                viewport_size,
+                margin,
+            )
+        };
+
+        let position = below(80.);
+        assert_eq!(position.placement, Some(Placement::Bottom));
+        assert_eq!(position.bounds.origin, point(px(-30.), px(400.)));
+        assert_eq!(below(200.).bounds.left(), area.left() + MARGIN);
     }
 
     #[test]

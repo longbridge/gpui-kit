@@ -197,6 +197,92 @@ fn dock_story_materializes_real_panels_dock_and_tabs(cx: &mut TestAppContext) {
     });
 }
 
+/// The resize edge never ended the resize it started, so base never settled
+/// it and a script never heard `layout_changed` for it.
+#[gpui::test]
+fn a_dock_resize_edge_reports_each_finished_resize(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::components::init);
+    let runtime = gpui_shell::components::new_isolated_runtime().expect("runtime");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/js_story");
+    let loaded = runtime
+        .load_application(&root, "fixtures/dock-resize.js")
+        .expect("load dock resize fixture");
+    let mounted = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let capture = mounted.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime
+            .mount_application(&loaded, window, cx)
+            .expect("mount dock resize fixture");
+        *capture.borrow_mut() = Some(view.clone());
+        ScriptRoot(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = mounted.borrow().clone().unwrap();
+    let draw = |context: &mut VisualTestContext| {
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|_, cx| {
+            assert_eq!(view.read(cx).build_error(), None);
+            view.read(cx).snapshot().unwrap().debug_tree()
+        })
+    };
+    // The script re-renders on `layout_changed`, so this reads the dock as it
+    // was when it last reported a change.
+    let state = |context: &mut VisualTestContext| {
+        let tree = draw(context);
+        let field = |label: &str| {
+            tree.split(label)
+                .nth(1)
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or_else(|| panic!("no {label:?} in {tree}"))
+        };
+        (field("Layout changes: "), field("left: "))
+    };
+    // The edge is the left dock's last 4px, in a dock area at the window's
+    // left edge.
+    let edge = |width: usize| point(px(width as f32 - 2.), px(200.));
+    let left = gpui::MouseButton::Left;
+    let none = Modifiers::default();
+
+    draw(&mut context);
+    let (before, width) = state(&mut context);
+    assert_eq!(width, 200);
+
+    let start = edge(width);
+    context.simulate_mouse_down(start, left, none);
+    context.simulate_mouse_move(start + point(px(6.), px(0.)), left, none);
+    context.simulate_mouse_move(start + point(px(40.), px(0.)), left, none);
+    context.simulate_mouse_up(start + point(px(40.), px(0.)), left, none);
+    let (changes, width) = state(&mut context);
+    assert_eq!(changes, before + 1);
+    assert!(width > 200, "the drag resized the dock: {width}");
+
+    // A release outside the window never arrives; the next move without the
+    // button settles the resize instead, at the last position with it down.
+    let start = edge(width);
+    context.simulate_mouse_down(start, left, none);
+    context.simulate_mouse_move(start + point(px(6.), px(0.)), left, none);
+    context.simulate_mouse_move(start + point(px(30.), px(0.)), left, none);
+    context.simulate_mouse_move(start + point(px(60.), px(0.)), None, none);
+    context.simulate_mouse_move(start + point(px(90.), px(0.)), None, none);
+    let (changes, width) = state(&mut context);
+    assert_eq!(changes, before + 2);
+    assert_eq!(width, f32::from(start.x + px(30.)) as usize);
+
+    // Had the moves without the button gone on resizing, the edge would not
+    // be where the reported width puts it, and this drag would miss it.
+    let start = edge(width);
+    context.simulate_mouse_down(start, left, none);
+    context.simulate_mouse_move(start + point(px(6.), px(0.)), left, none);
+    context.simulate_mouse_move(start + point(px(10.), px(0.)), left, none);
+    context.simulate_mouse_up(start + point(px(10.), px(0.)), left, none);
+    assert_eq!(
+        state(&mut context),
+        (before + 3, f32::from(start.x + px(10.)) as usize)
+    );
+}
+
 #[gpui::test]
 fn every_registered_story_example_materializes(cx: &mut TestAppContext) {
     cx.update(gpui_shell::components::init);

@@ -13,6 +13,7 @@ extern crate gpui_fast as gpui;
 #[cfg(all(feature = "gpui-fast", test))]
 extern crate gpui_fast_platform as gpui_platform;
 
+mod a11y_cache;
 mod a11y_disabled;
 mod accordion;
 pub mod actions;
@@ -22,6 +23,7 @@ pub mod animation;
 pub mod async_util;
 mod auto_scroll;
 mod avatar;
+mod beyond_window;
 mod button;
 mod calendar;
 mod checkbox;
@@ -65,6 +67,7 @@ mod radio;
 mod radio_group;
 mod reduce_motion;
 mod resizable;
+mod reveal_tab_focus;
 mod root;
 mod scroll_bounce;
 mod scrollable_mask;
@@ -124,7 +127,12 @@ pub use element_ext::ElementExt;
 // Shared with `gpui-component`'s rows (menu items, command palette); not a
 // public API.
 #[doc(hidden)]
+pub use a11y_cache::cached_unless_a11y;
+#[doc(hidden)]
 pub use a11y_disabled::A11yDisabledExt;
+#[doc(hidden)]
+pub use beyond_window::popups_beyond_window;
+pub use beyond_window::set_popups_beyond_window;
 pub use event::{InteractiveElementExt, OngoingScrollExt};
 pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
@@ -203,10 +211,11 @@ pub use switch::{
 pub use table::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 pub use tabs::{Tab, TabStyles, Tabs};
 pub use text::{
-    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, TableData,
-    TaskToggleEvent, Text, TextView, TextViewDefaults, TextViewMotion, TextViewPlugin,
-    TextViewState, TextViewStyle, html, markdown, markdown_ast,
+    CaretAffinity, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode,
+    MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
+    SelectionFormat, SourceHit, TableData, TaskToggleEvent, Text, TextView, TextViewDefaults,
+    TextViewMotion, TextViewPlugin, TextViewSelection, TextViewState, TextViewStyle, html,
+    markdown, markdown_ast,
 };
 pub use text_selection::{
     TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,

@@ -16,6 +16,7 @@ use crate::actions::{Cancel, Confirm};
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
+const MAX_DIALOG_PRIORITY: usize = crate::POPUP_PRIORITY - 2;
 type Decision = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type Closed = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type CloseRequest = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -31,6 +32,7 @@ pub enum DialogChangeReason {
     Imperative,
 }
 
+/// Shared imperative handle for reading and changing a [`Dialog`]'s open state.
 #[derive(Clone)]
 pub struct DialogHandle {
     open: Rc<Cell<bool>>,
@@ -47,9 +49,13 @@ impl DialogHandle {
     pub fn is_open(&self) -> bool {
         self.open.get()
     }
+    /// Open the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         self.set_open(true, DialogChangeReason::Imperative, window, cx);
     }
+    /// Close the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
         self.set_open(false, DialogChangeReason::Imperative, window, cx);
     }
@@ -127,6 +133,7 @@ pub struct Dialog {
     role: Role,
     accessibility_label: Option<SharedString>,
     accessibility_description: Option<SharedString>,
+    layer_id: usize,
     layer: usize,
     keyboard: bool,
     overlay_closable: bool,
@@ -430,6 +437,7 @@ impl Dialog {
             role: Role::Dialog,
             accessibility_label: None,
             accessibility_description: None,
+            layer_id: 0,
             layer: 0,
             keyboard: true,
             overlay_closable: true,
@@ -458,6 +466,27 @@ impl Dialog {
         self.handle = Some(handle);
         self
     }
+    /// Register a callback for the dialog's open and close actions.
+    ///
+    /// [`DialogHandle::open`] and [`DialogHandle::close`] call this
+    /// synchronously when the state changes. Updating the same entity from
+    /// both the caller and the callback can panic. Use [`Window::defer`] when
+    /// the callback needs to update the entity already being updated:
+    ///
+    /// ```ignore
+    /// let view = cx.entity().downgrade();
+    /// Dialog::new(cx)
+    ///     .handle(self.dialog.clone())
+    ///     .on_open_change(move |open, _reason, window, cx| {
+    ///         let view = view.clone();
+    ///         window.defer(cx, move |_, cx| {
+    ///             let _ = view.update(cx, |this, cx| {
+    ///                 this.dialog_open = open;
+    ///                 cx.notify();
+    ///             });
+    ///         });
+    ///     })
+    /// ```
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, DialogChangeReason, &mut Window, &mut App) + 'static,
@@ -506,7 +535,12 @@ impl Dialog {
         self
     }
     #[doc(hidden)]
-    pub fn layer(mut self, index: usize, topmost: bool) -> Self {
+    pub fn layer(self, index: usize, topmost: bool) -> Self {
+        self.stacked_layer(index, index, topmost)
+    }
+    #[doc(hidden)]
+    pub fn stacked_layer(mut self, id: usize, index: usize, topmost: bool) -> Self {
+        self.layer_id = id;
         self.layer = index;
         self.topmost = topmost;
         self
@@ -563,7 +597,7 @@ impl RenderOnce for Dialog {
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
                 div()
-                    .id(("dialog-host", self.layer))
+                    .id(("dialog-host", self.layer_id))
                     .test_support()
                     .absolute()
                     .top_0()
@@ -590,7 +624,7 @@ impl RenderOnce for Dialog {
                         this.a11y_synthetic_children(|builder| builder.parent_node().set_modal())
                     })
                     .track_focus(&self.focus)
-                    .focus_trap(format!("dialog-{}", self.layer), &self.focus)
+                    .focus_trap(format!("dialog-{}", self.layer_id), &self.focus)
                     .when(self.keyboard, |this| this.key_context(CONTEXT))
                     .map(|this| {
                         let request_cancel = request_close.clone();
@@ -668,7 +702,7 @@ impl RenderOnce for Dialog {
                     .refine_style(&self.style),
             ),
         )
-        .with_priority(10 + self.layer)
+        .with_priority((10 + self.layer).min(MAX_DIALOG_PRIORITY))
         .into_any_element()
     }
 }

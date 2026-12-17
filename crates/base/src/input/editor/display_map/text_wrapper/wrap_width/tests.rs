@@ -843,3 +843,31 @@ fn summed_and_shaped_paths_agree_on_tabs_after_text_that_ends_on_a_stop(cx: &mut
         }
     });
 }
+
+/// Soft wrap turned on before the first layout wraps the text the input has then. Text replaced
+/// before that layout must not keep those rows: the first layout of a shorter text used to replace
+/// only as many rows as it has lines, leaving the rest, and reading them panicked.
+#[gpui::test]
+fn text_replaced_before_the_first_layout_drops_rows_wrapped_for_the_old_text(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let long = Rope::from("one\ntwo\nthree\nfour\nfive\nsix\n");
+        let short = Rope::from("a\n\nb");
+        let mut wrapper = TextWrapper::new(font("test"), px(14.), None);
+        wrapper.set_default_text(&long);
+        wrapper.set_wrap_width(Some(px(0.)), cx);
+        wrapper.set_default_text(&short);
+        wrapper.prepare_if_need(&short, cx);
+
+        assert_eq!(wrapper.lines_count(), short.lines_len());
+        for row in 0..short.lines_len() {
+            let line = short.slice_line(row).to_string();
+            assert_eq!(
+                wrapper.line(row).unwrap().len(),
+                line.trim_end_matches('\n').len(),
+                "row {row}"
+            );
+        }
+    });
+}

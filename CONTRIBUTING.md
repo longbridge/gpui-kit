@@ -16,15 +16,11 @@ Changes to GPUI's core APIs or platform behavior should be contributed upstream.
 
 Extensions that can be implemented on top of GPUI without modifying it are welcome in GPUI Kit.
 
-The gpui-pre crates provide version-aligned releases of upstream GPUI. They must remain compatible with upstream and must not carry behavioral patches, so that we can continue updating directly from upstream and use the official GPUI crates when appropriate.
+The default runtime uses exact, matching releases from [standalone GPUI](https://github.com/zed-industries/gpui). Keep the existing `gpui-pre` feature name for compatibility; it now selects the official runtime. Use Rust 1.100 or newer for this dependency generation.
 
-The `gpui-pre` crates publish version-aligned snapshots of upstream GPUI, not a separately developed version.
+The snapshot proc macros remain a compatibility layer so Kit-only consumers do not need new imports or crate aliases. A separate unpublished adapter connects the native examples to the existing HTTP transport. Neither compatibility layer uses the old GPUI runtime. Keep their snapshot versions aligned as a separate family.
 
-Our automated process checks Zed's crates/gpui* weekly and publishes a new snapshot when upstream changes are detected. Before publishing, the snapshot is built and tested against GPUI Kit; the result is reported on the release, and the snapshot is published either way.
-
-GPUI Kit pins the `gpui-pre` crates to an exact version (`=x.y.z`) in the workspace `Cargo.toml`, and the published `gpui-kit` crates carry that requirement to crates.io. A gpui-kit release therefore keeps building against the snapshot it was tested with, and a new snapshot only reaches applications through a gpui-kit release that bumps the pin. CI rejects a requirement that is not exact (`bun script/check-gpui-pin.ts`).
-
-To move GPUI Kit to a new snapshot, change the `=x.y.z` requirement of every `gpui-pre-*` crate in the workspace `Cargo.toml`, run `cargo update` for those crates, and adapt GPUI Kit to any upstream API change in the same pull request. We adapt GPUI Kit to upstream rather than patching GPUI or maintaining downstream behavior.
+When updating, upgrade the official pins together, update Cargo.lock, run both backend lanes, and check the isolated consumer under `tests/fixtures/kit-only`. The exact-pin guard checks both families. Adapt Kit to official GPUI rather than forking the runtime.
 
 This process allows the community to follow GPUI development with tested releases while keeping GPUI Kit aligned with upstream and compatible with official GPUI crates.
 
@@ -72,11 +68,102 @@ and open a pull request. Concrete code often communicates a problem more
 efficiently than a long discussion. A pull request is still subject to review
 and is not a guarantee that the proposed change will be accepted.
 
+## API Compatibility
+
+From 1.0, the published crates (`gpui-kit`, `gpui-base`, `gpui-component`,
+`gpui-component-macros`, `gpui-kit-assets`, `gpui-webview`, `gpui-fps`,
+`gpui-shell`) follow semantic versioning. Every pull request is checked against
+these rules; the release notes of every version say how it affects applications.
+
+### What the promise covers
+
+- **Kit-owned API** is every public item a GPUI Kit crate defines: types,
+  functions, builder methods, actions, traits, macros, Cargo features, theme
+  schema keys, JavaScript methods and TypeScript declarations of `gpui-shell`.
+  Within 1.x it stays source compatible: code that compiles against 1.0 keeps
+  compiling against every later 1.x release.
+- **Re-exported GPUI API** (`gpui_kit::*`: `App`, `Window`, `Entity`, `div()`,
+  the styling methods and so on) is GPUI's API and follows GPUI's versioning.
+  GPUI is still 0.x. The Kit does not promise that GPUI items never change; it
+  promises *when* they may change and that every change is documented (see
+  below).
+- **Not covered**: items marked `#[doc(hidden)]`, items under a module or
+  feature documented as unstable or internal, the exact pixels of the default
+  styles, and private dependencies the Kit does not re-export.
+
+### Rules for pull requests
+
+1. **No breaking change to Kit-owned API in 1.x.** Do not remove, rename or
+   change the signature of a public item, add a required trait method or an
+   associated type, add a variant to an exhaustive public enum, add a field to a
+   public struct with `pub` fields that is not `#[non_exhaustive]`, tighten a
+   generic bound, or rename or remove a Cargo feature. If the change is needed,
+   add the new form next to the old one and deprecate the old one.
+2. **Deprecate, do not remove.** Mark the old item `#[deprecated(since = "1.x.0",
+   note = "use ... instead")]` and keep it working until the next major version.
+3. **Design types to grow.** Follow the "Public Data Types Across the Seam" rules
+   in `docs/ARCHITECTURE.md`: private fields behind builders and readers, and
+   `#[non_exhaustive]` with `Default` or a constructor on every public struct
+   that has deliberate `pub` fields. Mark a new public enum `#[non_exhaustive]`
+   when it may gain variants (as `IconName` is). Public enums that existed before
+   1.0 without it are frozen: add behavior through new methods, builders or types
+   instead of new variants.
+4. **Visible behavior is part of the contract.** A fix that changes focus order,
+   keyboard handling, emitted events, defaults or layout an application can
+   observe is allowed in a minor release, but the pull request says so under
+   `## Behavior Changes`, and the release notes list it. Prefer an opt-in for
+   large behavior changes.
+5. **Describe every API change.** List additions under `## Public API` and any
+   change to an existing item under `## Breaking Changes` (see
+   [Describe public API changes](#describe-public-api-changes)). Public API
+   design is reviewed before the implementation is merged.
+6. **Same API on both backends.** Every Kit API compiles and behaves the same on
+   official GPUI and on GPUI Fast. Where the backends differ internally, absorb
+   the difference in the Kit (with `cfg`) instead of exposing it.
+
+### Upgrading GPUI and GPUI Fast
+
+- Official GPUI is pinned exactly (`=x.y.z`) so an application that also
+  depends on `gpui` resolves to the same runtime as the Kit.
+- Moving to a GPUI release that changes any API an application can see —
+  including re-exported items — happens **only in a 1.x minor release**, never
+  in a patch release. The Kit's own API stays compatible across the upgrade.
+- The release notes of that minor release have a `GPUI upgrade` section that
+  lists the GPUI changes applications will see and the migration step for each,
+  with a `diff` where code must change.
+- A GPUI or GPUI Fast patch release with no API change (a bug or security fix)
+  may ship in a Kit patch release.
+- GPUI Fast only takes performance work and bug fixes, and keeps its API close to
+  upstream GPUI so applications can switch backends with a Cargo feature.
+
+### Other changes outside the Kit's control
+
+Some changes come from outside the Kit even within 1.x. Keep them to minor
+releases and name them in the release notes:
+
+- raising the minimum supported Rust version, which follows the GPUI release in
+  use;
+- raising the minimum supported OS version or system library, when GPUI or a
+  platform SDK requires it;
+- upgrading a re-exported or public dependency (for example `lsp-types` or
+  `tree-sitter`) to a new incompatible version.
+
+If a security issue can only be fixed by breaking an API, the fix may ship in a
+1.x release; its release notes explain the break and the migration.
+
+### Checking a release
+
+Before tagging, compare the public API of each crate with the previous release
+(for example with `cargo semver-checks` or `cargo public-api diff`) under both
+the default and the `gpui-fast` configuration. Any reported break is either
+fixed or, for the exceptions above, documented in the release notes.
+
 ## Code Style
 
 Before you start to write code, please read the existing code to follow the same coding style and code organization.
 
 - Inspired by existing code or refer to macOS/Windows controls API design to name your functions, properties, structs etc.
+- When writing or revising documentation in `website/`, follow the [Documentation Guide](docs/DOCUMENTATION.md) so pages stay scannable for humans and structured for AI agents, and update both `en` and `zh-CN` versions together.
 
 ## Development and Testing
 
@@ -175,21 +262,15 @@ Use `samply record` command to start rust development, and do some operations in
 
 When we are ready to release a new version, please follow the steps below:
 
-Before every release, query crates.io for the latest non-yanked stable
-`gpui-pre` and `gpui-fast` versions and update both families together in the
-workspace manifest and Cargo.lock. Keep the `gpui-pre-*` snapshot requirements
-exact, including the matching platform, Web, macros and sum-tree packages;
-check independently versioned crates such as `gpui-pre-reqwest` separately.
-Verify both the default and GPUI Fast builds after updating. If the dependencies
-are already current, record the versions checked. Do not publish a release
-with either backend left on an older published version.
+Before a release, verify the exact official GPUI family and Fast against the versions tested in CI. Separately verify the exact snapshot compatibility dependencies (the reqwest fork has its own version line). Update Cargo.lock along with the pins and repeat the Kit-only consumer check. Do not bump the compatibility libraries in isolation without checking the supported official runtime.
 
-A patch release may change behavior, but must preserve source compatibility
-with the previous release, including public struct literals and associated
-types. Check the public APIs before tagging; defer incompatible changes rather
-than publishing them in a patch release. An explicitly authorized upstream GPUI
-API migration is an exception: document its changed signatures and migration
-steps in the release notes while preserving Kit-owned API compatibility.
+Follow [API Compatibility](#api-compatibility). A patch release may change
+behavior, but must preserve source compatibility with the previous release,
+including public struct literals and associated types, and must not move to a
+GPUI release that changes API. Check the public APIs before tagging; defer
+incompatible changes to the next major version rather than publishing them. A
+GPUI upgrade goes in a minor release, with its changes and migration steps in
+the release notes.
 
 Publish `gpui-shell` after its workspace dependencies. Its QuickJS binding,
 JIT runtime and standard modules must use matching crates.io releases, without
