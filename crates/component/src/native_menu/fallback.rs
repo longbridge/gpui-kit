@@ -126,7 +126,7 @@ impl Render for FallbackMenuOverlay {
                         .snap_to_window_with_margin(px(8.))
                         .child(active.menu.clone()),
                 )
-                .with_priority(gpui_base::POPUP_PRIORITY),
+                .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY)),
             );
         }
         root

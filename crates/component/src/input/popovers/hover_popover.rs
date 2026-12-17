@@ -139,7 +139,7 @@ impl Element for Popover {
             content_builder: self.content_builder.clone(),
             content: None,
         })
-        .with_priority(gpui_base::POPUP_PRIORITY)
+        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
         .extend_beyond_window(cx)
         .into_any_element();
         (layer.request_layout(window, cx), Some(layer))

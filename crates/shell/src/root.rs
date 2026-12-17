@@ -22,8 +22,8 @@ use gpui::{
     actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
-    ColorTokens, Dialog, POPUP_PRIORITY, Placement, RadiusTokens, Sheet, SpacingTokens,
-    StyledExt as _, TextSelection, TextSelectionLayer, Theme, Toast, ToastManager, ToastMotion,
+    ColorTokens, Dialog, Placement, RadiusTokens, Sheet, SpacingTokens, StyledExt as _,
+    TOP_PRIORITY, TextSelection, TextSelectionLayer, Theme, Toast, ToastManager, ToastMotion,
     ToastOptions, ToastStack, ToastStackState, TooltipOverlay, TooltipTransition,
     active_focus_trap,
     animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
@@ -54,10 +54,11 @@ const TOAST_VISIBLE_LIMIT: usize = 3;
 
 /// Paint priority of the toast layer.
 ///
-/// Above [`POPUP_PRIORITY`] because a toast reports the outcome of the action
-/// the user just took, and an open dropdown or dialog is exactly the situation
-/// where that outcome matters most. It is the one layer that is never occluded.
-const TOAST_PRIORITY: usize = POPUP_PRIORITY + 1;
+/// Above every dialog and popup because a toast reports the outcome of the
+/// action the user just took, and an open dropdown or dialog is exactly the
+/// situation where that outcome matters most. It is the one layer that is never
+/// occluded.
+const TOAST_PRIORITY: usize = TOP_PRIORITY;
 
 /// Width of the toast column. The single geometric constant in this module:
 /// toasts are anchored to a viewport corner, so unlike every other overlay here

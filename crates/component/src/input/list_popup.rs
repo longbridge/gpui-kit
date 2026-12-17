@@ -446,7 +446,7 @@ fn popup(
             .child(list.render(size, side.items_max_h(rems(20.).into()))),
         cx,
     ))
-    .with_priority(gpui_base::POPUP_PRIORITY)
+    .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
     .extend_beyond_window(cx)
     .into_any_element()
 }
