@@ -1,121 +1,50 @@
 # Documentation Guide
 
-This guide defines how GPUI Kit writes and organizes documentation in `website/`.
-It applies to every documentation pull request, whether drafted by hand or with
-AI assistance.
+Rules for writing and maintaining documentation in `website/` (both `en` and `zh-CN`). Applies to all PRs—human or AI-assisted.
 
-## Core Thesis: Readable by Humans and AI
+## 1. One Page, One Role (Diátaxis)
 
-GPUI Kit documentation serves two readers from the same source files:
+Every page has one primary job. Do not mix tutorial steps with exhaustive configuration specs.
 
-1. **Humans** learning GPUI Kit, scanning for a task recipe, or looking up an API
-   in the browser.
-2. **AI agents** selecting pages from `/llms.txt`, reading individual `.md`
-   endpoints, or consuming `/llms-full.txt`.
-
-Human readability and AI accuracy are not in tension—they reinforce each other:
-
-- **Humans** lose focus when a page dumps every caveat, edge case, and
-  alternative backend into dense walls of prose before showing a working result.
-- **AI agents** misapply rules when scope boundaries are buried in long
-  paragraphs, when pages duplicate conflicting examples, or when `llms.txt`
-  flattens unrelated topics into one alphabetical list.
-
-Write clear, well-scoped, structured Markdown so a human can learn smoothly and
-an agent can extract exact facts without guesswork.
-
-## One Page, One Primary Role (Diátaxis)
-
-Every page should know its primary role and stay faithful to it:
-
-| Role | Reader's goal | What belongs here | Examples |
+| Role | Reader's goal | Belongs here | Examples |
 | --- | --- | --- | --- |
-| **Tutorial** | Get a first working result and build intuition | A single happy path, short steps, immediate visible feedback, a clear mental model | `getting-started.md` |
-| **How-to Guide** | Complete a specific practical task | Prerequisites, copyable commands, minimal working snippet, compact troubleshooting | `installation.md`, `assets.md`, `packaging.md`, `test.md` |
-| **Explanation** | Understand how and why a mechanism works | Core mental model, visual diagram, contrast with adjacent concepts, one focused example | `entity.md`, `context.md`, `render.md`, `window.md` |
-| **Reference** | Look up exact behavior, options, or rules | Structured tables, exact signatures, feature matrices, complete caveats | `component/*.md`, `base/**/*.md`, `faq.md`, `comparison.md` |
+| **Tutorial** | Get a first working result and core mental model | Single happy path, short steps, immediate feedback, diagram | `getting-started.md` |
+| **How-to Guide** | Complete one practical task | Prerequisites, copyable commands, minimal snippet, short troubleshooting table | `installation.md`, `assets.md`, `packaging.md`, `test.md` |
+| **Explanation** | Understand why and how a mechanism works | Mental model, diagram, comparison with adjacent concepts, one focused example | `entity.md`, `context.md`, `render.md`, `window.md` |
+| **Reference** | Look up exact behavior, options, or caveats | Tables, signatures, feature matrices, complete constraints | `component/*.md`, `base/**/*.md`, `faq.md`, `comparison.md` |
 
-Do not turn a Tutorial into a defensive specification. If a beginner does not
-need a detail to complete the task—such as direct `gpui-pre` dependency flags or
-feature-unification subtleties—move it out of the critical path (into an
-optional section at the bottom, a `<details>` block, or a dedicated Reference
-or FAQ page) and link to it.
+Move out-of-scope details (such as `gpui-fast` backend tuning, `gpui-pre` snapshots, or direct-GPUI `font-kit` setup) to a dedicated Reference/FAQ page and leave a single link in the main path.
 
-## Writing for Humans
+## 2. Scannability and Pruning
 
-1. **Lead with the outcome.** Open each page with 1–2 sentences saying what the
-   reader will build, configure, or understand, plus when to skip the page.
-2. **Keep paragraphs short.** Aim for 2–4 lines per paragraph. When explaining a
-   sequence, use a numbered list. When comparing choices, features, or symptoms,
-   use a Markdown table or bullets instead of a paragraph.
-3. **Maintain a clear storyline.** Define a term the first time a reader meets
-   it (for example `gpui-pre` or `Root`), or defer it until it is needed. Do not
-   interrupt a newcomer's flow with internal repository workflows (such as
-   overwriting `examples/hello_world/src/main.rs`) when they can run code in
-   their own project.
-4. **Do not duplicate canonical examples.** Put a complete example in one
-   canonical page and link to it elsewhere so copies do not drift or force
-   readers to read the same code twice.
-5. **Show mental models visually.** Use theme-aware inline SVG diagrams (styled
-   with `currentColor`, `var(--border)`, `var(--card)`, and `var(--data-2)` so
-   light and dark modes stay crisp) rather than dense ASCII trees whenever a
-   lifecycle or ownership diagram carries the concept.
-6. **Use progressive disclosure.** Reserve callouts (`:::tip`, `:::note`,
-   `:::warning`) for genuinely important guidance, and use native
-   `<details><summary>` when an advanced note, fallback, or long compiled recipe
-   would otherwise break the reading rhythm.
+- **Lead with the outcome:** open with 1–2 sentences stating what the reader will build or learn and when to skip the page.
+- **Short paragraphs:** keep prose to 2–4 lines. Use numbered lists for sequences and Markdown tables for options, comparisons, or troubleshooting.
+- **Single source of truth:** put each setup step or canonical example on one page and link to it elsewhere. Never copy the same Cargo snippet or dependency explanation across `installation.md` and `getting-started.md`.
+- **Migrate or delete—do not hide bloat in `<details>`:** never wrap outdated notes or out-of-scope configuration in `<details>` just to avoid deleting them. Reserve `<details>` for genuinely optional expansions on the same topic (for example, a long compiled recipe synced from `examples/ai_recipes/`).
+- **Define terms on first use:** explain unfamiliar terms (`Root`, `Entity`, `gpui-pre`) when first introduced, or defer them to the linked page.
 
-## Writing for AI Retrieval and Accuracy
+## 3. Dual Output: HTML for Humans, Compact Markdown for LLMs
 
-1. **Make scope explicit.** State when a section applies (for example,
-   *"Skip this if you depend on `gpui-kit`"* or *"Applies only to direct GPUI
-   dependencies"*). Explicit scope stops agents from copying direct-GPUI
-   workarounds into `gpui-kit` apps.
-2. **Prefer structured facts over defensive prose.** Feature flags, parameter
-   tables, lifecycle rules, and troubleshooting matrices parse cleanly for both
-   eyes and models. Avoid filler transitions or repeating every caveat in every
-   paragraph.
-3. **Keep Markdown clean.** Standard headings, lists, tables, and fenced code
-   blocks survive HTML rendering, `.md` endpoints, and `llms-full.txt` cleanly.
-   Avoid unnecessary raw HTML markup; theme-aware inline SVG diagrams and native
-   `<details>` disclosures are the accepted exceptions.
-4. **Keep tested recipes synchronized.** Load-bearing initialization and state
-   patterns live in `examples/ai_recipes/` and are synced into docs via
-   `script/check-ai-recipes`. Keep their `<!-- recipe:<id>:start/end -->`
-   markers intact.
-5. **Align human and AI discovery.** Keep sidebar navigation
-   (`website/src/lib/sidebar.ts`) and `/llms.txt` (`website/src/lib/llms.ts`)
-   organized around the same learning order so both readers can locate the right
-   page without scanning an unstructured list.
+Keep one Markdown source file per page. The export pipeline (`website/src/lib/llms.ts` and `website/src/lib/markdown-endpoint.ts`) transforms HTML-only enhancements into compact Markdown for `.md` endpoints and `/llms-full.txt`:
 
-## Information Architecture and Links
+- **Inline SVG diagrams:** use theme-aware tokens (`currentColor`, `var(--border)`, `var(--card)`, `var(--data-2)`). Always provide `aria-label` (or `<title>` + `<desc>`) and `<figcaption>` so `formatMarkdownForLlm` replaces raw SVG XML with a concise text summary instead of wasting thousands of characters.
+- **Long folded recipes:** add `data-llms-summary="..."` on `<details>` when a long compiled snippet is already linked to its source file (e.g. `examples/ai_recipes/src/settings.rs`). Normal `<details>` blocks without `data-llms-summary` are unwrapped to plain Markdown so technical caveats are never silently lost.
+- **Explicit scope:** state when a rule applies (e.g., *"Applies only to direct `gpui-pre` dependencies; skip if you use `gpui-kit`"*).
+- **Synced AI recipes:** keep `<!-- recipe:<id>:start/end -->` markers intact and run `script/check-ai-recipes` whenever a recipe page changes.
 
-- **Sidebar placement:** Place new guides in the matching learning-path group
-  following the current ordering convention in `website/src/lib/sidebar.ts`.
-  Prefer explicit grouping over proliferating ad-hoc fractional `order` values.
-- **Stable URLs and anchors:** Reorganizing navigation must not move page URLs
-  or break inbound heading anchors (`#...`). Verify inbound links across
-  `website/` before renaming any heading.
-- **Links, version variables, and maturity:** Follow the relative-link,
-  placeholder-variable, and `maturity` frontmatter rules in
-  [website/README.md](../website/README.md#writing-documentation).
-- **Bilingual parity (`en` + `zh-CN`):** Keep `website/docs/` and
-  `website/zh-CN/docs/` aligned in structure, steps, anchors, and maturity
-  labels. Keep canonical framework and API names (`Entity`, `Render`, `Context`,
-  `gpui-kit`) in English while writing natural Chinese prose.
+## 4. Navigation, Links, and Bilingual Parity
 
-## Documentation PR Checklist
+- **Shared taxonomy (`DOCS_GROUPS`):** add, reorder, or remove `website/docs/` pages in `DOCS_GROUPS` inside [`website/src/lib/docs-taxonomy.ts`](../website/src/lib/docs-taxonomy.ts). Both human navigation (`website/src/lib/sidebar.ts`) and AI discovery (`website/src/lib/llms.ts` for `/llms.txt` and `/llms-full.txt`) read from `DOCS_GROUPS`; [`website/tests/sidebar-and-llms.test.ts`](../website/tests/sidebar-and-llms.test.ts) enforces exact set and order parity.
+- **Stable URLs and anchors:** reorganizing `DOCS_GROUPS` must not change page URLs or break inbound `#anchor` links. Check inbound links with `git grep` before renaming headings.
+- **Variables and maturity:** follow the relative-link, `{{gpui_kit_version}}` / `{{gpui_pre_version}}` placeholder, and `maturity` rules in [`website/README.md`](../website/README.md#writing-documentation).
+- **Bilingual parity (`en` + `zh-CN`):** update `website/docs/` and `website/zh-CN/docs/` together with identical page sets, structure, and `maturity`. Keep framework/API names (`Entity`, `Render`, `Context`, `gpui-kit`) in English with natural Chinese prose.
 
-Before opening a documentation PR:
+## 5. PR Checklist
 
-- [ ] Each changed page has one clear role (Tutorial, How-to, Explanation, or
-      Reference) and no unnecessary detour in the main path.
-- [ ] Paragraphs are short and scannable; options and comparisons use lists or
-      tables rather than walls of prose.
-- [ ] Every section states its scope clearly; advanced or direct-GPUI notes do
-      not block `gpui-kit` beginners.
-- [ ] Both `en` and `zh-CN` versions are updated together, with matching
-      structure and maturity frontmatter.
-- [ ] `bun run test:docs`, `bun run build`, `bun run test:seo`, and
-      `bun run test:links` pass in `website/`, and `script/check-ai-recipes`
-      passes if any recipe page changed.
+- [ ] One Diátaxis role per changed page; advanced/direct-GPUI details live in Reference/FAQ with a one-line link.
+- [ ] No duplicated setup blocks or examples across pages; no obsolete content hidden inside `<details>`.
+- [ ] New or moved `docs/` pages are updated in `DOCS_GROUPS` (`website/src/lib/docs-taxonomy.ts`).
+- [ ] Inline SVGs carry `aria-label` (or `<title>`/`<desc>`) and `<figcaption>`; long folded recipes carry `data-llms-summary`.
+- [ ] Both `en` and `zh-CN` are updated in lockstep, and all checks pass:
+  - `bun run test:docs`, `bun run build`, `bun run test:seo`, and `bun run test:links` in `website/`
+  - `script/check-ai-recipes` when any recipe page changed

@@ -80,7 +80,7 @@ This pulls in matching GPUI crates, `gpui-base`, `gpui-component`, and default i
 | Windows missing `link.exe` or Windows SDK | Install the Visual Studio C++ workload and switch to the `msvc` Rust toolchain. |
 | Linux missing `pkg-config`, X11, Wayland, fontconfig, or WebKit headers | Install the Ubuntu packages above (plus `pkg-config` if missing), or your distro's equivalents. |
 | Linux compiles but shows no window | Run inside a Wayland or X11 graphical session with an active Vulkan GPU driver (`libvulkan1` alone is not a GPU driver). |
-| macOS opens a window with no text | Only affects direct GPUI dependencies (`gpui-kit` already enables text rendering). See [macOS text rendering: `font-kit`](./getting-started.md#macos-text-rendering-font-kit). |
+| macOS opens a window with no text | Only affects direct GPUI dependencies (`gpui-kit` already enables text rendering). See [FAQ: macOS text rendering](./faq.md#macos-text-rendering-for-direct-gpui-dependencies). |
 | Cargo cannot resolve `gpui-pre` or APIs mismatch | Keep `gpui-kit` as the single version source; do not override individual `gpui-pre-*` crates. In a repo checkout, use the checked-in `Cargo.lock`. |
 
 ## Improve development runtime performance
@@ -105,31 +105,5 @@ This makes your running app much smoother during development, at the cost of a s
 
 ## Optional configurations
 
-Skip these for a standard desktop setup. Come back when you need a narrower Linux dependency set or a different rendering backend.
-
-### Wayland-only Linux builds
-
-Linux enables both Wayland and X11 by default. To drop the `libxkbcommon-x11` runtime requirement while keeping components and icons:
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }
-```
-
-Add `"x11"` back to `features` if you later need X11 alongside `default-features = false`.
-
-### Optional GPUI Fast backend
-
-Enable `gpui-fast` to switch rendering, layout, and platform layers to [GPUI Fast](https://github.com/longbridge/gpui-fast) without changing application imports:
-
-```toml
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-- Popups (menus, popovers, tooltips, dropdowns) can extend beyond window edges on macOS, Windows, Wayland, and composited X11; dialogs, sheets, and notifications stay inside the window.
-- For feature combinations and side-by-side comparison commands, see [Use GPUI Fast](./getting-started.md#use-gpui-fast).
-
-### Why the dependency is named `gpui-pre`
-
-In these docs, **GPUI** means [Zed's GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). Because Zed does not publish regular crates.io releases of GPUI, GPUI Kit pins version-aligned crates.io snapshots published under the `gpui-pre` name (currently `{{gpui_pre_version}}`).
-
-`gpui-pre` is upstream GPUI—not a separate rendering engine. Most applications only list `gpui-kit` and never need to name `gpui-pre` directly. A newer `gpui-pre` snapshot on crates.io does not by itself mean the current `gpui-kit` release supports it; see the [FAQ](./faq.md) for the full background.
+- **Wayland-only Linux builds:** Linux enables both Wayland and X11 by default. To drop the `libxkbcommon-x11` runtime requirement while keeping components and icons, set `gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }` (add `"x11"` back later if needed).
+- **GPUI Fast backend, `gpui-pre`, and direct GPUI dependencies:** see [FAQ](./faq.md#configuring-gpui-fast) for enabling `gpui-fast`, why the upstream snapshot is named `gpui-pre`, and direct-GPUI macOS `font-kit` setup.

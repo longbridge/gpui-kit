@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { bodyWithoutFrontmatter, documentationLicenseNotice, expandSnippets } from './llms';
+import {
+  bodyWithoutFrontmatter,
+  documentationLicenseNotice,
+  expandSnippets,
+  formatMarkdownForLlm,
+} from './llms';
 import { isLatestVersion } from './versions';
 import { expandDocVariables } from './doc-variables.js';
 
@@ -23,8 +28,11 @@ export function markdownResponse(options: {
   const front = [`url: ${options.route}.md`];
   if (options.description) front.push(`description: ${options.description}`);
 
-  const body = expandDocVariables(expandSnippets(bodyWithoutFrontmatter(source), dirname(absolute)));
   const lang = options.route.startsWith('/zh-CN/') ? 'zh-CN' : 'en';
+  const body = formatMarkdownForLlm(
+    expandDocVariables(expandSnippets(bodyWithoutFrontmatter(source), dirname(absolute))),
+    lang,
+  );
   const notice = documentationLicenseNotice(lang, `https://gpui-kit.com${options.route}`);
   const text = `---\n${front.join('\n')}\n---\n\n${body.trimEnd()}\n\n> ${notice}\n`;
 
