@@ -226,6 +226,7 @@ impl Render for DockStory {
         let split_divider_line_visible = self.skin.is_split_divider_line_visible();
         let toggle_button_visible = self.skin.is_toggle_button_visible();
         let locked = self.dock_area.read(cx).is_locked();
+        let bottom_spans_sides = self.dock_area.read(cx).bottom_dock_spans_sides();
         let story = cx.entity();
         v_flex()
             .size_full()
@@ -288,6 +289,17 @@ impl Render for DockStory {
                                     cx.notify();
                                 }),
                             ))
+                            .item(
+                                PopupMenuItem::new("Bottom dock spans sides")
+                                    .checked(bottom_spans_sides)
+                                    .on_click(window.listener_for(&story, |this, _, _, cx| {
+                                        this.dock_area.update(cx, |area, cx| {
+                                            let spans = !area.bottom_dock_spans_sides();
+                                            area.set_bottom_dock_spans_sides(spans, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
                             .submenu("Tab variant", window, cx, {
                                 let story = story.clone();
                                 move |menu, window, _| {

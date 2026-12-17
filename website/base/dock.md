@@ -79,6 +79,10 @@ area.update(cx, |area, cx| {
 
 `DockArea::new` takes an id (yours, for your own persistence) and an optional schema version. An area built without `.with_renderer(...)` still docks, drags, resizes and persists — it simply draws nothing but the panels themselves.
 
+### Bottom dock arrangement
+
+By default the left, center, and right regions share a row and the bottom dock sits beneath the center alone. For applications that put bottom tool windows across the whole workspace, call `DockArea::set_bottom_dock_spans_sides(true, cx)`; the area then lays out left, center, and right in a row above a bottom dock that spans the full width, including beneath the side docks. The setting is runtime-only, defaults to `false`, and leaves layout trees, persistence, resizing, and dock behavior unchanged.
+
 ## Describing a layout
 
 `DockLayout` builds a tree without touching `window` or `cx`, because building a tree constructs no entities.
@@ -294,7 +298,7 @@ Nothing in `gpui_kit::base::dock` paints a color, a border, or a size. Two trait
 | Method                | Supplies                                                           | Default                        |
 | --------------------- | ------------------------------------------------------------------ | ------------------------------ |
 | `frame`               | The area's outermost element                                       | Bare `div`                     |
-| `center_frame`        | The column holding the center and bottom dock                      | Bare `div`                     |
+| `center_frame`        | The column holding the center (and the bottom dock unless it spans sides) | Bare `div`                     |
 | `split_frame`         | One split's frame                                                  | Bare `div`                     |
 | `render_split_handle` | The divider between two slots                                      | `None` → base's one-pixel line |
 | `render_dock`         | One dock's chrome: title strip, collapse affordance, resize handle | The content, unwrapped         |
