@@ -167,6 +167,24 @@ pub(crate) fn forward_mouse_down(
         });
 }
 
+/// GNOME loads libcanberra-gtk-module into GTK processes. When the WebView is dropped, Wry's GTK
+/// window is hidden and the module queues a "window-close" sound for it; by the time the sound is
+/// dispatched the window's X11 window is gone, reading its properties fails, and GDK aborts the
+/// process on the `BadWindow` error. Mark the window as libcanberra's
+/// `ca_gtk_widget_disable_sounds` does, and the module skips its sounds.
+///
+/// Only for a webview built as a child: its toplevel is the GTK window Wry made for it.
+pub(crate) fn disable_feedback_sounds(webview: &wry::WebView) {
+    use gtk::prelude::*;
+    use wry::WebViewExtUnix as _;
+
+    if let Some(toplevel) = webview.webview().toplevel() {
+        // SAFETY: libcanberra-gtk-module only checks whether this object data is non-null and never
+        // dereferences the pointer; nothing reads it as another type.
+        unsafe { toplevel.set_data("gnome_disable_sound_events", true) };
+    }
+}
+
 /// Zoom the page so its CSS pixels match GPUI's scale (GDK only supports integer scales),
 /// times the page zoom the application asked for.
 pub(crate) fn match_scale_factor(webview: &wry::WebView, scale_factor: f32, zoom: f64) {
