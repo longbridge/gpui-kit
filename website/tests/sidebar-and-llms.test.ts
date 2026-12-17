@@ -1,29 +1,69 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DOCS_GROUPS } from '../src/lib/docs-taxonomy.ts';
-import { buildLlmsIndex } from '../src/lib/llms.ts';
-import { adjacentSidebarItems, generateSidebar } from '../src/lib/sidebar.ts';
+import {
+  bodyWithoutFrontmatter,
+  buildLlmsContent,
+  buildLlmsIndex,
+  formatMarkdownForLlm,
+} from '../src/lib/llms.ts';
+import { adjacentSidebarItems, generateSidebar, type SidebarItem } from '../src/lib/sidebar.ts';
 
 const websiteRoot = new URL('..', import.meta.url).pathname;
 
-test('every docs page in both locales is placed in an explicit DOCS_GROUPS section', () => {
-  const listed = new Set(DOCS_GROUPS.flatMap((group) => group.slugs));
-  for (const dir of ['docs', 'zh-CN/docs']) {
-    const files = readdirSync(join(websiteRoot, dir))
-      .filter((name) => name.endsWith('.md'))
-      .map((name) => name.slice(0, -3));
-    const unlisted = files.filter((slug) => !listed.has(slug));
-    assert.deepEqual(
-      unlisted,
-      [],
-      `${dir} has pages missing from DOCS_GROUPS in src/lib/docs-taxonomy.ts: ${unlisted.join(', ')}`,
-    );
+function listDocSlugs(dir: string): string[] {
+  return readdirSync(join(websiteRoot, dir))
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => name.slice(0, -3))
+    .sort();
+}
+
+function flattenLinks(items: SidebarItem[]): string[] {
+  const links: string[] = [];
+  for (const item of items) {
+    if (item.link) links.push(item.link);
+    if (item.items) links.push(...flattenLinks(item.items));
   }
+  return links;
+}
+
+function extractDocsLinksFromLlmsIndex(index: string, locale: 'en' | 'zh-CN'): string[] {
+  const re =
+    locale === 'en'
+      ? /^- \[[^\]]+\]\((\/docs(?:\/[^)]+)?)\.md\)/gm
+      : /^- \[[^\]]+\]\((\/zh-CN\/docs(?:\/[^)]+)?)\.md\)/gm;
+  return [...index.matchAll(re)].map((m) => m[1]);
+}
+
+function stripFencedCodeBlocks(markdown: string): string {
+  return markdown.replace(/^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$/gm, '');
+}
+
+test('DOCS_GROUPS has no duplicates, no stale slugs, and matches both en and zh-CN docs sets', () => {
+  const allSlugs = DOCS_GROUPS.flatMap((group) => group.slugs);
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const slug of allSlugs) {
+    if (seen.has(slug)) duplicates.push(slug);
+    seen.add(slug);
+  }
+  assert.deepEqual(duplicates, [], `Duplicate slugs in DOCS_GROUPS: ${duplicates.join(', ')}`);
+
+  const enSlugs = listDocSlugs('docs');
+  const zhSlugs = listDocSlugs('zh-CN/docs');
+  assert.deepEqual(enSlugs, zhSlugs, 'website/docs and website/zh-CN/docs page sets must match');
+
+  const sortedTaxonomy = [...seen].sort();
+  assert.deepEqual(
+    sortedTaxonomy,
+    enSlugs,
+    'DOCS_GROUPS slugs must exactly match website/docs/*.md (no missing or deleted pages)',
+  );
 });
 
-test('docs sidebars are grouped in reading order without dropping pages', () => {
+test('human sidebar order matches llms.txt order for both locales', () => {
   const enSidebar = generateSidebar({
     contentDir: join(websiteRoot, 'docs'),
     baseUrl: '/docs',
@@ -44,18 +84,36 @@ test('docs sidebars are grouped in reading order without dropping pages', () => 
 
   assert.equal(enSidebar.length, DOCS_GROUPS.length);
   assert.equal(zhSidebar.length, DOCS_GROUPS.length);
-  assert.equal(enSidebar[0].text, 'Get Started');
-  assert.equal(zhSidebar[0].text, '快速开始');
-  assert.equal(enSidebar[0].items?.[0]?.text, 'Overview');
-  assert.equal(zhSidebar[0].items?.[0]?.text, '概览');
   assert.deepEqual(
-    enSidebar[0].items?.map((item) => item.link),
-    ['/docs', '/docs/installation', '/docs/getting-started'],
+    enSidebar.map((group) => group.text),
+    DOCS_GROUPS.map((group) => group.label.en),
   );
   assert.deepEqual(
-    zhSidebar[0].items?.map((item) => item.link),
-    ['/zh-CN/docs', '/zh-CN/docs/installation', '/zh-CN/docs/getting-started'],
+    zhSidebar.map((group) => group.text),
+    DOCS_GROUPS.map((group) => group.label['zh-CN']),
   );
+
+  const expectedEnLinks = DOCS_GROUPS.flatMap((group) =>
+    group.slugs.map((slug) => (slug === 'index' ? '/docs' : `/docs/${slug}`)),
+  );
+  const expectedZhLinks = DOCS_GROUPS.flatMap((group) =>
+    group.slugs.map((slug) => (slug === 'index' ? '/zh-CN/docs' : `/zh-CN/docs/${slug}`)),
+  );
+
+  const enSidebarLinks = flattenLinks(enSidebar);
+  const zhSidebarLinks = flattenLinks(zhSidebar);
+  assert.deepEqual(enSidebarLinks, expectedEnLinks);
+  assert.deepEqual(zhSidebarLinks, expectedZhLinks);
+
+  const index = buildLlmsIndex(websiteRoot);
+  assert.deepEqual(extractDocsLinksFromLlmsIndex(index, 'en'), enSidebarLinks);
+  assert.deepEqual(extractDocsLinksFromLlmsIndex(index, 'zh-CN'), zhSidebarLinks);
+
+  const getStarted = index.indexOf('## Docs — Get Started');
+  const coreConcepts = index.indexOf('## Docs — Core Concepts');
+  const components = index.indexOf('## GPUI Component');
+  const zhSection = index.indexOf('## 中文文档 (zh-CN)');
+  assert.ok(getStarted > 0 && coreConcepts > getStarted && components > coreConcepts && zhSection > components);
 });
 
 test('adjacentSidebarItems walks smoothly across sidebar groups', () => {
@@ -80,19 +138,94 @@ test('adjacentSidebarItems walks smoothly across sidebar groups', () => {
   assert.equal(trailingSlash.next?.link, '/docs/entity');
 });
 
-test('llms.txt groups docs by learning path and keeps locales separated', () => {
-  const index = buildLlmsIndex(websiteRoot);
-  const getStarted = index.indexOf('## Docs — Get Started');
-  const coreConcepts = index.indexOf('## Docs — Core Concepts');
-  const components = index.indexOf('## GPUI Component');
-  const zhSection = index.indexOf('## 中文文档 (zh-CN)');
+test('formatMarkdownForLlm splits compact llms-full.txt vs complete single-page .md exports', () => {
+  const sample = [
+    '<figure class="mental-model-figure">',
+    '  <svg viewBox="0 0 100 100" role="img" aria-label="Loop: Entity &lt;View&gt; -&gt; render()">',
+    '    <rect x="0" y="0" width="100" height="100" />',
+    '  </svg>',
+    '  <figcaption>Events call <code>cx.notify()</code>.</figcaption>',
+    '</figure>',
+    '',
+    '<details data-llms-summary="See [recipe](https://example.com/recipe.rs).">',
+    '<summary>Long recipe</summary>',
+    '',
+    '```rust',
+    'fn very_long() {}',
+    '```',
+    '</details>',
+    '',
+    '<details>',
+    '<summary>Platform caveat</summary>',
+    '',
+    'Requires Vulkan driver.',
+    '</details>',
+    '',
+    '```html',
+    '<svg><rect /></svg>',
+    '```',
+  ].join('\n');
 
-  assert.ok(getStarted > 0, 'expected Get Started section in llms.txt');
-  assert.ok(coreConcepts > getStarted, 'Core Concepts should follow Get Started');
-  assert.ok(components > coreConcepts, 'Components should follow Docs');
-  assert.ok(zhSection > components, 'zh-CN section should follow English sections');
-  assert.ok(
-    index.indexOf('/docs/getting-started.md') < index.indexOf('/docs/entity.md'),
-    'Getting Started should appear before Entity',
-  );
+  const compact = formatMarkdownForLlm(sample, 'en', { compactDetails: true });
+  assert.ok(compact.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(compact.includes('> Events call `cx.notify()`.'));
+  assert.ok(compact.includes('See [recipe](https://example.com/recipe.rs).'));
+  assert.ok(!compact.includes('fn very_long()'));
+  assert.ok(compact.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
+  assert.ok(compact.includes('```html\n<svg><rect /></svg>\n```'));
+  assert.ok(!stripFencedCodeBlocks(compact).includes('<svg'));
+  assert.ok(!stripFencedCodeBlocks(compact).includes('<details'));
+
+  const complete = formatMarkdownForLlm(sample, 'en', { compactDetails: false });
+  assert.ok(complete.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(complete.includes('**Long recipe**'));
+  assert.ok(complete.includes('fn very_long() {}'));
+  assert.ok(complete.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
+  assert.ok(!stripFencedCodeBlocks(complete).includes('<svg'));
+  assert.ok(!stripFencedCodeBlocks(complete).includes('<details'));
+});
+
+test('LLM exports keep compact llms-full.txt and complete noise-free single-page .md', () => {
+  for (const [relPath, lang] of [
+    ['docs/getting-started.md', 'en'],
+    ['zh-CN/docs/getting-started.md', 'zh-CN'],
+  ] as const) {
+    const raw = bodyWithoutFrontmatter(readFileSync(join(websiteRoot, relPath), 'utf8'));
+    const compact = formatMarkdownForLlm(raw, lang, { compactDetails: true });
+    const complete = formatMarkdownForLlm(raw, lang, { compactDetails: false });
+
+    for (const [mode, out] of [
+      ['compact', compact],
+      ['complete', complete],
+    ] as const) {
+      assert.ok(!out.includes('<svg'), `${relPath} (${mode}) must not contain raw SVG`);
+      assert.ok(!out.includes('<details'), `${relPath} (${mode}) must not contain raw <details>`);
+      assert.ok(!out.includes('<!-- recipe:'), `${relPath} (${mode}) must not leak HTML comment markers`);
+      assert.ok(
+        out.includes('examples/ai_recipes/src/settings.rs'),
+        `${relPath} (${mode}) must keep canonical Settings recipe link`,
+      );
+    }
+
+    assert.ok(!compact.includes('pub struct Settings'), `${relPath} compact export should omit long folded recipe`);
+    assert.ok(complete.includes('pub struct Settings'), `${relPath} single-page .md should unwrap full recipe`);
+    assert.ok(
+      compact.length < raw.length * 0.5,
+      `${relPath} compact export should cut over 50% of SVG/folded bloat (${compact.length} vs ${raw.length})`,
+    );
+    assert.ok(
+      complete.length < raw.length * 0.8,
+      `${relPath} single-page .md should strip SVG XML bloat (${complete.length} vs ${raw.length})`,
+    );
+  }
+
+  const installRaw = bodyWithoutFrontmatter(readFileSync(join(websiteRoot, 'docs/installation.md'), 'utf8'));
+  const installExported = formatMarkdownForLlm(installRaw, 'en', { compactDetails: false });
+  assert.ok(!installExported.includes('doc-tabs__input'), 'installation LLM export must convert doc-tabs HTML');
+  assert.ok(installExported.includes('### macOS') && installExported.includes('### Linux'));
+
+  const fullBundle = buildLlmsContent(websiteRoot);
+  const fullNoCode = stripFencedCodeBlocks(fullBundle);
+  assert.ok(!/<svg\b/i.test(fullNoCode), 'llms-full.txt must not include raw inline <svg> outside code fences');
+  assert.ok(!/<details\b/i.test(fullNoCode), 'llms-full.txt must not include raw <details> outside code fences');
 });

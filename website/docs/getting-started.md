@@ -1,6 +1,6 @@
 ---
 title: Getting Started
-description: Create, run, and understand your first GPUI Kit desktop application in four short steps.
+description: Create, run, and understand your first GPUI Kit desktop application in three short steps.
 order: -2
 ---
 
@@ -8,27 +8,19 @@ order: -2
 
 Build a desktop window with a label and a button in about 40 lines of Rust, then learn the three-part mental model behind every GPUI Kit app.
 
-Install Rust and your platform's build libraries first in [Installation](./installation.md).
+Complete [Installation](./installation.md) first if you have not set up Rust and your platform build tools yet.
 
-## 1. Create a project
+## 1. Create a project and add `gpui-kit`
 
 ```sh
 cargo new gpui-hello
 cd gpui-hello
+cargo add gpui-kit@{{gpui_kit_version}}
 ```
 
-## 2. Add GPUI Kit
+Or add `gpui-kit = "{{gpui_kit_version}}"` under `[dependencies]` in `Cargo.toml` (see [Installation](./installation.md#3-add-gpui-kit) for what the crate bundles).
 
-Add one dependency to `Cargo.toml`:
-
-```toml
-[dependencies]
-gpui-kit = "{{gpui_kit_version}}"
-```
-
-This single crate includes GPUI, `gpui-base`, `gpui-component`, and default icons. Import GPUI through `use gpui_kit::*;` and styled components through `gpui_kit::component`.
-
-## 3. Write your first view
+## 2. Write your first view
 
 Replace `src/main.rs` with:
 
@@ -74,7 +66,7 @@ fn main() {
 }
 ```
 
-## 4. Run it
+## 3. Run it
 
 ```sh
 cargo run
@@ -126,20 +118,13 @@ Every GPUI Kit view follows one short loop:
 
 - **Entities live across frames.** Your view (`Entity<View>`) and shared models (`Entity<Model>`) hold lasting state. See [Entity](./entity.md).
 - **Elements are rebuilt each redraw.** `render` returns a fresh element tree; call `cx.notify()` whenever state changes. See [Render](./render.md).
-- **Components are values rebuilt each render.** `Button`, `Input`, and friends implement [`RenderOnce`](./render-once.md). They can keep small keyed element state (such as focus or animation); application-owned state, like the text in an `Input`, lives in an `Entity<InputState>` that your view owns and passes in.
-
-## Next steps
-
-- **Own and update state:** continue to [Entity](./entity.md), [Context](./context.md), and [Render](./render.md).
-- **Pick ready-made controls:** explore the [GPUI Component catalog](../component/index.md) and [Icons & Assets](./assets.md).
-- **Structure a real app:** read the [Design Guides](./design-guides.md) and [Organize large applications by capability](./coding-guides.md#organize-large-applications-by-capability) in the Coding Guides.
-- **Test and ship:** check [Testing](./test.md), [Accessibility](./accessibility.md), and [Packaging](./packaging.md).
+- **Components are values rebuilt each render.** `Button`, `Input`, and friends implement [`RenderOnce`](./render-once.md). Application-owned state, like the text in an `Input`, lives in an `Entity<InputState>` that your view owns and passes in.
 
 ## Complete stateful example
 
-Ready to see how retained input state, subscriptions, checkboxes, switches, and dialogs fit into one view? The snippet below is a compiled, tested recipe synced from [`examples/ai_recipes/src/settings.rs`](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs) (`cargo test -p gpui-kit-recipes --test settings`).
+To see how retained `InputState`, `cx.subscribe_in`, `Checkbox`, `Switch`, `RadioGroup`, and `window.open_dialog` fit into one view, expand the compiled recipe below or read [`examples/ai_recipes/src/settings.rs`](https://github.com/longbridge/gpui-kit/blob/main/examples/ai_recipes/src/settings.rs) (`cargo test -p gpui-kit-recipes --test settings`).
 
-<details>
+<details data-llms-summary="*(119-line compiled Settings recipe omitted in compact Markdown export; read the full source at examples/ai_recipes/src/settings.rs.)*">
 <summary>View the complete Settings recipe (119 lines)</summary>
 
 <!-- recipe:settings:start -->
@@ -268,42 +253,10 @@ impl Render for Settings {
 
 </details>
 
-## Optional configuration
+## Next steps
 
-You do not need any of the settings below for a standard `gpui-kit` desktop app.
-
-### Use GPUI Fast
-
-Enable the `gpui-fast` feature to switch rendering, layout, and platform layers from the default upstream GPUI snapshot to [GPUI Fast](https://github.com/longbridge/gpui-fast):
-
-```toml
-[dependencies]
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-Your application code and `gpui_kit::*` imports stay unchanged—no `[patch]` or crate alias is needed. In a checkout of this repository, compare backends with `cargo run` and `cargo run --features gpui-fast`.
-
-<details>
-<summary>Feature details for custom crate setups</summary>
-
-- **Skip compiling upstream GPUI:** set `default-features = false` and enable `gpui-fast` plus only the layers you need (for example `component`, `assets`, `test-support`, `inspector`, or `profiler`).
-- **Additive Cargo features:** upstream GPUI still compiles if another crate in your workspace enables `gpui-pre`. Do not mix `gpui-kit`'s Fast types with a direct upstream GPUI dependency.
-- **Standalone crates:** if you depend directly on `gpui-base`, `gpui-component`, `gpui-kit-assets`, `gpui-fps`, `gpui-webview`, or `gpui-shell`, enable their `gpui-fast` feature too (`gpui-kit-assets` also needs `bundled` for `Assets`, `AllAssets`, and `icon_assets!`).
-
-</details>
-
-### macOS text rendering: `font-kit`
-
-:::note Skip if you depend on `gpui-kit`
-`gpui-kit` already enables macOS text rendering. This section applies **only** to applications that depend directly on `gpui-pre` without `gpui-kit`.
-:::
-
-On a direct GPUI dependency, enable the `font-kit` feature on `gpui-pre-platform` (keeping both snapshot versions aligned), or macOS windows will open without text:
-
-```toml
-[dependencies]
-gpui = { package = "gpui-pre", version = "={{gpui_pre_version}}" }
-gpui_platform = { package = "gpui-pre-platform", version = "={{gpui_pre_version}}", features = ["font-kit"] }
-```
-
-Confirm on macOS with `cargo tree -e features -i gpui-pre-macos` and verify `font-kit` appears. Do not add `features = ["font-kit"]` to `gpui` or `gpui-kit`, and do not add these entries to a `gpui-kit` project.
+- **Own and update state:** continue to [Entity](./entity.md), [Context](./context.md), and [Render](./render.md).
+- **Pick ready-made controls:** explore the [GPUI Component catalog](../component/index.md) and [Icons & Assets](./assets.md).
+- **Structure a real app:** read the [Design Guides](./design-guides.md) and [Organize large applications by capability](./coding-guides.md#organize-large-applications-by-capability).
+- **Test and ship:** check [Testing](./test.md), [Accessibility](./accessibility.md), and [Packaging](./packaging.md).
+- **Alternative backends & direct GPUI:** see [FAQ](./faq.md#configuring-gpui-fast) for the optional `gpui-fast` backend, `gpui-pre`, and direct-GPUI macOS `font-kit` setup.
