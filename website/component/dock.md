@@ -107,6 +107,8 @@ Use `h_split()` and `v_split()` for rows and columns and `tabs()` for a tab grou
 
 The Dock area also supports left, right, and bottom regions through `DockPlacement`. Panels can be added, removed, activated, zoomed, and moved at runtime; user operations emit `DockEvent`, including `LayoutChanged` for persistence.
 
+To place the bottom dock beneath the side docks across the full area, call `area.set_bottom_dock_spans_sides(true, cx)` on the `DockArea`. It defaults to off and is runtime-only.
+
 ## Restore and persist layouts
 
 Dump the entire workspace as `DockAreaState`, store it with Serde, then load it on the next launch.
