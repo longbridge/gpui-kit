@@ -1004,7 +1004,19 @@ impl RenderOnce for Input {
                 )
             })
             .relative()
-            .children(overlays.floating)
+            // Floating popovers place themselves from window geometry in
+            // their deferred prepaint. Keep them out of the row's flow so the
+            // row's gap does not narrow the text area while one is shown.
+            .when(!overlays.floating.is_empty(), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_0()
+                        .children(overlays.floating),
+                )
+            })
             .when_some(list_popup, |this, popup| popup.attach(this, cx))
             .when_some(paste_handler, |this, handler| {
                 this.capture_action(move |_: &gpui_base::input::Paste, window, cx| {
