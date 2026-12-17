@@ -247,6 +247,10 @@ impl DockArea {
     /// visibility. Hosts whose `Panel::visible` reads external state call this
     /// after changing that state so groups re-render even when the active
     /// index did not move.
+    ///
+    /// Unlike marking the area dirty, this updates the cached groups in this
+    /// turn; `render`'s own stale-constraint check defers the same work to the
+    /// following frame.
     pub fn refresh_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reconcile(window, cx);
     }
@@ -4534,6 +4538,61 @@ mod tests {
             redraws.get(),
             1,
             "refresh_panels notifies groups even though the layout tree did not change"
+        );
+    }
+
+    #[gpui::test]
+    fn notify_alone_leaves_constraints_stale_for_the_first_frame(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let beta = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta.clone()), None),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+
+        let alpha_node = child_node(&area, 0, cx);
+        let alpha_group = cx.read(|cx| {
+            area.read(cx)
+                .groups
+                .get(&alpha_node)
+                .expect("alpha group cached")
+                .entity
+                .clone()
+        });
+        let alpha_alone =
+            |cx: &VisualTestContext| cx.read(|cx| alpha_group.read(cx).constraints().is_alone());
+        assert!(!alpha_alone(cx));
+
+        // The fallback a host has without this method: change visibility, mark
+        // the DockArea dirty, and let its render path detect stale constraints.
+        // Do all of it in one update so the render sees the pre-sync state.
+        let stale_after_first_frame = cx.update(|window, cx| {
+            beta.update(cx, |beta, cx| beta.set_visible(false, cx));
+            area.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+            alpha_group.read(cx).constraints().is_alone()
+        });
+        assert!(
+            !stale_after_first_frame,
+            "render defers the constraint sync, so the first frame still sees the old constraints"
+        );
+
+        // The deferred sync runs when the update's effects flush, scheduling
+        // the next frame.
+        cx.run_until_parked();
+        assert!(
+            alpha_alone(cx),
+            "without refresh_panels updating a group takes the render path plus another turn"
         );
     }
 
