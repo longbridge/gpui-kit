@@ -178,6 +178,12 @@ impl Size {
 /// The inset between an input's dropdown popup and its list rows.
 pub(crate) const DROPDOWN_LIST_PADDING: Pixels = px(4.);
 
+/// The corner radius of a row in an input's dropdown list, concentric with
+/// the popup: the popup's radius less [`DROPDOWN_LIST_PADDING`], not below 0.
+pub(crate) fn dropdown_row_radius(popup_radius: Pixels) -> Pixels {
+    (popup_radius - DROPDOWN_LIST_PADDING).max(px(0.))
+}
+
 impl From<Pixels> for Size {
     fn from(size: Pixels) -> Self {
         Size::Size(size)
@@ -347,6 +353,17 @@ mod tests {
     use gpui::px;
 
     use crate::Size;
+
+    use super::dropdown_row_radius;
+
+    /// A dropdown row's corners are concentric with the popup's (#4845).
+    #[test]
+    fn dropdown_rows_are_concentric_with_the_popup() {
+        assert_eq!(dropdown_row_radius(px(6.)), px(2.));
+        assert_eq!(dropdown_row_radius(px(12.)), px(8.));
+        assert_eq!(dropdown_row_radius(px(4.)), px(0.));
+        assert_eq!(dropdown_row_radius(px(0.)), px(0.));
+    }
 
     #[test]
     fn test_size_max_min() {

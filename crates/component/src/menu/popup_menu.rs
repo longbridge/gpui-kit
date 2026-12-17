@@ -13,7 +13,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder, px, rems,
 };
-use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
 use std::collections::HashSet;
@@ -1379,7 +1379,8 @@ impl PopupMenu {
         let clickable = item.is_clickable();
 
         let (item_height, radius) = match self.size {
-            Size::Small => (rems(1.25), options.radius.half()),
+            // The same inset in every size: the same concentric radius.
+            Size::Small => (rems(1.25), options.radius),
             _ => (rems(1.625), options.radius),
         };
 
@@ -1760,7 +1761,9 @@ impl Render for PopupMenu {
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: cx.theme().radius.min(px(8.)),
+            // Concentric with the popup: its radius less the `p_1` inset of
+            // the items (#4845).
+            radius: (cx.theme().radius - window.rem_size() * 0.25).max(px(0.)),
         };
 
         v_flex()

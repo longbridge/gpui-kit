@@ -6,6 +6,7 @@ use gpui::{
 use crate::{
     ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyleSized as _,
     list::{ListDelegate, ListState},
+    sizing::dropdown_row_radius,
 };
 
 use super::{
@@ -123,12 +124,15 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
             .is_item_checked(ix, item, &self.selection_snapshot, cx);
         let disabled = !self.delegate.is_item_enabled(ix, item, cx);
         let size = self.size;
+        // Concentric with the popup the rows sit in (#4845).
+        let radius = dropdown_row_radius(cx.theme().radius);
 
         if let Some(el) = self.delegate.render_item(ix, item, is_checked, window, cx) {
             return Some(
                 SearchableListItemElement::new(ix.row)
                     .disabled(disabled)
                     .with_size(size)
+                    .rounded(radius)
                     .child(el),
             );
         }
@@ -151,6 +155,7 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 .check_icon(check_icon)
                 .disabled(disabled)
                 .with_size(size)
+                .rounded(radius)
                 .child(content.into_any_element()),
         )
     }
