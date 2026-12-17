@@ -203,6 +203,8 @@ impl TreeItem {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeEntryState {
     selected: bool,
+    previous_selected: bool,
+    next_selected: bool,
     right_clicked: bool,
 }
 
@@ -210,6 +212,20 @@ impl TreeEntryState {
     #[inline]
     pub fn is_selected(self) -> bool {
         self.selected
+    }
+
+    /// Whether the entry drawn right before this one is selected too; only
+    /// set on a selected entry of a [`TreeState::multiple`] tree.
+    #[inline]
+    pub fn is_previous_selected(self) -> bool {
+        self.previous_selected
+    }
+
+    /// Whether the entry drawn right after this one is selected too; only
+    /// set on a selected entry of a [`TreeState::multiple`] tree.
+    #[inline]
+    pub fn is_next_selected(self) -> bool {
+        self.next_selected
     }
 
     #[inline]
@@ -754,8 +770,14 @@ impl Render for TreeState {
                 visible_range
                     .map(|ix| {
                         let entry = &state.entries[ix];
+                        let selected = state.is_entry_selected(ix);
+                        let joined = selected && state.is_multiple();
                         let entry_state = TreeEntryState {
-                            selected: state.is_entry_selected(ix),
+                            selected,
+                            previous_selected: joined && ix > 0 && state.is_entry_selected(ix - 1),
+                            next_selected: joined
+                                && ix + 1 < state.entries.len()
+                                && state.is_entry_selected(ix + 1),
                             right_clicked: Some(ix) == state.right_clicked_ix,
                         };
                         div()

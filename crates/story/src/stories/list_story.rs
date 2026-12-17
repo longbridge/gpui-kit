@@ -145,6 +145,11 @@ impl Selectable for CompanyListItem {
         self
     }
 
+    fn selected_neighbors(mut self, previous: bool, next: bool) -> Self {
+        self.base = self.base.selected_neighbors(previous, next);
+        self
+    }
+
     fn is_selected(&self) -> bool {
         self.selected
     }

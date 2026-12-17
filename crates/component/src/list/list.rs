@@ -958,6 +958,22 @@ where
         } else {
             self.selected_index.map(|s| s.eq_row(ix)).unwrap_or(false)
         };
+        // Neighbors in the same section only: a header or footer separates
+        // the items of different sections.
+        let (previous_selected, next_selected) = match position {
+            Some(position) if selected => {
+                let row_selected = |row: usize, ix: IndexPath| {
+                    self.selection
+                        .is_row_selected(row, || self.delegate.item_key(ix, cx))
+                };
+                (
+                    ix.row > 0 && row_selected(position - 2, ix.row(ix.row - 1)),
+                    ix.row + 1 < self.delegate.items_count(ix.section, cx)
+                        && row_selected(position, ix.row(ix.row + 1)),
+                )
+            }
+            _ => (false, false),
+        };
         let mouse_right_clicked = self
             .mouse_right_clicked_index
             .map(|s| s.eq_row(ix))
@@ -981,6 +997,7 @@ where
             .overflow_hidden()
             .children(self.delegate.render_item(ix, window, cx).map(|item| {
                 item.selected(selected)
+                    .selected_neighbors(previous_selected, next_selected)
                     .secondary_selected(mouse_right_clicked)
             }))
             .when(selectable, |this| {
