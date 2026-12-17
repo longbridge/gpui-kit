@@ -29,6 +29,13 @@ const SURFACE_SHADOW_INK: f32 = 0.1;
 /// over the element's own background, not over the shadow.
 const POPOVER_RING_INK: f32 = 0.1;
 
+/// Corner radius for a surface nested `inset` inside a frame whose corners
+/// have radius `outer`, so the two read as concentric shapes: the band between
+/// them stays even around the corner (design guide: `max(0, outer - gap)`).
+pub(crate) fn concentric_radius(outer: Pixels, inset: Pixels) -> Pixels {
+    (outer - inset).max(px(0.))
+}
+
 /// The colour of a popup surface's hairline ring in this theme.
 ///
 /// shadcn spends black on it in light mode and white in dark
