@@ -839,6 +839,20 @@ impl RenderOnce for Dialog {
                                         // Enter belongs to a control inside the
                                         // content; only the host confirms.
                                         .key_context(CONTENT_CONTEXT)
+                                        // A focused Input that does not take
+                                        // Enter itself propagates it; turn that
+                                        // into the host's Confirm so forms still
+                                        // submit on Enter.
+                                        .on_action(|action: &crate::input::Enter, window, cx| {
+                                            if action.secondary || action.shift {
+                                                cx.propagate();
+                                                return;
+                                            }
+                                            window.dispatch_action(
+                                                Box::new(Confirm { secondary: false }),
+                                                cx,
+                                            );
+                                        })
                                         .debug_selector(move || format!("dialog-{layer_ix}"))
                                         .bg(cx.theme().tokens.background)
                                         .border_1()
@@ -2378,5 +2392,32 @@ pub(crate) mod tests {
         press_key(cx, "enter");
         let (ok, cancel) = (ok.get(), cancel.get());
         assert_eq!((ok, cancel), (0, 1), "enter: ok={ok} cancel={cancel}");
+    }
+
+    /// A focused single-line Input propagates Enter; the dialog must still
+    /// confirm, as a Rename-style form expects.
+    #[gpui::test]
+    fn enter_in_a_focused_input_confirms_the_dialog(cx: &mut TestAppContext) {
+        use crate::input::{Input, InputState};
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        let state = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
+        let input_state = state.clone();
+        open(cx, move |dialog, _, _| {
+            let confirm_cb = confirm_cb.clone();
+            dialog
+                .title("Rename")
+                .on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+                .child(Input::new(&input_state))
+        });
+        cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("draft");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(confirmed.get(), 1, "enter in the input confirms the dialog");
     }
 }
