@@ -19,7 +19,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
-    LogicalStyledExt as _,
+    LogicalStyledExt as _, cached_unless_a11y,
     dock::{
         AnyDrag, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId,
         TabGroupContext, TabGroupRenderer,
@@ -475,7 +475,6 @@ impl TabGroupSkin {
             .ps(rems(0.75), cx)
             .pe(rems(0.5), cx)
             .when(left_button.is_some(), |this| this.ps(rems(0.5), cx))
-            .when(right_button.is_some(), |this| this.pe(rems(0.5), cx))
             .debug_selector(|| TITLE_SELECTOR.to_string())
             .when_some(title_style, |this, style| {
                 this.bg(style.background).text_color(style.foreground)
@@ -813,9 +812,10 @@ impl TabGroupSkin {
                             move |drag: &DragPanel, window, cx| {
                                 // A panel dropped past its own last tab lands
                                 // in the final slot; one from elsewhere is
-                                // appended in the background.
+                                // appended. Either way it becomes active, as
+                                // on a tab or the title row.
                                 let ix = (drag.source() == node).then(|| tabs_count - 1);
-                                group.drop_panel(drag.clone(), ix, false, window, cx);
+                                group.drop_panel(drag.clone(), ix, true, window, cx);
                             }
                         })
                         .drag_over::<AnyDrag>(|this, _, _, cx| {
@@ -956,7 +956,7 @@ impl TabGroupRenderer for TabGroupSkin {
         &self,
         panel: AnyView,
         group: &TabGroupContext,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) -> AnyElement {
         if group.is_collapsed() {
@@ -968,7 +968,11 @@ impl TabGroupRenderer for TabGroupSkin {
             .overflow_y_scroll()
             .overflow_x_hidden()
             .flex_1()
-            .child(panel.cached(StyleRefinement::default().absolute().size_full()))
+            .child(cached_unless_a11y(
+                panel,
+                StyleRefinement::default().absolute().size_full(),
+                window,
+            ))
             .into_any_element()
     }
 
@@ -3048,6 +3052,13 @@ mod tests {
         // strip past its two tabs, clear of its toolbar.
         let from = gpui::point(px(440.), px(15.));
         let to = gpui::point(px(300.), px(15.));
+        let last_tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
+            .expect("the left strip draws its second tab");
+        let suffix = cx
+            .debug_bounds(TAB_BAR_SUFFIX_SELECTOR)
+            .expect("the left strip draws its suffix");
+        assert!(last_tab.right() < to.x && to.x < suffix.left());
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(
             gpui::point(px(420.), px(15.)),
@@ -3062,6 +3073,19 @@ mod tests {
             group_of(cx, left),
             group_of(cx, right),
             "the dragged panel joins the group whose empty strip it was dropped on"
+        );
+        let active = cx.update(|_, cx| {
+            let area = area.read(cx);
+            let tree = area.layout(DockPlacement::Center)?;
+            match tree.find_node(tree.find_panel_node(right)?)?.kind() {
+                PaneRef::Tabs { panels, active_ix } => panels.get(active_ix).copied(),
+                PaneRef::Split { .. } => None,
+            }
+        });
+        assert_eq!(
+            active,
+            Some(right),
+            "a panel dropped on the empty strip becomes the active tab"
         );
     }
 

@@ -315,9 +315,11 @@ impl TextSelectionRegistration {
         self
     }
 
-    /// Uses the order of the TextViews in a complete painted frame. A cached
-    /// view keeps that order while only some of its siblings paint again.
-    pub(crate) fn in_paint_order(mut self) -> Self {
+    /// Uses the order the participants registered in during a complete
+    /// painted frame, as the TextViews do, instead of a document order. A
+    /// cached view keeps that order while only some of its siblings paint
+    /// again. Register from `paint` so the order is the paint order.
+    pub fn in_paint_order(mut self) -> Self {
         self.paint_order = true;
         self
     }
@@ -1103,21 +1105,45 @@ pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) ->
 }
 
 /// The carets at the two ends of what `click_count` clicks at `position`
-/// select: the word under it for two, its line or paragraph for three.
+/// select: the word under it for two, its line or paragraph for three. A
+/// click beside the text, as past a line's end, in a block's padding or
+/// between paragraphs, selects the nearest word or line, as a browser does.
 fn carets_for_multi_click(
     runs: &[TextSelectionRun],
     position: Point<Pixels>,
     click_count: usize,
 ) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
-    let run = runs.iter().find(|run| run.bounds.contains(&position))?;
+    let distance = |run: &&TextSelectionRun| {
+        let gap = |at: Pixels, from: Pixels, to: Pixels| {
+            f32::from((from - at).max(at - to).max(Pixels::ZERO))
+        };
+        let bounds = run.bounds;
+        (
+            gap(position.y, bounds.top(), bounds.bottom()),
+            gap(position.x, bounds.left(), bounds.right()),
+        )
+    };
+    let run = runs
+        .iter()
+        .find(|run| run.bounds.contains(&position))
+        .or_else(|| {
+            runs.iter().min_by(|a, b| {
+                distance(a)
+                    .partial_cmp(&distance(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })?;
     if run.text.len() != run.layout.len() {
         return None;
     }
-    let offset = match run.layout.index_for_position(position) {
-        Ok(offset) => offset,
-        // Beside a line, as after a short last one: three clicks still mean that line.
-        Err(nearest) if click_count >= 3 => nearest,
-        Err(_) => return None,
+    let bounds = run.bounds;
+    let inside = point(
+        position.x.clamp(bounds.left(), bounds.right()),
+        position.y.clamp(bounds.top(), bounds.bottom() - px(1.)),
+    );
+    let offset = match run.layout.index_for_position(inside) {
+        Ok(offset) if inside == position => offset,
+        Ok(offset) | Err(offset) => crate::text_boundary::offset_beside_text(&run.text, offset),
     };
     unit_carets(run, offset, click_count)
 }
@@ -2778,8 +2804,10 @@ impl WindowSelectionState {
         if GlobalState::is_text_selection_suppressed(cx) {
             return None;
         }
+        // Beside a participant's text, as on its blank space, the clicks
+        // still select its nearest word or line.
         let hit = self.endpoint(position, Some(window), None, cx);
-        if !hit.inside_text {
+        if !hit.inside {
             return None;
         }
         let participant = hit.participant?.upgrade()?;
@@ -4068,6 +4096,12 @@ fn retain_text_selection_state(
             .0
             .insert(window_id, state.downgrade());
     }
+    // Updated only to subscribe, once: an update while the window draws marks
+    // the state every selectable text reads as written, so a retained view or
+    // a scroll layer's rows (GPUI Fast) would draw again on every frame.
+    if !state.read(cx).mouse_lifecycle.is_empty() {
+        return state;
+    }
     state.update(cx, |state, cx| {
         if state.mouse_lifecycle.is_empty() {
             state.mouse_lifecycle = vec![
@@ -4962,7 +4996,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn triple_click_beside_a_short_line_selects_that_line(cx: &mut TestAppContext) {
+    fn multi_clicks_beside_a_short_line_select_its_last_word_or_the_line(cx: &mut TestAppContext) {
         let (text, layout) = laid_out_runs(&["a long first line\nend"], cx)
             .pop()
             .unwrap();
@@ -4979,8 +5013,18 @@ mod tests {
             std::slice::from_ref(&run),
         );
         assert_eq!(states.ranges(), &[Some(18..21)]);
-        // Two clicks beside the text still select nothing.
-        assert!(carets_for_multi_click(&[run], beside, 2).is_none());
+        // Two clicks beside the text select the word that ends its line, as
+        // in a browser; so do two below the run, beside its last line.
+        let below = point(beside.x, run.bounds.bottom() + px(12.));
+        for at in [beside, below] {
+            let (anchor, cursor) =
+                carets_for_multi_click(std::slice::from_ref(&run), at, 2).unwrap();
+            let states = project_ranges(
+                Some(plain_snapshot(anchor.origin, cursor.origin)),
+                std::slice::from_ref(&run),
+            );
+            assert_eq!(states.ranges(), &[Some(18..21)], "{at:?}");
+        }
     }
 
     #[gpui::test]
@@ -7371,5 +7415,68 @@ mod tests {
         press_at(text, 5, 1, false, cx);
         assert_eq!(drag_to(text, 9, cx), "wo t");
         release(1, cx);
+    }
+
+    /// A view showing selectable text, counting its renders.
+    #[cfg(feature = "gpui-fast")]
+    struct CountedTextView {
+        renders: Rc<Cell<usize>>,
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    impl Render for CountedTextView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .w(px(400.))
+                .child(crate::SelectableText::new("counted", "Hello"))
+        }
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    struct LayerOverCountedView {
+        text: Entity<CountedTextView>,
+        tick: usize,
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    impl Render for LayerOverCountedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.tick.to_string())
+                .child(self.text.clone())
+                .child(TextSelectionLayer)
+        }
+    }
+
+    /// The selection layer runs on every frame. It must not mark the state
+    /// every selectable text reads as written once it has subscribed, or a
+    /// retained view showing selectable text is built again on every frame.
+    /// The layer is drawn after the text, so its write follows the read.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn the_selection_layer_leaves_views_with_selectable_text_retained(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let (outer, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_, cx| LayerOverCountedView {
+                text: cx.new(|_| CountedTextView { renders }),
+                tick: 0,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rendered = renders.get();
+        for tick in 1..=3 {
+            cx.update(|window, cx| {
+                outer.update(cx, |outer, cx| {
+                    outer.tick = tick;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+        assert_eq!(renders.get(), rendered, "the text view was built again");
     }
 }

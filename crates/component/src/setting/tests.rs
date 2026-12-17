@@ -1260,3 +1260,45 @@ fn searchable_false_leaves_out_the_search_field(cx: &mut TestAppContext) {
     assert_eq!(text_inputs(true, cx), 1);
     assert_eq!(text_inputs(false, cx), 0);
 }
+
+#[gpui::test]
+fn without_the_search_field_the_state_focuses_the_pages(cx: &mut TestAppContext) {
+    struct Host(Entity<SettingsState>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page =
+                |keyword| SettingPage::new(keyword).group(SettingGroup::new().item(item(keyword)));
+            div().size_full().child(
+                Settings::new("settings")
+                    .state(&self.0)
+                    .searchable(false)
+                    .page(page("general"))
+                    .section(SettingSection::new("Editor").pages([page("font"), page("theme")])),
+            )
+        }
+    }
+
+    cx.update(crate::init);
+    let mut state = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|cx| Host(cx.new(|cx| SettingsState::new(window, cx))));
+        state = Some(host.read(cx).0.clone());
+        Root::new(host, window, cx)
+    });
+    let state = state.unwrap();
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+
+    // Focusing the state puts the arrow keys on the pages at once, and on the
+    // section with the page on display.
+    let page_after = |keys: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&state.focus_handle(cx), cx));
+        draw(cx);
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+        cx.update(|_, cx| state.read(cx).selected_index().page_ix)
+    };
+    assert_eq!(page_after("down enter", cx), 1);
+    assert_eq!(page_after("down enter", cx), 2);
+}

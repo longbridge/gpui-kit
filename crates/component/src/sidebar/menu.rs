@@ -288,6 +288,7 @@ pub struct SidebarMenu {
     style: StyleRefinement,
     collapsed: bool,
     items: Vec<SidebarMenuItem>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl SidebarMenu {
@@ -297,7 +298,15 @@ impl SidebarMenu {
             style: StyleRefinement::default(),
             items: Vec::new(),
             collapsed: false,
+            focus_handle: None,
         }
+    }
+
+    /// Take the keyboard focus with the given handle, so its owner can focus
+    /// the menu. Without one, the menu keeps its own.
+    pub(crate) fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
+        self
     }
 
     /// Add a [`SidebarMenuItem`] child menu item to the sidebar menu.
@@ -343,11 +352,19 @@ impl SidebarItem for SidebarMenu {
             ElementId::NamedChild(id.clone().into(), "keyboard-focus".into()),
             cx,
             |_, cx| MenuFocus {
-                handle: cx.focus_handle(),
+                handle: self
+                    .focus_handle
+                    .clone()
+                    .unwrap_or_else(|| cx.focus_handle()),
                 item: None,
                 revealed_item: RefCell::new(None),
             },
         );
+        if let Some(handle) = self.focus_handle
+            && focus.read(cx).handle != handle
+        {
+            focus.update(cx, |focus, _| focus.handle = handle);
+        }
         let mut rows = Vec::new();
         let items: Vec<_> = self
             .items

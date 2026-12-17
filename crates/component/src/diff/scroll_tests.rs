@@ -460,3 +460,57 @@ fn an_always_shown_split_scrollbar_takes_a_press_without_a_hover(cx: &mut TestAp
     let offset = cx.update(|_, cx| state.read(cx).horizontal_scroll().offset().x);
     assert!(offset < px(0.), "offset {offset:?}");
 }
+
+struct StyledHost {
+    state: Entity<DiffState>,
+}
+
+impl Render for StyledHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(400.)).h(px(200.)).child(
+            Diff::new(&self.state)
+                .size_full()
+                .font_family("Prose Sans")
+                .text_size(px(30.)),
+        )
+    }
+}
+
+fn first_row_height(state: &Entity<DiffState>, cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.update(|_, cx| {
+        let list = state.read(cx).list();
+        list.bounds_for_item(1)
+            .expect("row is rendered")
+            .size
+            .height
+    })
+}
+
+#[gpui::test]
+fn text_size_and_font_family_replace_the_theme_monospace_font(cx: &mut TestAppContext) {
+    let (default_state, cx) = long_patch(cx);
+    let default_height = first_row_height(&default_state, cx);
+    let theme_size = cx.update(|window, cx| {
+        window.rem_size() * (f32::from(crate::ActiveTheme::theme(cx).mono_font_size) / 16.)
+    });
+    // Without a refinement the rows keep the theme's monospace metrics.
+    // Row heights snap to whole pixels.
+    assert!(
+        (default_height - theme_size * 1.6).abs() < px(1.),
+        "{default_height:?}"
+    );
+
+    let original = "old line\n".repeat(20);
+    let modified = "new line\n".repeat(20);
+    let state =
+        cx.new(|cx| DiffState::new([fixture::modified("prose.md", &original, &modified)], cx));
+    let (_, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| StyledHost { state }
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let height = first_row_height(&state, cx);
+    assert!((height - px(48.)).abs() < px(1.), "{height:?}");
+}

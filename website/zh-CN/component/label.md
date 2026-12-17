@@ -21,6 +21,14 @@ use gpui_kit::component::label::{Label, HighlightsMatch};
 Label::new("This is a label")
 ```
 
+### 可选中文本
+
+使用 `.selectable(true)` 让 Label 参与窗口内的文本选择。一次拖动就能同时选中 Label 和可选中的 `TextView` 中的文本。Label 默认不可选中；掩码状态或没有文本的 Label 始终不参与选择。
+
+```rust
+Label::new("Section title").selectable(true)
+```
+
 ### 带次要文本
 
 ```rust
@@ -132,6 +140,7 @@ v_flex().children(
 | `id(id)` | 设置元素 id，用于循环中创建的标签 |
 | `secondary(text)` | 添加次要文本，常用于 optional 或 required 标识 |
 | `masked(bool)` | 使用圆点字符隐藏文本 |
+| `selectable(bool)` | 文本非空且未掩码时，参与窗口内的文本选择 |
 | `highlights(match)` | 高亮匹配内容 |
 
 ### HighlightsMatch

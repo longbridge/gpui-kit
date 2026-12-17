@@ -604,6 +604,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
     pub(super) accessibility: Option<InputAccessibility>,
+    /// The multi-line text runs of the last frame, reused while their lines are unchanged.
+    pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -1160,6 +1162,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_placeholder_renderer: None,
             fold_background: None,
             accessibility: None,
+            a11y_text_cache: None,
             scrollbar_renderer: None,
             diagnostic_popover: None,
             spelling: None,
@@ -3703,7 +3706,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let target = self.paste_target();
         cx.spawn_in(window, async move |this, cx| match read.await {
             Ok(Some(clipboard)) => {
-                this.update_in(cx, |this, window, cx| {
+                crate::input::update_in_task_window(&this, cx, |this, window, cx| {
                     // The read can sit behind a permission prompt for as
                     // long as the user likes. If they edited, moved the
                     // caret or left the input meanwhile, the paste would
@@ -3736,10 +3739,10 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Inserts the clipboard text the way `Paste` does: one atomic edit,
-    /// newlines dropped on a single-line input, one line per selection when
-    /// the counts match on a multi-line one. A clipboard without text (an
-    /// image, say) is left alone rather than replacing the selection with
-    /// nothing.
+    /// line breaks pasted as spaces on a single-line input, one line per
+    /// selection when the counts match on a multi-line one. A clipboard
+    /// without text (an image, say) is left alone rather than replacing the
+    /// selection with nothing.
     fn insert_clipboard(
         &mut self,
         clipboard: ClipboardItem,
@@ -4855,7 +4858,21 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_mouse_gesture(cx);
-        self.revealed_viewport = None;
+        // An input that is no longer drawn is blurred while the window's
+        // focus stays with it: an item scrolled out of a virtual list. It
+        // has been revealed already, and must not ask again when it is
+        // drawn again, or the list jumps back to it.
+        if !self.focus_handle.is_focused(window) {
+            self.revealed_viewport = None;
+        }
+        // Commit an in-progress IME composition. The marked text becomes
+        // plain text, so a field that lost focus stops reporting a preedit
+        // to the next input handler instead of leaving the composition
+        // pinned to it. Cancelling the platform composition itself is the
+        // platform layer's job.
+        if self.ime_marked_range.is_some() {
+            self.unmark_text(window, cx);
+        }
         if M::is_context_menu_open(self, cx) {
             return;
         }
@@ -10556,6 +10573,31 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A number field keeps dropping pasted line breaks: a space is not a
+    /// digit, so `12\n34` still pastes as `1234`. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_number_paste_still_drops_line_breaks(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::Number {
+                separator: None,
+                fraction: None,
+            })
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string("12\n34".to_string()));
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "1234");
+            });
+        });
+
+        cx.run_until_parked();
+    }
+
     /// Tab is bound to `IndentInline`, which a single-line input propagates.
     /// Unhandled, the keystroke reaches the input as text, so the field
     /// drops the tab as it drops a newline. See issue #4069.
@@ -10581,6 +10623,34 @@ mod tests {
                 assert_eq!(state.value(), "cde");
             });
         });
+    }
+
+    /// Pasting text with line breaks into a single-line input keeps the
+    /// tokens apart: each `\n`, `\r\n` or `\r` becomes one space, as a
+    /// browser does, while tabs are still dropped. See issue #4718.
+    #[gpui::test]
+    fn test_single_line_paste_turns_line_breaks_into_spaces(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                for (clip, expected) in [
+                    ("12\n34", "12 34"),
+                    ("12\r\n34", "12 34"),
+                    ("12\r34", "12 34"),
+                    ("12\t34", "1234"),
+                ] {
+                    state.set_value("", window, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(clip.to_string()));
+                    state.paste(&Paste, window, cx);
+                    assert_eq!(state.value(), expected, "pasting {clip:?}");
+                }
+            });
+        });
+
+        cx.run_until_parked();
     }
 
     /// `replace_all` on a multi-line (non-code-editor) input clears the
@@ -11460,6 +11530,52 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(notify_count.get(), 1);
         assert_eq!(change_count.get(), 1);
+    }
+
+    /// Leaving a field commits an in-progress IME composition instead of
+    /// leaving it marked: the preedit becomes text, and the field no longer
+    /// reports a marked range to the next input handler.
+    #[gpui::test]
+    fn test_blur_commits_ime_composition(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let input_view = InputView::build_textarea(cx, |state| state.default_value(""));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        let changes = Rc::new(Cell::new(0usize));
+        let observed = changes.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                assert!(state.marked_text_range(window, cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        changes.set(0);
+
+        // Focus moves away, for example to a button or another field.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.on_blur(window, cx));
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(state.marked_text_range(window, cx).is_none());
+                assert_eq!(state.value(), "ni");
+            });
+        });
+        assert_eq!(changes.get(), 1);
     }
 
     #[gpui::test]
@@ -13332,6 +13448,83 @@ mod tests {
                     assert_eq!(state.selected_range(), 0..5);
                 }
             });
+        });
+    }
+
+    #[gpui::test]
+    fn test_completions_apply_when_another_window_reads_editor(cx: &mut TestAppContext) {
+        use crate::input::CompletionProvider;
+        use gpui::Task;
+        use lsp_types::{CompletionContext, CompletionItem, CompletionResponse};
+
+        struct Provider;
+
+        impl CompletionProvider for Provider {
+            fn is_completion_trigger(&self, _: usize, _: &str, _: &mut App) -> bool {
+                false
+            }
+
+            fn completions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: CompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<CompletionResponse>> {
+                Task::ready(Ok(CompletionResponse::Array(vec![CompletionItem {
+                    label: "hello".into(),
+                    ..Default::default()
+                }])))
+            }
+        }
+
+        /// A second window whose render reads the editor, which makes it the
+        /// editor's "current window" in GPUI after it draws.
+        struct Reader<M: InputModeKind>(Entity<InputBaseState<M>>);
+
+        impl<M: InputModeKind> Render for Reader<M> {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = self.0.read(cx).cursor();
+                div()
+            }
+        }
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = view.input.clone();
+        let reader =
+            cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| Reader(input))));
+        let reader = cx.foreground_executor().block_test(reader).unwrap();
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.extras.lsp.completion_provider = Some(Rc::new(Provider));
+                state.focus(window, cx);
+                state.set_value("he", window, cx);
+                state.set_selected_range(2..2, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Let the other window draw last, then request completions in the
+        // editor's own window.
+        cx.update(|_, cx| {
+            cx.update_window(reader.into(), |_, window, cx| {
+                window.refresh();
+                let frame = window.draw(cx);
+                frame.clear(cx);
+            })
+            .unwrap();
+        });
+        cx.update(|window, cx| {
+            view.input
+                .update(cx, |state, cx| state.show_completions(window, cx));
+        });
+        cx.run_until_parked();
+
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.extras.context_menu_content.completion.open);
+            assert_eq!(state.extras.context_menu_content.completion.items.len(), 1);
         });
     }
 
@@ -15270,6 +15463,38 @@ mod tests {
             cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
         }
         assert_eq!(selection(&mut cx).2, latin - 5);
+    }
+
+    /// The Input's own row layout maps the logical ends of an RTL line to the
+    /// visual edges of its text: the caret before the first character sits on
+    /// the right edge of its glyph, and the caret after the last one on the
+    /// left edge, instead of collapsing to x = 0 and the line width.
+    ///
+    /// The headless test text system does not reorder glyphs for bidi text, so
+    /// this checks the edges rather than exact positions.
+    #[gpui::test]
+    fn test_rtl_caret_uses_visual_edges(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
+        let text = "مرحبا";
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().expect("the input is laid out");
+            let row = &layout.line(0).expect("the first line").wrapped_lines[0];
+            assert!(
+                row.x_for_index(0) > px(0.),
+                "the start caret is not at the left edge"
+            );
+            assert!(
+                row.x_for_index(text.len()) < row.width,
+                "the end caret is not at the right edge"
+            );
+        });
     }
 
     #[gpui::test]

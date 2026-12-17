@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { markdownLinks } from '../src/lib/doc-sources.js';
 
 // Link check for a built site. Run it against the root build and against a
 // build at a version base (`PUBLIC_SITE_BASE=/versions/test/`): every link a
@@ -15,12 +16,12 @@ const base = `/${(process.env.SITE_TEST_BASE || '/').replace(/^\/+|\/+$/g, '')}/
 // neither in a versioned build nor expected to be.
 const SHARED_ROOT = /^\/(?:gallery|examples|apps|zh-CN\/apps)(?:[/?#]|$)/;
 
-function htmlFiles(directory: string): string[] {
+function filesWithExtension(directory: string, ext: string): string[] {
   return readdirSync(directory).flatMap((name) => {
     // The root build does not contain the versioned builds under it.
     if (directory === dist.replace(/\/$/, '') && name === 'versions') return [];
     const path = join(directory, name);
-    return statSync(path).isDirectory() ? htmlFiles(path) : path.endsWith('.html') ? [path] : [];
+    return statSync(path).isDirectory() ? filesWithExtension(path, ext) : path.endsWith(ext) ? [path] : [];
   });
 }
 
@@ -35,7 +36,8 @@ function exists(path: string) {
   return [file, `${file}.html`, join(file, 'index.html')].some((candidate) => existsSync(candidate) && statSync(candidate).isFile());
 }
 
-const pages = htmlFiles(dist.replace(/\/$/, ''));
+const pages = filesWithExtension(dist.replace(/\/$/, ''), '.html');
+const markdownPages = filesWithExtension(dist.replace(/\/$/, ''), '.md');
 
 test('the build has pages to check', () => {
   assert.ok(pages.length > 100, `expected a built site in ${dist}`);
@@ -77,4 +79,49 @@ test('redirect pages stay in their version', () => {
     }
   }
   assert.deepEqual(failures, [], failures.join('\n'));
+});
+
+test('markdown endpoints and LLM exports use absolute links that reach built files', () => {
+  assert.ok(markdownPages.length > 100, `expected built .md pages in ${dist}`);
+  const relativeLinks = new Set<string>();
+  const escaped = new Set<string>();
+  const broken = new Set<string>();
+
+  const checkMarkdown = (from: string, source: string, requireMd: boolean) => {
+    for (const { url } of markdownLinks(source)) {
+      if (!url || /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') || url.startsWith('#')) continue;
+      if (SHARED_ROOT.test(url)) continue;
+      if (!url.startsWith('/')) {
+        relativeLinks.add(`${from} → ${url}`);
+        continue;
+      }
+      if (!url.startsWith(base) && `${url}/` !== base) {
+        escaped.add(`${from} → ${url}`);
+        continue;
+      }
+      const path = url === base.replace(/\/$/, '') ? '/' : `/${url.slice(base.length)}`;
+      const clean = decodeURIComponent(path.replace(/[?#].*$/, ''));
+      if (requireMd) {
+        const file = join(dist, clean.replace(/^\/+/, ''));
+        if (!clean.endsWith('.md') || !existsSync(file) || !statSync(file).isFile()) {
+          broken.add(`${from} → ${url}`);
+        }
+      } else if (!exists(path)) {
+        broken.add(`${from} → ${url}`);
+      }
+    }
+  };
+
+  for (const page of markdownPages) {
+    checkMarkdown(page.slice(dist.length - 1), readFileSync(page, 'utf8'), true);
+  }
+  checkMarkdown('/llms.txt', readFileSync(join(dist, 'llms.txt'), 'utf8'), true);
+  for (const section of readFileSync(join(dist, 'llms-full.txt'), 'utf8').split('\n\n---\n\n')) {
+    const source = section.match(/^Source: (\S+)$/m)?.[1] ?? '/llms-full.txt';
+    checkMarkdown(`llms-full.txt (${source})`, section, false);
+  }
+
+  assert.deepEqual([...relativeLinks], [], `Relative links left in markdown exports:\n${[...relativeLinks].join('\n')}`);
+  assert.deepEqual([...escaped], [], `Markdown export links that leave ${base}:\n${[...escaped].join('\n')}`);
+  assert.deepEqual([...broken], [], `Markdown export links to files that were not built:\n${[...broken].join('\n')}`);
 });

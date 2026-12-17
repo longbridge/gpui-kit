@@ -58,20 +58,32 @@ jobs:
           rustup toolchain install nightly-2026-10-31 --profile minimal
           rustup target add wasm32-unknown-unknown --toolchain nightly-2026-10-31
 
-      - name: Install wasm-bindgen-cli
+      - name: Read wasm-bindgen version
         # Keep the CLI version in sync with the `wasm-bindgen` crate in Cargo.lock
+        id: wasm-bindgen
         run: |
           version=$(grep -A 1 '^name = "wasm-bindgen"$' Cargo.lock | grep '^version' | cut -d '"' -f 2)
-          cargo install -f wasm-bindgen-cli --version "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache@v6
+      - name: Install wasm-bindgen-cli
+        # Prebuilt binary instead of compiling the CLI from source on every run.
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Restore Cargo dependencies
+        # Fall back to the newest older cache, so a Cargo.lock change (every
+        # release) rebuilds only what changed instead of starting from zero.
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-wasm-
 
       - name: Build Story Web (WASM)
         working-directory: crates/story-web
@@ -82,6 +94,18 @@ jobs:
         working-directory: crates/base/examples/wasm
         run: |
           make build
+
+      - name: Save Cargo dependencies
+        # Save even when a later step fails, so the next run does not rebuild
+        # the WASM targets from scratch.
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build Website
         working-directory: website
@@ -109,6 +133,8 @@ jobs:
         run: script/build-website-versions
 
       - name: Save historical website builds
+        # Keep versions already built even if the step timed out or failed.
+        if: always()
         uses: actions/cache/save@v6
         with:
           path: website/.version-cache

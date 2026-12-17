@@ -14,6 +14,9 @@ rather than project-progress logs.
 - [Driver](DRIVER.md) explains how `gpui_kit::driver` drives an application's
   real windows: start conditions, transports, activation, frame settling,
   element lookup and recording.
+- [Documentation Guide](DOCUMENTATION.md) defines how GPUI Kit writes and
+  organizes site documentation in `website/` so it stays readable for both
+  humans and AI agents.
 
 For component-level APIs and runnable examples, see the
 [gpui-base documentation](../website/base/index.md).
