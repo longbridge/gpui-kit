@@ -95,7 +95,7 @@ impl Badge {
     /// The default red badge keeps white content in every theme, the platform
     /// convention for notification badges. A custom fill gets whichever of
     /// black and white reads best on it.
-    fn content_color(&self, cx: &App) -> Hsla {
+    fn content_color(&self) -> Hsla {
         match self.color {
             Some(color) => readable_color_on(color),
             None => white(),
@@ -124,7 +124,7 @@ impl RenderOnce for Badge {
         };
 
         let background = self.background(cx);
-        let content_color = self.content_color(cx);
+        let content_color = self.content_color();
 
         let (size, text_size) = match self.size {
             Size::Large => (px(24.), px(14.)),
@@ -237,7 +237,7 @@ mod tests {
 
     fn assert_readable(cx: &App, name: &str, badge: &Badge) {
         let background = badge.background(cx);
-        let content = badge.content_color(cx);
+        let content = badge.content_color();
         let ratio = contrast_ratio(background, content);
         assert!(
             ratio >= 4.5,
@@ -265,7 +265,7 @@ mod tests {
                     ("black", black()),
                 ];
                 assert_eq!(
-                    Badge::new().content_color(cx),
+                    Badge::new().content_color(),
                     white(),
                     "default ({mode:?}) badge keeps white content"
                 );
