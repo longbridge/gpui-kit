@@ -74,6 +74,7 @@ mod scrollable_mask;
 mod scrollbar;
 mod select;
 mod selectable_text;
+pub mod selection;
 mod sheet;
 pub mod slider;
 mod state_style;
@@ -199,6 +200,9 @@ pub use scrollbar::{
 };
 pub use select::Select;
 pub use selectable_text::SelectableText;
+pub use selection::{SelectionChangeEvent, SelectionKey};
+#[doc(hidden)]
+pub use selection::{SelectionModel, SelectionSource};
 pub use sheet::Sheet;
 pub use slider::{Slider, SliderIndicator, SliderThumb, SliderTrack};
 pub use state_style::StateStyle;

@@ -24,6 +24,10 @@ harness = false
 name = "text_view_scroll"
 harness = false
 
+[[bench]]
+name = "selection"
+harness = false
+
 [features]
 default = ["gpui-pre"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
@@ -54,6 +58,7 @@ markup5ever_rcdom = "0.3.0"
 num-traits = "0.2"
 ropey.workspace = true
 regex = "1"
+rustc-hash = "2"
 rust_decimal = { version = "1.37.0", optional = true }
 schemars.workspace = true
 serde.workspace = true
