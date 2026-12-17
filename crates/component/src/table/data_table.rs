@@ -1,9 +1,11 @@
 use crate::{
     ActiveTheme, Sizable, Size, ThemeStyled as _,
     actions::{
-        Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
-        SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
+        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
     },
+    input::SelectAll,
     scroll::ScrollbarMode,
     table::{TableDelegate, TableState},
 };
@@ -26,6 +28,21 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("pageup", SelectPageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
+        KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
+        KeyBinding::new("shift-home", ExtendSelectionToFirst, Some(CONTEXT)),
+        KeyBinding::new("shift-end", ExtendSelectionToLast, Some(CONTEXT)),
+        KeyBinding::new("shift-pageup", ExtendSelectionPageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-pagedown", ExtendSelectionPageDown, Some(CONTEXT)),
+        KeyBinding::new(
+            if cx.platform_info().is_mac() {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAll,
+            Some(CONTEXT),
+        ),
     ]);
 }
 
@@ -220,7 +237,7 @@ where
         let bordered = self.options.bordered;
         let focus_ring_enabled = self.focus_ring_enabled;
         let focus_handle = self.state.focus_handle(cx);
-        let (role, rows_count, columns_count) = self.state.update(cx, |state, cx| {
+        let (role, rows_count, columns_count, multiple) = self.state.update(cx, |state, cx| {
             state.options = self.options;
             // A table that selects rows or cells is a grid.
             let role = if state.row_selectable || state.cell_selectable {
@@ -229,7 +246,12 @@ where
                 gpui::Role::Table
             };
             let delegate = state.delegate();
-            (role, delegate.rows_count(cx), delegate.columns_count(cx))
+            (
+                role,
+                delegate.rows_count(cx),
+                delegate.columns_count(cx),
+                state.is_multiple(),
+            )
         });
 
         // The element that holds the keyboard focus is the table's
@@ -257,6 +279,19 @@ where
             .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            // Registered only for a multiple selection, so these keys keep
+            // propagating from a single-selection table.
+            .when(multiple, |this| {
+                this.on_action(window.listener_for(&self.state, TableState::action_extend_up))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_first))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_last))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_page_up))
+                    .on_action(
+                        window.listener_for(&self.state, TableState::action_extend_page_down),
+                    )
+                    .on_action(window.listener_for(&self.state, TableState::action_select_all))
+            })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {
                 this.rounded(cx.theme().radius)

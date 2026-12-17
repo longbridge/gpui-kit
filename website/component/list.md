@@ -272,6 +272,61 @@ let _subscription = cx.subscribe(&state, |_, _, event: &ListEvent, _| {
         ListEvent::Cancel => {
             println!("Selection cancelled");
         }
+        // `ListEvent` is non-exhaustive.
+        _ => {}
+    }
+});
+```
+
+### Multiple Selection
+
+`multiple(true)` lets users select more than one item. A click then selects an
+item without confirming it; a double-click or `Enter` confirms the item the
+keyboard is on and emits `ListEvent::Confirm`. Single-selection lists keep
+click-to-confirm, which pickers and command palettes rely on.
+
+```rust
+let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
+```
+
+| Gesture | Result |
+| --- | --- |
+| Click | Selects only that item |
+| ⌘-click (Ctrl-click on Windows and Linux) | Adds or removes the item |
+| Shift-click, `Shift` + `↑/↓` | Selects the range from the anchor, across sections |
+| ⌘-Shift-click | Adds the range to the selection |
+| ⌘A / Ctrl+A | Selects every item |
+| `Escape` | Clears the selection |
+
+Select All and Shift ranges include disabled items; Shift+arrows skip them
+when moving.
+
+Return a stable identity from `ListDelegate::item_key` so the selection follows
+its items through a search; without keys, a search clears it. The method runs
+once per visible item while painting, so keep it O(1) and allocation-free:
+
+```rust
+use gpui_component::SelectionKey;
+
+impl ListDelegate for ContactsDelegate {
+    fn item_key(&self, ix: IndexPath, _: &App) -> Option<SelectionKey> {
+        self.contacts.get(ix.row).map(|contact| SelectionKey::from(contact.id))
+    }
+    // ...
+}
+```
+
+Read the selection with `selected_indices(cx)`, which scans the items, and
+replace it with `set_selected_indices(indices, window, cx)`. In multiple mode
+the list emits `ListEvent::SelectionChange` only when the selection changes.
+Read the state in that subscription, or on `ListEvent::Confirm`, rather than in
+`ListDelegate::confirm`, which runs while the state is being updated.
+
+```rust
+let _subscription = cx.subscribe(&state, |_, state, event: &ListEvent, cx| {
+    if let ListEvent::SelectionChange = event {
+        let count = state.read(cx).selected_indices(cx).len();
+        println!("{count} selected");
     }
 });
 ```

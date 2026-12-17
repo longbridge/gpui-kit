@@ -34,6 +34,8 @@ The authoritative module is [`components/tree.rs`](https://github.com/longbridge
 
 `TreeState` owns items, expansion, and selection; tree actions update that entity.
 
+`TreeState::multiple(true)` allows more than one selected entry and emits `TreeEvent::SelectionChange` when the selection changes. See [Multiple Selection](../../component/tree.md#multiple-selection) for the gestures and API.
+
 Keep controlled state on the parent render type or in a GPUI entity. Update it in callbacks and call `cx.notify()`; do not recreate persistent entities during every render.
 
 ## Complete Rust example

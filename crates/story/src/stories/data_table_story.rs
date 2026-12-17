@@ -7,7 +7,7 @@ use std::{
 
 use fake::Fake;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Size, StyleSized as _, StyledExt,
+    ActiveTheme as _, SelectionKey, Sizable as _, Size, StyleSized as _, StyledExt,
     button::Button,
     h_flex,
     menu::PopupMenu,
@@ -493,6 +493,12 @@ impl TableDelegate for StockTableDelegate {
 
     fn rows_count(&self, _: &App) -> usize {
         self.stocks.len()
+    }
+
+    fn row_key(&self, row_ix: usize, _: &App) -> Option<SelectionKey> {
+        self.stocks
+            .get(row_ix)
+            .map(|stock| SelectionKey::from(stock.id as u64))
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -1065,7 +1071,7 @@ impl DataTableStory {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let delegate = StockTableDelegate::new(5000);
-        let table = cx.new(|cx| TableState::new(delegate, window, cx));
+        let table = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
 
         let _subscriptions = vec![cx.subscribe_in(&table, window, Self::on_table_event)];
 
@@ -1221,7 +1227,7 @@ impl DataTableStory {
         _: &Entity<TableState<StockTableDelegate>>,
         event: &TableEvent,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         match event {
             TableEvent::ColumnWidthsChanged(col_widths) => {
@@ -1246,6 +1252,8 @@ impl DataTableStory {
             TableEvent::ClearSelection => {
                 println!("Selection cleared");
             }
+            TableEvent::SelectionChange => cx.notify(),
+            _ => {}
         }
     }
 
@@ -1705,6 +1713,12 @@ impl Render for DataTableStory {
                                     ))
                                     .when_some(table.selected_cell(), |this, (row, col)| {
                                         this.child(format!("· cell {}:{}", row, col))
+                                    })
+                                    .when(table.selected_row_count() > 0, |this| {
+                                        this.child(format!(
+                                            "· {} selected",
+                                            table.selected_row_count()
+                                        ))
                                     })
                                     .when(delegate.eof, |this| this.child("· complete")),
                             ),

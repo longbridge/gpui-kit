@@ -10,7 +10,7 @@ Tree 是一个用于展示层级数据的通用组件，支持展开/折叠、�
 ## 导入
 
 ```rust
-use gpui_kit::component::tree::{tree, TreeState, TreeItem, TreeEntry};
+use gpui_kit::component::tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState};
 ```
 
 ## 用法
@@ -97,6 +97,37 @@ impl MyTreeView {
 }
 ```
 
+### 多选
+
+`multiple(true)` 允许用户同时选中多个节点：
+
+```rust
+let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
+```
+
+| 操作 | 结果 |
+| --- | --- |
+| 点击 | 只选中这个节点；点击文件夹还会展开或折叠 |
+| ⌘ 点击（Windows 和 Linux 上为 Ctrl 点击） | 加入或移出这个节点，不展开文件夹 |
+| Shift 点击，`Shift` + `↑/↓` | 选中从锚点开始的可见范围 |
+| ⌘ Shift 点击 | 把这个范围加入已有选择 |
+| ⌘A / Ctrl+A | 选中所有可见节点 |
+
+文件夹展开或折叠时，节点按 item id 保持选中。折叠进文件夹的节点仍然处于选中状态，再次展开时会重新显示为选中；`selected_indices()` 只按显示顺序返回可见节点。全选和 Shift 范围选择会包含禁用的节点；Shift+方向键移动时会跳过它们。
+
+```rust
+let _subscription = cx.subscribe(&tree_state, |_, tree_state, event: &TreeEvent, cx| {
+    if *event == TreeEvent::SelectionChange {
+        let count = tree_state.read(cx).selected_indices().len();
+        println!("已选 {count} 项");
+    }
+});
+
+tree_state.update(cx, |state, cx| state.set_selected_indices([0, 2], cx));
+```
+
+多选模式下，只有选择变化时，`TreeState` 才会发出 `TreeEvent::SelectionChange`。`TreeEvent` 是 non-exhaustive 枚举，对它 `match` 时需要 `_` 分支。此时 `selected_index()` 和 `selected_entry()` 返回键盘所在的节点（仅当它处于选中状态时）。不启用 `multiple(true)` 时，⌘ 点击和普通点击一样，行为不变。
+
 ### 禁用项
 
 ```rust
@@ -128,6 +159,9 @@ tree_state.update(cx, |state, cx| {
 - `set_selected_index(ix, cx)`
 - `set_selected_item(item, cx)`
 - `selected_entry()`
+- `multiple(bool)` - 允许同时选中多个节点
+- `selected_indices()` - 返回所有选中的可见节点
+- `set_selected_indices(indices, cx)` - 替换选中的节点
 - `scroll_to_item(ix, strategy)`
 - `focus(window, cx)`
 - `focus_handle(cx)`（`Focusable`）
@@ -156,6 +190,8 @@ tree_state.update(cx, |state, cx| {
 | `↓` | 选中下一个节点 |
 | `←` | 折叠当前节点或移动到父级 |
 | `→` | 展开当前节点 |
+| `Shift` + `↑/↓` | 扩展选择（需 `multiple(true)`） |
+| `⌘A` / `Ctrl+A` | 选中所有可见节点（需 `multiple(true)`） |
 | `Enter` | 切换展开/折叠 |
 | `Space` | 自定义动作 |
 

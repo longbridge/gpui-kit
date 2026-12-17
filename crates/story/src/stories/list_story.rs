@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, IndexPath, Selectable, ThemeStyled as _,
+    ActiveTheme, Icon, IconName, IndexPath, Selectable, SelectionKey, ThemeStyled as _,
     button::Button,
     h_flex,
     label::Label,
@@ -565,9 +565,45 @@ impl ListDelegate for CompanyListDelegate {
     }
 }
 
+/// The colors of the multiple-selection example, keyed by name.
+struct ColorListDelegate {
+    colors: Vec<SharedString>,
+}
+
+impl ListDelegate for ColorListDelegate {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.colors.len()
+    }
+
+    fn item_key(&self, ix: IndexPath, _: &App) -> Option<SelectionKey> {
+        self.colors.get(ix.row).cloned().map(SelectionKey::from)
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Option<Self::Item> {
+        let color = self.colors.get(ix.row)?;
+        Some(ListItem::new(ix.row).px_3().child(color.clone()))
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+    }
+}
+
 pub struct ListStory {
     focus_handle: FocusHandle,
     company_list: Entity<ListState<CompanyListDelegate>>,
+    color_list: Entity<ListState<ColorListDelegate>>,
     selected_company: Option<Rc<Company>>,
     selectable: bool,
     searchable: bool,
@@ -610,21 +646,36 @@ impl ListStory {
         delegate.extend_more(100);
 
         let company_list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
+        let color_list = cx.new(|cx| {
+            let colors = [
+                "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Indigo", "Purple", "Pink",
+                "Brown", "Gray", "Black",
+            ]
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+            ListState::new(ColorListDelegate { colors }, window, cx).multiple(true)
+        });
 
-        let _subscriptions =
-            vec![
-                cx.subscribe(&company_list, |_, _, ev: &ListEvent, _| match ev {
-                    ListEvent::Select(ix) => {
-                        println!("List Selected: {:?}", ix);
-                    }
-                    ListEvent::Confirm(ix) => {
-                        println!("List Confirmed: {:?}", ix);
-                    }
-                    ListEvent::Cancel => {
-                        println!("List Cancelled");
-                    }
-                }),
-            ];
+        let _subscriptions = vec![
+            cx.subscribe(&color_list, |_, _, event: &ListEvent, cx| {
+                if matches!(event, ListEvent::SelectionChange) {
+                    cx.notify()
+                }
+            }),
+            cx.subscribe(&company_list, |_, _, ev: &ListEvent, _| match ev {
+                ListEvent::Select(ix) => {
+                    println!("List Selected: {:?}", ix);
+                }
+                ListEvent::Confirm(ix) => {
+                    println!("List Confirmed: {:?}", ix);
+                }
+                ListEvent::Cancel => {
+                    println!("List Cancelled");
+                }
+                _ => {}
+            }),
+        ];
 
         // Spawn a background to random refresh the list
         cx.spawn(async move |this, cx| {
@@ -653,6 +704,7 @@ impl ListStory {
             searchable: true,
             selectable: true,
             company_list,
+            color_list,
             selected_company: None,
             _subscriptions,
         }
@@ -809,6 +861,27 @@ impl Render for ListStory {
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded(cx.theme().radius),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(Label::new("Multiple selection").text_sm())
+                    .child(
+                        List::new(&self.color_list)
+                            .p(px(4.))
+                            .w(px(280.))
+                            .h(px(200.))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded(cx.theme().radius),
+                    )
+                    .child(
+                        Label::new(format!(
+                            "{} selected",
+                            self.color_list.read(cx).selected_indices(cx).len()
+                        ))
+                        .text_sm(),
+                    ),
             )
     }
 }

@@ -383,6 +383,59 @@ let state = cx.new(|cx| {
 });
 ```
 
+With [multiple selection](#multiple-selection) the table handles modified clicks
+itself and ignores `select_on_modifier_click`.
+
+### Multiple Selection
+
+`multiple(true)` lets users select more than one row. Columns and cells stay
+single-selection.
+
+```rust
+let state = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
+```
+
+| Gesture | Result |
+| --- | --- |
+| Click | Selects only that row |
+| ⌘-click (Ctrl-click on Windows and Linux) | Adds or removes the row |
+| Shift-click, `Shift` + `↑/↓/Home/End/PageUp/PageDown` | Selects the range from the anchor, the row last clicked without Shift |
+| ⌘-Shift-click | Adds the range to the selection |
+| ⌘A / Ctrl+A | Selects every row, including rows added later |
+| `Escape` | Clears the selection |
+
+Without row keys, the selection stays on row positions when rows are sorted or
+filtered. Return a stable identity from `TableDelegate::row_key` to keep it on
+its rows instead. It is called once per visible row while painting, so keep it
+O(1) and allocation-free; a `u64` id is best:
+
+```rust
+use gpui_component::SelectionKey;
+
+impl TableDelegate for FilesDelegate {
+    fn row_key(&self, row_ix: usize, _: &App) -> Option<SelectionKey> {
+        self.files.get(row_ix).map(|file| SelectionKey::from(file.id))
+    }
+    // ...
+}
+```
+
+Call `refresh(cx)` after changing the rows outside `perform_sort`, so the table
+finds the anchor and the row the keyboard is on again.
+
+Read the selection with the cheapest call that answers the question:
+
+| Method | Cost | Use |
+| --- | --- | --- |
+| `selected_row_count()` | O(1) | Labels and confirmation prompts, such as "Delete 12 rows?" |
+| `is_row_selected(row_ix, cx)` | O(1) | Context menu targeting: act on the selection when the right-clicked row is in it, otherwise on that row alone |
+| `selected_rows(cx)` | O(rows) with keys or after Select All | Running a command on every selected row |
+| `set_selected_rows(rows, cx)` | O(rows given) | Restoring a selection |
+
+In multiple mode the table emits `TableEvent::SelectionChange` only when the
+selection, the anchor or the row the keyboard is on changes. `TableEvent::SelectRow` still reports that
+row, and `selected_row()` returns it while it is selected.
+
 ### Reading and Writing the Selection
 
 A table holds one selection at a time: nothing, a row, a column, or a cell.
@@ -751,6 +804,10 @@ impl TableDelegate for MyTableDelegate {
 - `PageUp/PageDown` - Navigate by page
 - `Escape` - Clear selection
 
+With `multiple(true)`, `Shift` with any of the vertical keys above extends the
+selection from the anchor, and `⌘A` (`Ctrl+A` on Windows and Linux) selects
+every row.
+
 Tab and Shift+Tab move focus out of the table in both modes: the table is one tab stop.
 
 ### Cell Selection Mode
@@ -786,6 +843,11 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `cell_selectable(bool)` - Enable/disable cell selection
 - `row_selectable(bool)` - Enable/disable row selection
 - `col_selectable(bool)` - Enable/disable column selection
+- `multiple(bool)` - Allow more than one selected row
+- `selected_rows(cx)` - Get every selected row in display order
+- `set_selected_rows(rows, cx)` - Replace the selected rows
+- `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
+- `selected_row_count()` - The number of selected rows, in O(1)
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected
@@ -827,6 +889,10 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `RightClickedRow(Option<usize>)` - Row right-clicked
 - `ColumnWidthsChanged(Vec<Pixels>)` - Column widths changed
 - `MoveColumn(usize, usize)` - Column moved (from_ix, to_ix)
+
+- `SelectionChange` - The multiple row selection changed; read it with `selected_rows(cx)`. Emitted only in multiple mode
+
+`TableEvent` is non-exhaustive: a `match` on it needs a `_` arm.
 
 [DataTable]: https://docs.rs/gpui-component/latest/gpui_component/table/struct.DataTable.html
 [TableState]: https://docs.rs/gpui-component/latest/gpui_component/table/struct.TableState.html

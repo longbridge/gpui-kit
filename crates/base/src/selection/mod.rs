@@ -47,19 +47,6 @@ impl From<&'static str> for SelectionKey {
     }
 }
 
-/// Emitted when a state's selection, anchor or lead changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SelectionChangeEvent {
-    _private: (),
-}
-
-impl SelectionChangeEvent {
-    #[doc(hidden)]
-    pub fn new() -> Self {
-        Self { _private: () }
-    }
-}
-
 /// The rows a [`SelectionModel`] selects from, in display order.
 #[doc(hidden)]
 pub trait SelectionSource {

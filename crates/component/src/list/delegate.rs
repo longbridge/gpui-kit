@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Selectable, h_flex,
+    ActiveTheme as _, Icon, IconName, IndexPath, Selectable, SelectionKey, h_flex,
     list::{ListState, loading::Loading},
 };
 
@@ -54,6 +54,18 @@ pub trait ListDelegate: Sized + 'static {
     /// The name goes on the row that carries the list item role, so assistive
     /// technology reads it instead of an unnamed row.
     fn item_accessibility_label(&self, ix: IndexPath, cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// Return a stable identity for the item at the given index, such as a
+    /// database id, so a [multiple selection](ListState::multiple) follows
+    /// its items through searching and reordering.
+    ///
+    /// Called once per visible item while painting a multiple selection, so
+    /// it must be O(1) and must not allocate: prefer a `u64` id and never
+    /// `format!` a key here. Returns `None` by default, which keeps the
+    /// selection on item positions.
+    fn item_key(&self, ix: IndexPath, cx: &App) -> Option<SelectionKey> {
         None
     }
 

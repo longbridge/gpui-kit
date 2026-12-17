@@ -272,6 +272,51 @@ let _subscription = cx.subscribe(&state, |_, _, event: &ListEvent, _| {
         ListEvent::Cancel => {
             println!("Selection cancelled");
         }
+        // `ListEvent` 是 non-exhaustive 枚举
+        _ => {}
+    }
+});
+```
+
+### 多选
+
+`multiple(true)` 允许用户同时选中多项。此时点击只选中，不确认；双击或按 `Enter` 才确认键盘所在的项并发出 `ListEvent::Confirm`。单选列表保持点击即确认，选择器和命令面板依赖这一行为。
+
+```rust
+let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
+```
+
+| 操作 | 结果 |
+| --- | --- |
+| 点击 | 只选中这一项 |
+| ⌘ 点击（Windows 和 Linux 上为 Ctrl 点击） | 加入或移出这一项 |
+| Shift 点击，`Shift` + `↑/↓` | 选中从锚点到当前项的范围，可以跨分组 |
+| ⌘ Shift 点击 | 把这个范围加入已有选择 |
+| ⌘A / Ctrl+A | 全选 |
+| `Escape` | 清除选择 |
+
+全选和 Shift 范围选择会包含禁用的项；Shift+方向键移动时会跳过它们。
+
+在 `ListDelegate::item_key` 里返回稳定的标识，搜索后选择会跟着项走；没有标识时，搜索会清除选择。绘制时每个可见项都会调用一次，所以它必须是 O(1) 且不分配内存：
+
+```rust
+use gpui_component::SelectionKey;
+
+impl ListDelegate for ContactsDelegate {
+    fn item_key(&self, ix: IndexPath, _: &App) -> Option<SelectionKey> {
+        self.contacts.get(ix.row).map(|contact| SelectionKey::from(contact.id))
+    }
+    // ...
+}
+```
+
+用 `selected_indices(cx)` 读取选择（会扫描所有项），用 `set_selected_indices(indices, window, cx)` 替换选择。多选模式下，只有选择变化时，列表才会发出 `ListEvent::SelectionChange`。请在这个事件或 `ListEvent::Confirm` 的订阅回调里读取状态，不要在 `ListDelegate::confirm` 里读：它运行时状态正在更新。
+
+```rust
+let _subscription = cx.subscribe(&state, |_, state, event: &ListEvent, cx| {
+    if let ListEvent::SelectionChange = event {
+        let count = state.read(cx).selected_indices(cx).len();
+        println!("已选 {count} 项");
     }
 });
 ```

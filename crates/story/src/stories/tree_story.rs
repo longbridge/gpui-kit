@@ -10,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     list::ListItem,
-    tree::{TreeItem, TreeState, tree},
+    tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
 use rand::seq::SliceRandom as _;
@@ -31,7 +31,30 @@ pub(crate) fn init(cx: &mut App) {
 
 pub struct TreeStory {
     tree_state: Entity<TreeState>,
+    multiple_tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn multiple_selection_items() -> Vec<TreeItem> {
+    vec![
+        TreeItem::new("photos", "Photos").expanded(true).children([
+            TreeItem::new("photos/beach.jpg", "beach.jpg"),
+            TreeItem::new("photos/city.jpg", "city.jpg"),
+            TreeItem::new("photos/forest.jpg", "forest.jpg"),
+        ]),
+        TreeItem::new("documents", "Documents")
+            .expanded(true)
+            .children([
+                TreeItem::new("documents/notes.md", "notes.md"),
+                TreeItem::new("documents/plan.md", "plan.md"),
+            ]),
+        TreeItem::new("music", "Music").children([
+            TreeItem::new("music/intro.mp3", "intro.mp3"),
+            TreeItem::new("music/outro.mp3", "outro.mp3"),
+        ]),
+        TreeItem::new("readme.md", "readme.md"),
+    ]
 }
 
 #[cfg(target_family = "wasm")]
@@ -145,12 +168,27 @@ impl TreeStory {
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
+        let multiple_tree_state = cx.new(|cx| {
+            TreeState::new(cx)
+                .multiple(true)
+                .items(multiple_selection_items())
+        });
+        let _subscriptions =
+            vec![
+                cx.subscribe(&multiple_tree_state, |_, _, event: &TreeEvent, cx| {
+                    if *event == TreeEvent::SelectionChange {
+                        cx.notify();
+                    }
+                }),
+            ];
 
         Self::load_files(tree_state.clone(), PathBuf::from("./"), cx);
 
         Self {
             tree_state,
+            multiple_tree_state,
             items: Vec::new(),
+            _subscriptions,
         }
     }
 
@@ -333,6 +371,50 @@ impl Render for TreeStory {
                                         |item| Label::new("Selected:").secondary(item.id.clone()),
                                     )),
                             ),
+                    ),
+            )
+            .child(
+                section("Multiple selection")
+                    .sub_title(
+                        "⌘/Ctrl-click to add or remove an entry, Shift-click or \
+                         Shift+Up/Down to select a range, ⌘A/Ctrl+A to select all.",
+                    )
+                    .w(px(480.))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(
+                                tree(&self.multiple_tree_state, |ix, entry, _, _, cx| {
+                                    let icon = if !entry.is_folder() {
+                                        IconName::File
+                                    } else if entry.is_expanded() {
+                                        IconName::FolderOpen
+                                    } else {
+                                        IconName::Folder
+                                    };
+                                    ListItem::new(ix)
+                                        .w_full()
+                                        .rounded(cx.theme().radius)
+                                        .px_3()
+                                        .pl(px(16.) * entry.depth() + px(12.))
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .child(icon)
+                                                .child(entry.item().label.clone()),
+                                        )
+                                })
+                                .p_1()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(cx.theme().radius)
+                                .h(px(320.)),
+                            )
+                            .child(Label::new(format!(
+                                "{} selected",
+                                self.multiple_tree_state.read(cx).selected_indices().len()
+                            ))),
                     ),
             )
     }

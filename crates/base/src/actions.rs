@@ -23,7 +23,13 @@ actions!(
         SelectPrevColumn,
         SelectNextColumn,
         SelectPageUp,
-        SelectPageDown
+        SelectPageDown,
+        ExtendSelectionUp,
+        ExtendSelectionDown,
+        ExtendSelectionToFirst,
+        ExtendSelectionToLast,
+        ExtendSelectionPageUp,
+        ExtendSelectionPageDown
     ]
 );
 
