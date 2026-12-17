@@ -140,6 +140,8 @@ mod tests {
 
         let (_, cx) = cx.add_window_view(|_, _| MotionHarness);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("motion-content").is_some());
+        // The collapsed reveal keeps the content mounted to measure it, but
+        // does not paint it, so it stays out of Tab order (#4847).
+        assert!(cx.debug_bounds("motion-content").is_none());
     }
 }
