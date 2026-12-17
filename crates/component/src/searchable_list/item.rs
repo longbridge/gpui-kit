@@ -7,7 +7,7 @@ use gpui_base::A11yDisabledExt as _;
 
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, StyleSized, StyledExt,
-    h_flex,
+    h_flex, sizing::DROPDOWN_LIST_PADDING, styled::concentric_radius,
 };
 
 /// A single row element used inside searchable-list dropdowns (Select, ComboBox, MultiComboBox).
@@ -103,7 +103,8 @@ impl RenderOnce for SearchableListItemElement {
             .gap_x_1()
             .py_1()
             .px_2()
-            .rounded(cx.theme().radius)
+            // Rows sit `DROPDOWN_LIST_PADDING` inside the popup's corners.
+            .rounded(concentric_radius(cx.theme().radius, DROPDOWN_LIST_PADDING))
             .text_base()
             .text_color(cx.theme().foreground)
             .items_center()
