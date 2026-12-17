@@ -210,6 +210,7 @@ impl WebView {
             match NativeWebViewSurface::new(window, cx) {
                 Ok(surface) => {
                     let webview = builder.build_as_child(&surface.parent()?)?;
+                    linux::disable_feedback_sounds(&webview);
                     let mut this = Self::new(webview, window, cx);
                     this.composition = Some(surface);
                     return Ok(this);
@@ -217,7 +218,9 @@ impl WebView {
                 Err(error) => log::warn!("WebView composition unavailable: {error:#}"),
             }
 
-            builder.build_as_child(&parent)?
+            let webview = builder.build_as_child(&parent)?;
+            linux::disable_feedback_sounds(&webview);
+            webview
         };
         #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(&*window)?;
