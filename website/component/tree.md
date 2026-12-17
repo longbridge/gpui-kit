@@ -158,7 +158,7 @@ let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
 | ⌘-click (Ctrl-click on Windows and Linux) | Adds or removes the entry without opening a folder |
 | Shift-click, `Shift` + `↑/↓` | Selects the visible range from the anchor |
 | ⌘-Shift-click | Adds the range to the selection |
-| ⌘A / Ctrl+A | Selects every visible entry |
+| ⌘A / Ctrl+A | Selects every entry, including those in collapsed folders and those added later |
 
 Entries keep their selection by item id while folders open and close. An entry
 hidden in a collapsed folder stays selected and shows it again when the folder
@@ -381,7 +381,7 @@ The Tree component supports comprehensive keyboard navigation:
 | `←`     | Collapse current folder or move to parent |
 | `→`     | Expand current folder                     |
 | `Shift` + `↑/↓` | Extend the selection (with `multiple(true)`) |
-| `⌘A` / `Ctrl+A` | Select every visible entry (with `multiple(true)`) |
+| `⌘A` / `Ctrl+A` | Select every entry, including those in collapsed folders (with `multiple(true)`) |
 | `Enter` | Toggle expand/collapse for folders        |
 | `Space` | Custom action (configurable)              |
 

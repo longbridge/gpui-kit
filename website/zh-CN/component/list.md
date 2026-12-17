@@ -292,14 +292,14 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 | ⌘ 点击（Windows 和 Linux 上为 Ctrl 点击） | 加入或移出这一项 |
 | Shift 点击，`Shift` + `↑/↓` | 选中从锚点到当前项的范围，可以跨分组 |
 | ⌘ Shift 点击 | 把这个范围加入已有选择 |
-| ⌘A / Ctrl+A | 全选 |
+| ⌘A / Ctrl+A | 全选，之后新增的项也算选中 |
 | `Escape` | 清除选择 |
 
 全选和 Shift 范围选择会包含禁用的项；Shift+方向键移动时会跳过它们。
 
 列表通过 `Selectable::selected` 告诉每一项是否选中，所以自定义的列表项必须使用这里传入的值，而不是自己记录的选中索引。
 
-在 `ListDelegate::item_key` 里返回稳定的标识，搜索后选择会跟着项走；没有标识时，搜索会清除选择。绘制时每个可见项都会调用一次，所以它必须是 O(1) 且不分配内存：
+在 `ListDelegate::item_key` 里返回稳定的标识，搜索后选择会跟着项走；没有标识时，搜索会清除选择。被搜索隐藏的项仍保持选中，重新出现时会显示为选中。要么每一项都返回标识，要么都不返回。绘制时每个可见项都会调用一次，所以它必须是 O(1) 且不分配内存，最好用 `u64` id：
 
 ```rust
 use gpui_component::SelectionKey;

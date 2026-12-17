@@ -295,7 +295,7 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 | ⌘-click (Ctrl-click on Windows and Linux) | Adds or removes the item |
 | Shift-click, `Shift` + `↑/↓` | Selects the range from the anchor, across sections |
 | ⌘-Shift-click | Adds the range to the selection |
-| ⌘A / Ctrl+A | Selects every item |
+| ⌘A / Ctrl+A | Selects every item, including items added later |
 | `Escape` | Clears the selection |
 
 Select All and Shift ranges include disabled items; Shift+arrows skip them
@@ -306,8 +306,10 @@ custom item must apply the value it receives there rather than its own copy of
 the selected index.
 
 Return a stable identity from `ListDelegate::item_key` so the selection follows
-its items through a search; without keys, a search clears it. The method runs
-once per visible item while painting, so keep it O(1) and allocation-free:
+its items through a search; without keys, a search clears it. Items a search
+hides stay selected and show it again when they come back. Return a key for
+every item or for none. The method runs once per visible item while painting,
+so keep it O(1) and allocation-free; a `u64` id is best:
 
 ```rust
 use gpui_component::SelectionKey;

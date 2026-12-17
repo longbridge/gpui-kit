@@ -406,8 +406,10 @@ let state = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
 
 Without row keys, the selection stays on row positions when rows are sorted or
 filtered. Return a stable identity from `TableDelegate::row_key` to keep it on
-its rows instead. It is called once per visible row while painting, so keep it
-O(1) and allocation-free; a `u64` id is best:
+its rows instead. Rows a filter hides stay selected and show it again when the
+filter is cleared. Return a key for every row or for none. The method is called
+once per visible row while painting, so keep it O(1) and allocation-free; a
+`u64` id is best:
 
 ```rust
 use gpui_component::SelectionKey;
@@ -427,7 +429,7 @@ Read the selection with the cheapest call that answers the question:
 
 | Method | Cost | Use |
 | --- | --- | --- |
-| `selected_row_count()` | O(1) | Labels and confirmation prompts, such as "Delete 12 rows?" |
+| `selected_row_count(cx)` | O(1); with keys, the first call after `refresh` reads every key once | Labels and confirmation prompts, such as "Delete 12 rows?". Counts only current rows, like `selected_rows(cx)` |
 | `is_row_selected(row_ix, cx)` | O(1) | Context menu targeting: act on the selection when the right-clicked row is in it, otherwise on that row alone |
 | `selected_rows(cx)` | O(rows) with keys or after Select All | Running a command on every selected row |
 | `set_selected_rows(rows, cx)` | O(rows given) | Restoring a selection |
@@ -847,7 +849,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `selected_rows(cx)` - Get every selected row in display order
 - `set_selected_rows(rows, cx)` - Replace the selected rows
 - `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
-- `selected_row_count()` - The number of selected rows, in O(1)
+- `selected_row_count(cx)` - The number of selected rows, in O(1)
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected

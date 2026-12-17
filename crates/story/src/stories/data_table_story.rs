@@ -1714,11 +1714,9 @@ impl Render for DataTableStory {
                                     .when_some(table.selected_cell(), |this, (row, col)| {
                                         this.child(format!("· cell {}:{}", row, col))
                                     })
-                                    .when(table.selected_row_count() > 0, |this| {
-                                        this.child(format!(
-                                            "· {} selected",
-                                            table.selected_row_count()
-                                        ))
+                                    .map(|this| match table.selected_row_count(cx) {
+                                        0 => this,
+                                        count => this.child(format!("· {count} selected")),
                                     })
                                     .when(delegate.eof, |this| this.child("· complete")),
                             ),

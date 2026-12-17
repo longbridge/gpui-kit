@@ -712,7 +712,7 @@ where
         let mode_changed = !self.selection_mode.is_row();
         self.selection_mode = SelectionMode::Row;
         self.sync_lead(cx);
-        if let Some(row_ix) = self.selected_row {
+        if let Some(row_ix) = self.selected_row() {
             cx.emit(TableEvent::SelectRow(row_ix));
         }
         self.selection_changed(changed, mode_changed, cx);
@@ -732,13 +732,18 @@ where
                 .is_row_selected(row_ix, || self.delegate.row_key(row_ix, cx))
     }
 
-    /// The number of selected rows, in O(1), also after selecting all.
-    pub fn selected_row_count(&self) -> usize {
+    /// The number of selected rows, always `selected_rows(cx).len()`.
+    ///
+    /// O(1), also after selecting all. With [`TableDelegate::row_key`], the
+    /// first call after [`Self::refresh`] reads every row key once. Rows
+    /// filtered out are not counted, though they stay selected.
+    pub fn selected_row_count(&self, cx: &App) -> usize {
         if !self.is_multiple() {
             return usize::from(self.selected_row().is_some());
         }
         if self.selection_mode.is_row() {
-            self.selection.selected_count()
+            self.selection
+                .selected_count(&TableRows::new(&self.delegate, cx))
         } else {
             0
         }
@@ -830,7 +835,7 @@ where
 
     /// Empties a multiple selection, as selecting a column or a cell does.
     fn clear_rows(&mut self, cx: &mut Context<Self>) {
-        if self.is_multiple() && self.selection.clear() {
+        if self.is_multiple() && self.selection.clear(&TableRows::new(&self.delegate, cx)) {
             cx.emit(TableEvent::SelectionChange);
         }
     }
@@ -1661,8 +1666,8 @@ where
         }
     }
 
-    fn has_selection(&self) -> bool {
-        self.selection() != TableSelection::None || self.selected_row_count() > 0
+    fn has_selection(&self, cx: &App) -> bool {
+        self.selection() != TableSelection::None || self.selected_row_count(cx) > 0
     }
 
     /// Whether column `col_ix` participates in selection, see
@@ -1723,7 +1728,7 @@ where
     }
 
     pub(super) fn action_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_selection() {
+        if self.has_selection(cx) {
             self.clear_selection(cx);
             return;
         }
@@ -3542,7 +3547,11 @@ where
                     self.is_multiple()
                         && is_lead
                         && self.right_clicked_row != Some(row_ix)
-                        && !(is_selected && self.selection.selected_count() == 1)
+                        && !(is_selected
+                            && self
+                                .selection
+                                .selected_count(&TableRows::new(&self.delegate, cx))
+                                == 1)
                         && self.focus_handle.is_focused(window),
                     |this| {
                         this.child(
@@ -5522,7 +5531,7 @@ mod tests {
             table.read_with(cx, |table, cx| {
                 assert_eq!(table.selected_row(), None, "the lead was removed");
                 assert!(table.is_row_selected(4, cx));
-                assert_eq!(table.selected_row_count(), 4);
+                assert_eq!(table.selected_row_count(cx), 4);
             });
 
             click_row(cx, 6, Modifiers::default());
@@ -5585,9 +5594,73 @@ mod tests {
                 Vec::<usize>::new()
             );
             assert_eq!(
-                table.read_with(cx, |table, _| table.selected_row_count()),
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
                 0
             );
+        }
+
+        #[gpui::test]
+        fn filtered_rows_keep_their_selection_but_are_not_counted(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(10, true), true);
+            let count = |cx: &mut VisualTestContext| {
+                table.read_with(cx, |table, cx| table.selected_row_count(cx))
+            };
+            act(cx, &table, |table, window, cx| {
+                table.action_select_all(&SelectAll, window, cx);
+                for row_ix in [7, 8, 9] {
+                    table.change_selection(row_ix, false, cx, |selection, rows| {
+                        selection.toggle(row_ix, rows)
+                    });
+                }
+            });
+            assert_eq!(count(cx), 7);
+
+            // A filter leaves four selected rows.
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = vec![0, 2, 4, 6];
+                table.refresh(cx);
+            });
+            assert_eq!(selected, vec![0, 1, 2, 3]);
+            assert_eq!(count(cx), 4);
+
+            // Clearing it shows every earlier selection again.
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = (0..10).collect();
+                table.refresh(cx);
+            });
+            assert_eq!(selected, (0..7).collect::<Vec<_>>());
+            assert_eq!(count(cx), 7);
+
+            // Deleting selected rows takes them out of the count.
+            act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = vec![7, 8, 9];
+                table.refresh(cx);
+            });
+            assert_eq!(count(cx), 0);
+        }
+
+        #[gpui::test]
+        fn clearing_the_rows_selects_no_row(cx: &mut TestAppContext) {
+            let (table, events, cx) = open_table(cx, SelectDelegate::new(10, false), true);
+            let select_rows = Rc::new(Cell::new(0));
+            cx.update(|_, cx| {
+                let select_rows = select_rows.clone();
+                cx.subscribe(&table, move |_, event: &TableEvent, _| {
+                    if matches!(event, TableEvent::SelectRow(_)) {
+                        select_rows.set(select_rows.get() + 1);
+                    }
+                })
+                .detach();
+            });
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([2, 4], cx)
+            });
+            assert_eq!(select_rows.get(), 1);
+            let selected = act(cx, &table, |table, _, cx| table.set_selected_rows([], cx));
+            assert!(selected.is_empty());
+            assert_eq!(select_rows.get(), 1, "nothing is selected");
+            assert_eq!(events.get(), 2);
+            assert_eq!(table.read_with(cx, |table, _| table.selected_row()), None);
         }
 
         #[gpui::test]
@@ -5681,7 +5754,7 @@ mod tests {
                 table.action_select_all(&SelectAll, window, cx);
             });
             assert_eq!(
-                table.read_with(cx, |table, _| table.selected_row_count()),
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
                 ROWS
             );
 
@@ -5714,7 +5787,7 @@ mod tests {
                 key_calls.get()
             );
             assert_eq!(
-                table.read_with(cx, |table, _| table.selected_row_count()),
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
                 1001
             );
         }
@@ -5741,7 +5814,7 @@ mod tests {
             table.read_with(cx, |table, cx| {
                 assert_eq!(table.selected_rows(cx), vec![3]);
                 assert_eq!(table.selection(), TableSelection::Row(3));
-                assert_eq!(table.selected_row_count(), 1);
+                assert_eq!(table.selected_row_count(cx), 1);
             });
             assert_eq!(
                 key_calls.get(),

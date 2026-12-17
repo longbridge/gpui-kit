@@ -59,12 +59,17 @@ pub trait ListDelegate: Sized + 'static {
 
     /// Return a stable identity for the item at the given index, such as a
     /// database id, so a [multiple selection](ListState::multiple) follows
-    /// its items through searching and reordering.
+    /// its items through a search. Items a search hides keep their
+    /// selection and show it again when a later search brings them back.
+    ///
+    /// Return a key for every item or for none: whether the first item has
+    /// one decides how the whole list is stored. Prefer `u64` ids; a key
+    /// built from a position can match another item's position.
     ///
     /// Called once per visible item while painting a multiple selection, so
-    /// it must be O(1) and must not allocate: prefer a `u64` id and never
-    /// `format!` a key here. Returns `None` by default, which keeps the
-    /// selection on item positions.
+    /// it must be O(1) and must not allocate: never `format!` a key here.
+    /// Returns `None` by default, which keeps the selection on item
+    /// positions.
     fn item_key(&self, ix: IndexPath, cx: &App) -> Option<SelectionKey> {
         None
     }

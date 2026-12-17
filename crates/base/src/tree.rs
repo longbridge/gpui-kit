@@ -292,8 +292,9 @@ impl TreeState {
     ///
     /// A secondary-click (⌘ on macOS, Ctrl elsewhere) adds or removes an
     /// entry without expanding it, Shift-click and Shift+Up/Down select a
-    /// range, and ⌘A / Ctrl+A selects every visible entry. Entries keep
-    /// their selection by item id while folders expand and collapse.
+    /// range, and ⌘A / Ctrl+A selects every entry, including those in
+    /// collapsed folders and those added later. Entries keep their selection
+    /// by item id while folders expand and collapse.
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.selection.set_multiple(multiple);
         self
@@ -347,15 +348,18 @@ impl TreeState {
     }
 
     pub fn set_items(&mut self, items: impl Into<Vec<TreeItem>>, cx: &mut Context<Self>) {
+        let multiple = self.is_multiple();
+        let selection_changed = multiple
+            && (!self.selection.is_empty(&TreeRows(&self.entries))
+                || self.selection.lead().is_some());
         self.replace_items(items.into());
         self.selected_ix = None;
         self.right_clicked_ix = None;
-        if self.is_multiple() {
-            let changed = !self.selection.is_empty() || self.selection.lead().is_some();
+        if multiple {
             self.selection = SelectionModel::new().keyed(true).multiple(true);
-            if changed {
-                cx.emit(TreeEvent::SelectionChange);
-            }
+        }
+        if selection_changed {
+            cx.emit(TreeEvent::SelectionChange);
         }
         cx.notify();
     }
@@ -427,7 +431,7 @@ impl TreeState {
     fn select_only(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         let changed = match ix.filter(|ix| *ix < self.entries.len()) {
             Some(ix) => self.selection.select_only(ix, &TreeRows(&self.entries)),
-            None => self.selection.clear(),
+            None => self.selection.clear(&TreeRows(&self.entries)),
         };
         if ix.is_some() {
             self.selected_ix = ix;

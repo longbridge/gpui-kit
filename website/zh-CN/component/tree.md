@@ -111,7 +111,7 @@ let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
 | ⌘ 点击（Windows 和 Linux 上为 Ctrl 点击） | 加入或移出这个节点，不展开文件夹 |
 | Shift 点击，`Shift` + `↑/↓` | 选中从锚点开始的可见范围 |
 | ⌘ Shift 点击 | 把这个范围加入已有选择 |
-| ⌘A / Ctrl+A | 选中所有可见节点 |
+| ⌘A / Ctrl+A | 选中所有节点，包括折叠文件夹里的和之后加入的节点 |
 
 文件夹展开或折叠时，节点按 item id 保持选中。折叠进文件夹的节点仍然处于选中状态，再次展开时会重新显示为选中；`selected_indices()` 只按显示顺序返回可见节点。全选和 Shift 范围选择会包含禁用的节点；Shift+方向键移动时会跳过它们。
 
@@ -191,7 +191,7 @@ tree_state.update(cx, |state, cx| {
 | `←` | 折叠当前节点或移动到父级 |
 | `→` | 展开当前节点 |
 | `Shift` + `↑/↓` | 扩展选择（需 `multiple(true)`） |
-| `⌘A` / `Ctrl+A` | 选中所有可见节点（需 `multiple(true)`） |
+| `⌘A` / `Ctrl+A` | 选中所有节点，包括折叠文件夹里的节点（需 `multiple(true)`） |
 | `Enter` | 切换展开/折叠 |
 | `Space` | 自定义动作 |
 

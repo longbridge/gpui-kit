@@ -198,10 +198,17 @@ pub trait TableDelegate: Sized + 'static {
     /// database id, so a [multiple selection](TableState::multiple) follows
     /// its rows through sorting, filtering and inserted rows.
     ///
+    /// Rows filtered out keep their selection and show it again when the
+    /// filter is cleared. Call [`TableState::refresh`] after the rows change.
+    ///
+    /// Return a key for every row or for none: whether the first row has one
+    /// decides how the whole table is stored. Prefer `u64` ids; a key built
+    /// from a position can match another row's position.
+    ///
     /// Called once per visible row while painting a multiple selection, so it
-    /// must be O(1) and must not allocate: prefer a `u64` id and never
-    /// `format!` a key here. Returns `None` by default, which keeps the
-    /// selection on row positions.
+    /// must be O(1) and must not allocate: never `format!` a key here.
+    /// Returns `None` by default, which keeps the selection on row
+    /// positions.
     fn row_key(&self, row_ix: usize, cx: &App) -> Option<SelectionKey> {
         None
     }

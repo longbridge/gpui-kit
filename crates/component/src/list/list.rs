@@ -270,7 +270,7 @@ where
     /// Escape clears the selection.
     ///
     /// Implement [`ListDelegate::item_key`] to keep the selection on its items
-    /// when a search or reordering moves them.
+    /// when a search changes the list.
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.selection.set_multiple(multiple);
         self
@@ -380,7 +380,9 @@ where
                 .is_some_and(|row| change(selection, rows, row))
         });
         self.selected_index = Some(ix);
-        self.delegate.set_selected_index(Some(ix), window, cx);
+        // A secondary-click may have just deselected the lead.
+        self.delegate
+            .set_selected_index(self.selected_index(), window, cx);
         cx.emit(ListEvent::Select(ix));
         self.selection_changed(changed, cx);
     }
@@ -395,8 +397,13 @@ where
     ) {
         let modifiers = e.modifiers();
         let secondary = modifiers.secondary(cx);
+        // A double-click selects only that item and confirms it, whatever
+        // the modifiers, rather than toggling it back out.
+        let double_click = e.click_count() >= 2;
         self.change_selection(ix, window, cx, |selection, rows, row| {
-            if modifiers.shift {
+            if double_click {
+                selection.select_only(row, rows)
+            } else if modifiers.shift {
                 selection.extend_to(row, secondary, rows)
             } else if secondary {
                 selection.toggle(row, rows)
@@ -404,7 +411,7 @@ where
                 selection.select_only(row, rows)
             }
         });
-        if e.click_count() == 2 {
+        if double_click {
             self.on_action_confirm(&Confirm { secondary: false }, window, cx);
         }
     }
@@ -466,7 +473,7 @@ where
                 rows.row_of(ix)
                     .is_some_and(|row| selection.select_only(row, rows))
             }),
-            None => self.selection.clear(),
+            None => self.selection.clear(&ListRows::new(&self.delegate, cx)),
         };
         self.selected_index = ix;
         self.delegate.set_selected_index(ix, window, cx);
@@ -723,11 +730,12 @@ where
 
         if self.is_multiple() {
             // Keyed items keep their selection through the new results;
-            // positions would point at other items, so they start over.
+            // positions would point at other items, so the selection, anchor
+            // and lead start over.
             let changed = if self.selection.is_keyed() {
                 self.selection.invalidate_rows(self.selection_rows_count)
             } else {
-                self.selection.clear()
+                self.selection.reset(&ListRows::new(&self.delegate, cx))
             };
             self.selected_index = None;
             self.selection_changed(changed, cx);
@@ -826,12 +834,12 @@ where
             return;
         }
 
-        let Some(ix) = self.selected_index else {
+        // In a multiple list, the lead only while it is selected.
+        let Some(ix) = self.selected_index() else {
             return;
         };
 
-        self.delegate
-            .set_selected_index(self.selected_index, window, cx);
+        self.delegate.set_selected_index(Some(ix), window, cx);
         self.delegate.confirm(confirm.secondary, window, cx);
         cx.emit(ListEvent::Confirm(ix));
         cx.notify();
@@ -961,7 +969,7 @@ where
         // Neighbors in the same section only: a header or footer separates
         // the items of different sections.
         let (previous_selected, next_selected) = match position {
-            Some(position) if selected => {
+            Some(position) if selected && multiple => {
                 let row_selected = |row: usize, ix: IndexPath| {
                     self.selection
                         .is_row_selected(row, || self.delegate.item_key(ix, cx))
@@ -1785,6 +1793,8 @@ mod multiple_selection_tests {
         sections: Vec<Vec<u64>>,
         all: Vec<Vec<u64>>,
         keyed: bool,
+        /// The last index given to `set_selected_index`.
+        selected_index: Option<IndexPath>,
     }
 
     impl SelectDelegate {
@@ -1805,6 +1815,7 @@ mod multiple_selection_tests {
                 all: sections.clone(),
                 sections,
                 keyed,
+                selected_index: None,
             }
         }
     }
@@ -1859,10 +1870,11 @@ mod multiple_selection_tests {
 
         fn set_selected_index(
             &mut self,
-            _: Option<IndexPath>,
+            ix: Option<IndexPath>,
             _: &mut Window,
             _: &mut Context<ListState<Self>>,
         ) {
+            self.selected_index = ix;
         }
     }
 
@@ -2066,6 +2078,56 @@ mod multiple_selection_tests {
             })
         });
         assert_eq!(events.borrow().selection_changes, 3);
+    }
+
+    #[gpui::test]
+    fn a_double_click_confirms_only_that_item_whatever_the_modifiers(cx: &mut TestAppContext) {
+        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let delegate_index = |cx: &mut VisualTestContext| {
+            list.read_with(cx, |list, _| list.delegate().selected_index)
+        };
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        click(cx, item(0, 2), secondary, 1);
+        click(cx, item(0, 2), secondary, 2);
+        assert_eq!(selected(cx, &list), vec![item(0, 2)]);
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+
+        // Deselecting the lead leaves nothing for Enter to confirm, and the
+        // delegate is not told it is selected.
+        click(cx, item(0, 0), secondary, 1);
+        click(cx, item(0, 2), secondary, 1);
+        assert_eq!(selected(cx, &list), vec![item(0, 0)]);
+        assert_eq!(delegate_index(cx), None);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_confirm(&Confirm { secondary: false }, window, cx)
+            })
+        });
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+
+        click(cx, item(0, 2), secondary, 1);
+        assert_eq!(delegate_index(cx), Some(item(0, 2)));
+    }
+
+    #[gpui::test]
+    fn a_search_without_keys_also_forgets_the_anchor(cx: &mut TestAppContext) {
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[6], false), true);
+        click(cx, item(0, 4), Modifiers::default(), 1);
+        cx.update(|window, cx| list.update(cx, |list, cx| list.set_query("even", window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(selected(cx, &list).is_empty());
+
+        // Shift-click in the results starts a new range at the clicked item.
+        click(cx, item(0, 1), Modifiers::shift(), 1);
+        assert_eq!(selected(cx, &list), vec![item(0, 1)]);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_extend_down(&ExtendSelectionDown, window, cx)
+            })
+        });
+        assert_eq!(selected(cx, &list), vec![item(0, 1), item(0, 2)]);
     }
 
     #[gpui::test]

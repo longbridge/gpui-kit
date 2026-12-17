@@ -320,7 +320,7 @@ let state = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
 | ⌘A / Ctrl+A | 全选，之后新增的行也算选中 |
 | `Escape` | 清除选择 |
 
-没有行标识时，行被排序或筛选后，选择停留在原来的行位置上。在 `TableDelegate::row_key` 里返回稳定的标识，选择就会跟着行走。绘制时每个可见行都会调用一次，所以它必须是 O(1) 且不分配内存，最好用 `u64` id：
+没有行标识时，行被排序或筛选后，选择停留在原来的行位置上。在 `TableDelegate::row_key` 里返回稳定的标识，选择就会跟着行走。被筛选隐藏的行仍保持选中，清除筛选后会重新显示为选中。要么每一行都返回标识，要么都不返回。绘制时每个可见行都会调用一次，所以它必须是 O(1) 且不分配内存，最好用 `u64` id：
 
 ```rust
 use gpui_component::SelectionKey;
@@ -339,7 +339,7 @@ impl TableDelegate for FilesDelegate {
 
 | 方法 | 开销 | 用途 |
 | --- | --- | --- |
-| `selected_row_count()` | O(1) | 标签和确认提示，比如“删除 12 行？” |
+| `selected_row_count(cx)` | O(1)；有行标识时，`refresh` 后的第一次调用会把每行的标识读一遍 | 标签和确认提示，比如“删除 12 行？”。和 `selected_rows(cx)` 一样只计算当前的行 |
 | `is_row_selected(row_ix, cx)` | O(1) | 决定右键菜单的作用对象：右键的行在选择里就作用于整个选择，否则只作用于这一行 |
 | `selected_rows(cx)` | 有行标识或全选后为 O(行数) | 对每个选中行执行命令 |
 | `set_selected_rows(rows, cx)` | O(传入行数) | 恢复选择 |
@@ -538,7 +538,7 @@ fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
 - `selected_rows(cx)` - 按显示顺序返回所有选中行
 - `set_selected_rows(rows, cx)` - 替换选中的行
 - `is_row_selected(row_ix, cx)` - 某一行是否选中，O(1)
-- `selected_row_count()` - 选中行数，O(1)
+- `selected_row_count(cx)` - 选中行数，O(1)
 - `selection()` - 以 `TableSelection` 返回当前选中状态
 - `set_selection(selection, cx)` - 以 `TableSelection` 设置选中状态，`TableSelection::None` 表示清除
 - `selected_cell()` - 仅在选中单元格时有值

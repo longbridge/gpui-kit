@@ -3,7 +3,7 @@
 
 mod range_set;
 
-use std::{mem, ops::Range};
+use std::{cell::Cell, mem, ops::Range};
 
 use gpui::SharedString;
 use rustc_hash::FxHashSet;
@@ -56,16 +56,6 @@ pub trait SelectionSource {
     fn row_key(&self, row: usize) -> Option<SelectionKey>;
 }
 
-impl<F: Fn(usize) -> Option<SelectionKey>> SelectionSource for (usize, F) {
-    fn row_count(&self) -> usize {
-        self.0
-    }
-
-    fn row_key(&self, row: usize) -> Option<SelectionKey> {
-        (self.1)(row)
-    }
-}
-
 /// Selection behavior shared by `Tree`, `Table` and `List`.
 ///
 /// Every mutating method returns whether the selection, anchor or lead
@@ -114,10 +104,25 @@ struct IndexSelection {
     overlap: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct KeySelection {
     base: KeySet,
     range: Option<KeyRange>,
+    /// How many keys listed in `base` belong to current rows. The others
+    /// belong to items filtered out or removed, and stay so those items keep
+    /// their state when they come back. `None` after the rows changed, until
+    /// the next read counts them.
+    present: Cell<Option<usize>>,
+}
+
+impl Default for KeySelection {
+    fn default() -> Self {
+        Self {
+            base: KeySet::default(),
+            range: None,
+            present: Cell::new(Some(0)),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -201,14 +206,6 @@ impl RowSet {
 impl KeySet {
     fn contains(&self, key: &SelectionKey) -> bool {
         self.keys.contains(key) != self.all
-    }
-
-    fn len(&self, total: usize) -> usize {
-        if self.all {
-            total.saturating_sub(self.keys.len())
-        } else {
-            self.keys.len()
-        }
     }
 
     fn insert(&mut self, key: SelectionKey) -> bool {
@@ -296,16 +293,21 @@ impl SelectionModel {
         self.keyed
     }
 
-    pub fn selected_count(&self) -> usize {
-        match &self.storage {
-            Storage::Single { selected } => usize::from(*selected),
-            Storage::Indexes(selection) => selection.count(self.total),
-            Storage::Keys(selection) => selection.count(self.total),
+    /// The number of selected rows, always `selected_rows(source).len()`.
+    /// O(1), except the first count after [`Self::invalidate_rows`] on a
+    /// keyed selection, which reads every key once.
+    pub fn selected_count(&self, source: &impl SelectionSource) -> usize {
+        if let Storage::Single { selected: true } = self.storage
+            && self.rows_stale
+        {
+            return usize::from(!self.selected_rows(source).is_empty());
         }
+        self.count_present(source);
+        self.count()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.selected_count() == 0
+    pub fn is_empty(&self, source: &impl SelectionSource) -> bool {
+        self.selected_count(source) == 0
     }
 
     pub fn anchor(&self) -> Option<&SelectionKey> {
@@ -338,8 +340,13 @@ impl SelectionModel {
     }
 
     /// The per-row check used while painting. `key` is only called on a
-    /// keyed multiple selection, or a single one whose rows are stale.
+    /// keyed multiple selection, or a single one whose rows are stale. A
+    /// keyed selection decides by key, so it stays right when rows move
+    /// before [`Self::invalidate_rows`].
     pub fn is_row_selected(&self, row: usize, key: impl FnOnce() -> Option<SelectionKey>) -> bool {
+        if self.is_multiple() && row >= self.total {
+            return false;
+        }
         match &self.storage {
             Storage::Single { selected: false } => false,
             Storage::Single { selected: true } => {
@@ -354,13 +361,7 @@ impl SelectionModel {
             }
             Storage::Indexes(selection) => selection.contains(row),
             Storage::Keys(selection) => {
-                selection
-                    .range
-                    .as_ref()
-                    .is_some_and(|range| range.rows.contains(&row))
-                    || selection
-                        .base
-                        .contains(&key().unwrap_or(SelectionKey::from(row)))
+                selection.contains(&key().unwrap_or(SelectionKey::from(row)))
             }
         }
     }
@@ -401,7 +402,7 @@ impl SelectionModel {
     pub fn select_only(&mut self, row: usize, source: &impl SelectionSource) -> bool {
         self.total = source.row_count();
         let key = self.key_of(row, source);
-        let unchanged = self.selected_count() == 1
+        let unchanged = self.selected_count(source) == 1
             && self.is_row_selected(row, || Some(key.clone()))
             && self.anchor() == Some(&key)
             && self.lead() == Some(&key);
@@ -413,7 +414,7 @@ impl SelectionModel {
                 selection.overlap = 0;
             }
             Storage::Keys(selection) => {
-                selection.base.clear();
+                selection.clear_base();
                 let mut keys = selection
                     .range
                     .take()
@@ -450,11 +451,8 @@ impl SelectionModel {
                 }
             }
             Storage::Keys(selection) => {
-                if selection.base.contains(&key) {
-                    selection.base.remove(key.clone());
-                } else {
-                    selection.base.insert(key.clone());
-                }
+                let selected = !selection.base.contains(&key);
+                selection.set_selected(key.clone(), selected);
             }
         }
         self.set_endpoints(row, key);
@@ -466,14 +464,17 @@ impl SelectionModel {
     /// `row` becomes the lead; the anchor stays.
     ///
     /// Moving the lead d rows costs O(log r) without keys and O(d) key reads
-    /// with them, O(min(d, n − d)) after selecting all; one Shift+arrow step
-    /// reads one key.
+    /// with them, O(min(d, n − d)) after selecting all unless an exclusion is
+    /// filtered out; one Shift+arrow step reads one key. The first call after
+    /// [`Self::invalidate_rows`] on a keyed selection also reads every key
+    /// once.
     pub fn extend_to(&mut self, row: usize, additive: bool, source: &impl SelectionSource) -> bool {
         if !self.is_multiple() {
             return self.select_only(row, source);
         }
         self.total = source.row_count();
         let mut changed = self.resolve_rows(source);
+        self.count_present(source);
         let key = self.key_of(row, source);
         let anchor_row = match &self.anchor {
             Some(anchor) => anchor.row,
@@ -504,11 +505,15 @@ impl SelectionModel {
         changed
     }
 
-    /// Secondary+A, in O(1). Rows added later are selected too, until a
+    /// Secondary+A, in O(1) but for the count after a data change, see
+    /// [`Self::selected_count`]. Rows added later are selected too, until a
     /// click, a replacing Shift range or `clear` replaces the selection.
+    /// Returns whether a row was not selected before.
     pub fn select_all(&mut self, source: &impl SelectionSource) -> bool {
         self.total = source.row_count();
-        let unchanged = self.selected_count() == self.total;
+        // Counts cover only current rows, so this ignores keys of rows
+        // filtered out or removed, whether they were selected or not.
+        let unchanged = self.selected_count(source) == self.total;
         match &mut self.storage {
             Storage::Single { .. } => return false,
             Storage::Indexes(selection) => {
@@ -518,6 +523,7 @@ impl SelectionModel {
             }
             Storage::Keys(selection) => {
                 selection.base.fill();
+                selection.present.set(Some(0));
                 selection.range = None;
             }
         }
@@ -525,8 +531,8 @@ impl SelectionModel {
     }
 
     /// Empties the selection; the anchor and lead stay for the next Shift.
-    pub fn clear(&mut self) -> bool {
-        let unchanged = self.is_empty();
+    pub fn clear(&mut self, source: &impl SelectionSource) -> bool {
+        let unchanged = self.is_empty(source);
         match &mut self.storage {
             Storage::Single { selected } => *selected = false,
             Storage::Indexes(selection) => {
@@ -535,11 +541,21 @@ impl SelectionModel {
                 selection.overlap = 0;
             }
             Storage::Keys(selection) => {
-                selection.base.clear();
+                selection.clear_base();
                 selection.range = None;
             }
         }
         !unchanged
+    }
+
+    /// Empties the selection and forgets the anchor and lead, for when rows
+    /// no longer point at the items they did.
+    pub fn reset(&mut self, source: &impl SelectionSource) -> bool {
+        let changed = self.clear(source) || self.anchor.is_some() || self.lead.is_some();
+        self.anchor = None;
+        self.lead = None;
+        self.rows_stale = false;
+        changed
     }
 
     /// Replaces the selection; the first row becomes the anchor and the last
@@ -550,10 +566,12 @@ impl SelectionModel {
         source: &impl SelectionSource,
     ) -> bool {
         self.total = source.row_count();
+        let total = self.total;
+        let rows = rows.into_iter().filter(|&row| row < total);
         if !self.is_multiple() {
-            return match rows.into_iter().last() {
+            return match rows.last() {
                 Some(row) => self.select_only(row, source),
-                None => self.clear(),
+                None => self.clear(source),
             };
         }
         let mut first = None;
@@ -568,17 +586,15 @@ impl SelectionModel {
             unchanged &= self.is_row_selected(row, || Some(key.clone()));
             match &mut storage {
                 Storage::Indexes(selection) => selection.base.insert(row..row + 1),
-                Storage::Keys(selection) => {
-                    selection.base.insert(key.clone());
-                }
+                Storage::Keys(selection) => selection.set_selected(key.clone(), true),
                 Storage::Single { .. } => unreachable!(),
             }
             first.get_or_insert((row, key.clone()));
             last = Some((row, key));
         }
-        let before = self.selected_count();
+        let before = self.selected_count(source);
         self.storage = storage;
-        unchanged &= before == self.selected_count();
+        unchanged &= before == self.count();
         if let (Some((anchor_row, anchor_key)), Some((lead_row, lead_key))) = (first, last) {
             unchanged &= self.anchor() == Some(&anchor_key) && self.lead() == Some(&lead_key);
             self.anchor = Some(Endpoint {
@@ -600,7 +616,7 @@ impl SelectionModel {
         if multiple == self.is_multiple() {
             return false;
         }
-        let before = self.selected_count();
+        let before = self.count();
         let lead_selected = self
             .lead
             .as_ref()
@@ -612,7 +628,11 @@ impl SelectionModel {
         } else if self.keyed {
             let mut selection = KeySelection::default();
             if let Some(lead) = self.lead.as_ref().filter(|_| lead_selected) {
-                selection.base.insert(lead.key.clone());
+                selection.set_selected(lead.key.clone(), true);
+                if self.rows_stale {
+                    // The lead may be gone; the next read counts it.
+                    selection.present.set(None);
+                }
             }
             Storage::Keys(selection)
         } else {
@@ -622,7 +642,7 @@ impl SelectionModel {
             }
             Storage::Indexes(selection)
         };
-        before != self.selected_count()
+        before != self.count()
     }
 
     /// Switches between identifying items by row and by key, converting the
@@ -634,8 +654,9 @@ impl SelectionModel {
         }
         self.total = source.row_count();
         let mut changed = self.resolve_rows(source);
+        self.count_present(source);
         self.commit_range();
-        let before = self.selected_count();
+        let before = self.count();
         let total = self.total;
         let key = |row| source.row_key(row).unwrap_or(SelectionKey::from(row));
         self.storage = match mem::take(&mut self.storage) {
@@ -648,7 +669,11 @@ impl SelectionModel {
                 for range in selection.base.rows.ranges() {
                     base.keys.extend(range.clone().map(key));
                 }
-                Storage::Keys(KeySelection { base, range: None })
+                Storage::Keys(KeySelection {
+                    present: Cell::new(Some(base.keys.len())),
+                    base,
+                    range: None,
+                })
             }
             Storage::Keys(selection) => {
                 let mut base = RowSet {
@@ -675,26 +700,37 @@ impl SelectionModel {
                 SelectionKey::from(endpoint.row)
             };
         }
-        changed |= before != self.selected_count();
+        changed |= before != self.count();
         changed
     }
 
     /// Call after the rows were sorted, filtered, added or removed. Without
     /// keys the selection stays at its rows and is cut to `row_count`; with
     /// keys it follows its items, and their rows are found on the next
-    /// [`Self::resolve_rows`].
+    /// [`Self::resolve_rows`]. Keys of items no longer among the rows stay,
+    /// so those items are selected again when they come back.
+    ///
+    /// With keys, returns whether anything is selected, as the selected rows
+    /// may have moved; without, whether the selection, anchor or lead
+    /// changed.
     pub fn invalidate_rows(&mut self, row_count: usize) -> bool {
         self.commit_range();
-        let before = (
-            self.selected_count(),
-            self.anchor.is_some(),
-            self.lead.is_some(),
-        );
-        self.total = row_count;
         if self.keyed {
+            self.total = row_count;
             self.rows_stale = self.anchor.is_some() || self.lead.is_some();
-            return before.0 != self.selected_count();
+            return match &self.storage {
+                Storage::Single { selected } => *selected,
+                Storage::Indexes(_) => unreachable!(),
+                Storage::Keys(selection) => {
+                    let has_keys = !selection.base.keys.is_empty();
+                    // Counted again on the next read.
+                    selection.present.set((!has_keys).then_some(0));
+                    has_keys || selection.base.all
+                }
+            };
         }
+        let before = (self.count(), self.anchor.is_some(), self.lead.is_some());
+        self.total = row_count;
         self.anchor = self.anchor.take().filter(|anchor| anchor.row < row_count);
         self.lead = self.lead.take().filter(|lead| lead.row < row_count);
         match &mut self.storage {
@@ -704,12 +740,7 @@ impl SelectionModel {
             }
             Storage::Keys(_) => {}
         }
-        before
-            != (
-                self.selected_count(),
-                self.anchor.is_some(),
-                self.lead.is_some(),
-            )
+        before != (self.count(), self.anchor.is_some(), self.lead.is_some())
     }
 
     /// Finds the rows of the anchor and lead after
@@ -750,15 +781,29 @@ impl SelectionModel {
         changed
     }
 
-    /// Drops stored keys `keep` rejects, such as those of deleted items, so
-    /// the count stays right. O(stored keys).
-    pub fn retain_keys(&mut self, mut keep: impl FnMut(&SelectionKey) -> bool) -> bool {
-        self.commit_range();
-        let before = self.selected_count();
-        if let Storage::Keys(selection) = &mut self.storage {
-            selection.base.keys.retain(|key| keep(key));
+    /// The selected count, once the keys of a keyed selection were counted.
+    fn count(&self) -> usize {
+        match &self.storage {
+            Storage::Single { selected } => usize::from(*selected),
+            Storage::Indexes(selection) => selection.count(self.total),
+            Storage::Keys(selection) => selection.count(self.total),
         }
-        before != self.selected_count()
+    }
+
+    /// Counts the stored keys that belong to current rows, once after the
+    /// rows changed: one pass over the rows.
+    fn count_present(&self, source: &impl SelectionSource) {
+        let Storage::Keys(selection) = &self.storage else {
+            return;
+        };
+        if selection.present.get().is_some() {
+            return;
+        }
+        let keys = &selection.base.keys;
+        let present = (0..self.total.min(source.row_count()))
+            .filter(|&row| keys.contains(&self.key_of(row, source)))
+            .count();
+        selection.present.set(Some(present));
     }
 
     fn key_of(&self, row: usize, source: &impl SelectionSource) -> SelectionKey {
@@ -790,7 +835,18 @@ impl SelectionModel {
             }
             Storage::Keys(selection) => {
                 if let Some(range) = selection.range.take() {
+                    let count = selection.count_with(Some(&range), self.total);
                     selection.base.union(range.keys);
+                    // The range holds only current rows, so the count is the
+                    // same and tells how many listed keys are current.
+                    if selection.present.get().is_some() {
+                        let present = if selection.base.all {
+                            self.total.saturating_sub(count)
+                        } else {
+                            count
+                        };
+                        selection.present.set(Some(present));
+                    }
                 }
             }
         }
@@ -873,11 +929,57 @@ impl IndexSelection {
 
 impl KeySelection {
     fn count(&self, total: usize) -> usize {
-        self.base.len(total)
-            + self
-                .range
-                .as_ref()
-                .map_or(0, |range| range.rows.len() - range.overlap)
+        self.count_with(self.range.as_ref(), total)
+    }
+
+    fn count_with(&self, range: Option<&KeyRange>, total: usize) -> usize {
+        self.base_len(total) + range.map_or(0, KeyRange::outside)
+    }
+
+    /// The current rows in the base.
+    fn base_len(&self, total: usize) -> usize {
+        let present = self.present();
+        if self.base.all {
+            total.saturating_sub(present)
+        } else {
+            present
+        }
+    }
+
+    fn present(&self) -> usize {
+        self.present.get().unwrap_or_else(|| {
+            debug_assert!(false, "keys read before they were counted");
+            self.base.keys.len()
+        })
+    }
+
+    /// Whether every listed key belongs to a current row, so a set listing
+    /// the rows outside a range stands for exactly the rows inside it.
+    fn lists_only_current_keys(&self) -> bool {
+        self.present.get() == Some(self.base.keys.len())
+    }
+
+    fn clear_base(&mut self) {
+        self.base.clear();
+        self.present.set(Some(0));
+    }
+
+    /// Selects or deselects the key of a current row in the base.
+    fn set_selected(&mut self, key: SelectionKey, selected: bool) {
+        let listed = self.base.keys.len();
+        if selected {
+            self.base.insert(key);
+        } else {
+            self.base.remove(key);
+        }
+        if let Some(present) = self.present.get() {
+            let present = match self.base.keys.len().cmp(&listed) {
+                std::cmp::Ordering::Greater => present + 1,
+                std::cmp::Ordering::Less => present.saturating_sub(1),
+                std::cmp::Ordering::Equal => present,
+            };
+            self.present.set(Some(present));
+        }
     }
 
     fn contains(&self, key: &SelectionKey) -> bool {
@@ -899,24 +1001,23 @@ impl KeySelection {
         let old_rows = old
             .as_ref()
             .map_or(anchor_row..anchor_row, |range| range.rows.clone());
-        let old_outside = old
-            .as_ref()
-            .map_or(0, |range| range.rows.len() - range.overlap);
+        let old_outside = old.as_ref().map_or(0, KeyRange::outside);
+        let base_len = self.base_len(total);
 
         if !additive && !self.base.is_cleared() {
-            let count = self.base.len(total) + old_outside;
+            let count = base_len + old_outside;
             let range = KeyRange::build(
                 rows,
                 old.map(|range| range.keys),
                 &self.base,
-                false,
+                None,
                 total,
                 &key,
             );
             let unchanged = count == range.rows.len()
-                && range.overlap == self.base.len(total)
+                && range.overlap == base_len
                 && contains_range(&range.rows, &old_rows);
-            self.base.clear();
+            self.clear_base();
             self.range = Some(KeyRange {
                 overlap: 0,
                 ..range
@@ -924,12 +1025,15 @@ impl KeySelection {
             return !unchanged;
         }
 
+        // Listing the rows outside the range would also take in the keys of
+        // items filtered out or removed, so it needs a base without them.
+        let complement = (self.base.all && self.lists_only_current_keys()).then_some(base_len);
         let delta: usize = difference(&rows, &old_rows)
             .chain(difference(&old_rows, &rows))
             .map(|piece| piece.len())
             .sum();
         let span = rows.len();
-        let build_cost = if self.base.all {
+        let build_cost = if complement.is_some() {
             span.min(total.saturating_sub(span))
         } else {
             span
@@ -937,15 +1041,21 @@ impl KeySelection {
         let rebuild_cost = old.as_ref().map_or(0, |range| range.keys.keys.len()) + build_cost;
         let range = match old {
             Some(mut range) if delta <= rebuild_cost => {
+                // Counted only when the key actually enters or leaves, so
+                // the overlap stays exact even if rows moved meanwhile.
                 for row in difference(&rows, &old_rows).flatten() {
                     let key = key(row);
-                    range.overlap += usize::from(self.base.contains(&key));
-                    range.keys.insert(key);
+                    let in_base = self.base.contains(&key);
+                    if range.keys.insert(key) && in_base {
+                        range.overlap += 1;
+                    }
                 }
                 for row in difference(&old_rows, &rows).flatten() {
                     let key = key(row);
-                    range.overlap -= usize::from(self.base.contains(&key));
-                    range.keys.remove(key);
+                    let in_base = self.base.contains(&key);
+                    if range.keys.remove(key) && in_base {
+                        range.overlap = range.overlap.saturating_sub(1);
+                    }
                 }
                 range.rows = rows;
                 range
@@ -954,14 +1064,13 @@ impl KeySelection {
                 rows,
                 old.map(|range| range.keys),
                 &self.base,
-                self.base.all,
+                complement,
                 total,
                 &key,
             ),
         };
-        let new_outside = range.rows.len() - range.overlap;
         let unchanged =
-            same_range_selection(&old_rows, old_outside, &range.rows, new_outside, || {
+            same_range_selection(&old_rows, old_outside, &range.rows, range.outside(), || {
                 !self.base.contains(&key(anchor_row))
             });
         self.range = Some(range);
@@ -970,14 +1079,14 @@ impl KeySelection {
 }
 
 impl KeyRange {
-    /// Builds the keys of `rows` from scratch, listing the rows outside when
-    /// `complement` allows it and that is shorter. `reuse` donates its
-    /// allocation.
+    /// Builds the keys of `rows` from scratch. Given the base's count of
+    /// current rows, lists the rows outside instead when that is shorter.
+    /// `reuse` donates its allocation.
     fn build(
         rows: Range<usize>,
         reuse: Option<KeySet>,
         base: &KeySet,
-        complement: bool,
+        complement: Option<usize>,
         total: usize,
         key: &impl Fn(usize) -> SelectionKey,
     ) -> Self {
@@ -985,20 +1094,23 @@ impl KeyRange {
         keys.clear();
         let mut overlap = 0;
         let outside = total.saturating_sub(rows.len());
-        if complement && rows.len() > outside {
-            keys.fill();
-            let mut outside_in_base = 0;
-            for row in (0..rows.start).chain(rows.end..total) {
-                let key = key(row);
-                outside_in_base += usize::from(base.contains(&key));
-                keys.keys.insert(key);
+        match complement {
+            Some(base_len) if rows.len() > outside => {
+                keys.fill();
+                let mut outside_in_base = 0;
+                for row in (0..rows.start).chain(rows.end..total) {
+                    let key = key(row);
+                    outside_in_base += usize::from(base.contains(&key));
+                    keys.keys.insert(key);
+                }
+                overlap = base_len - outside_in_base;
             }
-            overlap = base.len(total).saturating_sub(outside_in_base);
-        } else {
-            for row in rows.clone() {
-                let key = key(row);
-                overlap += usize::from(base.contains(&key));
-                keys.keys.insert(key);
+            _ => {
+                for row in rows.clone() {
+                    let key = key(row);
+                    overlap += usize::from(base.contains(&key));
+                    keys.keys.insert(key);
+                }
             }
         }
         Self {
@@ -1006,6 +1118,11 @@ impl KeyRange {
             keys,
             overlap,
         }
+    }
+
+    /// The rows of the range not in the base.
+    fn outside(&self) -> usize {
+        self.rows.len().saturating_sub(self.overlap)
     }
 }
 
@@ -1059,7 +1176,7 @@ mod tests {
         rows: &Rows,
     ) -> (Vec<usize>, Option<usize>, Option<usize>) {
         let selected = model.selected_rows(rows);
-        assert_eq!(model.selected_count(), selected.len());
+        assert_eq!(model.selected_count(rows), selected.len());
         (selected, model.anchor_row(rows), model.lead_row(rows))
     }
 
@@ -1103,7 +1220,7 @@ mod tests {
                 ((0..20).collect(), Some(14), Some(16))
             );
             // Escape empties the selection; Shift still extends from the anchor.
-            assert!(model.clear());
+            assert!(model.clear(&rows));
             assert_eq!(state(&mut model, &rows), (vec![], Some(14), Some(16)));
             assert!(model.extend_to(12, false, &rows));
             assert_eq!(
@@ -1131,7 +1248,7 @@ mod tests {
     fn test_unchanged_operations_report_false() {
         let rows = Rows::new(10);
         for mut model in models() {
-            assert!(!model.clear());
+            assert!(!model.clear(&rows));
             assert!(model.select_only(0, &rows));
             assert!(!model.select_only(0, &rows), "repeated click");
             assert!(
@@ -1146,7 +1263,7 @@ mod tests {
             assert!(model.select_rows([2, 3], &rows));
             assert!(!model.select_rows([2, 3], &rows));
             // A toggled row moved into the base; Shift onto itself keeps it.
-            model.clear();
+            model.clear(&rows);
             assert!(model.toggle(6, &rows));
             assert!(!model.extend_to(6, false, &rows));
         }
@@ -1158,7 +1275,7 @@ mod tests {
         for mut model in models() {
             model.select_all(&rows);
             model.toggle(10, &rows);
-            assert_eq!(model.selected_count(), 999);
+            assert_eq!(model.selected_count(&rows), 999);
             assert!(!model.is_row_selected(10, || Some(100u64.into())));
             assert!(model.is_row_selected(11, || Some(110u64.into())));
             match &model.storage {
@@ -1249,13 +1366,13 @@ mod tests {
         model.toggle(1, &rows);
         assert!(!model.set_keyed(false, &rows));
         assert!(model.contains(&0usize.into()) && !model.contains(&1usize.into()));
-        assert_eq!(model.selected_count(), 9);
+        assert_eq!(model.selected_count(&rows), 9);
 
         model.select_only(3, &rows);
         model.toggle(5, &rows);
         model.toggle(5, &rows);
         assert!(model.set_multiple(false), "the lead was not selected");
-        assert!(model.is_empty());
+        assert!(model.is_empty(&rows));
         model.extend_to(8, false, &rows);
         assert_eq!(state(&mut model, &rows), (vec![8], Some(8), Some(8)));
     }
@@ -1270,7 +1387,10 @@ mod tests {
         model.extend_to(6, true, &rows);
 
         rows.ids.reverse();
-        assert!(!model.invalidate_rows(rows.ids.len()));
+        assert!(
+            model.invalidate_rows(rows.ids.len()),
+            "the selected rows moved"
+        );
         rows.key_calls.set(0);
         assert_eq!(model.lead_row(&rows), Some(3));
         assert_eq!(rows.key_calls.get(), 5, "the scan stops at the lead");
@@ -1280,7 +1400,6 @@ mod tests {
         // Removing the lead item.
         rows.ids.remove(3);
         model.invalidate_rows(rows.ids.len());
-        assert!(model.retain_keys(|key| rows.ids.iter().any(|&id| SelectionKey::from(id) == *key)));
         assert_eq!(state(&mut model, &rows), (vec![3, 6, 7], Some(3), None));
 
         // Without keys the selection stays at its rows and is cut to the count.
@@ -1291,8 +1410,139 @@ mod tests {
         assert_eq!(model.lead(), None);
     }
 
-    /// Replays random operations, including added and removed rows, against
-    /// a naive model, and checks every reported change both ways.
+    /// Rows of `ids`, for a data change that keeps some keys and drops
+    /// others.
+    fn with_ids(ids: impl IntoIterator<Item = u64>) -> Rows {
+        Rows {
+            ids: ids.into_iter().collect(),
+            key_calls: Cell::new(0),
+        }
+    }
+
+    #[test]
+    fn test_shift_range_after_select_all_ignores_removed_keys() {
+        let mut rows = Rows::new(10);
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_all(&rows);
+        model.toggle(0, &rows);
+        model.toggle(1, &rows);
+        // The first excluded item is removed; its key stays listed.
+        rows.ids.remove(0);
+        model.invalidate_rows(rows.ids.len());
+        assert_eq!(state(&mut model, &rows).0, (1..9).collect::<Vec<_>>());
+        // Secondary+Shift up from the last row, one row at a time, shrinks
+        // the range down to the anchor without underflowing its overlap.
+        model.extend_to(8, true, &rows);
+        for row in (0..8).rev() {
+            model.extend_to(row, true, &rows);
+            assert_eq!(state(&mut model, &rows).0, (0..9).collect::<Vec<_>>());
+        }
+        // The anchor is the first excluded item, now at row 0.
+        assert_eq!(model.anchor_row(&rows), Some(0));
+    }
+
+    #[test]
+    fn test_select_all_reports_rows_hidden_selection_left_unselected() {
+        let rows = Rows::new(6);
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_rows([0, 1, 2], &rows);
+        // A filter leaves only the three other items.
+        let filtered = with_ids([30, 40, 50]);
+        model.invalidate_rows(filtered.ids.len());
+        assert_eq!(state(&mut model, &filtered).0, Vec::<usize>::new());
+        assert!(model.select_all(&filtered));
+        assert_eq!(state(&mut model, &filtered).0, vec![0, 1, 2]);
+        assert!(!model.select_all(&filtered));
+    }
+
+    #[test]
+    fn test_count_covers_only_current_rows() {
+        // Select all except three, then filter those three out.
+        let rows = Rows::new(10);
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_all(&rows);
+        for row in [7, 8, 9] {
+            model.toggle(row, &rows);
+        }
+        let filtered = with_ids([0, 10, 20, 30]);
+        model.invalidate_rows(filtered.ids.len());
+        assert_eq!(state(&mut model, &filtered).0, vec![0, 1, 2, 3]);
+        // Clearing the filter brings the excluded items back unselected.
+        model.invalidate_rows(rows.ids.len());
+        assert_eq!(state(&mut model, &rows).0, (0..7).collect::<Vec<_>>());
+
+        // Delete the five selected items.
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_rows(0..5, &rows);
+        let remaining = with_ids((5..10).map(|ix| ix * 10));
+        model.invalidate_rows(remaining.ids.len());
+        assert!(model.is_empty(&remaining));
+        assert_eq!(state(&mut model, &remaining).0, Vec::<usize>::new());
+        // Hidden items show their selection again when they come back.
+        model.invalidate_rows(rows.ids.len());
+        assert_eq!(state(&mut model, &rows).0, (0..5).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_shift_range_over_most_rows_keeps_hidden_exclusions() {
+        let rows = Rows::new(10);
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_all(&rows);
+        model.toggle(9, &rows);
+        let filtered = with_ids((0..9).map(|ix| ix * 10));
+        model.invalidate_rows(filtered.ids.len());
+        model.toggle(0, &filtered);
+        // A range over every row would list the rows outside it, and so
+        // take in the hidden item too.
+        model.extend_to(8, true, &filtered);
+        assert_eq!(state(&mut model, &filtered).0, (0..9).collect::<Vec<_>>());
+        model.invalidate_rows(rows.ids.len());
+        assert_eq!(state(&mut model, &rows).0, (0..9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_keyed_rows_reordered_in_place_keep_their_items() {
+        let mut rows = Rows::new(10);
+        let mut model = SelectionModel::new().multiple(true).keyed(true);
+        model.select_only(2, &rows);
+        model.extend_to(5, false, &rows);
+        // Reordered without `invalidate_rows`, the Shift range still holds
+        // its items rather than its rows.
+        rows.ids.reverse();
+        assert_eq!(state(&mut model, &rows).0, vec![4, 5, 6, 7]);
+        assert!(!model.is_row_selected(2, || Some(70u64.into())));
+    }
+
+    #[test]
+    fn test_reset_forgets_anchor_and_lead() {
+        let rows = Rows::new(10);
+        for mut model in models() {
+            model.select_only(5, &rows);
+            assert!(model.reset(&rows));
+            assert_eq!(state(&mut model, &rows), (vec![], None, None));
+            assert!(!model.reset(&rows));
+            // Shift starts over from the clicked row.
+            model.extend_to(2, false, &rows);
+            assert_eq!(state(&mut model, &rows), (vec![2], Some(2), Some(2)));
+        }
+    }
+
+    #[test]
+    fn test_rows_out_of_range_are_never_selected() {
+        let rows = Rows::new(10);
+        for mut model in models() {
+            model.select_all(&rows);
+            assert!(!model.is_row_selected(999, || Some(SelectionKey::from(999usize))));
+            assert!(model.select_rows([3, 999], &rows));
+            assert_eq!(state(&mut model, &rows), (vec![3], Some(3), Some(3)));
+            assert!(!model.select_rows([3, 50], &rows));
+        }
+    }
+
+    /// Replays random operations, including added, removed and filtered
+    /// rows, against a naive model, and checks every reported change both
+    /// ways. Keys of rows filtered out stay selected or excluded, and show
+    /// so again once the filter is cleared.
     #[test]
     fn test_matches_reference_model() {
         /// Ids, or with `all` every id except those listed.
@@ -1367,6 +1617,8 @@ mod tests {
                 let mut rows = Rows::new(16);
                 rows.ids = (0..16).collect();
                 let mut next_id = 1_000;
+                // The items before a filter, restored when it is cleared.
+                let mut filtered_out: Option<Vec<u64>> = None;
                 let mut model = SelectionModel::new().multiple(true).keyed(keyed);
                 let mut reference = Reference::default();
 
@@ -1425,13 +1677,32 @@ mod tests {
                         10 => {
                             reference.base = Members::default();
                             reference.range = None;
-                            model.clear()
+                            model.clear(&rows)
                         }
                         _ => {
                             reference.commit(&rows.ids);
+                            let selected_before = before.0;
                             let added = next(3);
                             let removed = next(3).min(len);
-                            if keyed {
+                            if !keyed {
+                                rows.ids.truncate(len - removed);
+                                let start = rows.ids.len() as u64;
+                                rows.ids.extend(start..start + added as u64);
+                            } else if next(4) == 0 {
+                                // A filter: a part of the items, and some
+                                // that were not there, until it is cleared.
+                                let full = filtered_out.get_or_insert_with(|| rows.ids.clone());
+                                let mut ids: Vec<u64> =
+                                    full.iter().copied().filter(|_| next(2) == 0).collect();
+                                for _ in 0..added {
+                                    ids.insert(next(ids.len() + 1), next_id);
+                                    next_id += 1;
+                                }
+                                rows.ids = ids;
+                            } else if let Some(full) = filtered_out.take().filter(|_| next(2) == 0)
+                            {
+                                rows.ids = full;
+                            } else {
                                 for ix in (1..len).rev() {
                                     rows.ids.swap(ix, next(ix + 1));
                                 }
@@ -1442,25 +1713,24 @@ mod tests {
                                     rows.ids.insert(next(rows.ids.len() + 1), next_id);
                                     next_id += 1;
                                 }
-                            } else {
-                                rows.ids.truncate(len - removed);
-                                let start = rows.ids.len() as u64;
-                                rows.ids.extend(start..start + added as u64);
                             }
                             let ids = &rows.ids;
                             for id in [&mut reference.anchor, &mut reference.lead] {
                                 *id = id.filter(|id| ids.contains(id));
                             }
-                            reference.base.ids.retain(|id| ids.contains(id));
-                            model.invalidate_rows(ids.len());
-                            if keyed {
-                                model.retain_keys(|key| {
-                                    ids.iter().any(|&id| SelectionKey::from(id) == *key)
-                                });
+                            if !keyed {
+                                reference.base.ids.retain(|&id| (id as usize) < ids.len());
                             }
+                            // Keys of hidden items stay in the reference too.
+                            let changed = model.invalidate_rows(ids.len());
+                            let after = reference.visible(&rows.ids);
+                            assert!(
+                                changed || selected_before == after.0,
+                                "seed {seed}, keyed {keyed}, step {step}: missed change"
+                            );
                             assert_eq!(
                                 state(&mut model, &rows),
-                                reference.visible(&rows.ids),
+                                after,
                                 "seed {seed}, keyed {keyed}, step {step}"
                             );
                             continue;

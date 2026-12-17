@@ -8,8 +8,21 @@ use gpui_base::{SelectionKey, SelectionModel, SelectionSource};
 
 const ROWS: usize = 1_000_000;
 
-fn rows() -> impl SelectionSource {
-    (ROWS, |row: usize| Some(SelectionKey::from(row as u64)))
+/// `ROWS` rows keyed by their position.
+struct Rows;
+
+impl SelectionSource for Rows {
+    fn row_count(&self) -> usize {
+        ROWS
+    }
+
+    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+        Some(SelectionKey::from(row as u64))
+    }
+}
+
+fn rows() -> Rows {
+    Rows
 }
 
 fn models() -> [(&'static str, SelectionModel); 2] {
@@ -109,12 +122,35 @@ fn membership(c: &mut Criterion) {
     }
 }
 
+fn count_after_data_change(c: &mut Criterion) {
+    let rows = rows();
+    for (name, model) in models() {
+        c.bench_function(
+            &format!("first count after a data change, 1M rows, {name}"),
+            |b| {
+                b.iter_batched_ref(
+                    || {
+                        let mut model = model.clone();
+                        model.select_all(&rows);
+                        model.toggle(5, &rows);
+                        model.invalidate_rows(ROWS);
+                        model
+                    },
+                    |model| black_box(model.selected_count(&rows)),
+                    BatchSize::LargeInput,
+                )
+            },
+        );
+    }
+}
+
 criterion_group!(
     benches,
     select_all,
     shift_click,
     shift_arrow,
     shift_arrow_after_select_all,
-    membership
+    membership,
+    count_after_data_change
 );
 criterion_main!(benches);
