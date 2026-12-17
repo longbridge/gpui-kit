@@ -251,9 +251,11 @@ impl RenderOnce for Radio {
             .when_some(
                 (!disabled && !checked).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(!checked, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(!checked, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)

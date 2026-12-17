@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, deferred, div,
     point, prelude::FluentBuilder as _, px,
 };
@@ -88,6 +88,32 @@ fn request_open_change(
         handle.set_open(open, reason, window, cx);
     } else if let Some(callback) = callback {
         callback(open, reason, window, cx);
+    }
+}
+
+/// Confirms on an Enter that reached the host with no binding or control acting on it.
+///
+/// A deeper context can unbind Enter so a focused control gets the key; a
+/// focused element that does nothing with it then leaves it to the host. The
+/// action goes to the host itself, so a `Confirm` handler between the focused
+/// element and the host, such as a popover's, does not take it.
+fn confirm_unclaimed_enter(
+    host: FocusHandle,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        let keystroke = &event.keystroke;
+        if keystroke.key != "enter"
+            || keystroke.modifiers.modified()
+            || event.prefer_character_input
+            || window.default_prevented()
+        {
+            return;
+        }
+        cx.stop_propagation();
+        let host = host.clone();
+        window.defer(cx, move |window, cx| {
+            host.dispatch_action(&Confirm { secondary: false }, window, cx);
+        });
     }
 }
 
@@ -630,7 +656,10 @@ impl RenderOnce for Dialog {
                         })
                         .track_focus(&self.focus)
                         .focus_trap(format!("dialog-{}", self.layer_id), &self.focus)
-                        .when(self.keyboard, |this| this.key_context(CONTEXT))
+                        .when(self.keyboard, |this| {
+                            this.key_context(CONTEXT)
+                                .on_key_down(confirm_unclaimed_enter(self.focus.clone()))
+                        })
                         .map(|this| {
                             let request_cancel = request_close.clone();
                             let request_confirm = request_close.clone();

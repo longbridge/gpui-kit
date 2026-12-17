@@ -439,6 +439,8 @@ impl RenderOnce for Popover {
             .tab_group()
             .track_focus(&focus_handle)
             .key_context(CONTENT_CONTEXT)
+            // Keep an Enter nothing inside acted on from an outer dialog's confirm.
+            .on_key_down(crate::actions::claim_enter)
             .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
             .when_some(self.content, |this, content| {
                 this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
