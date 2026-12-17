@@ -243,6 +243,14 @@ impl DockArea {
             .is_none_or(|tree| !self.is_node_visible(tree.root(), cx))
     }
 
+    /// Re-sync every tab group and split constraint with the panels' current
+    /// visibility. Hosts whose `Panel::visible` reads external state call this
+    /// after changing that state so groups re-render even when the active
+    /// index did not move.
+    pub fn refresh_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconcile(window, cx);
+    }
+
     /// Lock the layout against rearranging. Resizing stays available.
     pub fn set_locked(&mut self, locked: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked == locked {
@@ -4466,6 +4474,66 @@ mod tests {
         assert!(
             !seen.contains(&("Alpha", PanelSignal::Active(true))),
             "and it was displayed in both, so it is not told `true` twice"
+        );
+    }
+
+    #[gpui::test]
+    fn refresh_panels_resyncs_groups_after_external_visibility_changes(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        let beta = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), None)
+                        .child(DockLayout::tabs().panel(beta.clone()), None),
+                    window,
+                    cx,
+                );
+            });
+            beta
+        });
+        cx.run_until_parked();
+
+        let alpha_node = child_node(&area, 0, cx);
+        let alpha_group = cx.read(|cx| {
+            area.read(cx)
+                .groups
+                .get(&alpha_node)
+                .expect("alpha group cached")
+                .entity
+                .clone()
+        });
+        let alpha_alone =
+            |cx: &VisualTestContext| cx.read(|cx| alpha_group.read(cx).constraints().is_alone());
+        assert!(
+            !alpha_alone(cx),
+            "both groups are visible beside each other"
+        );
+
+        let redraws = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let redraws = redraws.clone();
+            cx.observe(&alpha_group, move |_, _| redraws.set(redraws.get() + 1))
+        });
+
+        cx.update(|_, cx| beta.update(cx, |beta, cx| beta.set_visible(false, cx)));
+        cx.run_until_parked();
+        redraws.set(0);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.refresh_panels(window, cx));
+        });
+
+        assert!(
+            alpha_alone(cx),
+            "the remaining visible group becomes alone once the hidden sibling releases its slot"
+        );
+        assert_eq!(
+            redraws.get(),
+            1,
+            "refresh_panels notifies groups even though the layout tree did not change"
         );
     }
 
