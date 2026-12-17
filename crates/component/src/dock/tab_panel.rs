@@ -240,7 +240,9 @@ pub(crate) struct TabGroupSkin {
     /// into view. The old dock recorded this at the moment of selection; the
     /// group now owns selection, so the skin notices instead of being told.
     last_active_ix: Rc<Cell<Option<usize>>>,
-    /// A reveal asked for but not placed yet, as a visible-tab index.
+    /// A reveal asked for but not placed yet, as the panel's index in the
+    /// group. It is mapped to a visible position on every frame it is
+    /// pending, since the visible tabs can change before it is placed.
     ///
     /// `ScrollHandle::scroll_to_item` aligns a tab wider than the strip at its
     /// left edge, which is the tab's end in a right-to-left strip. Correcting
@@ -599,12 +601,19 @@ impl TabGroupSkin {
         // Bring a newly displayed tab into view. The group owns selection now,
         // so the skin notices the change rather than being told about it.
         if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
-            if let Some(visible_ix) = visible.iter().position(|ix| *ix == active_ix) {
-                self.pending_reveal.set(Some(visible_ix));
+            self.pending_reveal.set(Some(active_ix));
+            self.reveal_frame_asked.set(false);
+        }
+        let pending_visible_ix = self.pending_reveal.get().and_then(|panel_ix| {
+            let position = visible.iter().position(|ix| *ix == panel_ix);
+            if position.is_none() {
+                // The panel is no longer shown as a tab: nothing to reveal.
+                self.pending_reveal.set(None);
                 self.reveal_frame_asked.set(false);
             }
-        }
-        if let Some(visible_ix) = self.pending_reveal.get() {
+            position
+        });
+        if let Some(visible_ix) = pending_visible_ix {
             let item_ix = if rtl {
                 // The trailing space (the bar's suffix) is laid out
                 // before the reversed tabs, so both shift the child index.
@@ -3167,6 +3176,60 @@ mod tests {
             tab.right(),
             width,
             "a wide tab is revealed from its start edge: {tab:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_pending_reveal_survives_tabs_being_hidden_before_it_is_placed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("rtl-reveal-hidden", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+
+        cx.update(|window, cx| {
+            let first = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
+            let second = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
+            let wide = panel_handle(WideProbe::new(
+                "A dock tab title that is much wider than the whole strip",
+                cx,
+            ));
+            let wide_id = wide.panel_id(cx);
+            let layout = DockLayout::tabs()
+                .panel_view(panel_handle(first.clone()), cx)
+                .panel_view(panel_handle(second.clone()), cx)
+                .panel_view(wide, cx);
+            area.update(cx, |area, cx| {
+                area.set_center(layout, window, cx);
+                area.select_panel(wide_id, window, cx);
+            });
+            // The strip has no bounds yet, so this frame only records the
+            // reveal; it is placed on a later frame.
+            crate::test_redraw(window, cx);
+            // A tab before it is hidden before the reveal is placed. The
+            // request must follow the panel, not the position it had.
+            first.update(cx, |probe, cx| probe.set_visible(false, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-2").leak())
+            .expect("the selected tab is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(
+            tab.size.width > width,
+            "the tab must be wider than the strip: {tab:?}"
+        );
+        assert_eq!(
+            tab.right(),
+            width,
+            "the selected tab, not another, is revealed from its start edge: {tab:?}"
         );
     }
 }
