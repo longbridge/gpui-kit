@@ -90,9 +90,16 @@ impl Badge {
         self.color.unwrap_or(cx.theme().red)
     }
 
-    /// The count, dot or icon color that reads best on [`Self::background`].
+    /// The count, dot or icon color.
+    ///
+    /// The default red badge keeps white content in every theme, the platform
+    /// convention for notification badges. A custom fill gets whichever of
+    /// black and white reads best on it.
     fn content_color(&self, cx: &App) -> Hsla {
-        readable_color_on(self.background(cx))
+        match self.color {
+            Some(color) => readable_color_on(color),
+            None => white(),
+        }
     }
 }
 
@@ -239,7 +246,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn every_badge_color_keeps_its_content_readable(cx: &mut TestAppContext) {
+    fn every_custom_badge_color_keeps_its_content_readable(cx: &mut TestAppContext) {
         cx.update(crate::init);
         for mode in [crate::ThemeMode::Light, crate::ThemeMode::Dark] {
             cx.update(|cx| crate::Theme::change(mode, None, cx));
@@ -257,7 +264,11 @@ mod tests {
                     ("white", white()),
                     ("black", black()),
                 ];
-                assert_readable(cx, &format!("default ({mode:?})"), &Badge::new());
+                assert_eq!(
+                    Badge::new().content_color(cx),
+                    white(),
+                    "default ({mode:?}) badge keeps white content"
+                );
                 for (name, color) in colors {
                     assert_readable(
                         cx,
