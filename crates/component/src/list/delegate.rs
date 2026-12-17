@@ -74,6 +74,18 @@ pub trait ListDelegate: Sized + 'static {
         None
     }
 
+    /// Return true if the item at the given index cannot be selected, default
+    /// is false.
+    ///
+    /// A disabled item ignores clicks, the arrow keys pass over it, and a
+    /// [multiple selection](ListState::multiple) never includes it, though a
+    /// Select All or Shift range spans it. Return the same value the item
+    /// gives `ListItem::disabled`. Called once per visible item while
+    /// painting, so it must be O(1).
+    fn is_item_disabled(&self, ix: IndexPath, cx: &App) -> bool {
+        false
+    }
+
     /// Render the section header at the given index, default is None.
     ///
     /// NOTE: Every header should have same height.

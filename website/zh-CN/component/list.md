@@ -295,7 +295,18 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 | ⌘A / Ctrl+A | 全选，之后新增的项也算选中 |
 | `Escape` | 清除选择 |
 
-全选和 Shift 范围选择会包含禁用的项；Shift+方向键移动时会跳过它们。
+禁用的项永远不会被选中：点击它没有反应，方向键会跳过它，全选或 Shift 范围经过它时也不包含它，与 macOS 表格视图一致。用 `ListDelegate::is_item_disabled` 告诉列表哪些项被禁用，返回值与传给 `ListItem::disabled` 的值保持一致。绘制时每个可见项都会调用一次，所以它必须是 O(1)：
+
+```rust
+impl ListDelegate for ContactsDelegate {
+    fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
+        self.contacts.get(ix.row).is_some_and(|contact| contact.archived)
+    }
+    // ...
+}
+```
+
+只设置 `ListItem::disabled` 只会改变项的外观；不实现 `is_item_disabled` 时，列表仍会选中它。
 
 列表通过 `Selectable::selected` 告诉每一项是否选中，所以自定义的列表项必须使用这里传入的值，而不是自己记录的选中索引。
 

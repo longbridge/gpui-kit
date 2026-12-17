@@ -163,8 +163,8 @@ let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
 Entries keep their selection by item id while folders open and close. An entry
 hidden in a collapsed folder stays selected and shows it again when the folder
 opens; `selected_indices()` reports visible entries only, in display order.
-Select All and Shift ranges include disabled entries; Shift+arrows skip them
-when moving.
+A disabled entry is never selected: Select All or a Shift range that spans it
+leaves it out, and Shift+arrows pass over it, as in a macOS outline view.
 
 ```rust
 let _subscription = cx.subscribe(&tree_state, |_, tree_state, event: &TreeEvent, cx| {

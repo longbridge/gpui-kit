@@ -113,7 +113,7 @@ let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
 | ⌘ Shift 点击 | 把这个范围加入已有选择 |
 | ⌘A / Ctrl+A | 选中所有节点，包括折叠文件夹里的和之后加入的节点 |
 
-文件夹展开或折叠时，节点按 item id 保持选中。折叠进文件夹的节点仍然处于选中状态，再次展开时会重新显示为选中；`selected_indices()` 只按显示顺序返回可见节点。全选和 Shift 范围选择会包含禁用的节点；Shift+方向键移动时会跳过它们。
+文件夹展开或折叠时，节点按 item id 保持选中。折叠进文件夹的节点仍然处于选中状态，再次展开时会重新显示为选中；`selected_indices()` 只按显示顺序返回可见节点。禁用的节点永远不会被选中：全选或 Shift 范围经过它时不包含它，Shift+方向键也会跳过它，与 macOS 大纲视图一致。
 
 ```rust
 let _subscription = cx.subscribe(&tree_state, |_, tree_state, event: &TreeEvent, cx| {

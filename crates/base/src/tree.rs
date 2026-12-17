@@ -307,11 +307,13 @@ impl TreeState {
     /// The selected entries in display order.
     ///
     /// Entries hidden in a collapsed folder are left out but stay selected,
-    /// and show it again when the folder expands. Scans the visible entries
-    /// with [`Self::multiple`].
+    /// and show it again when the folder expands. A disabled entry is never
+    /// selected. Scans the visible entries with [`Self::multiple`].
     pub fn selected_indices(&self) -> Vec<usize> {
         if self.is_multiple() {
-            self.selection.selected_rows(&TreeRows(&self.entries))
+            let mut rows = self.selection.selected_rows(&TreeRows(&self.entries));
+            rows.retain(|&ix| !self.entries[ix].is_disabled());
+            rows
         } else {
             self.selected_ix.into_iter().collect()
         }
@@ -320,7 +322,8 @@ impl TreeState {
     /// Replaces the selection with the entries at `indices`; the first
     /// becomes the anchor of the next Shift range and the last the lead.
     ///
-    /// Without [`Self::multiple`] only the last entry is selected.
+    /// With [`Self::multiple`] disabled entries are skipped; without it only
+    /// the last entry is selected.
     pub fn set_selected_indices(
         &mut self,
         indices: impl IntoIterator<Item = usize>,
@@ -335,9 +338,10 @@ impl TreeState {
             }
             return;
         }
-        let changed = self
-            .selection
-            .select_rows(indices, &TreeRows(&self.entries));
+        let entries = &self.entries;
+        let indices =
+            indices.filter(|ix| entries.get(*ix).is_some_and(|entry| !entry.is_disabled()));
+        let changed = self.selection.select_rows(indices, &TreeRows(entries));
         self.sync_lead();
         self.selection_changed(changed, cx);
     }
@@ -412,16 +416,26 @@ impl TreeState {
     }
 
     fn is_lead_selected(&self) -> bool {
-        self.selection
-            .lead()
-            .is_some_and(|lead| self.selection.contains(lead))
+        self.selected_ix
+            .and_then(|ix| self.entries.get(ix))
+            .is_some_and(|entry| !entry.is_disabled())
+            && self
+                .selection
+                .lead()
+                .is_some_and(|lead| self.selection.contains(lead))
     }
 
-    /// Whether the entry at `ix` is drawn selected.
+    /// Whether the entry at `ix` is drawn selected. With [`Self::multiple`]
+    /// a disabled entry never is, though a Select All or Shift range spans
+    /// it, as an `NSTableView` row that cannot be selected.
     fn is_entry_selected(&self, ix: usize) -> bool {
         if self.is_multiple() {
-            self.selection
-                .is_row_selected(ix, || TreeRows(&self.entries).row_key(ix))
+            self.entries
+                .get(ix)
+                .is_some_and(|entry| !entry.is_disabled())
+                && self
+                    .selection
+                    .is_row_selected(ix, || TreeRows(&self.entries).row_key(ix))
         } else {
             self.selected_ix == Some(ix)
         }
@@ -655,7 +669,11 @@ impl TreeState {
     }
 
     fn on_action_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.selection.select_all(&TreeRows(&self.entries));
+        // The model counts disabled entries, which are never selected, so ask
+        // whether an enabled one was not.
+        let adds_entry = (0..self.entries.len())
+            .any(|ix| !self.entries[ix].is_disabled() && !self.is_entry_selected(ix));
+        let changed = self.selection.select_all(&TreeRows(&self.entries)) && adds_entry;
         self.selection_changed(changed, cx);
     }
 
@@ -1685,8 +1703,8 @@ mod tests {
                 window,
                 cx
             )),
-            vec![1, 2, 3, 4],
-            "the lead skips the disabled entry"
+            vec![1, 2, 4],
+            "the lead skips the disabled entry, which the range leaves out"
         );
         assert_eq!(
             act(cx, &|state, window, cx| state.on_action_extend_down(
@@ -1694,7 +1712,7 @@ mod tests {
                 window,
                 cx
             )),
-            vec![1, 2, 3, 4],
+            vec![1, 2, 4],
             "the range stops at the last entry instead of wrapping"
         );
         assert_eq!(
@@ -1717,8 +1735,46 @@ mod tests {
         assert_eq!(
             act(cx, &|state, window, cx| state
                 .on_action_select_all(&SelectAll, window, cx)),
-            vec![0, 1, 2, 3, 4]
+            vec![0, 1, 2, 4],
+            "Select All leaves out the disabled entry"
         );
+    }
+
+    /// A disabled entry is never selected: a Shift range or Select All that
+    /// spans it leaves it out, as `NSTableView` leaves out a row that cannot
+    /// be selected.
+    #[gpui::test]
+    fn a_disabled_entry_is_never_selected(cx: &mut TestAppContext) {
+        let mut items = leaves(4);
+        items[2] = TreeItem::new("leaf-2", "leaf 2").disabled(true);
+        let (state, cx, entries) = open_multiple_tree(cx, items);
+        let events = cx.new(|cx| SelectionEvents::new(&state, cx));
+        let count = events.read_with(cx, |events, _| events.count.clone());
+        let selected =
+            |cx: &mut VisualTestContext| state.read_with(cx, |state, _| state.selected_indices());
+
+        cx.simulate_click(entries[0], Modifiers::default());
+        cx.simulate_click(entries[3], Modifiers::shift());
+        assert_eq!(selected(cx), vec![0, 1, 3], "the Shift range skips it");
+        assert!(
+            !state.read_with(cx, |state, _| state.is_entry_selected(2)),
+            "nor is it drawn selected"
+        );
+
+        // Every enabled entry is already selected, so Select All changes
+        // nothing a user can see.
+        let before = *count.borrow();
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.on_action_select_all(&SelectAll, window, cx)
+            })
+        });
+        assert_eq!(selected(cx), vec![0, 1, 3]);
+        assert_eq!(*count.borrow(), before, "no event for a disabled entry");
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_indices([2], cx)));
+        assert_eq!(selected(cx), Vec::<usize>::new(), "nor can code select it");
+        assert_eq!(state.read_with(cx, |state, _| state.selected_index()), None);
     }
 
     #[gpui::test]

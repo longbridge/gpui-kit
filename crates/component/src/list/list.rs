@@ -101,6 +101,20 @@ impl<'a, D: ListDelegate> ListRows<'a, D> {
                 .row(row - self.section_start(section))
         })
     }
+
+    fn is_disabled(&self, row: usize) -> bool {
+        self.index_path(row)
+            .is_some_and(|ix| self.delegate.is_item_disabled(ix, self.cx))
+    }
+
+    /// The nearest enabled row after `row` (or before it), without wrapping.
+    fn next_enabled(&self, row: Option<usize>, forward: bool) -> Option<usize> {
+        match (row, forward) {
+            (Some(row), true) => (row + 1..self.count()).find(|row| !self.is_disabled(*row)),
+            (Some(row), false) => (0..row).rev().find(|row| !self.is_disabled(*row)),
+            (None, _) => (0..self.count()).find(|row| !self.is_disabled(*row)),
+        }
+    }
 }
 
 impl<D: ListDelegate> SelectionSource for ListRows<'_, D> {
@@ -280,7 +294,8 @@ where
         self.selection.is_multiple()
     }
 
-    /// The selected items in display order.
+    /// The selected items in display order. A
+    /// [disabled](ListDelegate::is_item_disabled) item is never selected.
     ///
     /// Scans every item with [`ListDelegate::item_key`] or after selecting
     /// all, so call it when acting on the selection, not while painting.
@@ -293,12 +308,13 @@ where
             .selected_rows(&rows)
             .into_iter()
             .filter_map(|row| rows.index_path(row))
+            .filter(|ix| !self.delegate.is_item_disabled(*ix, cx))
             .collect()
     }
 
     /// Replaces the selected items; the first becomes the anchor of the next
-    /// Shift range and the last the lead. Without [`Self::multiple`] only the
-    /// last item is selected.
+    /// Shift range and the last the lead. With [`Self::multiple`] disabled
+    /// items are skipped; without it only the last item is selected.
     ///
     /// Like [`Self::set_selected_index`], this does not scroll.
     pub fn set_selected_indices(
@@ -313,7 +329,10 @@ where
             return;
         }
         let changed = self.update_selection(cx, |selection, rows| {
-            let indices = indices.into_iter().filter_map(|ix| rows.row_of(ix));
+            let indices = indices
+                .into_iter()
+                .filter_map(|ix| rows.row_of(ix))
+                .filter(|row| !rows.is_disabled(*row));
             selection.select_rows(indices, rows)
         });
         self.sync_lead(cx);
@@ -372,7 +391,7 @@ where
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut SelectionModel, &ListRows<'_, D>, usize) -> bool,
     ) {
-        if !self.selectable {
+        if !self.selectable || self.delegate.is_item_disabled(ix, cx) {
             return;
         }
         let changed = self.update_selection(cx, |selection, rows| {
@@ -416,21 +435,16 @@ where
         }
     }
 
-    /// Moves the lead one item up or down, without wrapping, and selects the
-    /// range from the anchor to it.
+    /// Moves the lead to the next enabled item up or down, without wrapping,
+    /// and selects the range from the anchor to it.
     fn extend_selection(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_lead(cx);
         let rows = ListRows::new(&self.delegate, cx);
-        let count = rows.count();
-        if count == 0 {
-            return;
-        }
-        let row = match self.selected_index.and_then(|ix| rows.row_of(ix)) {
-            Some(lead) if forward => (lead + 1).min(count - 1),
-            Some(lead) => lead.saturating_sub(1),
-            None => 0,
-        };
-        let Some(ix) = rows.index_path(row) else {
+        let lead = self.selected_index.and_then(|ix| rows.row_of(ix));
+        let Some(ix) = rows
+            .next_enabled(lead, forward)
+            .and_then(|row| rows.index_path(row))
+        else {
             return;
         };
         self.change_selection(ix, window, cx, |selection, rows, row| {
@@ -462,12 +476,23 @@ where
             cx.propagate();
             return;
         }
-        let changed = self.update_selection(cx, |selection, rows| selection.select_all(rows));
+        let changed = self.update_selection(cx, |selection, rows| {
+            // The model counts disabled items, which are never selected, so
+            // ask whether an enabled one was not.
+            let adds_item = (0..rows.count()).any(|row| {
+                !rows.is_disabled(row) && !selection.is_row_selected(row, || rows.row_key(row))
+            });
+            selection.select_all(rows) && adds_item
+        });
         self.selection_changed(changed, cx);
     }
 
     /// Selects only `ix` in a multiple selection, or clears it with `None`.
+    /// A disabled `ix` changes nothing.
     fn select_only(&mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<Self>) {
+        if ix.is_some_and(|ix| self.delegate.is_item_disabled(ix, cx)) {
+            return;
+        }
         let changed = match ix {
             Some(ix) => self.update_selection(cx, |selection, rows| {
                 rows.row_of(ix)
@@ -534,7 +559,8 @@ where
     /// Set the selected index of the list,
     /// this method will not scroll to the selected item.
     ///
-    /// With [`Self::multiple`], selects only that item.
+    /// With [`Self::multiple`], selects only that item, unless it is
+    /// [disabled](ListDelegate::is_item_disabled).
     pub fn set_selected_index(
         &mut self,
         ix: Option<IndexPath>,
@@ -875,8 +901,9 @@ where
             return;
         }
 
-        let prev_ix = self.rows_cache.prev(self.selected_index);
-        self.select_item(prev_ix, window, cx);
+        if let Some(ix) = self.adjacent_enabled_item(false, cx) {
+            self.select_item(ix, window, cx);
+        }
     }
 
     pub(crate) fn on_action_select_next(
@@ -889,8 +916,27 @@ where
             return;
         }
 
-        let next_ix = self.rows_cache.next(self.selected_index);
-        self.select_item(next_ix, window, cx);
+        if let Some(ix) = self.adjacent_enabled_item(true, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    /// The next item that is not disabled, wrapping at the ends, or `None`
+    /// when every item is disabled.
+    fn adjacent_enabled_item(&self, forward: bool, cx: &App) -> Option<IndexPath> {
+        let mut ix = self.selected_index;
+        for _ in 0..self.rows_cache.items_count() {
+            let next = if forward {
+                self.rows_cache.next(ix)
+            } else {
+                self.rows_cache.prev(ix)
+            };
+            if !self.delegate.is_item_disabled(next, cx) {
+                return Some(next);
+            }
+            ix = Some(next);
+        }
+        None
     }
 
     fn prepare_items_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -955,14 +1001,18 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selectable = self.selectable;
+        let disabled = self.delegate.is_item_disabled(ix, cx);
+        let selectable = self.selectable && !disabled;
         let multiple = self.is_multiple();
         let position = self.rows_cache.item_position_of(&ix);
+        // A Select All or Shift range spans disabled items, but they are
+        // never selected.
         let selected = if multiple {
-            position.is_some_and(|position| {
-                self.selection
-                    .is_row_selected(position - 1, || self.delegate.item_key(ix, cx))
-            })
+            !disabled
+                && position.is_some_and(|position| {
+                    self.selection
+                        .is_row_selected(position - 1, || self.delegate.item_key(ix, cx))
+                })
         } else {
             self.selected_index.map(|s| s.eq_row(ix)).unwrap_or(false)
         };
@@ -971,8 +1021,10 @@ where
         let (previous_selected, next_selected) = match position {
             Some(position) if selected && multiple => {
                 let row_selected = |row: usize, ix: IndexPath| {
-                    self.selection
-                        .is_row_selected(row, || self.delegate.item_key(ix, cx))
+                    !self.delegate.is_item_disabled(ix, cx)
+                        && self
+                            .selection
+                            .is_row_selected(row, || self.delegate.item_key(ix, cx))
                 };
                 (
                     ix.row > 0 && row_selected(position - 2, ix.row(ix.row - 1)),
@@ -1793,6 +1845,8 @@ mod multiple_selection_tests {
         sections: Vec<Vec<u64>>,
         all: Vec<Vec<u64>>,
         keyed: bool,
+        /// The ids of items that cannot be selected.
+        disabled: Vec<u64>,
         /// The last index given to `set_selected_index`.
         selected_index: Option<IndexPath>,
     }
@@ -1815,8 +1869,14 @@ mod multiple_selection_tests {
                 all: sections.clone(),
                 sections,
                 keyed,
+                disabled: Vec::new(),
                 selected_index: None,
             }
+        }
+
+        fn disabled(mut self, ids: &[u64]) -> Self {
+            self.disabled = ids.to_vec();
+            self
         }
     }
 
@@ -1837,6 +1897,13 @@ mod multiple_selection_tests {
             }
             let id = *self.sections.get(ix.section)?.get(ix.row)?;
             Some(SelectionKey::from(id))
+        }
+
+        fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
+            self.sections
+                .get(ix.section)
+                .and_then(|ids| ids.get(ix.row))
+                .is_some_and(|id| self.disabled.contains(id))
         }
 
         /// "even" keeps the even ids; anything else shows every id.
@@ -1863,9 +1930,10 @@ mod multiple_selection_tests {
             &mut self,
             ix: IndexPath,
             _: &mut Window,
-            _: &mut Context<ListState<Self>>,
+            cx: &mut Context<ListState<Self>>,
         ) -> Option<ListItem> {
-            Some(ListItem::new(ix.row).h(px(24.)))
+            let disabled = self.is_item_disabled(ix, cx);
+            Some(ListItem::new(ix.row).h(px(24.)).disabled(disabled))
         }
 
         fn set_selected_index(
@@ -2138,5 +2206,90 @@ mod multiple_selection_tests {
         assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
         assert_eq!(selected(cx, &list), vec![item(0, 2)]);
         assert_eq!(events.borrow().selection_changes, 0);
+    }
+
+    /// A disabled item is never selected: a Shift range or Select All that
+    /// spans it leaves it out, as `NSTableView` leaves out a row that cannot
+    /// be selected, and the arrow keys pass over it.
+    #[gpui::test]
+    fn a_disabled_item_is_never_selected(cx: &mut TestAppContext) {
+        // Ids start at 1, so id 3 is the third item.
+        let delegate = SelectDelegate::new(&[5], false).disabled(&[3]);
+        let (list, events, cx) = open_list(cx, delegate, true);
+        let act = |cx: &mut VisualTestContext,
+                   f: &dyn Fn(
+            &mut ListState<SelectDelegate>,
+            &mut Window,
+            &mut Context<ListState<SelectDelegate>>,
+        )| {
+            cx.update(|window, cx| list.update(cx, |list, cx| f(list, window, cx)));
+            list.read_with(cx, |list, cx| list.selected_indices(cx))
+        };
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        click(cx, item(0, 3), Modifiers::shift(), 1);
+        assert_eq!(
+            selected(cx, &list),
+            vec![item(0, 0), item(0, 1), item(0, 3)],
+            "the Shift range skips it"
+        );
+
+        // Every enabled item is selected, so Select All changes nothing a
+        // user can see.
+        click(cx, item(0, 4), Modifiers::shift(), 1);
+        let before = events.borrow().selection_changes;
+        assert_eq!(
+            act(cx, &|list, window, cx| list
+                .on_action_select_all(&SelectAll, window, cx)),
+            vec![item(0, 0), item(0, 1), item(0, 3), item(0, 4)]
+        );
+        assert_eq!(events.borrow().selection_changes, before);
+
+        act(cx, &|list, window, cx| {
+            list.set_selected_index(Some(item(0, 1)), window, cx)
+        });
+        assert_eq!(
+            act(cx, &|list, window, cx| list.on_action_extend_down(
+                &ExtendSelectionDown,
+                window,
+                cx
+            )),
+            vec![item(0, 1), item(0, 3)],
+            "Shift+Down passes over it"
+        );
+        assert_eq!(
+            act(cx, &|list, window, cx| list
+                .on_action_select_prev(&SelectUp, window, cx)),
+            vec![item(0, 1)],
+            "Up passes over it"
+        );
+
+        act(cx, &|list, window, cx| {
+            list.set_selected_indices([item(0, 2)], window, cx)
+        });
+        assert!(selected(cx, &list).is_empty(), "nor can code select it");
+    }
+
+    #[gpui::test]
+    fn clicking_a_disabled_item_does_nothing(cx: &mut TestAppContext) {
+        let delegate = SelectDelegate::new(&[3], false).disabled(&[2]);
+        let (list, events, cx) = open_list(cx, delegate, true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        let before = events.borrow().selection_changes;
+        for modifiers in [Modifiers::default(), secondary, Modifiers::shift()] {
+            click(cx, item(0, 1), modifiers, 1);
+            assert_eq!(selected(cx, &list), vec![item(0, 0)], "{modifiers:?}");
+        }
+        click(cx, item(0, 1), Modifiers::default(), 2);
+        assert_eq!(selected(cx, &list), vec![item(0, 0)]);
+        assert!(events.borrow().confirmed.is_empty(), "nor confirms it");
+        assert_eq!(events.borrow().selection_changes, before);
+        assert_eq!(
+            list.read_with(cx, |list, _| list.selected_index()),
+            Some(item(0, 0)),
+            "the lead stays"
+        );
     }
 }
