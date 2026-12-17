@@ -301,6 +301,10 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 Select All and Shift ranges include disabled items; Shift+arrows skip them
 when moving.
 
+The list draws each item's selected state through `Selectable::selected`, so a
+custom item must apply the value it receives there rather than its own copy of
+the selected index.
+
 Return a stable identity from `ListDelegate::item_key` so the selection follows
 its items through a search; without keys, a search clears it. The method runs
 once per visible item while painting, so keep it O(1) and allocation-free:

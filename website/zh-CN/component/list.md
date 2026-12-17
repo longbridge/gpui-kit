@@ -297,6 +297,8 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 
 全选和 Shift 范围选择会包含禁用的项；Shift+方向键移动时会跳过它们。
 
+列表通过 `Selectable::selected` 告诉每一项是否选中，所以自定义的列表项必须使用这里传入的值，而不是自己记录的选中索引。
+
 在 `ListDelegate::item_key` 里返回稳定的标识，搜索后选择会跟着项走；没有标识时，搜索会清除选择。绘制时每个可见项都会调用一次，所以它必须是 O(1) 且不分配内存：
 
 ```rust
