@@ -55,6 +55,13 @@ the docs. Say what each item is for in one line; a name alone is not enough.
 The reviewer should be able to judge the API from the description without
 reading the diff.
 
+For each new item, also say which existing API it extends or why none can, the
+words it shares with sibling components, and two or three mature projects that
+do the same. Reviewers judge the shape first, against
+[Public API design](website/docs/coding-guides.md#public-api-design): an API
+that adds several concepts for one need, or a mode enum for a one-bit behavior,
+is sent back even when it works.
+
 Changes to existing public items go under `## Breaking Changes` with a `diff`
 block showing the old and the new usage, even when the old form still
 compiles. Additive changes are not breaking, but they are still listed.

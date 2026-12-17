@@ -260,6 +260,12 @@ Every PR review must present its conclusions in this order:
 
 1. Explain the PR's purpose: the problem it addresses and the scope of its changes.
 2. Assess whether the requirement and proposed approach are reasonable.
+   A PR that adds public API is checked against "Public API design" in the
+   Coding Guides item by item (needed at all, one new name, the sibling's
+   vocabulary, one-sentence description, references) before its
+   implementation. A maintainer confirms the shape before the PR is approved,
+   also for external contributors; matching the shape proposed in an issue,
+   passing tests and a green CI are not reasons to approve it.
 3. Report concrete findings, followed by validation performed and its limitations.
 
 Do not start a review with findings alone; include the purpose and reasonableness
