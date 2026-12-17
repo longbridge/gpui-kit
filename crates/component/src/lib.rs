@@ -142,6 +142,7 @@ pub fn init(cx: &mut App) {
     date_picker::init(cx);
     dock::init(cx);
     sheet::init(cx);
+    dialog::init(cx);
     list::init(cx);
     command::init(cx);
     carousel::init(cx);
