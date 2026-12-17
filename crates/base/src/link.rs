@@ -188,14 +188,15 @@ impl RenderOnce for Link {
                 })
             })
             .when(!disabled && activates, |this| {
-                this.on_click(move |event, window, cx| {
-                    if let (Some(href), Some(open)) = (&href, &open_with) {
-                        open(href.as_ref(), event, window, cx);
-                    }
-                    if let Some(on_activate) = &on_activate {
-                        on_activate(event, window, cx);
-                    }
-                })
+                this.on_key_down(crate::actions::claim_enter)
+                    .on_click(move |event, window, cx| {
+                        if let (Some(href), Some(open)) = (&href, &open_with) {
+                            open(href.as_ref(), event, window, cx);
+                        }
+                        if let Some(on_activate) = &on_activate {
+                            on_activate(event, window, cx);
+                        }
+                    })
             })
             .children(self.children)
             .refine_style(&style)

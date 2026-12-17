@@ -22,8 +22,8 @@ pub use title::DialogTitle;
 ///
 /// The host binds Enter to `Confirm`. A control inside the content must get
 /// Enter itself, as it already gets Space and pointer clicks, so this deeper
-/// context leaves the key to the control instead of letting the host confirm
-/// the dialog.
+/// context leaves the key to the focused element. An Enter that element does
+/// not act on reaches the host, which confirms then.
 pub(crate) const CONTENT_CONTEXT: &str = "DialogContent";
 
 pub(crate) fn init(cx: &mut gpui::App) {
