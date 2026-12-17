@@ -29,9 +29,13 @@ export function markdownResponse(options: {
   if (options.description) front.push(`description: ${options.description}`);
 
   const lang = options.route.startsWith('/zh-CN/') ? 'zh-CN' : 'en';
+  // Single-page `.md` endpoints strip visual HTML noise (SVG XML, radio tabs,
+  // HTML comments) while unwrapping `<details>` so external agents fetching one
+  // page directly still receive complete, self-contained examples.
   const body = formatMarkdownForLlm(
     expandDocVariables(expandSnippets(bodyWithoutFrontmatter(source), dirname(absolute))),
     lang,
+    { compactDetails: false },
   );
   const notice = documentationLicenseNotice(lang, `https://gpui-kit.com${options.route}`);
   const text = `---\n${front.join('\n')}\n---\n\n${body.trimEnd()}\n\n> ${notice}\n`;

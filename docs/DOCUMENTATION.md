@@ -23,12 +23,18 @@ Move out-of-scope details (such as `gpui-fast` backend tuning, `gpui-pre` snapsh
 - **Migrate or delete—do not hide bloat in `<details>`:** never wrap outdated notes or out-of-scope configuration in `<details>` just to avoid deleting them. Reserve `<details>` for genuinely optional expansions on the same topic (for example, a long compiled recipe synced from `examples/ai_recipes/`).
 - **Define terms on first use:** explain unfamiliar terms (`Root`, `Entity`, `gpui-pre`) when first introduced, or defer them to the linked page.
 
-## 3. Dual Output: HTML for Humans, Compact Markdown for LLMs
+## 3. Three-Way Output from One Markdown Source
 
-Keep one Markdown source file per page. The export pipeline (`website/src/lib/llms.ts` and `website/src/lib/markdown-endpoint.ts`) transforms HTML-only enhancements into compact Markdown for `.md` endpoints and `/llms-full.txt`:
+Keep one Markdown source file per page. The export pipeline (`website/src/lib/llms.ts` and `website/src/lib/markdown-endpoint.ts`) routes it to three outputs:
 
-- **Inline SVG diagrams:** use theme-aware tokens (`currentColor`, `var(--border)`, `var(--card)`, `var(--data-2)`). Always provide `aria-label` (or `<title>` + `<desc>`) and `<figcaption>` so `formatMarkdownForLlm` replaces raw SVG XML with a concise text summary instead of wasting thousands of characters.
-- **Long folded recipes:** add `data-llms-summary="..."` on `<details>` when a long compiled snippet is already linked to its source file (e.g. `examples/ai_recipes/src/settings.rs`). Normal `<details>` blocks without `data-llms-summary` are unwrapped to plain Markdown so technical caveats are never silently lost.
+1. **HTML (humans):** renders full inline SVGs, collapsible `<details>` examples, and interactive `doc-tabs`.
+2. **Compact bundle (`/llms-full.txt`):** converts inline SVGs to text summaries, turns `doc-tabs` into Markdown headings, and replaces `<details data-llms-summary="...">` with a 1-line summary + source link to protect global context budget.
+3. **Complete page export (`/<page>.md`):** strips visual HTML noise (SVG XML, `doc-tabs`, HTML comments) but unwraps `<details>` into plain Markdown so an agent fetching a single page directly still gets complete, self-contained examples without an extra network hop.
+
+Authoring rules for this pipeline:
+
+- **Inline SVG diagrams:** use theme-aware tokens (`currentColor`, `var(--border)`, `var(--card)`, `var(--data-2)`). Always provide `aria-label` (or `<title>` + `<desc>`) and `<figcaption>` so `formatMarkdownForLlm` generates a crisp text summary.
+- **Long folded recipes:** add `data-llms-summary="..."` on `<details>` when a long compiled snippet is already linked to its source file (e.g. `examples/ai_recipes/src/settings.rs`). Normal `<details>` blocks without `data-llms-summary` unwrap cleanly in both Markdown outputs so technical caveats are never dropped.
 - **Explicit scope:** state when a rule applies (e.g., *"Applies only to direct `gpui-pre` dependencies; skip if you use `gpui-kit`"*).
 - **Synced AI recipes:** keep `<!-- recipe:<id>:start/end -->` markers intact and run `script/check-ai-recipes` whenever a recipe page changes.
 

@@ -138,7 +138,7 @@ test('adjacentSidebarItems walks smoothly across sidebar groups', () => {
   assert.equal(trailingSlash.next?.link, '/docs/entity');
 });
 
-test('formatMarkdownForLlm replaces inline SVGs, summarizes marked details, and preserves normal details facts', () => {
+test('formatMarkdownForLlm splits compact llms-full.txt vs complete single-page .md exports', () => {
   const sample = [
     '<figure class="mental-model-figure">',
     '  <svg viewBox="0 0 100 100" role="img" aria-label="Loop: Entity &lt;View&gt; -&gt; render()">',
@@ -166,39 +166,61 @@ test('formatMarkdownForLlm replaces inline SVGs, summarizes marked details, and 
     '```',
   ].join('\n');
 
-  const out = formatMarkdownForLlm(sample, 'en');
-  assert.ok(out.includes('> **Diagram: **Loop: Entity <View> -> render()'));
-  assert.ok(out.includes('> Events call `cx.notify()`.'));
-  assert.ok(out.includes('See [recipe](https://example.com/recipe.rs).'));
-  assert.ok(!out.includes('fn very_long()'));
-  assert.ok(out.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
-  assert.ok(out.includes('```html\n<svg><rect /></svg>\n```'));
-  assert.ok(!stripFencedCodeBlocks(out).includes('<svg'));
-  assert.ok(!stripFencedCodeBlocks(out).includes('<details'));
+  const compact = formatMarkdownForLlm(sample, 'en', { compactDetails: true });
+  assert.ok(compact.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(compact.includes('> Events call `cx.notify()`.'));
+  assert.ok(compact.includes('See [recipe](https://example.com/recipe.rs).'));
+  assert.ok(!compact.includes('fn very_long()'));
+  assert.ok(compact.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
+  assert.ok(compact.includes('```html\n<svg><rect /></svg>\n```'));
+  assert.ok(!stripFencedCodeBlocks(compact).includes('<svg'));
+  assert.ok(!stripFencedCodeBlocks(compact).includes('<details'));
+
+  const complete = formatMarkdownForLlm(sample, 'en', { compactDetails: false });
+  assert.ok(complete.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(complete.includes('**Long recipe**'));
+  assert.ok(complete.includes('fn very_long() {}'));
+  assert.ok(complete.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
+  assert.ok(!stripFencedCodeBlocks(complete).includes('<svg'));
+  assert.ok(!stripFencedCodeBlocks(complete).includes('<details'));
 });
 
-test('LLM exports stay compact for Getting Started, Installation, and llms-full.txt', () => {
+test('LLM exports keep compact llms-full.txt and complete noise-free single-page .md', () => {
   for (const [relPath, lang] of [
     ['docs/getting-started.md', 'en'],
     ['zh-CN/docs/getting-started.md', 'zh-CN'],
   ] as const) {
     const raw = bodyWithoutFrontmatter(readFileSync(join(websiteRoot, relPath), 'utf8'));
-    const exported = formatMarkdownForLlm(raw, lang);
-    assert.ok(!exported.includes('<svg'), `${relPath} LLM export must not contain raw SVG`);
-    assert.ok(!exported.includes('<details'), `${relPath} LLM export must not contain raw <details>`);
-    assert.ok(!exported.includes('<!-- recipe:'), `${relPath} LLM export must not leak HTML comment markers`);
+    const compact = formatMarkdownForLlm(raw, lang, { compactDetails: true });
+    const complete = formatMarkdownForLlm(raw, lang, { compactDetails: false });
+
+    for (const [mode, out] of [
+      ['compact', compact],
+      ['complete', complete],
+    ] as const) {
+      assert.ok(!out.includes('<svg'), `${relPath} (${mode}) must not contain raw SVG`);
+      assert.ok(!out.includes('<details'), `${relPath} (${mode}) must not contain raw <details>`);
+      assert.ok(!out.includes('<!-- recipe:'), `${relPath} (${mode}) must not leak HTML comment markers`);
+      assert.ok(
+        out.includes('examples/ai_recipes/src/settings.rs'),
+        `${relPath} (${mode}) must keep canonical Settings recipe link`,
+      );
+    }
+
+    assert.ok(!compact.includes('pub struct Settings'), `${relPath} compact export should omit long folded recipe`);
+    assert.ok(complete.includes('pub struct Settings'), `${relPath} single-page .md should unwrap full recipe`);
     assert.ok(
-      exported.includes('examples/ai_recipes/src/settings.rs'),
-      `${relPath} LLM export must keep canonical Settings recipe link`,
+      compact.length < raw.length * 0.5,
+      `${relPath} compact export should cut over 50% of SVG/folded bloat (${compact.length} vs ${raw.length})`,
     );
     assert.ok(
-      exported.length < raw.length * 0.5,
-      `${relPath} LLM export should cut over 50% of SVG/folded bloat (${exported.length} vs ${raw.length})`,
+      complete.length < raw.length * 0.8,
+      `${relPath} single-page .md should strip SVG XML bloat (${complete.length} vs ${raw.length})`,
     );
   }
 
   const installRaw = bodyWithoutFrontmatter(readFileSync(join(websiteRoot, 'docs/installation.md'), 'utf8'));
-  const installExported = formatMarkdownForLlm(installRaw, 'en');
+  const installExported = formatMarkdownForLlm(installRaw, 'en', { compactDetails: false });
   assert.ok(!installExported.includes('doc-tabs__input'), 'installation LLM export must convert doc-tabs HTML');
   assert.ok(installExported.includes('### macOS') && installExported.includes('### Linux'));
 

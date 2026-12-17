@@ -200,7 +200,7 @@ function replaceDocTabs(text: string): string {
   return out;
 }
 
-function replaceTopLevelDetails(body: string): string {
+function replaceTopLevelDetails(body: string, compactDetails: boolean): string {
   const lines = body.split('\n');
   const out: string[] = [];
   let inFence = false;
@@ -227,7 +227,9 @@ function replaceTopLevelDetails(body: string): string {
       if (end !== -1) {
         const block = lines.slice(start, end + 1).join('\n');
         const openTag = block.match(/<details\b([^>]*)>/i)?.[1] ?? '';
-        const summaryOverride = openTag.match(/\bdata-llms-summary="([^"]+)"/i)?.[1];
+        const summaryOverride = compactDetails
+          ? openTag.match(/\bdata-llms-summary="([^"]+)"/i)?.[1]
+          : undefined;
         if (summaryOverride) {
           out.push(decodeHtmlEntities(summaryOverride).trim());
         } else {
@@ -274,18 +276,25 @@ function transformNonFenceChunk(chunk: string, lang: 'en' | 'zh-CN'): string {
 }
 
 /**
- * Prepares a page's Markdown body for LLM consumers (`.md` endpoints and
- * `/llms-full.txt`) while keeping the single Markdown source intact for HTML:
- * - Replaces inline `<figure>`/`<svg>` XML with concise text summaries from
- *   existing `aria-label`, `<title>`/`<desc>`, and `<figcaption>`.
- * - Replaces `<details data-llms-summary="...">` blocks with their compact
- *   summary + source link, and unwraps other `<details>` tags without losing
- *   technical facts.
- * - Converts `<div class="doc-tabs">` HTML tabs into plain Markdown sections.
- * - Strips HTML comment markers outside fenced code blocks.
+ * Prepares a page's Markdown body for LLM consumers while keeping the single
+ * Markdown source intact for HTML:
+ * - Always replaces inline `<figure>`/`<svg>` XML with concise text summaries
+ *   from existing `aria-label`, `<title>`/`<desc>`, and `<figcaption>`.
+ * - Always converts `<div class="doc-tabs">` HTML tabs into plain Markdown
+ *   sections and strips HTML comment markers outside fenced code blocks.
+ * - Handles `<details>` by consumer:
+ *   - `compactDetails: true` (`/llms-full.txt`): replaces `<details data-llms-summary="...">`
+ *     with its 1-line summary + source link, and unwraps other `<details>`.
+ *   - `compactDetails: false` (single-page `*.md`): unwraps every `<details>`
+ *     so an agent fetching one page directly receives complete, self-contained
+ *     examples without an extra network hop.
  */
-export function formatMarkdownForLlm(body: string, lang: 'en' | 'zh-CN' = 'en'): string {
-  const afterDetails = replaceTopLevelDetails(body);
+export function formatMarkdownForLlm(
+  body: string,
+  lang: 'en' | 'zh-CN' = 'en',
+  options: { compactDetails?: boolean } = {},
+): string {
+  const afterDetails = replaceTopLevelDetails(body, options.compactDetails ?? false);
   const parts = afterDetails.split(/(^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$)/gm);
   const transformed = parts
     .map((part, index) => (index % 2 === 1 ? part : transformNonFenceChunk(part, lang)))
@@ -296,12 +305,12 @@ export function formatMarkdownForLlm(body: string, lang: 'en' | 'zh-CN' = 'en'):
 
 /**
  * Cleans up markup a reader of the plain-text bundle cannot resolve:
- * HTML-only blocks (SVGs, details disclosures, tabs), VitePress container
+ * HTML-only blocks (SVGs, folded recipes, tabs), VitePress container
  * fences, and in-repo `.md` links, which point at source paths rather than pages.
  */
 function forPlainText(body: string, url: string, lang: 'en' | 'zh-CN'): string {
   const dir = url.replace(/\/[^/]*$/, '');
-  return formatMarkdownForLlm(body, lang)
+  return formatMarkdownForLlm(body, lang, { compactDetails: true })
     // `:::tip` / `::: warning Title` open a callout; `:::` closes it. Keep any
     // title as a plain line so the emphasis is not lost entirely.
     .replace(/^:::[ \t]*[a-z]+[ \t]*(.*)$/gim, (_, title: string) => (title.trim() ? `**${title.trim()}**` : ''))
