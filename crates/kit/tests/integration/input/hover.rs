@@ -26,6 +26,7 @@ use crate::common;
 struct Docs {
     requests: RefCell<Vec<usize>>,
     deferred: bool,
+    text: Option<String>,
     pending: RefCell<Vec<Rc<RefCell<Pending>>>>,
 }
 
@@ -63,7 +64,7 @@ impl HoverProvider for Docs {
     ) -> Task<Result<Option<Hover>>> {
         self.requests.borrow_mut().push(offset);
         if !self.deferred {
-            return Task::ready(Ok(Some(docs("docs"))));
+            return Task::ready(Ok(Some(docs(self.text.as_deref().unwrap_or("docs")))));
         }
         let pending = Rc::new(RefCell::new(Pending::default()));
         self.pending.borrow_mut().push(pending.clone());
@@ -303,6 +304,44 @@ fn show_hover_without_a_provider_does_nothing(cx: &mut TestAppContext) {
     fixture.press("ctrl-alt-h", cx);
     assert_eq!(fixture.hover_range(cx), None);
     fixture.assert_editor(TEXT, cx);
+}
+
+fn popover_width(fixture: &Fixture, cx: &mut TestAppContext) -> f32 {
+    fixture.press("ctrl-alt-h", cx);
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let width = window.find("hover-popover-content").bounds().size.width;
+        f32::from(width / window.rem_size())
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_short_hover_shrinks_to_its_text(cx: &mut TestAppContext) {
+    let text = "docs";
+    let fixture = Fixture::new(
+        cx,
+        Some(Docs {
+            text: Some(text.into()),
+            ..Default::default()
+        }),
+    );
+    let width = popover_width(&fixture, cx);
+    assert!(width < 16., "short hover is {width}rem wide");
+}
+
+#[gpui_kit::test]
+fn a_long_hover_wraps_at_the_readable_width(cx: &mut TestAppContext) {
+    let text = "word ".repeat(200);
+    let fixture = Fixture::new(
+        cx,
+        Some(Docs {
+            text: Some(text.clone()),
+            ..Default::default()
+        }),
+    );
+    let width = popover_width(&fixture, cx);
+    assert!((width - 32.).abs() < 0.01, "long hover is {width}rem wide");
 }
 
 /// An open popover lays out outside the editor row, so the row's gap does not
