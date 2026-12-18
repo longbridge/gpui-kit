@@ -33,22 +33,30 @@ fn caret_top(geometry: PrepaintCaretGeometry) -> Pixels {
 }
 
 /// Moves a popup that does not fit below the caret in `room` above it, when
-/// there is more room there.
+/// there is more room there, and one that would cross the right edge of
+/// `room` to the left.
 fn fit_popup_origin(
     anchor: Point<Pixels>,
-    popup_height: Pixels,
+    popup_size: Size<Pixels>,
     geometry: PrepaintCaretGeometry,
     room: Bounds<Pixels>,
 ) -> Point<Pixels> {
+    let x = fit_popup_x(anchor.x, popup_size.width, room);
     let space_below = room.bottom() - anchor.y;
     let space_above = caret_top(geometry) - CARET_GAP - room.top();
-    if popup_height <= space_below || space_above <= space_below {
-        return anchor;
+    if popup_size.height <= space_below || space_above <= space_below {
+        return Point::new(x, anchor.y);
     }
     Point::new(
-        anchor.x,
-        (caret_top(geometry) - CARET_GAP - popup_height).max(room.top()),
+        x,
+        (caret_top(geometry) - CARET_GAP - popup_size.height).max(room.top()),
     )
+}
+
+/// Shifts a popup starting at `x` left so it ends at the right edge of
+/// `room`, without moving it past the left edge.
+fn fit_popup_x(x: Pixels, popup_width: Pixels, room: Bounds<Pixels>) -> Pixels {
+    x.min(room.right() - popup_width).max(room.left())
 }
 
 /// A popup positioned at the caret from the input's current-frame prepaint.
@@ -128,7 +136,7 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, room);
+        let origin = fit_popup_origin(anchor, size, geometry, room);
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }
@@ -146,5 +154,23 @@ impl Element for CaretAnchoredPopup {
         if let Some(content) = self.content.as_mut() {
             content.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, point, px, size};
+
+    use super::fit_popup_x;
+
+    #[test]
+    fn test_fit_popup_x() {
+        let room = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        // Fits: stays at the caret.
+        assert_eq!(fit_popup_x(px(100.), px(200.), room), px(100.));
+        // Would cross the right edge: ends at it.
+        assert_eq!(fit_popup_x(px(700.), px(200.), room), px(600.));
+        // Wider than the room: starts at the left edge.
+        assert_eq!(fit_popup_x(px(700.), px(900.), room), px(0.));
     }
 }
