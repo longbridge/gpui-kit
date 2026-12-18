@@ -393,7 +393,9 @@ pub struct TextSelectionRun {
 enum TripleClickSelection {
     LogicalLine,
     Paragraph,
-    Row(Bounds<Pixels>),
+    /// A piece of an inline flow: the rows of the line between hard breaks
+    /// it is laid out on, across the flow's other pieces on them.
+    Rows(crate::text::ParagraphRows),
 }
 
 impl TextSelectionRun {
@@ -414,11 +416,12 @@ impl TextSelectionRun {
         self
     }
 
-    /// Uses TextView's triple-click boundary: the whole paragraph, or the
-    /// laid-out row when this run is one piece of an inline flow.
-    pub(crate) const fn with_paragraph(mut self, row: Option<Bounds<Pixels>>) -> Self {
-        self.triple_click = match row {
-            Some(row) => TripleClickSelection::Row(row),
+    /// Uses TextView's triple-click boundary: the line between hard breaks
+    /// in the paragraph, or, when this run is one piece of an inline flow,
+    /// the rows of the line it is laid out on.
+    pub(crate) const fn with_paragraph(mut self, rows: Option<crate::text::ParagraphRows>) -> Self {
+        self.triple_click = match rows {
+            Some(rows) => TripleClickSelection::Rows(rows),
             None => TripleClickSelection::Paragraph,
         };
         self
@@ -1159,11 +1162,18 @@ fn unit_carets(
         2 => word_range_at(&run.text, offset)?,
         3.. => match run.triple_click {
             TripleClickSelection::LogicalLine => line_range_at(&run.text, offset),
-            TripleClickSelection::Paragraph => 0..run.text.len(),
-            TripleClickSelection::Row(row) => {
+            // The line between hard line breaks: all of a paragraph
+            // without them.
+            TripleClickSelection::Paragraph => line_range_at(&run.text, offset),
+            // From the start of the line's first row to the end of its last.
+            TripleClickSelection::Rows(rows) => {
+                let bounds = rows.bounds;
                 return Some((
-                    caret_line_box(row.origin, row.size.height),
-                    caret_line_box(row.top_right(), row.size.height),
+                    caret_line_box(bounds.origin, rows.first_row_height),
+                    caret_line_box(
+                        point(bounds.right(), bounds.bottom() - rows.last_row_height),
+                        rows.last_row_height,
+                    ),
                 ));
             }
         },

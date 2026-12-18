@@ -1642,7 +1642,10 @@ impl Element for Inline {
                         text_layout.clone(),
                         hitbox.bounds,
                     )
-                    .with_paragraph(self.selection_bounds),
+                    .with_paragraph(self.selection_bounds.map(|row| {
+                        self.paragraph_rows
+                            .unwrap_or_else(|| ParagraphRows::single(row))
+                    })),
                 );
             }
             let (source, range) = self
@@ -1681,7 +1684,11 @@ impl Element for Inline {
                         return;
                     }
 
+                    // Three clicks select the paragraph when it is one line;
+                    // in one with hard line breaks, the line under the
+                    // pointer, as a browser and a platform text view do.
                     if event.click_count == 3
+                        && !text.contains('\n')
                         && let Some(rows) = paragraph_rows
                     {
                         GlobalState::suppress_text_selection(cx);
@@ -1978,11 +1985,13 @@ fn selection_for_multi_click(
 
     match kind {
         TextViewMultiClickKind::Word => word_range_at(text, offset),
-        // Known limitation: a paragraph maps to a single Inline run here. When a
-        // paragraph embeds an inline image it is split into multiple Inline runs,
-        // so triple-click only selects the run on the clicked side of the image.
+        // The line between hard line breaks, across the rows it wraps to;
+        // without breaks, the paragraph. Known limitation: a paragraph maps to
+        // a single Inline run here. When a paragraph embeds an inline image it
+        // is split into multiple Inline runs, so triple-click only selects the
+        // run on the clicked side of the image.
         TextViewMultiClickKind::Paragraph | TextViewMultiClickKind::Line => {
-            (!text.is_empty()).then_some(0..text.len())
+            (!text.is_empty()).then(|| crate::text_boundary::line_range_at(text, offset))
         }
     }
 }
