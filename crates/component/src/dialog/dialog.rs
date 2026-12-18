@@ -2538,6 +2538,40 @@ pub(crate) mod tests {
         assert_eq!(confirmed.get(), 0, "enter does not confirm the dialog");
     }
 
+    /// A focusable element built on a bare `on_click`, such as a rating star,
+    /// keeps the Enter that activates it.
+    #[gpui::test]
+    fn enter_on_a_focused_clickable_element_does_not_confirm(cx: &mut TestAppContext) {
+        use crate::rating::Rating;
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let picks = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let confirm_cb = confirmed.clone();
+        let pick_cb = picks.clone();
+        open(cx, move |dialog, _, _| {
+            let confirm_cb = confirm_cb.clone();
+            let pick_cb = pick_cb.clone();
+            dialog
+                .close_button(false)
+                .title("Rate")
+                .on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+                .child(
+                    Rating::new("rating")
+                        .max(3)
+                        .on_click(move |value, _, _| pick_cb.borrow_mut().push(*value)),
+                )
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Opening focuses the first control, the first star.
+        press_key(cx, "enter");
+        assert_eq!(&*picks.borrow(), &[1], "enter selects the focused star");
+        assert_eq!(confirmed.get(), 0, "enter does not confirm the dialog");
+    }
+
     fn open_with_child(
         cx: &mut VisualTestContext,
         confirmed: Rc<Cell<usize>>,
