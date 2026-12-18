@@ -1884,3 +1884,48 @@ TitleBar:
     zh-CN: 关闭
     zh-HK: 關閉
     zh-TW: 關閉
+Inspector:
+  styles:
+    en: Styles
+    zh-CN: 样式
+    zh-HK: 樣式
+  accessibility:
+    en: Accessibility
+    zh-CN: 无障碍
+    zh-HK: 無障礙
+  role:
+    en: Role
+    zh-CN: 角色
+    zh-HK: 角色
+  name:
+    en: Name
+    zh-CN: 名称
+    zh-HK: 名稱
+  unlabeled:
+    en: No explicit label
+    zh-CN: 未设置标签
+    zh-HK: 未設定標籤
+  focusable:
+    en: Focusable
+    zh-CN: 可获取焦点
+    zh-HK: 可取得焦點
+  focused:
+    en: Focused
+    zh-CN: 已聚焦
+    zh-HK: 已聚焦
+  "yes":
+    en: "Yes"
+    zh-CN: 是
+    zh-HK: 是
+  "no":
+    en: "No"
+    zh-CN: 否
+    zh-HK: 否
+  inactive:
+    en: Connect assistive technology to inspect the accessibility tree.
+    zh-CN: 请连接辅助技术以检查无障碍树。
+    zh-HK: 請連接輔助技術以檢查無障礙樹。
+  unmatched:
+    en: No accessibility node matches this element.
+    zh-CN: 无法找到与此元素匹配的无障碍节点。
+    zh-HK: 無法找到與此元素相符的無障礙節點。
