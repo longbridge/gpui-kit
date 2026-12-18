@@ -116,17 +116,18 @@ let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
 文件夹展开或折叠时，节点按 item id 保持选中。折叠进文件夹的节点仍然处于选中状态，再次展开时会重新显示为选中；`selected_indices()` 只按显示顺序返回可见节点。禁用的节点永远不会被选中：全选或 Shift 范围经过它时不包含它，Shift+方向键也会跳过它，与 macOS 大纲视图一致。
 
 ```rust
-let _subscription = cx.subscribe(&tree_state, |_, tree_state, event: &TreeEvent, cx| {
-    if *event == TreeEvent::SelectionChange {
-        let count = tree_state.read(cx).selected_indices().len();
-        println!("已选 {count} 项");
-    }
+use gpui_component::SelectionChange;
+
+let events = tree_state.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.tree_state.read(cx).selected_indices().len();
+    println!("已选 {count} 项");
 });
 
 tree_state.update(cx, |state, cx| state.set_selected_indices([0, 2], cx));
 ```
 
-多选模式下，只有选择变化时，`TreeState` 才会发出 `TreeEvent::SelectionChange`。`TreeEvent` 是 non-exhaustive 枚举，对它 `match` 时需要 `_` 分支。此时 `selected_index()` 和 `selected_entry()` 返回键盘所在的节点（仅当它处于选中状态时）。不启用 `multiple(true)` 时，⌘ 点击和普通点击一样，行为不变。
+多选模式下，只有选择变化时，`selection_events()` 返回的实体才会发出 `SelectionChange`。此时 `selected_index()` 和 `selected_entry()` 返回键盘所在的节点（仅当它处于选中状态时）。不启用 `multiple(true)` 时，⌘ 点击和普通点击一样，行为不变。
 
 ### 禁用项
 
@@ -162,6 +163,7 @@ tree_state.update(cx, |state, cx| {
 - `multiple(bool)` - 允许同时选中多个节点
 - `selected_indices()` - 返回所有选中的可见节点
 - `set_selected_indices(indices, cx)` - 替换选中的节点
+- `selection_events()` - 发出 `SelectionChange` 的实体
 - `scroll_to_item(ix, strategy)`
 - `focus(window, cx)`
 - `focus_handle(cx)`（`Focusable`）

@@ -200,7 +200,7 @@ pub use scrollbar::{
 };
 pub use select::Select;
 pub use selectable_text::SelectableText;
-pub use selection::SelectionKey;
+pub use selection::{SelectionChange, SelectionEvents, SelectionKey};
 #[doc(hidden)]
 pub use selection::{SelectionModel, SelectionSource};
 pub use sheet::Sheet;

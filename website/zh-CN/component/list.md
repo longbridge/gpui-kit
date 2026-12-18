@@ -272,8 +272,6 @@ let _subscription = cx.subscribe(&state, |_, _, event: &ListEvent, _| {
         ListEvent::Cancel => {
             println!("Selection cancelled");
         }
-        // `ListEvent` 是 non-exhaustive 枚举
-        _ => {}
     }
 });
 ```
@@ -323,14 +321,15 @@ impl ListDelegate for ContactsDelegate {
 }
 ```
 
-用 `selected_indices(cx)` 读取选择（会扫描所有项），用 `set_selected_indices(indices, window, cx)` 替换选择。多选模式下，只有选择变化时，列表才会发出 `ListEvent::SelectionChange`。请在这个事件或 `ListEvent::Confirm` 的订阅回调里读取状态，不要在 `ListDelegate::confirm` 里读：它运行时状态正在更新。
+用 `selected_indices(cx)` 读取选择（会扫描所有项），用 `set_selected_indices(indices, window, cx)` 替换选择。多选模式下，只有选择变化时，`selection_events()` 返回的实体才会发出 `SelectionChange`。请在这个事件或 `ListEvent::Confirm` 的订阅回调里读取状态，不要在 `ListDelegate::confirm` 里读：它运行时状态正在更新。
 
 ```rust
-let _subscription = cx.subscribe(&state, |_, state, event: &ListEvent, cx| {
-    if let ListEvent::SelectionChange = event {
-        let count = state.read(cx).selected_indices(cx).len();
-        println!("已选 {count} 项");
-    }
+use gpui_component::SelectionChange;
+
+let events = state.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.state.read(cx).selected_indices(cx).len();
+    println!("已选 {count} 项");
 });
 ```
 

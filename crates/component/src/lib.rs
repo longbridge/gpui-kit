@@ -105,7 +105,7 @@ pub use gpui_base::Root;
 pub use gpui_base::animation;
 pub use gpui_base::{
     AxisExt, Edges, FocusTrapElement, InteractiveElementExt, LengthExt, Measure, OngoingScrollExt,
-    Placement, SelectionKey, Side, measure, measure_if,
+    Placement, SelectionChange, SelectionEvents, SelectionKey, Side, measure, measure_if,
 };
 pub use gpui_component_macros::icon_named;
 pub use icon::*;

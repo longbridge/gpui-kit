@@ -344,7 +344,17 @@ impl TableDelegate for FilesDelegate {
 | `selected_rows(cx)` | 有行标识或全选后为 O(行数) | 对每个选中行执行命令 |
 | `set_selected_rows(rows, cx)` | O(传入行数) | 恢复选择 |
 
-多选模式下，只有选择、锚点或键盘所在的行变化时，表格才会发出 `TableEvent::SelectionChange`；`TableEvent` 是 non-exhaustive 枚举，对它 `match` 时需要 `_` 分支。`TableEvent::SelectRow` 仍然报告键盘所在的行；这一行处于选中状态时，`selected_row()` 返回它。
+多选模式下，只有选择、锚点或键盘所在的行变化时，`selection_events()` 返回的实体才会发出 `SelectionChange`。`TableEvent::SelectRow` 仍然报告键盘所在的行；这一行处于选中状态时，`selected_row()` 返回它。
+
+```rust
+use gpui_component::SelectionChange;
+
+let events = table.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.table.read(cx).selected_row_count(cx);
+    println!("已选 {count} 行");
+});
+```
 
 ### 单元格选择
 
@@ -539,6 +549,7 @@ fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
 - `set_selected_rows(rows, cx)` - 替换选中的行
 - `is_row_selected(row_ix, cx)` - 某一行是否选中，O(1)
 - `selected_row_count(cx)` - 选中行数，O(1)
+- `selection_events()` - 多选变化时发出 `SelectionChange` 的实体
 - `selection()` - 以 `TableSelection` 返回当前选中状态
 - `set_selection(selection, cx)` - 以 `TableSelection` 设置选中状态，`TableSelection::None` 表示清除
 - `selected_cell()` - 仅在选中单元格时有值

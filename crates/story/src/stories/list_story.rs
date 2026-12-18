@@ -5,7 +5,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, IndexPath, Selectable, SelectionKey, ThemeStyled as _,
+    ActiveTheme, Icon, IconName, IndexPath, Selectable, SelectionChange, SelectionKey,
+    ThemeStyled as _,
     button::Button,
     h_flex,
     label::Label,
@@ -626,22 +627,23 @@ impl ListStory {
                 .multiple(true)
         });
 
-        let _subscriptions =
-            vec![
-                cx.subscribe(&company_list, |_, _, ev: &ListEvent, cx| match ev {
-                    ListEvent::Select(ix) => {
-                        println!("List Selected: {:?}", ix);
-                    }
-                    ListEvent::Confirm(ix) => {
-                        println!("List Confirmed: {:?}", ix);
-                    }
-                    ListEvent::Cancel => {
-                        println!("List Cancelled");
-                    }
-                    ListEvent::SelectionChange => cx.notify(),
-                    _ => {}
-                }),
-            ];
+        let selection_events = company_list.read(cx).selection_events().clone();
+        let _subscriptions = vec![
+            cx.subscribe(&selection_events, |_, _, _: &SelectionChange, cx| {
+                cx.notify()
+            }),
+            cx.subscribe(&company_list, |_, _, ev: &ListEvent, _| match ev {
+                ListEvent::Select(ix) => {
+                    println!("List Selected: {:?}", ix);
+                }
+                ListEvent::Confirm(ix) => {
+                    println!("List Confirmed: {:?}", ix);
+                }
+                ListEvent::Cancel => {
+                    println!("List Cancelled");
+                }
+            }),
+        ];
 
         // Spawn a background to random refresh the list
         cx.spawn(async move |this, cx| {

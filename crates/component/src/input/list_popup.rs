@@ -57,7 +57,7 @@ impl<D: ListDelegate> InputList for Entity<ListState<D>> {
                 match event {
                     ListEvent::Confirm(_) => menu.accept(cx),
                     ListEvent::Cancel => menu.close(cx),
-                    ListEvent::Select(_) | ListEvent::SelectionChange => {}
+                    ListEvent::Select(_) => {}
                 }
                 cx.notify();
             }),

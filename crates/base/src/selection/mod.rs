@@ -5,7 +5,7 @@ mod range_set;
 
 use std::{cell::Cell, mem, ops::Range};
 
-use gpui::SharedString;
+use gpui::{Context, EventEmitter, SharedString};
 use rustc_hash::FxHashSet;
 
 use range_set::RangeSet;
@@ -45,6 +45,36 @@ impl From<&'static str> for SelectionKey {
     fn from(name: &'static str) -> Self {
         Self(KeyRepr::Name(SharedString::new_static(name)))
     }
+}
+
+/// Emits [`SelectionChange`] for one list, table or tree state.
+///
+/// Get it from the state's `selection_events()` and subscribe to it.
+#[derive(Debug)]
+pub struct SelectionEvents {
+    _private: (),
+}
+
+impl SelectionEvents {
+    #[doc(hidden)]
+    pub fn new() -> Self {
+        Self { _private: () }
+    }
+
+    #[doc(hidden)]
+    pub fn emit_change(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SelectionChange { _private: () });
+    }
+}
+
+impl EventEmitter<SelectionChange> for SelectionEvents {}
+
+/// The multiple selection of a list, table or tree changed.
+///
+/// Read the new selection from the state in the subscription callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionChange {
+    _private: (),
 }
 
 /// The rows a [`SelectionModel`] selects from, in display order.

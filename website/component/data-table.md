@@ -434,9 +434,20 @@ Read the selection with the cheapest call that answers the question:
 | `selected_rows(cx)` | O(rows) with keys or after Select All | Running a command on every selected row |
 | `set_selected_rows(rows, cx)` | O(rows given) | Restoring a selection |
 
-In multiple mode the table emits `TableEvent::SelectionChange` only when the
-selection, the anchor or the row the keyboard is on changes. `TableEvent::SelectRow` still reports that
-row, and `selected_row()` returns it while it is selected.
+In multiple mode the entity returned by `selection_events()` emits
+`SelectionChange` only when the selection, the anchor or the row the keyboard
+is on changes. `TableEvent::SelectRow` still reports that row, and
+`selected_row()` returns it while it is selected.
+
+```rust
+use gpui_component::SelectionChange;
+
+let events = table.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.table.read(cx).selected_row_count(cx);
+    println!("{count} selected");
+});
+```
 
 ### Reading and Writing the Selection
 
@@ -850,6 +861,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `set_selected_rows(rows, cx)` - Replace the selected rows
 - `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
 - `selected_row_count(cx)` - The number of selected rows, in O(1)
+- `selection_events()` - The entity that emits `SelectionChange` when the multiple selection changes
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected
@@ -891,10 +903,6 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `RightClickedRow(Option<usize>)` - Row right-clicked
 - `ColumnWidthsChanged(Vec<Pixels>)` - Column widths changed
 - `MoveColumn(usize, usize)` - Column moved (from_ix, to_ix)
-
-- `SelectionChange` - The multiple row selection changed; read it with `selected_rows(cx)`. Emitted only in multiple mode
-
-`TableEvent` is non-exhaustive: a `match` on it needs a `_` arm.
 
 [DataTable]: https://docs.rs/gpui-component/latest/gpui_component/table/struct.DataTable.html
 [TableState]: https://docs.rs/gpui-component/latest/gpui_component/table/struct.TableState.html

@@ -1,4 +1,4 @@
-use gpui_base::{SelectionModel, SelectionSource, TestSupportExt as _};
+use gpui_base::{SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _};
 use std::{ops::Range, time::Duration};
 
 use crate::{
@@ -91,7 +91,6 @@ pub enum TableSelection {
 
 /// The Table event.
 #[derive(Clone)]
-#[non_exhaustive]
 pub enum TableEvent {
     /// Single click or move to selected row.
     SelectRow(usize),
@@ -139,9 +138,6 @@ pub enum TableEvent {
     ///
     /// This event is emitted when the selection is cleared.
     ClearSelection,
-    /// The multiple row selection changed; read it with
-    /// [`TableState::selected_rows`]. Emitted only in multiple mode.
-    SelectionChange,
 }
 
 /// The visible range of the rows and columns.
@@ -339,6 +335,43 @@ fn visible_scrollable_col_range(
     first..last.max(first)
 }
 
+/// The rows of a table, in display order, as rows of a [`SelectionModel`].
+struct TableRows<'a, D> {
+    delegate: &'a D,
+    count: usize,
+    cx: &'a App,
+}
+
+impl<'a, D: TableDelegate> TableRows<'a, D> {
+    fn new(delegate: &'a D, cx: &'a App) -> Self {
+        Self {
+            delegate,
+            count: delegate.rows_count(cx),
+            cx,
+        }
+    }
+}
+
+impl<D: TableDelegate> SelectionSource for TableRows<'_, D> {
+    fn row_count(&self) -> usize {
+        self.count
+    }
+
+    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+        self.delegate.row_key(row, self.cx)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct HeaderCell {
+    pub label: SharedString,
+    pub width: Pixels,
+    col_span: usize,
+    is_leaf: bool,
+    leaf_col_ix: Option<usize>,
+    start_leaf_col_ix: usize,
+}
+
 /// The state for [`DataTable`].
 ///
 /// # Selection Modes
@@ -388,43 +421,6 @@ fn visible_scrollable_col_range(
 ///     }
 /// });
 /// ```
-/// The rows of a table, in display order, as rows of a [`SelectionModel`].
-struct TableRows<'a, D> {
-    delegate: &'a D,
-    count: usize,
-    cx: &'a App,
-}
-
-impl<'a, D: TableDelegate> TableRows<'a, D> {
-    fn new(delegate: &'a D, cx: &'a App) -> Self {
-        Self {
-            delegate,
-            count: delegate.rows_count(cx),
-            cx,
-        }
-    }
-}
-
-impl<D: TableDelegate> SelectionSource for TableRows<'_, D> {
-    fn row_count(&self) -> usize {
-        self.count
-    }
-
-    fn row_key(&self, row: usize) -> Option<SelectionKey> {
-        self.delegate.row_key(row, self.cx)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct HeaderCell {
-    pub label: SharedString,
-    pub width: Pixels,
-    col_span: usize,
-    is_leaf: bool,
-    leaf_col_ix: Option<usize>,
-    start_leaf_col_ix: usize,
-}
-
 pub struct TableState<D: TableDelegate> {
     focus_handle: FocusHandle,
     delegate: D,
@@ -503,6 +499,7 @@ pub struct TableState<D: TableDelegate> {
     selection: SelectionModel,
     /// The row count `selection` last saw, to tell it when rows change.
     selection_rows_count: usize,
+    selection_events: Entity<SelectionEvents>,
     selection_mode: SelectionMode,
     right_clicked_row: Option<usize>,
     right_clicked_cell: Option<(usize, usize)>,
@@ -560,6 +557,7 @@ where
             selected_row: None,
             selection: SelectionModel::new(),
             selection_rows_count: 0,
+            selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_row: None,
             right_clicked_cell: None,
             selected_col: None,
@@ -591,6 +589,14 @@ where
 
         this.prepare_col_groups(cx);
         this
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// row selection changes; read it with [`Self::selected_rows`].
+    ///
+    /// [`SelectionChange`]: gpui_base::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
     }
 
     /// Returns a reference to the delegate.
@@ -789,13 +795,15 @@ where
         let changed = self.selection.invalidate_rows(rows_count);
         self.sync_lead(cx);
         if changed {
-            cx.emit(TableEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
         }
     }
 
     fn selection_changed(&mut self, changed: bool, repaint: bool, cx: &mut Context<Self>) {
         if changed {
-            cx.emit(TableEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
         }
         if changed || repaint {
             cx.notify();
@@ -836,7 +844,8 @@ where
     /// Empties a multiple selection, as selecting a column or a cell does.
     fn clear_rows(&mut self, cx: &mut Context<Self>) {
         if self.is_multiple() && self.selection.clear(&TableRows::new(&self.delegate, cx)) {
-            cx.emit(TableEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
         }
     }
 
@@ -3810,7 +3819,8 @@ where
         if self.is_multiple() && rows_count != self.selection_rows_count {
             self.selection_rows_count = rows_count;
             if self.selection.invalidate_rows(rows_count) {
-                cx.emit(TableEvent::SelectionChange);
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
             }
             self.sync_lead(cx);
         }
@@ -5381,7 +5391,10 @@ mod tests {
         };
 
         use super::*;
-        use crate::table::{Column, DataTable};
+        use crate::{
+            SelectionChange,
+            table::{Column, DataTable},
+        };
 
         struct SelectDelegate {
             ids: Vec<u64>,
@@ -5458,13 +5471,10 @@ mod tests {
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let table = cx.new(|cx| TableState::new(delegate, window, cx).multiple(multiple));
                 let events = Rc::new(Cell::new(0));
-                let _subscription = cx.subscribe(&table, {
+                let selection_events = table.read(cx).selection_events().clone();
+                let _subscription = cx.subscribe(&selection_events, {
                     let events = events.clone();
-                    move |_, _, event: &TableEvent, _| {
-                        if matches!(event, TableEvent::SelectionChange) {
-                            events.set(events.get() + 1)
-                        }
-                    }
+                    move |_, _, _: &SelectionChange, _| events.set(events.get() + 1)
                 });
                 SelectTable {
                     table,

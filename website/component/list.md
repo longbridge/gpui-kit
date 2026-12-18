@@ -272,8 +272,6 @@ let _subscription = cx.subscribe(&state, |_, _, event: &ListEvent, _| {
         ListEvent::Cancel => {
             println!("Selection cancelled");
         }
-        // `ListEvent` is non-exhaustive.
-        _ => {}
     }
 });
 ```
@@ -340,16 +338,18 @@ impl ListDelegate for ContactsDelegate {
 
 Read the selection with `selected_indices(cx)`, which scans the items, and
 replace it with `set_selected_indices(indices, window, cx)`. In multiple mode
-the list emits `ListEvent::SelectionChange` only when the selection changes.
-Read the state in that subscription, or on `ListEvent::Confirm`, rather than in
-`ListDelegate::confirm`, which runs while the state is being updated.
+the entity returned by `selection_events()` emits `SelectionChange` only when
+the selection changes. Read the state in that subscription, or on
+`ListEvent::Confirm`, rather than in `ListDelegate::confirm`, which runs while
+the state is being updated.
 
 ```rust
-let _subscription = cx.subscribe(&state, |_, state, event: &ListEvent, cx| {
-    if let ListEvent::SelectionChange = event {
-        let count = state.read(cx).selected_indices(cx).len();
-        println!("{count} selected");
-    }
+use gpui_component::SelectionChange;
+
+let events = state.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.state.read(cx).selected_indices(cx).len();
+    println!("{count} selected");
 });
 ```
 

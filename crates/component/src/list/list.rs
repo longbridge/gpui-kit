@@ -23,7 +23,7 @@ use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
-use gpui_base::{SelectionModel, SelectionSource, TestSupportExt as _};
+use gpui_base::{SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _};
 use rust_i18n::t;
 
 pub(crate) fn init(cx: &mut App) {
@@ -128,7 +128,6 @@ impl<D: ListDelegate> SelectionSource for ListRows<'_, D> {
 }
 
 #[derive(Clone)]
-#[non_exhaustive]
 pub enum ListEvent {
     /// Move to select item.
     Select(IndexPath),
@@ -136,9 +135,6 @@ pub enum ListEvent {
     Confirm(IndexPath),
     /// Pressed ESC to deselect the item.
     Cancel,
-    /// The multiple selection changed; read it with
-    /// [`ListState::selected_indices`]. Emitted only in multiple mode.
-    SelectionChange,
 }
 
 struct ListOptions {
@@ -185,6 +181,7 @@ pub struct ListState<D: ListDelegate> {
     selection: SelectionModel,
     /// The item count `selection` last saw, to tell it when items change.
     selection_rows_count: usize,
+    selection_events: Entity<SelectionEvents>,
     item_to_measure_index: IndexPath,
     deferred_scroll_to_index: Option<(IndexPath, ScrollStrategy)>,
     mouse_right_clicked_index: Option<IndexPath>,
@@ -230,6 +227,7 @@ where
             selected_index: None,
             selection: SelectionModel::new(),
             selection_rows_count: 0,
+            selection_events: cx.new(|_| SelectionEvents::new()),
             selectable: true,
             searchable: false,
             item_to_measure_index: IndexPath::default(),
@@ -377,7 +375,8 @@ where
 
     fn selection_changed(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed {
-            cx.emit(ListEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
             cx.notify();
         }
     }
@@ -519,6 +518,14 @@ where
 
     pub fn delegate(&self) -> &D {
         &self.delegate
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// selection changes; read it with [`Self::selected_indices`].
+    ///
+    /// [`SelectionChange`]: gpui_base::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
     }
 
     pub fn delegate_mut(&mut self) -> &mut D {
@@ -990,7 +997,8 @@ where
         if self.is_multiple() && items_count != self.selection_rows_count {
             self.selection_rows_count = items_count;
             if self.selection.invalidate_rows(items_count) {
-                cx.emit(ListEvent::SelectionChange);
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
             }
         }
     }
@@ -1838,7 +1846,7 @@ mod multiple_selection_tests {
     use gpui::{Modifiers, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::list::ListItem;
+    use crate::{SelectionChange, list::ListItem};
 
     struct SelectDelegate {
         /// The ids of each section, as the current search shows them.
@@ -1981,14 +1989,23 @@ mod multiple_selection_tests {
             let events = events.clone();
             move |window, cx| {
                 let list = cx.new(|cx| ListState::new(delegate, window, cx).multiple(multiple));
-                let _subscriptions = vec![cx.subscribe(&list, {
-                    let events = events.clone();
-                    move |_, _, event: &ListEvent, _| match event {
-                        ListEvent::Confirm(ix) => events.borrow_mut().confirmed.push(*ix),
-                        ListEvent::SelectionChange => events.borrow_mut().selection_changes += 1,
-                        _ => {}
-                    }
-                })];
+                let selection_events = list.read(cx).selection_events().clone();
+                let _subscriptions = vec![
+                    cx.subscribe(&list, {
+                        let events = events.clone();
+                        move |_, _, event: &ListEvent, _| {
+                            if let ListEvent::Confirm(ix) = event {
+                                events.borrow_mut().confirmed.push(*ix);
+                            }
+                        }
+                    }),
+                    cx.subscribe(&selection_events, {
+                        let events = events.clone();
+                        move |_, _, _: &SelectionChange, _| {
+                            events.borrow_mut().selection_changes += 1
+                        }
+                    }),
+                ];
                 SelectList {
                     list,
                     _subscriptions,

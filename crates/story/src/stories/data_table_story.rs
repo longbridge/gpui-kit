@@ -7,7 +7,8 @@ use std::{
 
 use fake::Fake;
 use gpui_kit::component::{
-    ActiveTheme as _, SelectionKey, Sizable as _, Size, StyleSized as _, StyledExt,
+    ActiveTheme as _, SelectionChange, SelectionKey, Sizable as _, Size, StyleSized as _,
+    StyledExt,
     button::Button,
     h_flex,
     menu::PopupMenu,
@@ -1073,7 +1074,13 @@ impl DataTableStory {
         let delegate = StockTableDelegate::new(5000);
         let table = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
 
-        let _subscriptions = vec![cx.subscribe_in(&table, window, Self::on_table_event)];
+        let selection_events = table.read(cx).selection_events().clone();
+        let _subscriptions = vec![
+            cx.subscribe_in(&table, window, Self::on_table_event),
+            cx.subscribe(&selection_events, |_, _, _: &SelectionChange, cx| {
+                cx.notify()
+            }),
+        ];
 
         let _load_task = cx.spawn(async move |this, cx| {
             loop {
@@ -1227,7 +1234,7 @@ impl DataTableStory {
         _: &Entity<TableState<StockTableDelegate>>,
         event: &TableEvent,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
         match event {
             TableEvent::ColumnWidthsChanged(col_widths) => {
@@ -1252,8 +1259,6 @@ impl DataTableStory {
             TableEvent::ClearSelection => {
                 println!("Selection cleared");
             }
-            TableEvent::SelectionChange => cx.notify(),
-            _ => {}
         }
     }
 

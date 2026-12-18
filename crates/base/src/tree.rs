@@ -3,10 +3,10 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, Modifiers, MouseButton, ParentElement, Render,
-    RenderOnce, SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, MouseButton,
+    ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
         SelectUp,
     },
     input::SelectAll,
-    selection::{SelectionKey, SelectionModel, SelectionSource},
+    selection::{SelectionEvents, SelectionKey, SelectionModel, SelectionSource},
     styled::StyledExt as _,
 };
 
@@ -106,15 +106,11 @@ impl TreeEntry {
     }
 }
 
-/// Event emitted by a tree when user-visible expansion or selection state changes.
+/// Event emitted by a tree when user-visible expansion state changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TreeEvent {
     Expanded(SharedString),
     Collapsed(SharedString),
-    /// The multiple selection changed; read it with
-    /// [`TreeState::selected_indices`]. Emitted only in multiple mode.
-    SelectionChange,
 }
 
 impl TreeItem {
@@ -261,6 +257,7 @@ pub struct TreeState {
     selected_ix: Option<usize>,
     /// Used only with [`Self::multiple`].
     selection: SelectionModel,
+    selection_events: Entity<SelectionEvents>,
     right_clicked_ix: Option<usize>,
     render_item: Rc<RenderItem>,
     list_style: StyleRefinement,
@@ -282,6 +279,7 @@ impl TreeState {
             scroll_handle: UniformListScrollHandle::default(),
             selected_ix: None,
             selection: SelectionModel::new().keyed(true),
+            selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_ix: None,
             render_item: Rc::new(|_, _, _, _, _| div().into_any_element()),
             list_style: StyleRefinement::default(),
@@ -298,6 +296,14 @@ impl TreeState {
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.selection.set_multiple(multiple);
         self
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// selection changes; read it with [`Self::selected_indices`].
+    ///
+    /// [`SelectionChange`]: crate::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
     }
 
     pub(crate) fn is_multiple(&self) -> bool {
@@ -363,7 +369,8 @@ impl TreeState {
             self.selection = SelectionModel::new().keyed(true).multiple(true);
         }
         if selection_changed {
-            cx.emit(TreeEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
         }
         cx.notify();
     }
@@ -460,7 +467,8 @@ impl TreeState {
 
     fn selection_changed(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed {
-            cx.emit(TreeEvent::SelectionChange);
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
             cx.notify();
         }
     }
@@ -734,7 +742,8 @@ impl TreeState {
                 if self.is_multiple() {
                     let changed = self.selection.select_only(ix, &TreeRows(&self.entries));
                     if changed {
-                        cx.emit(TreeEvent::SelectionChange);
+                        self.selection_events
+                            .update(cx, SelectionEvents::emit_change);
                     }
                 }
                 self.selected_ix = Some(ix);
@@ -768,7 +777,8 @@ impl TreeState {
             };
             self.selected_ix = Some(ix);
             if changed {
-                cx.emit(TreeEvent::SelectionChange);
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
             }
             // A modified click edits the selection; only a plain click opens
             // or closes a folder.
@@ -934,9 +944,10 @@ impl RenderOnce for Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SelectionChange;
     use gpui::{
-        AppContext as _, Modifiers, MouseUpEvent, Pixels, Point, Subscription, TestAppContext,
-        VisualTestContext, point, px,
+        Modifiers, MouseUpEvent, Pixels, Point, Subscription, TestAppContext, VisualTestContext,
+        point, px,
     };
 
     struct EventCollector {
@@ -1529,19 +1540,18 @@ mod tests {
         );
     }
 
-    struct SelectionEvents {
+    struct SelectionCounter {
         count: Rc<RefCell<usize>>,
         _subscription: Subscription,
     }
 
-    impl SelectionEvents {
+    impl SelectionCounter {
         fn new(state: &Entity<TreeState>, cx: &mut Context<Self>) -> Self {
             let count = Rc::new(RefCell::new(0));
             let captured = count.clone();
-            let subscription = cx.subscribe(state, move |_, _, event, _| {
-                if *event == TreeEvent::SelectionChange {
-                    *captured.borrow_mut() += 1;
-                }
+            let events = state.read(cx).selection_events().clone();
+            let subscription = cx.subscribe(&events, move |_, _, _: &SelectionChange, _| {
+                *captured.borrow_mut() += 1;
             });
             Self {
                 count,
@@ -1550,7 +1560,7 @@ mod tests {
         }
     }
 
-    impl Render for SelectionEvents {
+    impl Render for SelectionCounter {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
@@ -1657,7 +1667,7 @@ mod tests {
     #[gpui::test]
     fn single_selection_treats_a_secondary_click_as_a_plain_click(cx: &mut TestAppContext) {
         let (state, cx, entry) = open_tree(cx, vec![folder()], false);
-        let events = cx.new(|cx| SelectionEvents::new(&state, cx));
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
 
         cx.simulate_click(entry, secondary);
@@ -1748,7 +1758,7 @@ mod tests {
         let mut items = leaves(4);
         items[2] = TreeItem::new("leaf-2", "leaf 2").disabled(true);
         let (state, cx, entries) = open_multiple_tree(cx, items);
-        let events = cx.new(|cx| SelectionEvents::new(&state, cx));
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
         let count = events.read_with(cx, |events, _| events.count.clone());
         let selected =
             |cx: &mut VisualTestContext| state.read_with(cx, |state, _| state.selected_indices());
@@ -1811,7 +1821,7 @@ mod tests {
     #[gpui::test]
     fn selection_events_fire_only_when_the_selection_changes(cx: &mut TestAppContext) {
         let (state, cx, entries) = open_multiple_tree(cx, leaves(3));
-        let events = cx.new(|cx| SelectionEvents::new(&state, cx));
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
         let count = events.read_with(cx, |events, _| events.count.clone());
 
         cx.simulate_click(entries[0], Modifiers::default());

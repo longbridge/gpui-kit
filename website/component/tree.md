@@ -167,19 +167,20 @@ A disabled entry is never selected: Select All or a Shift range that spans it
 leaves it out, and Shift+arrows pass over it, as in a macOS outline view.
 
 ```rust
-let _subscription = cx.subscribe(&tree_state, |_, tree_state, event: &TreeEvent, cx| {
-    if *event == TreeEvent::SelectionChange {
-        let count = tree_state.read(cx).selected_indices().len();
-        println!("{count} selected");
-    }
+use gpui_component::SelectionChange;
+
+let events = tree_state.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.tree_state.read(cx).selected_indices().len();
+    println!("{count} selected");
 });
 
 tree_state.update(cx, |state, cx| state.set_selected_indices([0, 2], cx));
 ```
 
-In multiple mode, `TreeState` emits `TreeEvent::SelectionChange` only when the
-selection changes. `TreeEvent` is non-exhaustive, so a `match` on it needs a
-`_` arm. `selected_index()` and `selected_entry()` return the entry the
+In multiple mode, the entity returned by `selection_events()` emits
+`SelectionChange` only when the selection changes. `selected_index()` and
+`selected_entry()` return the entry the
 keyboard is on while it is selected. Without `multiple(true)`, ⌘-click behaves
 like a plain click, as before.
 
@@ -242,6 +243,7 @@ tree_state.update(cx, |state, cx| {
 | `multiple(bool)`               | Allow more than one selected entry |
 | `selected_indices()`           | Get every selected visible entry |
 | `set_selected_indices(indices, cx)` | Replace the selected entries |
+| `selection_events()`           | The entity that emits `SelectionChange` |
 | `scroll_to_item(ix, strategy)` | Scroll to specific item          |
 | `focus(window, cx)`            | Move keyboard focus to the tree  |
 | `focus_handle(cx)`             | The tree's focus handle (`Focusable`) |

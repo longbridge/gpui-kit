@@ -4,13 +4,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName,
+    ActiveTheme as _, IconName, SelectionChange,
     button::Button,
     dock::PanelControl,
     h_flex,
     label::Label,
     list::ListItem,
-    tree::{TreeEvent, TreeItem, TreeState, tree},
+    tree::{TreeItem, TreeState, tree},
     v_flex,
 };
 use rand::seq::SliceRandom as _;
@@ -146,11 +146,12 @@ impl TreeStory {
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true));
-        let _subscriptions = vec![cx.subscribe(&tree_state, |_, _, event, cx| {
-            if *event == TreeEvent::SelectionChange {
-                cx.notify();
-            }
-        })];
+        let selection_events = tree_state.read(cx).selection_events().clone();
+        let _subscriptions = vec![
+            cx.subscribe(&selection_events, |_, _, _: &SelectionChange, cx| {
+                cx.notify()
+            }),
+        ];
 
         Self::load_files(tree_state.clone(), PathBuf::from("./"), cx);
 
