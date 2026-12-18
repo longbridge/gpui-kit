@@ -1159,7 +1159,13 @@ fn unit_carets(
         2 => word_range_at(&run.text, offset)?,
         3.. => match run.triple_click {
             TripleClickSelection::LogicalLine => line_range_at(&run.text, offset),
-            TripleClickSelection::Paragraph => 0..run.text.len(),
+            // The line between hard line breaks: all of a paragraph
+            // without them.
+            TripleClickSelection::Paragraph => line_range_at(&run.text, offset),
+            // A piece of a row with hard breaks in it: its line, as above.
+            TripleClickSelection::Row(_) if run.text.contains('\n') => {
+                line_range_at(&run.text, offset)
+            }
             TripleClickSelection::Row(row) => {
                 return Some((
                     caret_line_box(row.origin, row.size.height),
