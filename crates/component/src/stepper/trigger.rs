@@ -160,9 +160,10 @@ impl RenderOnce for StepperTrigger {
             )
             .children(self.children)
             .when(!self.disabled, |this| {
-                this.on_click(move |event, window, cx| {
-                    (self.on_click)(event, window, cx);
-                })
+                this.on_key_down(crate::actions::claim_enter)
+                    .on_click(move |event, window, cx| {
+                        (self.on_click)(event, window, cx);
+                    })
             })
             .when(focus_visible, |this| this.focus_ring_style(window, cx))
             .a11y_disabled(self.disabled)

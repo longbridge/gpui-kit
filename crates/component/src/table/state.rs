@@ -2766,6 +2766,7 @@ where
                     this.focusable()
                         .tab_index(0)
                         .focus_visible(move |style| style.bg(focus_color).opacity(1.))
+                        .on_key_down(crate::actions::claim_enter)
                         .on_key_down(cx.listener(move |table, event: &KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
                             if key.key == "enter" && key.modifiers.shift && !event.is_held {
