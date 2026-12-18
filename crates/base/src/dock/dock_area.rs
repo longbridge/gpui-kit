@@ -111,6 +111,7 @@ pub struct DockArea {
 
     locked: bool,
     center_emptiable: bool,
+    docks_emptiable: bool,
     bottom_dock_spans_sides: bool,
     zoomed: Option<Zoomed>,
     center_min_size: Size<Pixels>,
@@ -146,6 +147,7 @@ impl DockArea {
             panels: HashMap::new(),
             locked: false,
             center_emptiable: false,
+            docks_emptiable: false,
             bottom_dock_spans_sides: false,
             zoomed: None,
             center_min_size: size(PANEL_MIN_SIZE, PANEL_MIN_SIZE),
@@ -284,8 +286,9 @@ impl DockArea {
     }
 
     /// Let the center close its last panel, for a host that draws its own
-    /// empty state. Off by default. Docks are unaffected: a dock's last panel
-    /// still cannot be closed, and no last panel can be dragged out.
+    /// empty state. Off by default. Docks have their own switch,
+    /// [`Self::set_docks_emptiable`], and the center's last panel still cannot
+    /// be dragged out.
     pub fn set_center_emptiable(
         &mut self,
         emptiable: bool,
@@ -296,6 +299,27 @@ impl DockArea {
             return;
         }
         self.center_emptiable = emptiable;
+        self.reconcile(window, cx);
+    }
+
+    /// Whether a side dock may give away its last panel and be left empty.
+    pub fn is_docks_emptiable(&self) -> bool {
+        self.docks_emptiable
+    }
+
+    /// Let a side dock's last panel be closed or dragged away, leaving the
+    /// dock empty, for a host where every panel can move. Off by default. An
+    /// empty dock stays open; the host decides what it shows or closes it.
+    pub fn set_docks_emptiable(
+        &mut self,
+        emptiable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.docks_emptiable == emptiable {
+            return;
+        }
+        self.docks_emptiable = emptiable;
         self.reconcile(window, cx);
     }
 }
@@ -1203,7 +1227,7 @@ impl DockArea {
             &self.center,
             false,
             self.locked,
-            self.center_emptiable,
+            Emptiable::by_closing(self.center_emptiable),
             &visible,
             &mut plans,
         );
@@ -1212,7 +1236,7 @@ impl DockArea {
                 &pane.tree,
                 !pane.dock.is_open(),
                 self.locked,
-                false,
+                Emptiable::by_closing_or_dragging(self.docks_emptiable),
                 &visible,
                 &mut plans,
             );
@@ -1715,7 +1739,7 @@ impl DockArea {
             true,
             false,
             self.locked,
-            self.center_emptiable,
+            Emptiable::by_closing(self.center_emptiable),
             &visible,
             f,
         );
@@ -1725,7 +1749,7 @@ impl DockArea {
                 true,
                 !pane.dock.is_open(),
                 self.locked,
-                false,
+                Emptiable::by_closing_or_dragging(self.docks_emptiable),
                 &visible,
                 f,
             );
@@ -2043,7 +2067,7 @@ fn plan_tree(
     tree: &PaneTree,
     collapsed: bool,
     locked: bool,
-    emptiable: bool,
+    emptiable: Emptiable,
     visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
@@ -2064,7 +2088,7 @@ fn plan_node(
     alone: bool,
     collapsed: bool,
     locked: bool,
-    emptiable: bool,
+    emptiable: Emptiable,
     visible: &dyn Fn(&PaneNode) -> bool,
     out: &mut Vec<ContainerPlan>,
 ) {
@@ -2100,8 +2124,33 @@ fn plan_node(
             constraints: TabGroupConstraints::in_split(alone)
                 .dock_locked(locked)
                 .collapsed(collapsed)
-                .emptiable(emptiable),
+                .emptiable(emptiable.by_closing)
+                .last_panel_draggable(emptiable.by_dragging),
         }),
+    }
+}
+
+/// How a region may be left empty: the center only by closing its last panel,
+/// a side dock also by dragging it away.
+#[derive(Clone, Copy)]
+struct Emptiable {
+    by_closing: bool,
+    by_dragging: bool,
+}
+
+impl Emptiable {
+    fn by_closing(on: bool) -> Self {
+        Self {
+            by_closing: on,
+            by_dragging: false,
+        }
+    }
+
+    fn by_closing_or_dragging(on: bool) -> Self {
+        Self {
+            by_closing: on,
+            by_dragging: on,
+        }
     }
 }
 
@@ -2117,7 +2166,7 @@ fn each_group_constraints(
     alone: bool,
     collapsed: bool,
     locked: bool,
-    emptiable: bool,
+    emptiable: Emptiable,
     visible: &dyn Fn(&PaneNode) -> bool,
     f: &mut dyn FnMut(NodeId, TabGroupConstraints),
 ) {
@@ -2141,7 +2190,8 @@ fn each_group_constraints(
             TabGroupConstraints::in_split(alone)
                 .dock_locked(locked)
                 .collapsed(collapsed)
-                .emptiable(emptiable),
+                .emptiable(emptiable.by_closing)
+                .last_panel_draggable(emptiable.by_dragging),
         ),
     }
 }
@@ -4382,6 +4432,15 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn set_docks_emptiable(area: &Entity<DockArea>, emptiable: bool, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_docks_emptiable(emptiable, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
     /// Whether the menu's Close and the tab's close button are offered for
     /// `panel`, and whether it can be dragged out.
     fn close_gates(
@@ -4454,6 +4513,79 @@ mod tests {
         set_center_emptiable(&area, false, cx);
         assert_eq!(
             close_gates(&center, alpha, cx),
+            (false, false, false),
+            "switched off again, the last panel stays"
+        );
+    }
+
+    #[gpui::test]
+    fn emptiable_docks_let_their_last_panel_go(cx: &mut TestAppContext) {
+        let (area, center, left, alpha, cx) = lone_center_and_dock(cx);
+        let left_panel = cx.read(|cx| {
+            left.read(cx)
+                .context(cx)
+                .active_panel()
+                .unwrap()
+                .panel_id(cx)
+        });
+
+        assert_eq!(
+            close_gates(&left, left_panel, cx),
+            (false, false, false),
+            "off by default, a dock keeps its last panel"
+        );
+
+        set_docks_emptiable(&area, true, cx);
+        assert_eq!(
+            close_gates(&left, left_panel, cx),
+            (true, true, true),
+            "the dock's last panel may be closed or dragged out"
+        );
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (false, false, false),
+            "the center keeps its last panel"
+        );
+
+        set_center_emptiable(&area, true, cx);
+        assert_eq!(
+            close_gates(&center, alpha, cx),
+            (true, true, false),
+            "the center's switch still only allows closing"
+        );
+
+        cx.update(|_, cx| left.update(cx, |group, cx| group.close_panel(left_panel, cx)));
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| area.read(cx).is_empty(DockPlacement::Left, cx)),
+            "closing it leaves the dock empty"
+        );
+    }
+
+    #[gpui::test]
+    fn emptiable_docks_keep_a_locked_or_switched_off_last_panel(cx: &mut TestAppContext) {
+        let (area, _center, left, _alpha, cx) = lone_center_and_dock(cx);
+        let left_panel = cx.read(|cx| {
+            left.read(cx)
+                .context(cx)
+                .active_panel()
+                .unwrap()
+                .panel_id(cx)
+        });
+        set_docks_emptiable(&area, true, cx);
+
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_locked(true, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            close_gates(&left, left_panel, cx),
+            (false, false, false),
+            "a locked layout keeps it"
+        );
+
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_locked(false, window, cx)));
+        set_docks_emptiable(&area, false, cx);
+        assert_eq!(
+            close_gates(&left, left_panel, cx),
             (false, false, false),
             "switched off again, the last panel stays"
         );

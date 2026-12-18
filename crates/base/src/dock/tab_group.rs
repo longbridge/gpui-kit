@@ -65,6 +65,7 @@ pub struct TabGroupConstraints {
     collapsed: bool,
     closable: bool,
     emptiable: bool,
+    last_panel_draggable: bool,
 }
 
 impl TabGroupConstraints {
@@ -77,6 +78,7 @@ impl TabGroupConstraints {
             collapsed: false,
             closable: false,
             emptiable: false,
+            last_panel_draggable: false,
         }
     }
 
@@ -90,6 +92,7 @@ impl TabGroupConstraints {
             collapsed: false,
             closable: true,
             emptiable: false,
+            last_panel_draggable: false,
         }
     }
 
@@ -112,10 +115,17 @@ impl TabGroupConstraints {
         self
     }
 
-    /// Whether the region may be left empty, so its last panel can be closed
-    /// even though it still cannot be dragged out.
+    /// Whether the region may be left empty, so its last panel can be closed.
+    /// Dragging it out is a separate fact, set only for side docks.
     pub fn emptiable(mut self, emptiable: bool) -> Self {
         self.emptiable = emptiable;
+        self
+    }
+
+    /// Whether an emptiable region also lets its last panel be dragged out.
+    /// A side dock set emptiable does; the center does not.
+    pub(crate) fn last_panel_draggable(mut self, draggable: bool) -> Self {
+        self.last_panel_draggable = draggable;
         self
     }
 
@@ -470,7 +480,9 @@ impl TabGroup {
     }
 
     fn draggable(&self, cx: &App) -> bool {
-        !self.is_locked() && !self.is_last_panel(cx)
+        let last_may_leave =
+            self.constraints.is_emptiable() && self.constraints.last_panel_draggable;
+        !self.is_locked() && (last_may_leave || !self.is_last_panel(cx))
     }
 
     /// Whether closing may take a panel away. Same as dragging, except an
