@@ -343,3 +343,21 @@ fn a_long_hover_wraps_at_the_readable_width(cx: &mut TestAppContext) {
     let width = popover_width(&fixture, cx);
     assert!((width - 32.).abs() < 0.01, "long hover is {width}rem wide");
 }
+
+/// An open popover lays out outside the editor row, so the row's gap does not
+/// narrow the text area while it is shown (#4858).
+#[gpui_kit::test]
+fn an_open_hover_keeps_the_text_area_width(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, Some(Docs::default()));
+    let width = |cx: &mut TestAppContext| {
+        fixture
+            .state
+            .read_with(cx, |state, _| state.input_bounds().size.width)
+    };
+    let before = width(cx);
+
+    fixture.press("ctrl-alt-h", cx);
+    assert!(fixture.popover_painted(cx));
+
+    assert_eq!(width(cx), before);
+}
