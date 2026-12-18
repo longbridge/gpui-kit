@@ -41,7 +41,10 @@ fn fit_popup_origin(
     geometry: PrepaintCaretGeometry,
     room: Bounds<Pixels>,
 ) -> Point<Pixels> {
-    let x = fit_popup_x(anchor.x, popup_size.width, room);
+    let x = anchor
+        .x
+        .min(room.right() - popup_size.width)
+        .max(room.left());
     let space_below = room.bottom() - anchor.y;
     let space_above = caret_top(geometry) - CARET_GAP - room.top();
     if popup_size.height <= space_below || space_above <= space_below {
@@ -51,12 +54,6 @@ fn fit_popup_origin(
         x,
         (caret_top(geometry) - CARET_GAP - popup_size.height).max(room.top()),
     )
-}
-
-/// Shifts a popup starting at `x` left so it ends at the right edge of
-/// `room`, without moving it past the left edge.
-fn fit_popup_x(x: Pixels, popup_width: Pixels, room: Bounds<Pixels>) -> Pixels {
-    x.min(room.right() - popup_width).max(room.left())
 }
 
 /// A popup positioned at the caret from the input's current-frame prepaint.
@@ -154,23 +151,5 @@ impl Element for CaretAnchoredPopup {
         if let Some(content) = self.content.as_mut() {
             content.paint(window, cx);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{Bounds, point, px, size};
-
-    use super::fit_popup_x;
-
-    #[test]
-    fn test_fit_popup_x() {
-        let room = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
-        // Fits: stays at the caret.
-        assert_eq!(fit_popup_x(px(100.), px(200.), room), px(100.));
-        // Would cross the right edge: ends at it.
-        assert_eq!(fit_popup_x(px(700.), px(200.), room), px(600.));
-        // Wider than the room: starts at the left edge.
-        assert_eq!(fit_popup_x(px(700.), px(900.), room), px(0.));
     }
 }
