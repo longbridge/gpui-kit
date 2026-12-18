@@ -24,11 +24,13 @@ stem=@STEM@
 # Tilde resolves the current account; no environment overrides.
 data_home=~/.local/share
 bin_dir=~/.local/bin
-install_dir="$data_home/$id"
+bundle_home="$data_home/gpui-shell/bundles"
+install_dir="$bundle_home/$id"
+marker="$install_dir/.gpui-shell-owner"
+owner="gpui-shell:$id:$command_name"
 bin_link="$bin_dir/$command_name"
 desktop_dir="$data_home/applications"
 desktop_file="$desktop_dir/$id.desktop"
-icon_dir="$data_home/icons/hicolor/${icon_size}x${icon_size}/apps"
 
 runtime_notice() { echo "$1"; }
 runtime_fail() { echo "$1" >&2; exit 1; }
@@ -39,14 +41,19 @@ refresh_launcher() {
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$desktop_dir" 2>/dev/null || true
   fi
-  if [ -n "$icon_size" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t "$data_home/icons/hicolor" 2>/dev/null || true
-  fi
+}
+# State and files from an older, unmarked installer are never ours to remove.
+owns_install() {
+  [ ! -L "$install_dir" ] && [ -d "$install_dir" ] &&
+    [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$owner" ]
 }
 
-# Only a link this script made is removed or replaced.
-owns_link() {
-  [ -L "$bin_link" ] && [ "$(readlink "$bin_link")" = "$install_dir/$command_name" ]
+points_to() {
+  [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]
+}
+
+remove_link() {
+  if points_to "$1" "$2"; then rm -f "$1"; fi
 }
 
 usage() {
@@ -65,13 +72,11 @@ case "${1:-}" in
   '') ;;
   --uninstall)
     [ "$#" -eq 1 ] || { echo 'Unexpected arguments' >&2; exit 2; }
-    if [ -L "$install_dir" ]; then
-      echo "Refusing to remove the linked application: $install_dir" >&2
-      exit 1
+    if ! owns_install; then
+      runtime_fail "No matching installation to remove at $install_dir."
     fi
-    if owns_link; then rm -f "$bin_link"; fi
-    rm -f "$desktop_file"
-    [ -z "$icon_size" ] || rm -f "$icon_dir/$id.png"
+    remove_link "$bin_link" "$install_dir/$command_name"
+    remove_link "$desktop_file" "$install_dir/launcher.desktop"
     rm -rf "$install_dir"
     refresh_launcher
     echo "$name is uninstalled. Its saved data and gpui-shell are kept."
@@ -82,16 +87,11 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo 'Unexpected arguments' >&2; exit 2; }
 
-for utility in install mktemp readlink tar; do
+for utility in install ln mktemp mv readlink tar; do
   command -v "$utility" >/dev/null 2>&1 || { echo "Missing dependency: $utility" >&2; exit 1; }
 done
-if [ -L "$install_dir" ]; then
-  echo "Refusing to replace the linked application: $install_dir" >&2
-  exit 1
-fi
-if { [ -e "$bin_link" ] || [ -L "$bin_link" ]; } && ! owns_link; then
-  echo "Refusing to replace $bin_link, which this application did not install." >&2
-  exit 1
+if { [ -e "$install_dir" ] || [ -L "$install_dir" ]; } && ! owns_install; then
+  runtime_fail "Refusing to replace an unrecognized installation at $install_dir."
 fi
 
 # Where the archive comes from: the argument, the file beside this script, or
@@ -124,9 +124,25 @@ esac
 ensure_runtime
 echo "Using $("$runtime" --version) at $runtime"
 
-mkdir -p "$data_home" "$bin_dir" "$desktop_dir"
-stage=$(mktemp -d "$data_home/.$id.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+mkdir -p "$bundle_home" "$bin_dir" "$desktop_dir"
+stage=$(mktemp -d "$bundle_home/.$id.XXXXXX")
+added_bin=false
+added_desktop=false
+cleanup() {
+  # The staged tree still exists if the final rename never happened.
+  if [ -d "$stage/new" ]; then
+    if "$added_bin"; then remove_link "$bin_link" "$install_dir/$command_name"; fi
+    if "$added_desktop"; then remove_link "$desktop_file" "$install_dir/launcher.desktop"; fi
+    if [ -d "$stage/previous" ]; then
+      if [ -e "$install_dir" ] || [ -L "$install_dir" ] || ! mv -T "$stage/previous" "$install_dir"; then
+        echo "Previous installation preserved at $stage/previous" >&2
+        return 1
+      fi
+    fi
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -163,24 +179,16 @@ fi
 mkdir "$stage/new"
 install -m 755 "$here/$command_name" "$stage/new/$command_name"
 cp -R "$here/app" "$stage/new/app"
-if [ -e "$install_dir" ]; then mv "$install_dir" "$stage/previous"; fi
-if ! mv "$stage/new" "$install_dir"; then
-  [ ! -e "$stage/previous" ] || mv "$stage/previous" "$install_dir"
-  exit 1
-fi
-
-ln -sfn "$install_dir/$command_name" "$bin_link"
-
+printf '%s\n' "$owner" > "$stage/new/.gpui-shell-owner"
 icon=application-x-executable
 if [ -n "$icon_size" ] && [ -f "$here/$command_name.png" ]; then
-  mkdir -p "$icon_dir"
-  install -m 644 "$here/$command_name.png" "$icon_dir/$id.png"
-  icon=$id
+  install -m 644 "$here/$command_name.png" "$stage/new/icon.png"
+  icon=$(printf '%s' "$install_dir/icon.png" | sed 's/\\/\\\\/g')
 fi
 
 # Desktop Exec quoting has its own grammar; escape the account path literally.
 desktop_exec=$(printf '%s' "$install_dir/$command_name" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g; s/%/%%/g')
-cat > "$stage/$id.desktop" <<DESKTOP
+cat > "$stage/new/launcher.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=$name
@@ -191,7 +199,20 @@ Categories=Utility;
 StartupWMClass=$id
 StartupNotify=true
 DESKTOP
-install -m 644 "$stage/$id.desktop" "$desktop_file"
+# Every payload file is in the staged tree. No launcher is overwritten.
+if ! points_to "$bin_link" "$install_dir/$command_name"; then
+  ln -sT "$install_dir/$command_name" "$bin_link"
+  added_bin=true
+fi
+if ! points_to "$desktop_file" "$install_dir/launcher.desktop"; then
+  ln -sT "$install_dir/launcher.desktop" "$desktop_file"
+  added_desktop=true
+fi
+if [ -e "$install_dir" ]; then
+  owns_install || runtime_fail "The existing installation changed during staging."
+  mv -T "$install_dir" "$stage/previous"
+fi
+mv -T "$stage/new" "$install_dir"
 refresh_launcher
 
 echo "$name is installed in $install_dir."

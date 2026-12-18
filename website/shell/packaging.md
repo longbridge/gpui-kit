@@ -95,14 +95,15 @@ curl -fsSL https://example.com/clock/install.sh | sh  # made with --download-url
 
 For the second form, publish `install.sh` and the archive together at that URL — a release's assets, or any static host. `install.sh` makes sure `gpui-shell` is available first, so the first launch does not wait for a download, then writes only under `~/.local`, without sudo:
 
-| Path                                                    | What                                       |
-| ------------------------------------------------------- | ------------------------------------------ |
-| `~/.local/share/com.example.clock/`                     | the launcher and `app/`                    |
-| `~/.local/bin/clock`                                    | a link to the launcher                     |
-| `~/.local/share/applications/com.example.clock.desktop` | the launcher entry                         |
-| `~/.local/share/icons/hicolor/<size>x<size>/apps/`      | the icon, with `--icon`                    |
+The launcher, application, optional icon and desktop entry live under
+`~/.local/share/gpui-shell/bundles/com.example.clock/`. The installer links
+`~/.local/bin/clock` and `~/.local/share/applications/com.example.clock.desktop`
+to that directory. It stages a complete replacement before switching versions.
 
-Running it again updates the installed copy: the new copy is made first, and the old one is restored if the swap fails. It refuses to replace a linked installation or a `~/.local/bin/clock` it did not create. `sh install.sh --uninstall` removes these files; the application's saved data, kept under its `id`, and the shared `gpui-shell` stay.
+An update or uninstall requires the matching installation marker. The installer
+leaves unrelated files, unmarked installations from older versions and saved
+application data alone. Inspect legacy installations manually before migrating.
+Use `sh install.sh --uninstall` to remove a marked installation.
 
 ### Windows
 
