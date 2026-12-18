@@ -229,10 +229,10 @@ mod tests {
     use std::path::PathBuf;
     use windows::Win32::Security::{
         Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-            SE_FILE_OBJECT,
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW,
+            GetNamedSecurityInfoW, SE_FILE_OBJECT,
         },
-        DACL_SECURITY_INFORMATION,
+        DACL_SECURITY_INFORMATION, EqualSid, PSID,
     };
 
     #[test]
@@ -286,7 +286,32 @@ mod tests {
         let sid = current_user_sid().expect("the current user has a SID");
         assert!(dacl.starts_with("D:P("), "{dacl}");
         assert_eq!(dacl.matches("(A;").count(), 1, "{dacl}");
-        assert!(dacl.contains(&sid), "{dacl}");
+        // Windows writes well-known accounts back as an alias, such as `LA`
+        // for the built-in administrator, so compare the SIDs, not the text.
+        let trustee = dacl
+            .trim_end_matches(')')
+            .rsplit(';')
+            .next()
+            .unwrap_or_default();
+        assert!(same_sid(trustee, &sid), "{dacl} does not grant {sid}");
+    }
+
+    /// Whether two SID strings (full or SDDL aliases) name the same account.
+    fn same_sid(a: &str, b: &str) -> bool {
+        let parse = |text: &str| {
+            let wide_text = wide(text);
+            let mut sid = PSID::default();
+            unsafe { ConvertStringSidToSidW(PCWSTR(wide_text.as_ptr()), &mut sid) }
+                .unwrap_or_else(|error| panic!("{text} is not a SID: {error}"));
+            sid
+        };
+        let (a, b) = (parse(a), parse(b));
+        unsafe {
+            let same = EqualSid(a, b).is_ok();
+            LocalFree(Some(HLOCAL(a.0)));
+            LocalFree(Some(HLOCAL(b.0)));
+            same
+        }
     }
 
     /// The pipe's DACL in SDDL, as Windows reads it back.
