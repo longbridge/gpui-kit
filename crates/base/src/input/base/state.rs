@@ -310,6 +310,11 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+        // Windows/Linux convention: Ctrl+Insert copies, Shift+Insert pastes.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-a", MoveHome, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -12963,6 +12968,41 @@ mod tests {
                 assert!(state.blink_cursor.read(cx).visible());
             });
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn test_insert_shortcuts_copy_and_paste(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "a|bc");
+
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        });
+
+        // Shift+Insert pastes the clipboard content at the cursor.
+        cx.write_to_clipboard(ClipboardItem::new_string("P".to_string()));
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        view.input.read_with(&cx, |state, _| {
+            assert_eq!(state.value(), "aPbc");
+        });
+
+        // Ctrl+Insert copies the active selection to the clipboard.
+        cx.update(|_window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_selected_range(1..3, cx);
+            });
+        });
+        cx.simulate_keystrokes("ctrl-insert");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("Pb".to_string())
+        );
     }
 
     #[gpui::test]
