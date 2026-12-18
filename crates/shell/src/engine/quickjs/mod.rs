@@ -1627,6 +1627,17 @@ impl ShellRuntime {
         )
     }
 
+    /// Creates an isolated runtime with a shared QuickJS heap limit in bytes.
+    ///
+    /// The limit applies to subsequent allocations across all modules in this
+    /// runtime. Leave room for the runtime itself and for both generations of
+    /// an application during reload. Native allocations are outside this limit.
+    pub fn new_isolated_with_heap_limit(bytes: std::num::NonZeroUsize) -> Result<Rc<Self>> {
+        let runtime = Self::new_isolated()?;
+        runtime.js_runtime.set_memory_limit(bytes.get());
+        Ok(runtime)
+    }
+
     #[cfg(test)]
     pub(crate) fn new_isolated_interpreter() -> Result<Rc<Self>> {
         let js_runtime = JitRuntime::builder()
@@ -1719,7 +1730,7 @@ impl ShellRuntime {
         // Resource limits belong to the sandbox policy, but only the engine
         // owns the runtime handle, so the policy hands out values and this is
         // where they are applied. A runaway script must not be able to hold the
-        // UI thread (§19.3). The heap is deliberately unbounded; see `sandbox`.
+        // UI thread (§19.3). Hosts can opt into a heap limit after initialization.
         js_runtime.set_max_stack_size(sandbox::max_stack_size_bytes());
         js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
 
