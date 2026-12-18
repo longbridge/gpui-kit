@@ -389,6 +389,11 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 **Frozen built-in prototypes.** `Object`, `Array`, `Function`, `String` and `Number` prototypes are frozen. One VM will host several plugins, which makes those prototypes shared mutable state: one plugin adding an enumerable property to `Object.prototype` changes `for...in` for every other plugin and for the runtime's own prelude. The cost is real — a library that patches `Array.prototype` stops working, at import time — so a host that knowingly runs one can turn the freeze off and keep every other part of the sandbox.
 
+**WebView.** The default build omits the browser. Enable `webview` only for
+trusted applications and pages. Browser subrequests can reach destinations
+outside the navigation grant. Validate every message independently of the
+reported page URL.
+
 **Module resolution is confined to the application root.** `import "./ui.js"` resolves relative to the importing file; anything that resolves outside the application directory is refused. Dynamic `import()` stays callable on purpose — it is how lazy loading will work — and is confined by the same resolver.
 
 **Resource limits**, so a runaway script reports rather than taking the window with it:

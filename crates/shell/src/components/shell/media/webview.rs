@@ -13,12 +13,9 @@
 //! navigation: any other scheme — `file:` above all — would reach the local
 //! disk or a desktop URL handler past every capability the application holds.
 //!
-//! A page also needs the network grant `fetch` would need to `GET` its URL.
-//! The script runs code in the page and reads its replies, so showing a page
-//! is network access: without the grant a WebView would read loopback and LAN
-//! services the application's own `fetch` is refused. The grant is the one
-//! the creating script holds, checked on every load, every navigation, every
-//! script evaluation and every page message.
+//! The network grant covers document navigation, script evaluation and the
+//! reported message sender. Browser subrequests and frame identity are outside
+//! that policy. Enable this feature only for trusted applications and pages.
 
 use std::{
     cell::{Cell, RefCell},
@@ -428,7 +425,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
         )
         .with_methods(state_methods())
         .with_documentation(
-            "A retained native web page loaded from an http or https URL. The application needs the network grant `fetch` would need to GET each page it shows. The page posts text to the script with `window.ipc.postMessage(text)`.",
+            "A native web page for trusted content. Navigation requires a network grant. Browser subrequests can reach other hosts. Validate all messages before acting on them.",
         ),
     )?;
     registry.register(
