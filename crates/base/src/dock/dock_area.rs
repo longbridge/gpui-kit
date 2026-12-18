@@ -307,9 +307,9 @@ impl DockArea {
         self.docks_emptiable
     }
 
-    /// Let a side dock's last panel be closed or dragged away, leaving the
-    /// dock empty, for a host where every panel can move. Off by default. An
-    /// empty dock stays open; the host decides what it shows or closes it.
+    /// Let a side dock's last panel be closed or dragged away, for a host
+    /// where every panel can move. Off by default. A collapsible dock left
+    /// with no panel closes; adding a panel back does not reopen it.
     pub fn set_docks_emptiable(
         &mut self,
         emptiable: bool,
@@ -1219,6 +1219,7 @@ impl DockArea {
     /// containers churn. That is what keeps a drag from resetting the state of
     /// panels it did not touch.
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_emptied_docks();
         // Planned first, applied second: the plan borrows the trees, and
         // applying it needs `&mut self` to fill the caches.
         let mut plans = Vec::new();
@@ -1753,6 +1754,23 @@ impl DockArea {
                 &visible,
                 f,
             );
+        }
+    }
+
+    /// An emptiable dock left with no panel closes, so the skin is not left
+    /// drawing an open dock with no tab bar and no collapse button.
+    fn close_emptied_docks(&mut self) {
+        if !self.docks_emptiable {
+            return;
+        }
+        for pane in self.docks.values_mut() {
+            if pane.dock.is_open()
+                && pane.dock.is_collapsible()
+                && pane.tree.panels().next().is_none()
+            {
+                pane.dock.set_live_size(None);
+                pane.dock.set_open(false);
+            }
         }
     }
 
@@ -4559,6 +4577,45 @@ mod tests {
         assert!(
             cx.read(|cx| area.read(cx).is_empty(DockPlacement::Left, cx)),
             "closing it leaves the dock empty"
+        );
+        assert!(
+            !cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Left)),
+            "and the emptied dock closes"
+        );
+    }
+
+    #[gpui::test]
+    fn an_emptiable_bottom_dock_closes_when_its_last_panel_moves_out(cx: &mut TestAppContext) {
+        let (area, _center, _left, _alpha, cx) = lone_center_and_dock(cx);
+        let bottom = cx.update(|window, cx| {
+            let bottom = TestPanel::new("Bottom", cx);
+            area.update(cx, |area, cx| {
+                area.set_dock(
+                    DockPlacement::Bottom,
+                    DockLayout::tabs().panel(bottom.clone()),
+                    window,
+                    cx,
+                );
+            });
+            bottom
+        });
+        cx.run_until_parked();
+        set_docks_emptiable(&area, true, cx);
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.add_panel(bottom, DockPlacement::Center, None, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| area.read(cx).is_empty(DockPlacement::Bottom, cx)),
+            "the panel moved to the center"
+        );
+        assert!(
+            !cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)),
+            "the emptied bottom dock closes instead of staying open with no toggle"
         );
     }
 
