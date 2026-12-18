@@ -237,10 +237,13 @@ enum PositionedFragment {
     },
 }
 
-/// The union of the flow's rows, in window coordinates, spanning the flow's
-/// width, with the heights of its first and last rows.
-fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> ParagraphRows {
-    let rows = fragments.iter().filter_map(|fragment| match fragment {
+/// The union of the rows of `fragments`, in window coordinates, spanning
+/// the flow's width, with the heights of the first and last rows.
+fn paragraph_rows<'a>(
+    fragments: impl IntoIterator<Item = &'a PositionedFragment>,
+    bounds: Bounds<Pixels>,
+) -> ParagraphRows {
+    let rows = fragments.into_iter().filter_map(|fragment| match fragment {
         PositionedFragment::Object {
             selection_bounds, ..
         }
@@ -270,6 +273,64 @@ fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> P
         first_row_height: first.size.height,
         last_row_height: last.size.height,
     }
+}
+
+/// The rows a triple click selects for each of `fragments`: those of the
+/// line between hard breaks it is laid out on, across every piece (text,
+/// code, links, emphasis, objects) on them, as a browser selects a line
+/// that ends at a `<br>`.
+fn line_rows_of_fragments(
+    items: &[InlineFlowItem],
+    fragments: &[PositionedFragment],
+    bounds: Bounds<Pixels>,
+) -> Vec<ParagraphRows> {
+    let mut starts = Vec::with_capacity(items.len());
+    let mut breaks = Vec::new();
+    let mut at = 0;
+    for item in items {
+        starts.push(at);
+        match item {
+            InlineFlowItem::Text { text, .. } => {
+                breaks.extend(text.match_indices('\n').map(|(ix, _)| at + ix));
+                at += text.len();
+            }
+            InlineFlowItem::Object { .. } | InlineFlowItem::Image { .. } => at += IMAGE_LEN,
+        }
+    }
+    let lines = fragments
+        .iter()
+        .map(|fragment| {
+            let offset = match fragment {
+                PositionedFragment::Text {
+                    item_ix,
+                    source_range,
+                    ..
+                } => starts[*item_ix] + source_range.start,
+                PositionedFragment::Object { item_ix, .. }
+                | PositionedFragment::Image { item_ix, .. } => starts[*item_ix],
+            };
+            breaks.partition_point(|newline| *newline < offset)
+        })
+        .collect::<Vec<_>>();
+    if breaks.is_empty() {
+        return vec![paragraph_rows(fragments, bounds); fragments.len()];
+    }
+    let mut rows_of_line = vec![None; breaks.len() + 1];
+    lines
+        .iter()
+        .map(|&line| {
+            *rows_of_line[line].get_or_insert_with(|| {
+                paragraph_rows(
+                    fragments
+                        .iter()
+                        .zip(&lines)
+                        .filter(|(_, other)| **other == line)
+                        .map(|(fragment, _)| fragment),
+                    bounds,
+                )
+            })
+        })
+        .collect()
 }
 
 enum MeasureItem {
@@ -631,9 +692,10 @@ impl Element for InlineFlow {
             overlays
         };
 
-        // A triple click anywhere in the flow selects the whole paragraph,
-        // every row of it, as it does in a paragraph of plain text.
-        let paragraph_rows = paragraph_rows(&layout.fragments, bounds);
+        // A triple click anywhere in the flow selects the line between hard
+        // breaks it lands on, every row of it, as it does in a paragraph of
+        // plain text: the whole paragraph when it has no hard break.
+        let line_rows = line_rows_of_fragments(&self.items, &layout.fragments, bounds);
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
             let flow_origin = bounds.origin
@@ -669,7 +731,7 @@ impl Element for InlineFlow {
                         (**object).clone(),
                         selected.clone(),
                         Bounds::new(flow_origin + selection_bounds.origin, selection_bounds.size),
-                        paragraph_rows,
+                        line_rows[fragment_ix],
                     )
                     .link(link.clone(), self.link_click_handler.clone())
                     .into_any_element();
@@ -760,7 +822,7 @@ impl Element for InlineFlow {
                             point(bounds.left(), bounds.top() + selection_bounds.top()),
                             size(bounds.size.width, selection_bounds.size.height),
                         ))
-                        .paragraph_rows(paragraph_rows)
+                        .paragraph_rows(line_rows[fragment_ix])
                         .paint_origin(flow_origin + origin + point(insets.left, insets.top))
                         .into_any_element();
                     // The `Inline` is its own layout root, with no box around

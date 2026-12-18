@@ -1642,7 +1642,10 @@ impl Element for Inline {
                         text_layout.clone(),
                         hitbox.bounds,
                     )
-                    .with_paragraph(self.selection_bounds),
+                    .with_paragraph(self.selection_bounds.map(|row| {
+                        self.paragraph_rows
+                            .unwrap_or_else(|| ParagraphRows::single(row))
+                    })),
                 );
             }
             let (source, range) = self

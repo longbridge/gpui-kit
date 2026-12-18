@@ -5811,6 +5811,73 @@ mod tests {
             assert_eq!(selected(&state, cx), "first bottom\nmiddle");
         }
 
+        /// Clicks once, twice and a third time at `position`, as a reader's
+        /// triple click arrives, holding the third press.
+        fn triple_press(position: gpui::Point<Pixels>, cx: &mut VisualTestContext) {
+            for click_count in 1..=2 {
+                press(position, click_count, false, cx);
+                release(position, click_count, cx);
+            }
+            press(position, 3, false, cx);
+        }
+
+        const FLOW_WITH_HARD_BREAKS: &str = "first `code` line  \nsecond **bold** and [link](https://example.com) words that keep going until the line wraps  \nthird line";
+        const FLOW_FIRST: &str = "first code line";
+        const FLOW_SECOND: &str = "second bold and link words that keep going until the line wraps";
+
+        /// Inline code lays a paragraph with hard breaks out in pieces, and
+        /// a long line wraps into more. A triple click on any piece selects
+        /// the line it is on, across the other pieces and every row the line
+        /// wraps to, and not the paragraph. Emphasis and a link are part of
+        /// the line too.
+        #[gpui::test]
+        fn triple_click_in_inline_code_and_hard_breaks_selects_the_line(cx: &mut TestAppContext) {
+            let (state, cx) = setup(FLOW_WITH_HARD_BREAKS, cx);
+            let second_first_row = "second bold and link words that keep ";
+            for (piece, index, line) in [
+                ("code", 1, FLOW_FIRST),
+                ("first ", 1, FLOW_FIRST),
+                (" line", 2, FLOW_FIRST),
+                // On "bold", on "link", and on the row the line wraps to.
+                (second_first_row, "second b".len(), FLOW_SECOND),
+                (second_first_row, "second bold and l".len(), FLOW_SECOND),
+                ("going until the line wraps", 1, FLOW_SECOND),
+                ("third line", 1, "third line"),
+            ] {
+                let at = position(&state, piece, index, cx);
+                triple_press(at, cx);
+                release(at, 3, cx);
+                assert_eq!(
+                    selected(&state, cx),
+                    line,
+                    "a triple click on {piece:?} at {index}"
+                );
+            }
+        }
+
+        /// A drag after a triple click in inline code extends by lines,
+        /// across the pieces and rows of the line it reaches.
+        #[gpui::test]
+        fn triple_click_drag_in_inline_code_and_hard_breaks_extends_by_lines(
+            cx: &mut TestAppContext,
+        ) {
+            let (state, cx) = setup(FLOW_WITH_HARD_BREAKS, cx);
+            let both = format!("{FLOW_FIRST}\n{FLOW_SECOND}");
+            triple_press(position(&state, "code", 1, cx), cx);
+            assert_eq!(selected(&state, cx), FLOW_FIRST);
+            // Into the second line's first row, then the row it wraps to.
+            drag(
+                position(&state, "second bold and link words that keep ", 3, cx),
+                cx,
+            );
+            assert_eq!(selected(&state, cx), both);
+            let end = position(&state, "going until the line wraps", 3, cx);
+            drag(end, cx);
+            assert_eq!(selected(&state, cx), both);
+            release(end, 3, cx);
+            assert_eq!(selected(&state, cx), both);
+        }
+
         /// Inline code lays a paragraph out in pieces; the drag snaps the same.
         #[gpui::test]
         fn multi_click_drag_snaps_across_inline_code(cx: &mut TestAppContext) {
