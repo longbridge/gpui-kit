@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName,
+    ActiveTheme as _, IconName, SelectionChange,
     button::Button,
     dock::PanelControl,
     h_flex,
@@ -32,6 +32,7 @@ pub(crate) fn init(cx: &mut App) {
 pub struct TreeStory {
     tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[cfg(target_family = "wasm")]
@@ -144,13 +145,20 @@ impl TreeStory {
     }
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tree_state = cx.new(|cx| TreeState::new(cx));
+        let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true));
+        let selection_events = tree_state.read(cx).selection_events().clone();
+        let _subscriptions = vec![
+            cx.subscribe(&selection_events, |_, _, _: &SelectionChange, cx| {
+                cx.notify()
+            }),
+        ];
 
         Self::load_files(tree_state.clone(), PathBuf::from("./"), cx);
 
         Self {
             tree_state,
             items: Vec::new(),
+            _subscriptions,
         }
     }
 
@@ -331,6 +339,10 @@ impl Render for TreeStory {
                                     )
                                     .children(self.tree_state.read(cx).selected_item().map(
                                         |item| Label::new("Selected:").secondary(item.id.clone()),
+                                    ))
+                                    .child(format!(
+                                        "{} selected",
+                                        self.tree_state.read(cx).selected_indices().len()
                                     )),
                             ),
                     ),

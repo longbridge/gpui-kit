@@ -17,6 +17,12 @@ pub trait Selectable: Sized {
         self
     }
 
+    /// Tells a selected item whether the items drawn right before and after
+    /// it are selected too, so a run of selected items can draw as one block.
+    fn selected_neighbors(self, _previous: bool, _next: bool) -> Self {
+        self
+    }
+
     /// Sets the open state a popover, menu or dropdown holds on its trigger
     /// while it is open.
     ///

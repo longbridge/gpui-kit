@@ -1,13 +1,16 @@
-use gpui_base::TestSupportExt as _;
+use gpui_base::{SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _};
 use std::{ops::Range, time::Duration};
 
 use crate::{
-    ActiveTheme, ElementExt, Icon, IconName, StyleSized as _, StyledExt, VirtualListScrollHandle,
+    ActiveTheme, ElementExt, Icon, IconName, SelectionKey, StyleSized as _, StyledExt,
+    VirtualListScrollHandle,
     actions::{
-        Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
-        SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
+        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
     },
     h_flex,
+    input::SelectAll,
     menu::{ContextMenuExt, PopupMenu},
     scroll::{ScrollableMask, Scrollbar},
     v_flex,
@@ -332,6 +335,43 @@ fn visible_scrollable_col_range(
     first..last.max(first)
 }
 
+/// The rows of a table, in display order, as rows of a [`SelectionModel`].
+struct TableRows<'a, D> {
+    delegate: &'a D,
+    count: usize,
+    cx: &'a App,
+}
+
+impl<'a, D: TableDelegate> TableRows<'a, D> {
+    fn new(delegate: &'a D, cx: &'a App) -> Self {
+        Self {
+            delegate,
+            count: delegate.rows_count(cx),
+            cx,
+        }
+    }
+}
+
+impl<D: TableDelegate> SelectionSource for TableRows<'_, D> {
+    fn row_count(&self) -> usize {
+        self.count
+    }
+
+    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+        self.delegate.row_key(row, self.cx)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct HeaderCell {
+    pub label: SharedString,
+    pub width: Pixels,
+    col_span: usize,
+    is_leaf: bool,
+    leaf_col_ix: Option<usize>,
+    start_leaf_col_ix: usize,
+}
+
 /// The state for [`DataTable`].
 ///
 /// # Selection Modes
@@ -381,16 +421,6 @@ fn visible_scrollable_col_range(
 ///     }
 /// });
 /// ```
-#[derive(Clone)]
-pub(crate) struct HeaderCell {
-    pub label: SharedString,
-    pub width: Pixels,
-    col_span: usize,
-    is_leaf: bool,
-    leaf_col_ix: Option<usize>,
-    start_leaf_col_ix: usize,
-}
-
 pub struct TableState<D: TableDelegate> {
     focus_handle: FocusHandle,
     delegate: D,
@@ -462,7 +492,14 @@ pub struct TableState<D: TableDelegate> {
     pub vertical_scroll_handle: UniformListScrollHandle,
     pub horizontal_scroll_handle: VirtualListScrollHandle,
 
+    /// The selected row, or with [`Self::multiple`] the lead row the
+    /// keyboard moves from, selected or not.
     selected_row: Option<usize>,
+    /// The selected rows; used only with [`Self::multiple`].
+    selection: SelectionModel,
+    /// The row count `selection` last saw, to tell it when rows change.
+    selection_rows_count: usize,
+    selection_events: Entity<SelectionEvents>,
     selection_mode: SelectionMode,
     right_clicked_row: Option<usize>,
     right_clicked_cell: Option<(usize, usize)>,
@@ -518,6 +555,9 @@ where
             vertical_scroll_handle: UniformListScrollHandle::new(),
             selection_mode: SelectionMode::Row,
             selected_row: None,
+            selection: SelectionModel::new(),
+            selection_rows_count: 0,
+            selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_row: None,
             right_clicked_cell: None,
             selected_col: None,
@@ -549,6 +589,14 @@ where
 
         this.prepare_col_groups(cx);
         this
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// row selection changes; read it with [`Self::selected_rows`].
+    ///
+    /// [`SelectionChange`]: gpui_base::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
     }
 
     /// Returns a reference to the delegate.
@@ -608,6 +656,316 @@ where
     pub fn row_selectable(mut self, row_selectable: bool) -> Self {
         self.row_selectable = row_selectable;
         self
+    }
+
+    /// Allows more than one selected row, default is `false`. Columns and
+    /// cells stay single-selection.
+    ///
+    /// A secondary-click (⌘ on macOS, Ctrl elsewhere) adds or removes a row,
+    /// Shift-click and Shift with the arrow, Home, End and Page keys select a
+    /// range, ⌘A / Ctrl+A selects every row, and Escape clears the
+    /// selection. [`Self::select_on_modifier_click`] is ignored.
+    ///
+    /// Implement [`TableDelegate::row_key`] to keep the selection on its rows
+    /// when they are sorted or filtered.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.selection.set_multiple(multiple);
+        self
+    }
+
+    pub(super) fn is_multiple(&self) -> bool {
+        self.selection.is_multiple()
+    }
+
+    /// The selected rows in display order.
+    ///
+    /// O(rows) with [`TableDelegate::row_key`] or after selecting all; use
+    /// [`Self::selected_row_count`] or [`Self::is_row_selected`] when a count
+    /// or a membership test is enough.
+    pub fn selected_rows(&self, cx: &App) -> Vec<usize> {
+        if !self.is_multiple() {
+            return self.selected_row().into_iter().collect();
+        }
+        if !self.selection_mode.is_row() {
+            return Vec::new();
+        }
+        self.selection
+            .selected_rows(&TableRows::new(&self.delegate, cx))
+    }
+
+    /// Replaces the selected rows; the first becomes the anchor of the next
+    /// Shift range and the last the lead. Without [`Self::multiple`] only
+    /// the last row is selected.
+    ///
+    /// Like [`Self::set_selected_row`], this does not scroll.
+    pub fn set_selected_rows(
+        &mut self,
+        rows: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows_count = self.delegate.rows_count(cx);
+        let rows = rows.into_iter().filter(|row_ix| *row_ix < rows_count);
+        if !self.is_multiple() {
+            match rows.last() {
+                Some(row_ix) => self.set_selected_row(row_ix, cx),
+                None => self.clear_selection(cx),
+            }
+            return;
+        }
+        let changed = self.update_selection(cx, |selection, table_rows| {
+            selection.select_rows(rows, table_rows)
+        });
+        let mode_changed = !self.selection_mode.is_row();
+        self.selection_mode = SelectionMode::Row;
+        self.sync_lead(cx);
+        if let Some(row_ix) = self.selected_row() {
+            cx.emit(TableEvent::SelectRow(row_ix));
+        }
+        self.selection_changed(changed, mode_changed, cx);
+    }
+
+    /// Whether the row at `row_ix` is selected, in O(1).
+    ///
+    /// Use it to target a context menu: when the right-clicked row is
+    /// selected, act on every selected row; otherwise on that row alone.
+    pub fn is_row_selected(&self, row_ix: usize, cx: &App) -> bool {
+        if !self.is_multiple() {
+            return self.selected_row() == Some(row_ix);
+        }
+        self.selection_mode.is_row()
+            && self
+                .selection
+                .is_row_selected(row_ix, || self.delegate.row_key(row_ix, cx))
+    }
+
+    /// The number of selected rows, always `selected_rows(cx).len()`.
+    ///
+    /// O(1), also after selecting all. With [`TableDelegate::row_key`], the
+    /// first call after [`Self::refresh`] reads every row key once. Rows
+    /// filtered out are not counted, though they stay selected.
+    pub fn selected_row_count(&self, cx: &App) -> usize {
+        if !self.is_multiple() {
+            return usize::from(self.selected_row().is_some());
+        }
+        if self.selection_mode.is_row() {
+            self.selection
+                .selected_count(&TableRows::new(&self.delegate, cx))
+        } else {
+            0
+        }
+    }
+
+    /// Runs `change` on the multiple selection with the current rows,
+    /// telling the selection first when the rows changed. Returns whether
+    /// the selection, anchor or lead changed.
+    fn update_selection(
+        &mut self,
+        cx: &App,
+        change: impl FnOnce(&mut SelectionModel, &TableRows<'_, D>) -> bool,
+    ) -> bool {
+        let rows = TableRows::new(&self.delegate, cx);
+        let mut changed = false;
+        if rows.count != self.selection_rows_count {
+            self.selection_rows_count = rows.count;
+            changed |= self.selection.invalidate_rows(rows.count);
+        }
+        if rows.count > 0 {
+            let keyed = self.delegate.row_key(0, cx).is_some();
+            if keyed != self.selection.is_keyed() {
+                changed |= self.selection.set_keyed(keyed, &rows);
+            }
+        }
+        changed | change(&mut self.selection, &rows)
+    }
+
+    /// Takes the lead row from the multiple selection, finding it again by
+    /// key after the rows changed.
+    fn sync_lead(&mut self, cx: &App) {
+        self.selected_row = self.selection.lead_row(&TableRows::new(&self.delegate, cx));
+    }
+
+    /// Tells the multiple selection that the rows were sorted, filtered,
+    /// added or removed.
+    fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.is_multiple() {
+            return;
+        }
+        let rows_count = self.delegate.rows_count(cx);
+        self.selection_rows_count = rows_count;
+        let changed = self.selection.invalidate_rows(rows_count);
+        self.sync_lead(cx);
+        if changed {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+        }
+    }
+
+    fn selection_changed(&mut self, changed: bool, repaint: bool, cx: &mut Context<Self>) {
+        if changed {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+        }
+        if changed || repaint {
+            cx.notify();
+        }
+    }
+
+    /// Changes the multiple selection and moves the lead to `row_ix`, as a
+    /// click or a key does.
+    fn change_selection(
+        &mut self,
+        row_ix: usize,
+        scroll: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut SelectionModel, &TableRows<'_, D>) -> bool,
+    ) {
+        let is_down = self.selected_row.is_none_or(|lead| row_ix > lead);
+        let changed = self.update_selection(cx, change);
+        let mode_changed = !self.selection_mode.is_row();
+        self.selection_mode = SelectionMode::Row;
+        self.selected_row = Some(row_ix);
+        let right_clicked = self.right_clicked_row.take().is_some();
+        if scroll {
+            self.scroll_body_to_row(
+                row_ix,
+                if is_down {
+                    ScrollStrategy::Bottom
+                } else {
+                    ScrollStrategy::Top
+                },
+                cx,
+            );
+        }
+        cx.emit(TableEvent::SelectRow(row_ix));
+        cx.emit(TableEvent::RightClickedRow(None));
+        self.selection_changed(changed, mode_changed || right_clicked, cx);
+    }
+
+    /// Empties a multiple selection, as selecting a column or a cell does.
+    fn clear_rows(&mut self, cx: &mut Context<Self>) {
+        if self.is_multiple() && self.selection.clear(&TableRows::new(&self.delegate, cx)) {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+        }
+    }
+
+    /// A click on a row or its header cell.
+    fn click_row(&mut self, e: &ClickEvent, row_ix: usize, cx: &mut Context<Self>) {
+        if !self.is_multiple() {
+            if self.selects_row_on_click(e, cx) {
+                self.select_row(row_ix, true, cx);
+            }
+            return;
+        }
+        let modifiers = e.modifiers();
+        let secondary = modifiers.secondary(cx);
+        self.change_selection(row_ix, true, cx, |selection, rows| {
+            if modifiers.shift {
+                selection.extend_to(row_ix, secondary, rows)
+            } else if secondary {
+                selection.toggle(row_ix, rows)
+            } else {
+                selection.select_only(row_ix, rows)
+            }
+        });
+    }
+
+    /// Moves the lead of a multiple row selection to the row `target` picks
+    /// from the lead and the row count, selecting the range from the anchor.
+    fn extend_selection(
+        &mut self,
+        cx: &mut Context<Self>,
+        target: impl FnOnce(&Self, usize, usize, &App) -> usize,
+    ) {
+        if !self.row_selectable || !self.selection_mode.is_row() {
+            return;
+        }
+        let rows_count = self.delegate.rows_count(cx);
+        if rows_count == 0 {
+            return;
+        }
+        self.sync_lead(cx);
+        let row_ix = match self.selected_row {
+            Some(lead) => target(self, lead.min(rows_count - 1), rows_count, cx),
+            None => 0,
+        };
+        self.change_selection(row_ix, true, cx, |selection, rows| {
+            selection.extend_to(row_ix, false, rows)
+        });
+    }
+
+    pub(super) fn action_extend_up(
+        &mut self,
+        _: &ExtendSelectionUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |_, lead, _, _| lead.saturating_sub(1));
+    }
+
+    pub(super) fn action_extend_down(
+        &mut self,
+        _: &ExtendSelectionDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |_, lead, rows_count, _| (lead + 1).min(rows_count - 1));
+    }
+
+    pub(super) fn action_extend_to_first(
+        &mut self,
+        _: &ExtendSelectionToFirst,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |_, _, _, _| 0);
+    }
+
+    pub(super) fn action_extend_to_last(
+        &mut self,
+        _: &ExtendSelectionToLast,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |_, _, rows_count, _| rows_count - 1);
+    }
+
+    pub(super) fn action_extend_page_up(
+        &mut self,
+        _: &ExtendSelectionPageUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |this, lead, _, cx| {
+            lead.saturating_sub(this.page_item_count(cx))
+        });
+    }
+
+    pub(super) fn action_extend_page_down(
+        &mut self,
+        _: &ExtendSelectionPageDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(cx, |this, lead, rows_count, cx| {
+            (lead + this.page_item_count(cx)).min(rows_count - 1)
+        });
+    }
+
+    pub(super) fn action_select_all(
+        &mut self,
+        _: &SelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.row_selectable {
+            cx.propagate();
+            return;
+        }
+        let changed = self.update_selection(cx, |selection, rows| selection.select_all(rows));
+        let mode_changed = !self.selection_mode.is_row();
+        self.selection_mode = SelectionMode::Row;
+        self.selection_changed(changed, mode_changed, cx);
     }
 
     /// Set whether a row click with the secondary modifier or Shift held
@@ -715,6 +1073,7 @@ where
     /// When we update columns or rows, we need to refresh the table.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.prepare_col_groups(cx);
+        self.rows_changed(cx);
     }
 
     /// Scroll to the row at the given index.
@@ -814,8 +1173,18 @@ where
     ///
     /// `Some` only when a row itself is selected; a selected cell does not
     /// count, see [`TableState::selection`].
+    ///
+    /// With [`Self::multiple`], the lead row while it is selected; see
+    /// [`Self::selected_rows`] for every selected row.
     pub fn selected_row(&self) -> Option<usize> {
-        self.selected_row.filter(|_| self.selection_mode.is_row())
+        self.selected_row.filter(|_| {
+            self.selection_mode.is_row()
+                && (!self.is_multiple()
+                    || self
+                        .selection
+                        .lead()
+                        .is_some_and(|lead| self.selection.contains(lead)))
+        })
     }
 
     /// Sets the selected row to the given index.
@@ -827,6 +1196,12 @@ where
     }
 
     pub(super) fn select_row(&mut self, row_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+        if self.is_multiple() {
+            self.change_selection(row_ix, scroll, cx, |selection, rows| {
+                selection.select_only(row_ix, rows)
+            });
+            return;
+        }
         let is_down = match self.selected_row {
             Some(selected_row) => row_ix > selected_row,
             None => true,
@@ -888,6 +1263,7 @@ where
     }
 
     fn select_col(&mut self, col_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+        self.clear_rows(cx);
         self.selection_mode = SelectionMode::Column;
         self.selected_col = Some(col_ix);
         if scroll {
@@ -933,6 +1309,7 @@ where
     }
 
     fn select_cell(&mut self, row_ix: usize, col_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+        self.clear_rows(cx);
         self.selection_mode = SelectionMode::Cell;
         self.selected_cell = Some((row_ix, col_ix));
         self.right_clicked_cell = None;
@@ -961,6 +1338,7 @@ where
 
     /// Clear the selection of the table.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.clear_rows(cx);
         self.selection_mode = SelectionMode::Row;
         self.selected_row = None;
         self.selected_col = None;
@@ -1218,9 +1596,7 @@ where
         }
 
         cx.stop_propagation();
-        if self.selects_row_on_click(e, cx) {
-            self.select_row(row_ix, true, cx);
-        }
+        self.click_row(e, row_ix, cx);
 
         if e.click_count() == 2 {
             cx.emit(TableEvent::DoubleClickedRow(row_ix));
@@ -1299,8 +1675,8 @@ where
         }
     }
 
-    fn has_selection(&self) -> bool {
-        self.selection() != TableSelection::None
+    fn has_selection(&self, cx: &App) -> bool {
+        self.selection() != TableSelection::None || self.selected_row_count(cx) > 0
     }
 
     /// Whether column `col_ix` participates in selection, see
@@ -1361,7 +1737,7 @@ where
     }
 
     pub(super) fn action_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_selection() {
+        if self.has_selection(cx) {
             self.clear_selection(cx);
             return;
         }
@@ -1400,6 +1776,9 @@ where
         // Row selection mode
         if !self.row_selectable {
             return;
+        }
+        if self.is_multiple() {
+            self.sync_lead(cx);
         }
         let mut selected_row = self.selected_row.unwrap_or(0);
         if selected_row > 0 {
@@ -1445,6 +1824,9 @@ where
         // Row selection mode
         if !self.row_selectable {
             return;
+        }
+        if self.is_multiple() {
+            self.sync_lead(cx);
         }
         let selected_row = match self.selected_row {
             Some(selected_row) if selected_row < rows_count.saturating_sub(1) => selected_row + 1,
@@ -1567,6 +1949,9 @@ where
         if !self.row_selectable {
             return;
         }
+        if self.is_multiple() {
+            self.sync_lead(cx);
+        }
         let current = self.selected_row.unwrap_or(0);
         let target = current.saturating_sub(step);
         self.select_row(target, true, cx);
@@ -1601,6 +1986,9 @@ where
         // Row selection mode
         if !self.row_selectable {
             return;
+        }
+        if self.is_multiple() {
+            self.sync_lead(cx);
         }
         let current = self.selected_row.unwrap_or(0);
         let max_row = rows_count.saturating_sub(1);
@@ -1820,6 +2208,7 @@ where
                 (None, sort) => columns.push((column.key.clone(), sort)),
             }
             self.delegate.perform_multi_sort(columns, window, cx);
+            self.rows_changed(cx);
             cx.notify();
             return;
         }
@@ -1836,6 +2225,7 @@ where
         }
 
         self.delegate_mut().perform_sort(col_ix, sort, window, cx);
+        self.rows_changed(cx);
 
         cx.notify();
     }
@@ -2317,9 +2707,7 @@ where
                 this.when(self.row_selectable, |this| {
                     this.on_click(cx.listener(move |table, e: &ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        if table.selects_row_on_click(e, cx) {
-                            table.select_row(row_ix, true, cx);
-                        }
+                        table.click_row(e, row_ix, cx);
                     }))
                 })
             })
@@ -3067,9 +3455,16 @@ where
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_stripe_row = self.options.stripe && row_ix % 2 != 0;
-        // `selected_row()` is `None` outside row mode, so a selected cell or
-        // column never highlights its row.
-        let is_selected = self.selected_row() == Some(row_ix);
+        // Outside row mode no row is selected, so a selected cell or column
+        // never highlights its row.
+        let is_selected = self.is_row_selected(row_ix, cx);
+        // The lead of a multiple selection takes the keyboard focus, selected
+        // or not; a single selection is its own lead.
+        let is_lead = if self.is_multiple() {
+            self.selection_mode.is_row() && self.selected_row == Some(row_ix)
+        } else {
+            is_selected
+        };
         let row_height = self.options.size.table_row_height();
 
         if row_ix < rows_count {
@@ -3091,12 +3486,12 @@ where
                 .aria_row_index(row_ix + 1)
                 .when_some(label, |this, label| this.aria_label(label))
                 .aria_selected(is_selected)
-                // While the table has focus, the selected row is the focused
-                // node for assistive technology.
-                .when(
-                    is_selected && self.focus_handle.is_focused(window),
-                    |this| this.aria_active_descendant(),
-                )
+                // While the table has focus, the selected row (the lead of a
+                // multiple selection) is the focused node for assistive
+                // technology.
+                .when(is_lead && self.focus_handle.is_focused(window), |this| {
+                    this.aria_active_descendant()
+                })
                 .h_flex()
                 .w_full()
                 .h(row_height)
@@ -3155,6 +3550,28 @@ where
                     };
                     this.bg(bg)
                 })
+                // The lead of a multiple selection, outlined while the table
+                // has focus unless it is the only selected row.
+                .when(
+                    self.is_multiple()
+                        && is_lead
+                        && self.right_clicked_row != Some(row_ix)
+                        && !(is_selected
+                            && self
+                                .selection
+                                .selected_count(&TableRows::new(&self.delegate, cx))
+                                == 1)
+                        && self.focus_handle.is_focused(window),
+                    |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_1()
+                                .border_color(cx.theme().ring),
+                        )
+                    },
+                )
                 // Row right click row style
                 .when(self.right_clicked_row == Some(row_ix), |this| {
                     this.border_color(gpui::transparent_white()).child(
@@ -3399,6 +3816,14 @@ where
         let scrollable_cols = self.scrollable_cols();
         let rows_count = self.delegate.rows_count(cx);
         let loading = self.delegate.loading(cx);
+        if self.is_multiple() && rows_count != self.selection_rows_count {
+            self.selection_rows_count = rows_count;
+            if self.selection.invalidate_rows(rows_count) {
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
+            }
+            self.sync_lead(cx);
+        }
 
         let row_height = self.options.size.table_row_height();
         let total_height = self
@@ -4956,5 +5381,465 @@ mod tests {
                 assert_eq!(table.selected_row(), Some(1));
             })
             .unwrap();
+    }
+
+    mod multiple_selection {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui::{
+            Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window, div,
+        };
+
+        use super::*;
+        use crate::{
+            SelectionChange,
+            table::{Column, DataTable},
+        };
+
+        struct SelectDelegate {
+            ids: Vec<u64>,
+            keyed: bool,
+            key_calls: Rc<Cell<usize>>,
+        }
+
+        impl SelectDelegate {
+            fn new(rows: usize, keyed: bool) -> Self {
+                Self {
+                    ids: (0..rows as u64).collect(),
+                    keyed,
+                    key_calls: Rc::default(),
+                }
+            }
+        }
+
+        impl TableDelegate for SelectDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                1
+            }
+            fn rows_count(&self, _: &App) -> usize {
+                self.ids.len()
+            }
+            fn column(&self, _: usize, _: &App) -> Column {
+                Column::new("id", "Id")
+            }
+            fn row_key(&self, row_ix: usize, _: &App) -> Option<SelectionKey> {
+                self.key_calls.set(self.key_calls.get() + 1);
+                if self.keyed {
+                    self.ids.get(row_ix).map(|id| SelectionKey::from(*id))
+                } else {
+                    None
+                }
+            }
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct SelectTable {
+            table: Entity<TableState<SelectDelegate>>,
+            events: Rc<Cell<usize>>,
+            _subscription: gpui::Subscription,
+        }
+
+        impl Render for SelectTable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(400.))
+                    .h(px(300.))
+                    .child(DataTable::new(&self.table))
+            }
+        }
+
+        /// Opens a painted table and returns it with a count of its
+        /// selection change events.
+        fn open_table(
+            cx: &mut TestAppContext,
+            delegate: SelectDelegate,
+            multiple: bool,
+        ) -> (
+            Entity<TableState<SelectDelegate>>,
+            Rc<Cell<usize>>,
+            &mut VisualTestContext,
+        ) {
+            cx.update(crate::init);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let table = cx.new(|cx| TableState::new(delegate, window, cx).multiple(multiple));
+                let events = Rc::new(Cell::new(0));
+                let selection_events = table.read(cx).selection_events().clone();
+                let _subscription = cx.subscribe(&selection_events, {
+                    let events = events.clone();
+                    move |_, _, _: &SelectionChange, _| events.set(events.get() + 1)
+                });
+                SelectTable {
+                    table,
+                    events,
+                    _subscription,
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (table, events) =
+                view.read_with(cx, |view, _| (view.table.clone(), view.events.clone()));
+            (table, events, cx)
+        }
+
+        #[cfg(feature = "test-support")]
+        fn click_row(cx: &mut VisualTestContext, row_ix: usize, modifiers: Modifiers) {
+            let center = cx
+                .update(|window, _| {
+                    gpui_base::test_support::find(window, &[], &("row", row_ix).into())
+                })
+                .expect("the row is painted")
+                .bounds()
+                .center();
+            cx.simulate_click(center, modifiers);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        fn act(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<SelectDelegate>>,
+            f: impl FnOnce(
+                &mut TableState<SelectDelegate>,
+                &mut Window,
+                &mut Context<TableState<SelectDelegate>>,
+            ),
+        ) -> Vec<usize> {
+            cx.update(|window, cx| table.update(cx, |table, cx| f(table, window, cx)));
+            table.read_with(cx, |table, cx| table.selected_rows(cx))
+        }
+
+        #[cfg(feature = "test-support")]
+        #[gpui::test]
+        fn modifier_clicks_toggle_and_extend_rows(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(8, false), true);
+            let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+            let selected = |cx: &mut VisualTestContext| {
+                table.read_with(cx, |table, cx| table.selected_rows(cx))
+            };
+
+            click_row(cx, 1, Modifiers::default());
+            assert_eq!(selected(cx), vec![1]);
+            click_row(cx, 3, secondary);
+            assert_eq!(selected(cx), vec![1, 3]);
+            click_row(cx, 5, Modifiers::shift());
+            assert_eq!(selected(cx), vec![3, 4, 5], "Shift replaces with the range");
+            let secondary_shift = Modifiers {
+                shift: true,
+                ..secondary
+            };
+            click_row(cx, 0, secondary);
+            click_row(cx, 1, secondary_shift);
+            assert_eq!(selected(cx), vec![0, 1, 3, 4, 5], "secondary+Shift adds");
+            click_row(cx, 0, secondary);
+            assert_eq!(selected(cx), vec![1, 3, 4, 5]);
+            table.read_with(cx, |table, cx| {
+                assert_eq!(table.selected_row(), None, "the lead was removed");
+                assert!(table.is_row_selected(4, cx));
+                assert_eq!(table.selected_row_count(cx), 4);
+            });
+
+            click_row(cx, 6, Modifiers::default());
+            assert_eq!(selected(cx), vec![6]);
+            assert_eq!(
+                table.read_with(cx, |table, _| table.selected_row()),
+                Some(6)
+            );
+        }
+
+        #[gpui::test]
+        fn shift_keys_extend_from_the_anchor_and_escape_clears(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(20, false), true);
+
+            act(cx, &table, |table, _, cx| table.set_selected_row(5, cx));
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_extend_down(&ExtendSelectionDown, window, cx);
+                    table.action_extend_down(&ExtendSelectionDown, window, cx);
+                }),
+                vec![5, 6, 7]
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_extend_up(&ExtendSelectionUp, window, cx);
+                    table.action_extend_up(&ExtendSelectionUp, window, cx);
+                    table.action_extend_up(&ExtendSelectionUp, window, cx);
+                }),
+                vec![4, 5],
+                "the range turns over the anchor"
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_extend_to_first(&ExtendSelectionToFirst, window, cx)
+                }),
+                (0..=5).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_extend_to_last(&ExtendSelectionToLast, window, cx)
+                }),
+                (5..20).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_select_prev(&SelectUp, window, cx)
+                }),
+                vec![18],
+                "a plain arrow selects only the next row"
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_select_all(&SelectAll, window, cx)
+                }),
+                (0..20).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                act(cx, &table, |table, window, cx| table
+                    .action_cancel(&Cancel, window, cx)),
+                Vec::<usize>::new()
+            );
+            assert_eq!(
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
+                0
+            );
+        }
+
+        #[gpui::test]
+        fn filtered_rows_keep_their_selection_but_are_not_counted(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(10, true), true);
+            let count = |cx: &mut VisualTestContext| {
+                table.read_with(cx, |table, cx| table.selected_row_count(cx))
+            };
+            act(cx, &table, |table, window, cx| {
+                table.action_select_all(&SelectAll, window, cx);
+                for row_ix in [7, 8, 9] {
+                    table.change_selection(row_ix, false, cx, |selection, rows| {
+                        selection.toggle(row_ix, rows)
+                    });
+                }
+            });
+            assert_eq!(count(cx), 7);
+
+            // A filter leaves four selected rows.
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = vec![0, 2, 4, 6];
+                table.refresh(cx);
+            });
+            assert_eq!(selected, vec![0, 1, 2, 3]);
+            assert_eq!(count(cx), 4);
+
+            // Clearing it shows every earlier selection again.
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = (0..10).collect();
+                table.refresh(cx);
+            });
+            assert_eq!(selected, (0..7).collect::<Vec<_>>());
+            assert_eq!(count(cx), 7);
+
+            // Deleting selected rows takes them out of the count.
+            act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids = vec![7, 8, 9];
+                table.refresh(cx);
+            });
+            assert_eq!(count(cx), 0);
+        }
+
+        #[gpui::test]
+        fn clearing_the_rows_selects_no_row(cx: &mut TestAppContext) {
+            let (table, events, cx) = open_table(cx, SelectDelegate::new(10, false), true);
+            let select_rows = Rc::new(Cell::new(0));
+            cx.update(|_, cx| {
+                let select_rows = select_rows.clone();
+                cx.subscribe(&table, move |_, event: &TableEvent, _| {
+                    if matches!(event, TableEvent::SelectRow(_)) {
+                        select_rows.set(select_rows.get() + 1);
+                    }
+                })
+                .detach();
+            });
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([2, 4], cx)
+            });
+            assert_eq!(select_rows.get(), 1);
+            let selected = act(cx, &table, |table, _, cx| table.set_selected_rows([], cx));
+            assert!(selected.is_empty());
+            assert_eq!(select_rows.get(), 1, "nothing is selected");
+            assert_eq!(events.get(), 2);
+            assert_eq!(table.read_with(cx, |table, _| table.selected_row()), None);
+        }
+
+        #[gpui::test]
+        fn keyed_rows_keep_their_selection_through_sorting(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(6, true), true);
+
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([1, 2, 4], cx)
+            });
+            // Reverse the rows, as a sort would: ids 1, 2 and 4 move to rows
+            // 4, 3 and 1.
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids.reverse();
+                table.refresh(cx);
+            });
+            assert_eq!(selected, vec![1, 3, 4]);
+            table.read_with(cx, |table, cx| {
+                assert_eq!(table.selected_row(), Some(1), "the lead follows id 4");
+                assert!(table.is_row_selected(3, cx));
+                assert!(!table.is_row_selected(2, cx));
+            });
+
+            // Shift extends from the anchor, which followed id 1 to row 4.
+            assert_eq!(
+                act(cx, &table, |table, window, cx| {
+                    table.action_extend_down(&ExtendSelectionDown, window, cx)
+                }),
+                vec![2, 3, 4]
+            );
+
+            // Unkeyed rows keep their positions instead.
+            let (table, _, cx) = open_table(cx, SelectDelegate::new(6, false), true);
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([1, 2], cx)
+            });
+            let selected = act(cx, &table, |table, _, cx| {
+                table.delegate_mut().ids.reverse();
+                table.refresh(cx);
+            });
+            assert_eq!(selected, vec![1, 2]);
+        }
+
+        #[gpui::test]
+        fn selection_events_fire_only_when_the_selection_changes(cx: &mut TestAppContext) {
+            let (table, events, cx) = open_table(cx, SelectDelegate::new(10, false), true);
+
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_row(0, cx);
+                table.set_selected_row(0, cx);
+            });
+            assert_eq!(events.get(), 1, "selecting the selected row again");
+            act(cx, &table, |table, window, cx| {
+                table.action_select_prev(&SelectUp, window, cx);
+            });
+            assert_eq!(events.get(), 2, "Up from the first row loops to the last");
+            act(cx, &table, |table, window, cx| {
+                table.loop_selection = false;
+                table.action_select_next(&SelectDown, window, cx);
+                table.action_select_next(&SelectDown, window, cx);
+            });
+            assert_eq!(events.get(), 2, "Down on the last row without looping");
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([2, 3], cx);
+                table.set_selected_rows([2, 3], cx);
+            });
+            assert_eq!(events.get(), 3);
+            act(cx, &table, |table, window, cx| {
+                table.action_select_all(&SelectAll, window, cx);
+                table.action_select_all(&SelectAll, window, cx);
+            });
+            assert_eq!(events.get(), 4);
+            act(cx, &table, |table, window, cx| {
+                table.action_cancel(&Cancel, window, cx);
+                table.clear_selection(cx);
+            });
+            assert_eq!(events.get(), 5);
+        }
+
+        #[gpui::test]
+        fn select_all_on_a_million_rows_paints_only_visible_keys(cx: &mut TestAppContext) {
+            const ROWS: usize = 1_000_000;
+            let delegate = SelectDelegate::new(ROWS, true);
+            let key_calls = delegate.key_calls.clone();
+            let (table, _, cx) = open_table(cx, delegate, true);
+            let draw = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+
+            act(cx, &table, |table, window, cx| {
+                table.set_selected_row(0, cx);
+                table.action_select_all(&SelectAll, window, cx);
+            });
+            assert_eq!(
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
+                ROWS
+            );
+
+            key_calls.set(0);
+            draw(cx);
+            let visible = table.read_with(cx, |table, _| table.visible_range().rows().len());
+            assert!(visible > 0);
+            // One read per painted row, which includes the few rows painted
+            // past the visible range, never a scan of the million rows.
+            assert!(
+                key_calls.get() <= visible * 2,
+                "a frame read {} keys for {visible} visible rows",
+                key_calls.get()
+            );
+
+            // Each Shift+Down step reads a bounded number of keys, however
+            // long the range grows.
+            cx.update(|window, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_selected_row(0, cx);
+                    key_calls.set(0);
+                    for _ in 0..1000 {
+                        table.action_extend_down(&ExtendSelectionDown, window, cx);
+                    }
+                })
+            });
+            assert!(
+                key_calls.get() <= 1000 * 4,
+                "1000 Shift+Down steps read {} keys",
+                key_calls.get()
+            );
+            assert_eq!(
+                table.read_with(cx, |table, cx| table.selected_row_count(cx)),
+                1001
+            );
+        }
+
+        #[gpui::test]
+        fn single_selection_reads_no_keys_and_emits_no_selection_events(cx: &mut TestAppContext) {
+            let delegate = SelectDelegate::new(10, true);
+            let key_calls = delegate.key_calls.clone();
+            let (table, events, cx) = open_table(cx, delegate, false);
+
+            act(cx, &table, |table, window, cx| {
+                table.set_selected_row(2, cx);
+                table.action_select_next(&SelectDown, window, cx);
+                table.focus_handle.focus(window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let select_all = if cx.update(|_, cx| cx.platform_info().is_mac()) {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            };
+            cx.simulate_keystrokes(&format!("shift-down {select_all}"));
+
+            table.read_with(cx, |table, cx| {
+                assert_eq!(table.selected_rows(cx), vec![3]);
+                assert_eq!(table.selection(), TableSelection::Row(3));
+                assert_eq!(table.selected_row_count(cx), 1);
+            });
+            assert_eq!(
+                key_calls.get(),
+                0,
+                "a single selection never reads row keys"
+            );
+            assert_eq!(events.get(), 0);
+
+            act(cx, &table, |table, _, cx| {
+                table.set_selected_rows([4, 7], cx)
+            });
+            assert_eq!(
+                table.read_with(cx, |table, _| table.selected_row()),
+                Some(7)
+            );
+        }
     }
 }
