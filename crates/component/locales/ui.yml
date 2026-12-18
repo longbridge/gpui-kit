@@ -776,6 +776,7 @@ Input:
   Whole Word:
     en: Whole Word
     ko: "단어 단위로 일치"
+    pt-BR: "Palavra inteira"
     zh-CN: 全字匹配
     zh-HK: 全字匹配
   Clear:
