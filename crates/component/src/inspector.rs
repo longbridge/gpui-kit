@@ -12,6 +12,8 @@ use lsp_types::{
     DiagnosticSeverity, Position, TextEdit,
 };
 use ropey::Rope;
+#[cfg(debug_assertions)]
+use rust_i18n::t;
 
 use crate::{
     ActiveTheme, IconName, Selectable, Sizable, TITLE_BAR_HEIGHT,
@@ -73,6 +75,10 @@ struct InspectorEditor {
 pub struct DivInspector {
     inspector_id: Option<InspectorElementId>,
     inspector_state: Option<DivInspectorState>,
+    #[cfg(debug_assertions)]
+    show_accessibility: bool,
+    #[cfg(debug_assertions)]
+    accessibility: Option<AccessibilityNode>,
     rust_state: InspectorEditor,
     json_state: InspectorEditor,
     /// Initial style before any edits
@@ -146,6 +152,10 @@ impl DivInspector {
         Self {
             inspector_id: None,
             inspector_state: None,
+            #[cfg(debug_assertions)]
+            show_accessibility: false,
+            #[cfg(debug_assertions)]
+            accessibility: None,
             rust_state,
             json_state,
             initial_style: Default::default(),
@@ -175,6 +185,10 @@ impl DivInspector {
         self.unconvertible_style = initial_style.subtract(&rust_style);
         self.inspector_id = Some(inspector_id);
         self.inspector_state = Some(state);
+        #[cfg(debug_assertions)]
+        {
+            self.accessibility = None;
+        }
         cx.notify();
     }
 
@@ -403,9 +417,134 @@ fn rust_to_style(mut style: StyleRefinement, source: &str) -> (StyleRefinement, 
     (style, diagnostics)
 }
 
+// GPUI includes node provenance only in debug builds, even with the inspector feature.
+#[cfg(debug_assertions)]
+#[derive(PartialEq)]
+struct AccessibilityNode {
+    role: SharedString,
+    label: Option<SharedString>,
+    focusable: bool,
+    focused: bool,
+}
+
+#[cfg(debug_assertions)]
+impl AccessibilityNode {
+    fn read(window: &Window, id: &InspectorElementId) -> Option<Self> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        // An anonymous child built by the same helper can share its parent's
+        // source and path. Only the first instance can own that node.
+        if id.instance_id != 0 {
+            return None;
+        }
+
+        let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json()?).ok()?;
+        let source = id.path.source_location.to_string();
+        // Both pinned GPUI backends hash GlobalElementId by writing the same
+        // u64 as the AccessKit ID. A leaf ID alone can repeat in different
+        // parents. Check the source too: anonymous divs inherit a parent's ID.
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        let path = hasher.hash_one(&id.path.global_id);
+        let (key, node) = tree["nodes"].as_object()?.iter().find(|(_, node)| {
+            node["source_location"] == source
+                && node["synthetic"] != true
+                && node["accesskit_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .is_some_and(|id| hasher.hash_one(id) == path)
+        })?;
+
+        let aria = &node["aria"];
+        Some(Self {
+            role: aria["role"].as_str()?.into(),
+            label: aria["label"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .map(SharedString::from),
+            focusable: aria["on_action"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "Focus")),
+            focused: tree["gpui_focus"].as_str() == Some(key.as_str()),
+        })
+    }
+
+    fn details(&self) -> DescriptionList {
+        let yes_no = |value| {
+            if value {
+                t!("Inspector.yes")
+            } else {
+                t!("Inspector.no")
+            }
+        };
+        DescriptionList::new()
+            .columns(1)
+            .bordered(false)
+            .item(t!("Inspector.role").as_ref(), self.role.clone(), 1)
+            .item(
+                t!("Inspector.name").as_ref(),
+                self.label
+                    .clone()
+                    .unwrap_or_else(|| t!("Inspector.unlabeled").into()),
+                1,
+            )
+            .item(
+                t!("Inspector.focusable").as_ref(),
+                yes_no(self.focusable).as_ref(),
+                1,
+            )
+            .item(
+                t!("Inspector.focused").as_ref(),
+                yes_no(self.focused).as_ref(),
+                1,
+            )
+    }
+}
+
 impl Render for DivInspector {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().size_full().gap_y_4().text_sm().when_some(
+        let panel = v_flex();
+        #[cfg(debug_assertions)]
+        let panel = panel.child(
+            crate::tab::TabBar::new("inspector-tabs")
+                .underline()
+                .selected_index(usize::from(self.show_accessibility))
+                .on_click(cx.listener(|this, ix: &usize, window, _| {
+                    this.show_accessibility = *ix == 1;
+                    this.accessibility = None;
+                    window.refresh();
+                }))
+                .child(t!("Inspector.styles").into_owned())
+                .child(t!("Inspector.accessibility").into_owned()),
+        );
+
+        #[cfg(debug_assertions)]
+        if self.show_accessibility {
+            let panel = panel.size_full().gap_y_4().text_sm();
+            if !_window.is_a11y_active() {
+                return panel.child(t!("Inspector.inactive").into_owned());
+            }
+            // The inspector renders before GPUI finishes this frame's tree.
+            // Refresh only when the selected node changes, including its focus.
+            cx.on_next_frame(_window, |this, window, _| {
+                if !this.show_accessibility || !window.is_a11y_active() {
+                    return;
+                }
+                let node = this
+                    .inspector_id
+                    .as_ref()
+                    .and_then(|id| AccessibilityNode::read(window, id));
+                if this.accessibility != node {
+                    this.accessibility = node;
+                    window.refresh();
+                }
+            });
+            return match &self.accessibility {
+                Some(node) => panel.child(node.details()),
+                None => panel.child(t!("Inspector.unmatched").into_owned()),
+            };
+        }
+
+        panel.size_full().gap_y_4().text_sm().when_some(
             self.inspector_state.as_ref(),
             |this, state| {
                 this.child(
@@ -488,8 +627,23 @@ fn render_inspector(
         inspector_element_id.map(|id| SharedString::new(format!("{}", id.path.source_location)));
     let element_global_id = inspector_element_id.map(|id| format!("{}", id.path.global_id));
 
-    v_flex()
-        .id("inspector")
+    let panel = v_flex().id("inspector");
+    // GPUI renders the inspector outside Base's Root key context. Let Tab
+    // leave the tab bar and adjacent controls after editor bindings run.
+    #[cfg(debug_assertions)]
+    let panel = panel.on_key_down(|event, window, cx| {
+        let key = &event.keystroke;
+        if key.key != "tab" || !key.modifiers.is_subset_of(&gpui::Modifiers::shift()) {
+            return;
+        }
+        if key.modifiers.shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        cx.stop_propagation();
+    });
+    panel
         .font_family(cx.theme().font_family.clone())
         .size_full()
         .bg(cx.theme().tokens.background)
@@ -639,6 +793,76 @@ mod tests {
     use gpui::{AbsoluteLength, DefiniteLength, Length, rems};
     use indoc::indoc;
     use lsp_types::Position;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn accessibility_matches_the_picked_path_and_tracks_focus(cx: &mut gpui::TestAppContext) {
+        use super::AccessibilityNode;
+        use gpui::{
+            Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+            Role, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+            prelude::FluentBuilder as _, px, size,
+        };
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Controls(FocusHandle);
+        impl Render for Controls {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // Even the anonymous child shares its parent's source location.
+                fn control() -> gpui::Div {
+                    div()
+                }
+                // Same source and leaf ID, but only the first control has a role.
+                div().flex().children((0..2usize).map(|ix| {
+                    div()
+                        .id(ix)
+                        .child(control().id("save").size(px(80.)).when(ix == 0, |this| {
+                            this.role(Role::Button)
+                                .aria_label("Save")
+                                .track_focus(&self.0)
+                                .child(control().size(px(20.)))
+                        }))
+                }))
+            }
+        }
+
+        let picked = Rc::new(RefCell::new(None));
+        let selected = picked.clone();
+        cx.update(|cx| {
+            cx.set_inspector_renderer(Box::new(move |inspector, _, _| {
+                *selected.borrow_mut() = inspector.active_element_id().cloned();
+                div().into_any_element()
+            }));
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Controls(cx.focus_handle().tab_stop(true)));
+        cx.simulate_resize(size(px(1000.), px(300.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.toggle_inspector(cx);
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(40.), px(40.)), cx);
+            window.draw(cx).clear(cx);
+            let node = |window: &Window| {
+                AccessibilityNode::read(window, picked.borrow().as_ref().unwrap())
+            };
+            let save = node(window).unwrap();
+            assert_eq!(save.role.as_str(), "Button");
+            assert_eq!(save.label.as_deref(), Some("Save"));
+            assert!(save.focusable && !save.focused);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            assert!(node(window).unwrap().focused);
+
+            window.simulate_mouse_move(point(px(10.), px(10.)), cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(picked.borrow().as_ref().unwrap().instance_id, 1);
+            assert!(node(window).is_none());
+
+            window.simulate_mouse_move(point(px(120.), px(40.)), cx);
+            window.draw(cx).clear(cx);
+            assert!(node(window).is_none());
+        });
+    }
 
     #[test]
     fn test_rust_to_style() {
