@@ -304,3 +304,21 @@ fn show_hover_without_a_provider_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(fixture.hover_range(cx), None);
     fixture.assert_editor(TEXT, cx);
 }
+
+/// An open popover lays out outside the editor row, so the row's gap does not
+/// narrow the text area while it is shown (#4858).
+#[gpui_kit::test]
+fn an_open_hover_keeps_the_text_area_width(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, Some(Docs::default()));
+    let width = |cx: &mut TestAppContext| {
+        fixture
+            .state
+            .read_with(cx, |state, _| state.input_bounds().size.width)
+    };
+    let before = width(cx);
+
+    fixture.press("ctrl-alt-h", cx);
+    assert!(fixture.popover_painted(cx));
+
+    assert_eq!(width(cx), before);
+}
