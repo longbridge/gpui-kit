@@ -33,21 +33,26 @@ fn caret_top(geometry: PrepaintCaretGeometry) -> Pixels {
 }
 
 /// Moves a popup that does not fit below the caret in `room` above it, when
-/// there is more room there.
+/// there is more room there, and one that would cross the right edge of
+/// `room` to the left.
 fn fit_popup_origin(
     anchor: Point<Pixels>,
-    popup_height: Pixels,
+    popup_size: Size<Pixels>,
     geometry: PrepaintCaretGeometry,
     room: Bounds<Pixels>,
 ) -> Point<Pixels> {
+    let x = anchor
+        .x
+        .min(room.right() - popup_size.width)
+        .max(room.left());
     let space_below = room.bottom() - anchor.y;
     let space_above = caret_top(geometry) - CARET_GAP - room.top();
-    if popup_height <= space_below || space_above <= space_below {
-        return anchor;
+    if popup_size.height <= space_below || space_above <= space_below {
+        return Point::new(x, anchor.y);
     }
     Point::new(
-        anchor.x,
-        (caret_top(geometry) - CARET_GAP - popup_height).max(room.top()),
+        x,
+        (caret_top(geometry) - CARET_GAP - popup_size.height).max(room.top()),
     )
 }
 
@@ -128,7 +133,7 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, room);
+        let origin = fit_popup_origin(anchor, size, geometry, room);
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }

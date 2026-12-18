@@ -147,6 +147,7 @@ struct CompletionEditor {
     readonly: bool,
     disabled: bool,
     docked_to_bottom: bool,
+    docked_to_right: bool,
 }
 
 impl Render for CompletionEditor {
@@ -157,6 +158,7 @@ impl Render for CompletionEditor {
             .flex()
             .flex_col()
             .when(self.docked_to_bottom, |this| this.justify_end())
+            .when(self.docked_to_right, |this| this.items_end())
             .child(Input::new(&self.other).id("other"))
             .child(
                 Editor::new(&self.state)
@@ -168,7 +170,8 @@ impl Render for CompletionEditor {
                         } else {
                             this.flex_1()
                         }
-                    }),
+                    })
+                    .when(self.docked_to_right, |this| this.w(px(60.))),
             )
     }
 }
@@ -210,6 +213,7 @@ impl Fixture {
                     readonly: false,
                     disabled: false,
                     docked_to_bottom: false,
+                    docked_to_right: false,
                     other: cx.new(|cx| InputState::new(window, cx)),
                     state: cx.new(|cx| {
                         let mut state = EditorState::new(window, cx).language("plaintext");
@@ -262,6 +266,14 @@ impl Fixture {
     fn dock_to_bottom(&self, cx: &mut TestAppContext) {
         self.view.update(cx, |view, cx| {
             view.docked_to_bottom = true;
+            cx.notify();
+        });
+        self.settle(cx);
+    }
+
+    fn dock_to_right(&self, cx: &mut TestAppContext) {
+        self.view.update(cx, |view, cx| {
+            view.docked_to_right = true;
             cx.notify();
         });
         self.settle(cx);
@@ -747,6 +759,30 @@ fn completion_popup_opens_above_the_caret_when_it_does_not_fit_below(cx: &mut Te
     assert!(
         (popup.bottom() - (caret_top - px(4.))).abs() < px(2.),
         "popup {popup:?} must sit just above the caret top {caret_top:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn completion_popup_shifts_left_when_it_does_not_fit_right(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.dock_to_right(cx);
+    fixture.start_completion(cx);
+
+    let (popup, _, _) = fixture.completion_and_caret(cx);
+    let viewport = cx
+        .update_window(fixture.handle.into(), |_, window, _| window.viewport_size())
+        .unwrap();
+    assert!(
+        popup.right() <= viewport.width,
+        "popup {popup:?} must stay inside the {viewport:?} viewport"
+    );
+    let caret_x = fixture.state.read_with(cx, |state, _| {
+        let (caret, _) = state.cursor_layout().expect("painted caret");
+        caret.origin.x
+    });
+    assert!(
+        popup.origin.x < caret_x - px(4.),
+        "popup {popup:?} must start left of the caret at {caret_x:?}"
     );
 }
 
