@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 500" width="100%" role="img" aria-labelledby="t d">
   <title id="t">One process, one thread for the VM, and four places memory lives</title>
-  <desc id="d">The host process contains a main thread and background workers. On the main thread the QuickJS VM, the snapshot it produces and GPUI's App sit in a row: a notify runs render once and fills the snapshot across a plain FFI call, and every frame after that replays the snapshot without re-entering the VM. Background workers handle timers and blocking I/O, then settle on the foreground executor without touching the VM. Memory splits four ways: the JavaScript heap capped at 256 MiB and freed by its own GC; the description arena owned by the snapshot that produced it, of which a view keeps two; the callback arena keyed by snapshot generation and retired with it; and GPUI's frame arena, which lasts exactly one draw.</desc>
+  <desc id="d">The host process contains a main thread and background workers. On the main thread the QuickJS VM, the snapshot it produces and GPUI's App sit in a row: a notify runs render once and fills the snapshot across a plain FFI call, and every frame after that replays the snapshot without re-entering the VM. Background workers handle timers and blocking I/O, then settle on the foreground executor without touching the VM. Memory splits four ways: the shared JavaScript heap and freed by its own GC; the description arena owned by the snapshot that produced it, of which a view keeps two; the callback arena keyed by snapshot generation and retired with it; and GPUI's frame arena, which lasts exactly one draw.</desc>
   <defs>
     <style>
       text{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
@@ -90,7 +90,7 @@
   <text class="h2 js" x="32" y="346">JavaScript heap</text>
   <text class="note" x="32" y="368">objects, closures,</text>
   <text class="note" x="32" y="384">module scope</text>
-  <text class="note mono" x="32" y="408">cap 256 MiB</text>
+  <text class="note mono" x="32" y="408">optional cap</text>
   <text class="note" x="32" y="432">freed by its own GC</text>
 
   <rect class="card" x="230" y="322" width="204" height="130" rx="8"/>
