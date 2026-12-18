@@ -297,6 +297,51 @@ impl NativeWebViewSurface {
     }
 }
 
+/// The webviews in GPUI windows, by the window that hosts them.
+#[cfg(feature = "gpui-fast")]
+#[derive(Default)]
+struct HostedWebViews(std::collections::HashMap<gpui::WindowId, Vec<std::rc::Weak<wry::WebView>>>);
+
+#[cfg(feature = "gpui-fast")]
+impl Global for HostedWebViews {}
+
+/// Detach `webview` from `window`'s X11 window tree when the window closes or the app quits.
+///
+/// GPUI destroys a closed window's X11 window, with every window inside it, after the
+/// window-closed observers run but before it releases the window's entities; on quit, after the
+/// quit observers run. The detach in [`NativeWebViewSurface::release`] would then come too late,
+/// so do it from the observers.
+#[cfg(feature = "gpui-fast")]
+pub(crate) fn detach_when_window_closes(webview: &Rc<wry::WebView>, window: &Window, cx: &mut App) {
+    if !cx.has_global::<HostedWebViews>() {
+        cx.set_global(HostedWebViews::default());
+        cx.on_window_closed(|cx, window_id| {
+            let Some(webviews) = cx.global_mut::<HostedWebViews>().0.remove(&window_id) else {
+                return;
+            };
+            for webview in webviews.iter().filter_map(std::rc::Weak::upgrade) {
+                detach_from_surface(&webview);
+            }
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            let hosted = std::mem::take(&mut cx.global_mut::<HostedWebViews>().0);
+            for webview in hosted.values().flatten().filter_map(std::rc::Weak::upgrade) {
+                detach_from_surface(&webview);
+            }
+            async {}
+        })
+        .detach();
+    }
+    let webviews = cx
+        .global_mut::<HostedWebViews>()
+        .0
+        .entry(window.window_handle().window_id())
+        .or_default();
+    webviews.retain(|webview| webview.strong_count() > 0);
+    webviews.push(Rc::downgrade(webview));
+}
+
 /// Move Wry's X11 window out of the composition surface window, unmapped, before the surface
 /// is removed.
 ///
