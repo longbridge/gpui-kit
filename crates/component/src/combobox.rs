@@ -87,7 +87,6 @@ struct ComboboxOptions {
     focus_ring_enabled: bool,
     trigger_icon: Option<Icon>,
     check_icon: Option<Icon>,
-    semantics_on_editor: bool,
 }
 
 impl Default for ComboboxOptions {
@@ -106,7 +105,6 @@ impl Default for ComboboxOptions {
             focus_ring_enabled: true,
             trigger_icon: None,
             check_icon: None,
-            semantics_on_editor: false,
         }
     }
 }
@@ -854,17 +852,6 @@ where
         self
     }
 
-    /// Let an editable trigger own the combo box semantics.
-    ///
-    /// The trigger editor carries the role and expanded state; the root keeps
-    /// keyboard opening and dismissal. Pair it with an editor that dispatches
-    /// [`gpui_base::actions::TogglePopup`] from its accessible click action,
-    /// as an input with a list does.
-    pub fn semantics_on_editor(mut self, on: bool) -> Self {
-        self.options.semantics_on_editor = on;
-        self
-    }
-
     /// Set the placeholder text for the search input.
     pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.options.search_placeholder = Some(placeholder.into());
@@ -968,7 +955,6 @@ where
         let render_trigger = self.render_trigger;
         let footer = self.footer;
         let empty = self.empty;
-        let semantics_on_editor = self.options.semantics_on_editor;
         let opts = self.options;
 
         self.state.update(cx, |this, _| {
@@ -1001,7 +987,6 @@ where
         BaseCombobox::new(self.id)
             .open(is_open)
             .disabled(disabled)
-            .semantics_on_editor(semantics_on_editor)
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
             .on_open_change(move |open, _, cx| {

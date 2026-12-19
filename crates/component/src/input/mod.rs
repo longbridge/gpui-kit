@@ -21,7 +21,6 @@ pub(crate) use clear_button::*;
 pub use content_type::*;
 #[cfg(not(feature = "tree-sitter"))]
 pub struct Tree;
-pub use gpui_base::actions::TogglePopup;
 pub use gpui_base::input::CursorBlink;
 /// The shared editing engine. Internal to the framework: components reach it
 /// through the concrete state of their control, never across the public API.

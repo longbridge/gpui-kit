@@ -29,8 +29,7 @@ actions!(
         ExtendSelectionToFirst,
         ExtendSelectionToLast,
         ExtendSelectionPageUp,
-        ExtendSelectionPageDown,
-        TogglePopup
+        ExtendSelectionPageDown
     ]
 );
 

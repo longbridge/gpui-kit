@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_base::{DeferredPopover, GlobalState};
 
-use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp, TogglePopup};
+use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
@@ -363,25 +363,6 @@ impl ListPopup {
                         if !showing(cx) {
                             return;
                         }
-                    }
-                    cx.stop_propagation();
-                }
-            })
-            .capture_action({
-                let (menu, input) = (menu.clone(), input.clone());
-                let showing = showing.clone();
-                move |_: &TogglePopup, window, cx| {
-                    if !editable {
-                        return;
-                    }
-                    if showing(cx) {
-                        menu.update(cx, |menu, cx| {
-                            menu.close(cx);
-                            cx.notify();
-                        });
-                    } else {
-                        let query = input.read(cx).value().trim().to_string();
-                        menu.update(cx, |menu, cx| menu.open_with(query, window, cx));
                     }
                     cx.stop_propagation();
                 }
