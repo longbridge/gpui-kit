@@ -128,8 +128,8 @@ fn materialize_factory_subtree(
 use smallvec::SmallVec;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, InteractiveElement, IntoElement,
-    Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, DefiniteLength, InteractiveElement,
+    IntoElement, Length, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 
@@ -157,7 +157,7 @@ pub(crate) use repeat::{build_view, forget_spins, show_spins_of, spin_layer, wak
 
 use crate::{
     capability::is_openable_url,
-    engine::ShellRuntime,
+    engine::{CallbackRegistrant, ShellRuntime},
     scroll::Scrollable,
     snapshot::RenderSnapshot,
     spec::{CallbackId, Component, SpecArena, SpecId, SpecNode, SpecOp},
@@ -416,6 +416,11 @@ struct Behavior {
     /// on an outside press through exactly this listener, and until now a
     /// script had no way to.
     on_mouse_down_out: Option<CallbackId>,
+    /// Paths dropped on this element: files dragged in from the desktop, or a
+    /// `drag_paths` source in the same window.
+    on_drop: Option<CallbackId>,
+    /// The paths this element offers when the pointer drags it.
+    drag_paths: Option<crate::DraggedPaths>,
     /// Wheel and trackpad scrolling over this element.
     on_scroll_wheel: Option<CallbackId>,
     /// A pinch-to-zoom gesture over this element.
@@ -484,6 +489,8 @@ struct Behavior {
     visible: Option<bool>,
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
+    /// Reports this element's laid-out size (border box) when it changes.
+    on_size_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// One handler for the whole list rather than one per row, and that is a
@@ -653,6 +660,8 @@ impl Behavior {
             || self.on_window_mouse_move.is_some()
             || !self.on_window_mouse_up.is_empty()
             || self.on_mouse_down_out.is_some()
+            || self.on_drop.is_some()
+            || self.drag_paths.is_some()
             || self.on_scroll_wheel.is_some()
             || self.on_pinch.is_some()
             || !self.on_action.is_empty()
@@ -2162,6 +2171,9 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
             !behavior.on_window_mouse_up.is_empty(),
         ),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
+        ("on_size_change", behavior.on_size_change.is_some()),
+        ("on_drop", behavior.on_drop.is_some()),
+        ("drag_paths", behavior.drag_paths.is_some()),
         ("on_scroll_wheel", behavior.on_scroll_wheel.is_some()),
         ("on_pinch", behavior.on_pinch.is_some()),
         ("on_action", !behavior.on_action.is_empty()),
@@ -2326,6 +2338,9 @@ fn flex_element(
         && behavior.on_mouse_down.is_empty()
         && behavior.on_mouse_up.is_empty()
         && behavior.on_mouse_down_out.is_none()
+        && behavior.on_size_change.is_none()
+        && behavior.on_drop.is_none()
+        && behavior.drag_paths.is_none()
         && behavior.on_scroll_wheel.is_none()
         && behavior.on_pinch.is_none()
         && behavior.on_action.is_empty()
@@ -2359,6 +2374,7 @@ fn flex_element(
             dispatch_click(&runtime, callback, event, window, cx);
         });
     }
+    let stateful = with_path_drag_and_drop(stateful, &behavior, runtime);
     let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let bounds_writer = Rc::clone(&bounds);
     let mut stateful = stateful.on_prepaint(move |value, _, _| bounds_writer.set(Some(value)));
@@ -2390,21 +2406,29 @@ fn flex_element(
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
         stateful.extend(children);
-        return match (scroll_x, scroll_y) {
+        let element = match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
-                .id(identity)
+                .id(identity.clone())
                 .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal)
-                .id(identity)
+                .id(identity.clone())
                 .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical)
-                .id(identity)
+                .id(identity.clone())
                 .mode(behavior.scrollbar_mode)
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
+        return observe_size(
+            element,
+            identity,
+            behavior.on_size_change,
+            runtime,
+            window,
+            cx,
+        );
     }
     // The scroll position lives in window element state under this element's
     // own identity, which is the slot an explicit `Scrollbar` elsewhere in the
@@ -2426,7 +2450,156 @@ fn flex_element(
         }
         (false, false) => stateful,
     };
-    finish(stateful, refinement, children)
+    let size_change = behavior.on_size_change;
+    observe_size(
+        finish(stateful, refinement, children),
+        identity,
+        size_change,
+        runtime,
+        window,
+        cx,
+    )
+}
+
+/// Wraps an element so its laid-out size reaches `on_size_change`.
+///
+/// The wrapper takes the element's own layout node, so the bounds it sees are
+/// the element's border box. (A full-size child, the obvious alternative,
+/// sits inside the border and under-reports by its width.) The last size is
+/// kept in window state under the element's identity, with the application
+/// and view that heard it, so a repaint at the same size says nothing while a
+/// reloaded application, or another view drawing the same id, hears the
+/// current size once.
+fn observe_size(
+    element: AnyElement,
+    identity: gpui::ElementId,
+    callback: Option<CallbackId>,
+    runtime: &Rc<ShellRuntime>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(callback) = callback else {
+        return element;
+    };
+    let last = window
+        .use_keyed_state((identity, "size-change"), cx, |_, _| {
+            Rc::new(Cell::new(None::<(CallbackRegistrant, gpui::Size<Pixels>)>))
+        })
+        .read(cx)
+        .clone();
+    SizeObserver {
+        element,
+        last,
+        callback,
+        owner: runtime.callback_registrant(callback),
+        runtime: Rc::downgrade(runtime),
+    }
+    .into_any_element()
+}
+
+struct SizeObserver {
+    element: AnyElement,
+    last: Rc<Cell<Option<(CallbackRegistrant, gpui::Size<Pixels>)>>>,
+    owner: CallbackRegistrant,
+    callback: CallbackId,
+    runtime: Weak<ShellRuntime>,
+}
+
+impl gpui::Element for SizeObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        let current = (self.owner, bounds.size);
+        if self.last.replace(Some(current)) != Some(current) {
+            // After this frame: the handler may notify, and a notify during
+            // prepaint would be lost to the frame being drawn.
+            let runtime = self.runtime.clone();
+            let callback = self.callback;
+            window.defer(cx, move |window, cx| {
+                if let Some(runtime) = runtime.upgrade() {
+                    runtime.dispatch_size_change(callback, bounds.size, window, cx);
+                }
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
+
+/// `drag_paths` and `on_drop`: paths as a drag value, the way a desktop file
+/// manager hands them over.
+///
+/// A drop listens for both shapes a path drag arrives in — GPUI's
+/// [`gpui::ExternalPaths`] for files from outside the app, and
+/// [`crate::DraggedPaths`] for a script source in this window — so a drop zone
+/// is written once for either. The source half is an ordinary GPUI drag: a
+/// click that does not move still reaches `on_click`.
+fn with_path_drag_and_drop<E>(element: E, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> E
+where
+    E: StatefulInteractiveElement,
+{
+    let mut element = element;
+    if !behavior.disabled
+        && let Some(paths) = &behavior.drag_paths
+    {
+        element = element.on_drag(paths.clone(), |paths, cursor_offset, _, cx| {
+            cx.new(|_| crate::drag_paths::DraggedPathsPreview::new(paths, cursor_offset))
+        });
+    }
+    if let Some(callback) = behavior.on_drop {
+        let external = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+            if let Some(runtime) = external.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+        let internal = Rc::downgrade(runtime);
+        element = element.on_drop(move |paths: &crate::DraggedPaths, window, cx| {
+            if let Some(runtime) = internal.upgrade() {
+                runtime.dispatch_path_drop(callback, paths.paths(), window, cx);
+            }
+        });
+    }
+    element
 }
 
 /// Whether a hover transition from this snapshot still describes the pointer.
@@ -2863,9 +3036,11 @@ pub(in crate::materialize) fn resolve_ops(
                     behavior.on_window_mouse_up.push((MOUSE_FORWARD, *id))
                 }
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
+                "on_drop" => behavior.on_drop = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
+                "on_size_change" => behavior.on_size_change = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),
@@ -3393,6 +3568,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 .first()
                 .and_then(|value| value.as_str().ok())
                 .map(SharedString::from);
+        }
+        "drag_paths" => {
+            let paths: Vec<std::path::PathBuf> = args
+                .iter()
+                .filter_map(|value| value.as_str().ok())
+                .map(std::path::PathBuf::from)
+                .collect();
+            behavior.drag_paths = (!paths.is_empty()).then(|| crate::DraggedPaths::new(paths));
         }
         "href" => {
             behavior.href = args

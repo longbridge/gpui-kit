@@ -4,6 +4,7 @@ use gpui_base::OtpState;
 use ropey::Rope;
 use std::rc::Rc;
 
+use super::overlay::{self, InputOverlays};
 use super::{EditorState, InputState, TextareaState};
 
 /// Any input-like state, regardless of which input element renders it.
@@ -31,14 +32,18 @@ pub enum AnyInputState {
 /// [`AnyInputState`] also covers `OtpState`, which is a different engine with
 /// none of these methods, so the element takes this narrower enum instead.
 ///
-/// Everything here forwards to a method the shared engine offers for every
-/// mode, which is why the element does not need to be generic over the mode to
-/// call them.
+/// The shared methods forward to each mode's editing engine, allowing the
+/// element to stay non-generic.
 #[derive(Debug, Clone)]
-pub(crate) enum TextInputState {
+pub(super) enum TextInputState {
     Input(Entity<InputState>),
     Textarea(Entity<TextareaState>),
-    Editor(Entity<EditorState>),
+    Editor {
+        state: Entity<EditorState>,
+        // Only editor construction references the language-feature renderer.
+        // Plain inputs can then link without its rich text parsers.
+        render_overlays: fn(&Entity<EditorState>, &mut Window, &mut App) -> InputOverlays,
+    },
 }
 
 /// Runs `$body` against whichever concrete state this is.
@@ -47,7 +52,7 @@ macro_rules! dispatch {
         match $self {
             TextInputState::Input($state) => $body,
             TextInputState::Textarea($state) => $body,
-            TextInputState::Editor($state) => $body,
+            TextInputState::Editor { state: $state, .. } => $body,
         }
     };
 }
@@ -230,14 +235,15 @@ impl TextInputState {
     }
 
     /// Builds and syncs this input's overlays. See [`super::overlay`].
-    pub(super) fn render_overlays(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> super::overlay::InputOverlays {
-        dispatch!(self, |state| super::overlay::render_overlays(
-            state, window, cx
-        ))
+    pub(super) fn render_overlays(&self, window: &mut Window, cx: &mut App) -> InputOverlays {
+        match self {
+            Self::Input(state) => overlay::render_overlays(state, window, cx),
+            Self::Textarea(state) => overlay::render_overlays(state, window, cx),
+            Self::Editor {
+                state,
+                render_overlays,
+            } => render_overlays(state, window, cx),
+        }
     }
 
     /// Clicks the search panel's Replace button. Returns `false` unless the
@@ -268,7 +274,7 @@ impl From<&TextInputState> for AnyInputState {
         match state {
             TextInputState::Input(state) => Self::Input(state.clone()),
             TextInputState::Textarea(state) => Self::Textarea(state.clone()),
-            TextInputState::Editor(state) => Self::Editor(state.clone()),
+            TextInputState::Editor { state, .. } => Self::Editor(state.clone()),
         }
     }
 }
@@ -287,7 +293,10 @@ impl From<Entity<TextareaState>> for TextInputState {
 
 impl From<Entity<EditorState>> for TextInputState {
     fn from(state: Entity<EditorState>) -> Self {
-        Self::Editor(state)
+        Self::Editor {
+            state,
+            render_overlays: overlay::render_overlays,
+        }
     }
 }
 

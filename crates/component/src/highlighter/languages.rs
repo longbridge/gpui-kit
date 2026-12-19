@@ -111,6 +111,26 @@ fn cpp_highlights_query() -> &'static str {
     })
 }
 
+/// TSX's highlight query. tree-sitter-typescript's own query covers only the
+/// TypeScript-specific nodes: it is written to run after JavaScript's, so
+/// alone it leaves keywords, strings, functions and JSX uncoloured. The TSX
+/// grammar is TypeScript's with JSX, so it takes the TypeScript query this
+/// crate already chains (JavaScript's rules included) and then
+/// tree-sitter-javascript's JSX rules, which name only JSX nodes.
+#[cfg(feature = "tree-sitter-tsx")]
+fn tsx_highlights_query() -> &'static str {
+    use std::sync::OnceLock;
+
+    static CHAINED: OnceLock<String> = OnceLock::new();
+    CHAINED.get_or_init(|| {
+        format!(
+            "{}\n{}",
+            include_str!("languages/typescript/highlights.scm"),
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+        )
+    })
+}
+
 impl Language {
     pub fn all() -> impl Iterator<Item = Self> {
         enum_iterator::all::<Language>()
@@ -577,8 +597,8 @@ impl Language {
             #[cfg(feature = "tree-sitter-tsx")]
             Self::Tsx => (
                 tree_sitter_typescript::LANGUAGE_TSX,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                "",
+                tsx_highlights_query(),
+                include_str!("languages/javascript/injections.scm"),
                 tree_sitter_typescript::LOCALS_QUERY,
             ),
             #[cfg(feature = "tree-sitter-diff")]
@@ -726,6 +746,42 @@ mod tests {
             highlights.ends_with(cpp_query),
             "the C++-specific query is appended after the C one"
         );
+    }
+
+    /// TSX colours what TypeScript colours, and its JSX: its query used to be
+    /// tree-sitter-typescript's alone, which names only TypeScript-specific
+    /// nodes, so a component's keywords, strings and tags went uncoloured.
+    #[test]
+    #[cfg(feature = "tree-sitter-tsx")]
+    fn test_tsx_highlights_its_code_and_jsx() {
+        let config = Language::Tsx.config();
+        let grammar = config.language.expect("a grammar");
+        let query = tree_sitter::Query::new(&grammar, &config.highlights)
+            .unwrap_or_else(|err| panic!("tsx highlights don't compile: {err}"));
+        let code = "export function Card({ title }: { title: string }) {\n    return <div className=\"card\">{title}</div>;\n}\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let names = query.capture_names();
+        let mut captured = std::collections::BTreeSet::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), code.as_bytes());
+        use tree_sitter::StreamingIterator as _;
+        while let Some(m) = matches.next() {
+            for capture in m.captures() {
+                captured.insert(names[capture.index as usize].to_string());
+            }
+        }
+        for name in [
+            "keyword",
+            "string",
+            "function",
+            "type.builtin",
+            "tag",
+            "attribute",
+        ] {
+            assert!(captured.contains(name), "no {name} in {captured:?}");
+        }
     }
 
     /// Swift, C#, Protocol Buffers and CMake used to be registered with

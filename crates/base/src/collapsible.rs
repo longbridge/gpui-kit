@@ -72,7 +72,14 @@ impl RenderOnce for Collapsible {
                 Child::Element(element) => Some(element),
                 Child::Content(content) => match &self.reveal {
                     Some((id, progress)) => {
-                        Some(MotionReveal::new(id.clone(), *progress, content).into_any_element())
+                        // An opening reveal starts at exactly 0, where
+                        // `MotionReveal` skips painting; keep that frame painted.
+                        let progress = if self.open {
+                            progress.max(f32::MIN_POSITIVE)
+                        } else {
+                            *progress
+                        };
+                        Some(MotionReveal::new(id.clone(), progress, content).into_any_element())
                     }
                     None => self.open.then_some(content),
                 },

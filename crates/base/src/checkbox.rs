@@ -396,9 +396,11 @@ impl RenderOnce for Checkbox {
             .when_some(
                 (!disabled).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(next_state, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(next_state, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)

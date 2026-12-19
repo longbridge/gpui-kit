@@ -15,6 +15,7 @@ use crate::{
 pub struct StepperItem {
     step: usize,
     checked_step: usize,
+    total_items: usize,
     style: StyleRefinement,
     icon: Option<Icon>,
     children: Vec<AnyElement>,
@@ -31,6 +32,7 @@ impl StepperItem {
         Self {
             step: 0,
             checked_step: 0,
+            total_items: 0,
             style: StyleRefinement::default(),
             icon: None,
             layout: Axis::Horizontal,
@@ -71,6 +73,11 @@ impl StepperItem {
 
     pub(super) fn checked_step(mut self, checked_step: usize) -> Self {
         self.checked_step = checked_step;
+        self
+    }
+
+    pub(super) fn total_items(mut self, total_items: usize) -> Self {
+        self.total_items = total_items;
         self
     }
 
@@ -127,6 +134,9 @@ impl RenderOnce for StepperItem {
             .test_support()
             .role(Role::ListItem)
             .aria_position_in_set(self.step + 1)
+            .when(self.total_items > 0, |this| {
+                this.aria_size_of_set(self.total_items)
+            })
             .relative()
             .when(self.layout.is_horizontal(), |this| {
                 this.h_flex().flex_row_dir(cx)
@@ -287,9 +297,13 @@ mod tests {
                     for disabled in [false, true] {
                         let element = StepperItem::new()
                             .disabled(disabled)
+                            .step(1)
+                            .total_items(3)
                             .render(window, cx)
                             .into_element();
-                        let mut node = gpui::accesskit::Node::new(Role::Unknown);
+                        let mut node = gpui::accesskit::Node::new(
+                            element.a11y_role().unwrap_or(Role::Unknown),
+                        );
                         element.write_a11y_info(&mut node);
                         nodes.push((disabled, node));
                     }
@@ -314,5 +328,22 @@ mod tests {
         for (disabled, node) in nodes.iter() {
             assert_eq!(node.is_disabled(), *disabled);
         }
+    }
+
+    #[gpui::test]
+    fn a_stepper_item_reports_its_position_and_set_size(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let nodes = std::rc::Rc::default();
+        let (_, cx) = cx.add_window_view({
+            let nodes = std::rc::Rc::clone(&nodes);
+            move |_, _| Probe { nodes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = nodes.borrow();
+        let (_, node) = &nodes[0];
+        assert_eq!(node.role(), Role::ListItem);
+        assert_eq!(node.position_in_set(), Some(2));
+        assert_eq!(node.size_of_set(), Some(3));
     }
 }

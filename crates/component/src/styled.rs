@@ -29,6 +29,13 @@ const SURFACE_SHADOW_INK: f32 = 0.1;
 /// over the element's own background, not over the shadow.
 const POPOVER_RING_INK: f32 = 0.1;
 
+/// Corner radius for a surface nested `inset` inside a frame whose corners
+/// have radius `outer`, so the two read as concentric shapes: the band between
+/// them stays even around the corner (design guide: `max(0, outer - gap)`).
+pub(crate) fn concentric_radius(outer: Pixels, inset: Pixels) -> Pixels {
+    (outer - inset).max(px(0.))
+}
+
 /// The colour of a popup surface's hairline ring in this theme.
 ///
 /// shadcn spends black on it in light mode and white in dark
@@ -367,6 +374,35 @@ pub(crate) fn focus_ring_in<T: Styled + ParentElement>(
             .left(left)
             .right(right)
             .bottom(bottom),
+    )
+}
+
+/// Draw the focus ring just inside the element's edge instead of outside it.
+///
+/// [`ThemeStyled::focus_ring_style`] paints the ring outside the element, so
+/// a clipping ancestor cuts it off. A control that lives in a container with
+/// no room to spare -- an accordion header inside its card -- draws the ring
+/// inward instead. Its width follows [`crate::Theme::focus_ring`]: the full
+/// band when it is on, the 1px edge line when it is off.
+pub(crate) fn focus_ring_inside<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    cx: &App,
+) -> T {
+    let theme = cx.theme();
+    let radius = corner_radii(element.style(), window.rem_size());
+    let (width, color) = if theme.focus_ring {
+        (FOCUS_RING_WIDTH, theme.ring.alpha(FOCUS_RING_OPACITY))
+    } else {
+        (px(1.), theme.ring)
+    };
+    element.child(
+        focus_ring_band(radius, color)
+            .border(width)
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.)),
     )
 }
 

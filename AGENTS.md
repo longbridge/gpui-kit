@@ -26,7 +26,7 @@ natural Chinese rather than word-for-word translation.
 
 ## Project Overview
 
-GPUI Kit is a Rust desktop application framework built on GPUI, published at <https://gpui-kit.com>. It ships as three crates: `gpui-base` (unstyled behavior and infrastructure), `gpui-shell` (JavaScript extensions for a Rust host), and `gpui-component` (GPUI Component, the styled component library with 60+ cross-platform desktop UI components, inspired by macOS/Windows controls and combined with shadcn/ui design). Applications depend on the umbrella crate `gpui-kit` (`crates/kit`), which pins the matching `gpui-pre-*` snapshot of GPUI and puts GPUI at its root (`use gpui_kit::*;`) with `gpui_kit::platform`, `gpui_kit::base`, `gpui_kit::component` and `gpui_kit::assets` reachable by name, so they never list GPUI itself. `gpui-shell` is published separately and is not part of `gpui-kit`.
+GPUI Kit is a Rust desktop application framework built on GPUI, published at <https://gpui-kit.com>. It ships as three crates: `gpui-base` (unstyled behavior and infrastructure), `gpui-shell` (JavaScript extensions for a Rust host), and `gpui-component` (GPUI Component, the styled component library with 60+ cross-platform desktop UI components, inspired by macOS/Windows controls and combined with shadcn/ui design). Applications depend on the umbrella crate `gpui-kit` (`crates/kit`), which pins matching official standalone GPUI releases and puts GPUI at its root (`use gpui_kit::*;`) with `gpui_kit::platform`, `gpui_kit::base`, `gpui_kit::component` and `gpui_kit::assets` reachable by name, so they never list GPUI itself. `gpui-shell` is published separately and is not part of `gpui-kit`.
 
 Its QuickJS bindings, JIT runtime and standard modules use matching crates.io
 releases.
@@ -260,6 +260,12 @@ Every PR review must present its conclusions in this order:
 
 1. Explain the PR's purpose: the problem it addresses and the scope of its changes.
 2. Assess whether the requirement and proposed approach are reasonable.
+   A PR that adds public API is checked against "Public API design" in the
+   Coding Guides item by item (needed at all, one new name, the sibling's
+   vocabulary, one-sentence description, references) before its
+   implementation. A maintainer confirms the shape before the PR is approved,
+   also for external contributors; matching the shape proposed in an issue,
+   passing tests and a green CI are not reasons to approve it.
 3. Report concrete findings, followed by validation performed and its limitations.
 
 Do not start a review with findings alone; include the purpose and reasonableness
@@ -301,7 +307,7 @@ The `Icon` element does not include SVG files by default. You need to:
 
 ## Dependencies
 
-- GPUI: Exact version-aligned `gpui-pre-*` snapshots of Zed, with optional GPUI Fast
+- GPUI: Exact version-aligned official GPUI crates, with optional GPUI Fast
 - Tree-sitter: For syntax highlighting
 - Ropey: Rope data structure for text, and `RopeExt` trait with more features.
 - Markdown rendering: `markdown` crate
@@ -311,21 +317,18 @@ The `Icon` element does not include SVG files by default. You need to:
 
 ## Release Requirements
 
-- Before every release, check crates.io for the latest non-yanked stable
-  `gpui-pre` and `gpui-fast` releases. Update each family together: GPUI,
-  platform, Web, macros, collections and other directly named snapshot crates.
-  Keep `gpui-pre-*` requirements exact. Independently versioned packages such
-  as `gpui-pre-reqwest` must be checked separately.
-- Refresh Cargo.lock after updating both backends, and verify the resolved
-  versions. Do not tag or publish while either backend remains on an older
-  published release. If already current, record that verification.
+- Pin the official GPUI core, platform, web, sum tree and HTTP packages to
+  matching exact versions, and refresh Cargo.lock. Check Fast and the exact
+  snapshot macro/transport compatibility pins separately, including the
+  separately versioned reqwest fork.
 - Compile the default and `gpui-fast` configurations, and check public API
   compatibility against the previous release. Patch releases may include
   behavior changes, but must not require existing Rust consumers to change
   signatures, imports, exhaustive struct literals or associated-type bounds.
-  If the user explicitly authorizes an upstream GPUI API migration in a patch
-  release, list those upstream changes and migration steps in its release notes;
-  preserve Kit-owned API compatibility.
+  From 1.0, follow the "API Compatibility" section of CONTRIBUTING.md: no
+  breaking change to Kit-owned API in 1.x, and a GPUI upgrade that changes API
+  only in a minor release, with its changes and migration steps in the release
+  notes; preserve Kit-owned API compatibility.
 - Publish `gpui-shell` with the other release crates, after its Kit and WebView
   dependencies. Its QuickJS dependencies must come from crates.io, use the
   same release, and share one VM implementation without a local patch facade.
@@ -344,6 +347,9 @@ Uses `rust-i18n` crate.
 
 ## Documentation
 
+- Follow [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) when writing or
+  revising site documentation (Diátaxis page roles, scannable prose, progressive
+  disclosure, AI retrieval clarity, and sidebar grouping).
 - The documentation site source is in `website/`.
 - Site docs have two locales: English (`website/docs/`) and Chinese (`website/zh-CN/docs/`).
 - When modifying any documentation file, always sync changes to both `en` and `zh-CN` versions.

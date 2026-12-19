@@ -38,8 +38,10 @@ const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 /// working unchanged.
 #[derive(Clone)]
 pub struct TextView {
-    id: ElementId,
     inner: gpui_base::TextView,
+    // Capture the renderer only when a rich view is constructed. A plain `Text`
+    // render can then link without the rich view's element implementation.
+    erase_element: fn(TextView) -> AnyElement,
     text_style: Option<TextViewStyle>,
     motion: Option<TextViewMotion>,
     /// `None` leaves the state's own policy alone; `Some(false)` turns a
@@ -56,31 +58,21 @@ impl Styled for TextView {
 impl TextView {
     /// Creates a text view rendering an existing [`TextViewState`].
     pub fn new(state: &Entity<TextViewState>) -> Self {
-        Self {
-            id: ElementId::Name(state.entity_id().to_string().into()),
-            inner: gpui_base::TextView::new(state),
-            text_style: None,
-            motion: None,
-            stream_fade: None,
-        }
+        Self::from_inner(gpui_base::TextView::new(state))
     }
     /// Creates a text view that parses `text` as Markdown.
     pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        let id = id.into();
-        Self {
-            id: id.clone(),
-            inner: gpui_base::TextView::markdown(id, text),
-            text_style: None,
-            motion: None,
-            stream_fade: None,
-        }
+        Self::from_inner(gpui_base::TextView::markdown(id, text))
     }
     /// Creates a text view that parses `text` as HTML.
     pub fn html(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        let id = id.into();
+        Self::from_inner(gpui_base::TextView::html(id, text))
+    }
+
+    fn from_inner(inner: gpui_base::TextView) -> Self {
         Self {
-            id: id.clone(),
-            inner: gpui_base::TextView::html(id, text),
+            inner,
+            erase_element: Self::into_any_element,
             text_style: None,
             motion: None,
             stream_fade: None,
@@ -206,6 +198,16 @@ impl TextView {
         self.inner = self.inner.link_tooltip(builder);
         self
     }
+    /// Calls `f` with a link's URL when the pointer moves onto it, and with
+    /// `None` when it leaves, or when the link scrolls out or the view is
+    /// removed, for a browser-style status line.
+    pub fn on_link_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync + 'static,
+    {
+        self.inner = self.inner.on_link_hover(f);
+        self
+    }
     /// Makes Markdown task list checkboxes clickable, reporting the clicked
     /// item's new checked state and where it and its marker are in the source.
     pub fn on_task_toggle<F>(mut self, f: F) -> Self
@@ -281,7 +283,7 @@ impl Element for TextView {
     type PrepaintState = TextViewPrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
+        self.inner.id()
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -509,7 +511,7 @@ impl RenderOnce for Text {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         match self {
             Self::String(value) => value.into_any_element(),
-            Self::TextView(view) => view.into_any_element(),
+            Self::TextView(view) => (view.erase_element)(*view),
         }
     }
 }

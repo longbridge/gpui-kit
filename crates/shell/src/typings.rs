@@ -1544,6 +1544,20 @@ const ELEMENT_METHODS: &str = r#"    /**
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
     /**
+     * Paths dropped on this element, as `{ paths }`: files dragged in from the
+     * desktop, or a `drag_paths` source in the same window. Like HTML's `drop`
+     * event, but the paths are absolute strings rather than file handles.
+     * Use on a plain `div`, `h_flex` or `v_flex`.
+     */
+    on_drop<Self extends Element>(this: Self, handler: (event: { paths: string[] }, cx: Context) => void): Self;
+    /**
+     * Makes this element a drag source for `paths`: dragging it shows a small
+     * badge and drops on any `on_drop` in the window. A click that does not
+     * move still reaches `on_click`. Needs a stable `id`. Paths are not
+     * checked; the receiver decides what to do with them.
+     */
+    drag_paths<Self extends Element>(this: Self, paths: string[]): Self;
+    /**
      * GPUI `InteractiveElement::on_scroll_wheel`: wheel and trackpad scrolling
      * over this element.
      *
@@ -1942,6 +1956,15 @@ const ELEMENT_METHODS: &str = r#"    /**
      * the group resize.
      */
     on_resize<Self extends Element>(this: Self, handler: (sizes: number[], cx: Context) => void): Self;
+    /**
+     * `handler(size, cx)` with this element's size in logical pixels, border
+     * included: once after its first layout, then whenever the size changes,
+     * whatever caused it (a window resize, a parent, its own content). Like
+     * the web's `ResizeObserver` with `box: "border-box"`. It runs after
+     * layout, so a `cx.notify()` from it lays out again on the next frame.
+     * Use on a plain `div`, `h_flex` or `v_flex` with a stable `id`.
+     */
+    on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
     /**
      * The orientation a `RadioGroup` or `ToggleGroup` announces.
      *
@@ -3282,6 +3305,9 @@ const BASE: &str = r#"  /** A row. */
     replace_with_token(token: InlineToken): void;
     replace_range_with_token(range: InputRange, token: InlineToken): void;
     set_selected_range(range: InputRange): void;
+    /** The active selection in UTF-16 offsets; `start` equals `end` at a plain caret. */
+    selected_range(): InputRange;
+    /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
@@ -3349,6 +3375,9 @@ const BASE: &str = r#"  /** A row. */
     replace_with_token(token: InlineToken): void;
     replace_range_with_token(range: InputRange, token: InlineToken): void;
     set_selected_range(range: InputRange): void;
+    /** The active selection in UTF-16 offsets; `start` equals `end` at a plain caret. */
+    selected_range(): InputRange;
+    /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
@@ -4408,6 +4437,7 @@ mod tests {
         "on_mouse_up",
         "on_window_mouse_up",
         "on_mouse_down_out",
+        "on_drop",
         "on_scroll_wheel",
         "on_pinch",
         "on_action",
@@ -4444,6 +4474,7 @@ mod tests {
         "tab_index",
         "tab_stop",
         "href",
+        "drag_paths",
         "id",
         "group",
         "overflow_scroll",
@@ -4457,6 +4488,7 @@ mod tests {
         "viewport_from_layout",
         "size_range",
         "on_resize",
+        "on_size_change",
         "set_position",
         "pressed",
         "start",

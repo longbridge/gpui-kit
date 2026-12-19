@@ -48,6 +48,7 @@ pub struct Settings {
     sidebar_style: StyleRefinement,
     default_selected_index: SelectIndex,
     header_style: StyleRefinement,
+    searchable: bool,
     state: Option<Entity<SettingsState>>,
 }
 
@@ -65,8 +66,20 @@ impl Settings {
             sidebar_style: StyleRefinement::default(),
             default_selected_index: SelectIndex::default(),
             header_style: StyleRefinement::default(),
+            searchable: true,
             state: None,
         }
+    }
+
+    /// Set whether the sidebar shows the search field, default is `true`.
+    ///
+    /// A settings view with a handful of pages may not need one. With `false`
+    /// the header with the search field is left out; a query set through
+    /// [`SettingsState`] still filters the pages, and focusing the state
+    /// focuses the page list.
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
     }
 
     /// Set the width of the sidebar, default is `250px`.
@@ -244,6 +257,20 @@ impl Settings {
         cx: &mut App,
     ) -> impl IntoElement {
         let search_input = state.read(cx).search_input.clone();
+        let sections = self.sidebar_sections(filter);
+        // The state hands out the page list's focus handle when there is no
+        // search field, so it keeps the menus' handles.
+        let menu_focus_handles = state.update(cx, |state, cx| {
+            state.searchable = self.searchable;
+            state.selected_menu = sections
+                .iter()
+                .position(|(_, pages)| pages.contains(&selected_index.page_ix))
+                .unwrap_or_default();
+            while state.menu_focus_handles.len() < sections.len() {
+                state.menu_focus_handles.push(cx.focus_handle());
+            }
+            state.menu_focus_handles.clone()
+        });
 
         let page_item = |page_ix: usize| {
             let page = &self.pages[page_ix];
@@ -312,39 +339,45 @@ impl Settings {
             .refine_style(&self.sidebar_style)
             .collapsible(false)
             .collapsed(false)
-            .header(
-                div()
-                    .w_full()
-                    .refine_style(&self.header_style)
-                    // The input passes on an Escape it has no use for. Clear a
-                    // non-empty query with it; otherwise let it reach an enclosing
-                    // dialog or window. On Android, Escape is the back button,
-                    // which never edits a field.
-                    .on_action({
-                        let search_input = search_input.clone();
-                        move |_: &Escape, window, cx| {
-                            if search_input.read(cx).value().is_empty()
-                                || cfg!(target_os = "android")
-                            {
-                                cx.propagate();
-                                return;
+            .when(self.searchable, |this| {
+                this.header(
+                    div()
+                        .w_full()
+                        .refine_style(&self.header_style)
+                        // The input passes on an Escape it has no use for. Clear a
+                        // non-empty query with it; otherwise let it reach an enclosing
+                        // dialog or window. On Android, Escape is the back button,
+                        // which never edits a field.
+                        .on_action({
+                            let search_input = search_input.clone();
+                            move |_: &Escape, window, cx| {
+                                if search_input.read(cx).value().is_empty()
+                                    || cfg!(target_os = "android")
+                                {
+                                    cx.propagate();
+                                    return;
+                                }
+                                search_input.update(cx, |input, cx| input.clean(window, cx));
                             }
-                            search_input.update(cx, |input, cx| input.clean(window, cx));
-                        }
-                    })
-                    .child(Input::new(&search_input).prefix(IconName::Search)),
-            )
-            .children(
-                self.sidebar_sections(filter)
-                    .into_iter()
-                    .map(|(section, pages)| {
-                        let menu = SidebarMenu::new().children(pages.into_iter().map(&page_item));
-                        SidebarSection {
-                            heading: section.map(|ix| self.sections[ix].1.clone()),
-                            menu,
-                        }
-                    }),
-            )
+                        })
+                        .child(
+                            Input::new(&search_input)
+                                .prefix(IconName::Search)
+                                .cleanable(true),
+                        ),
+                )
+            })
+            .children(sections.into_iter().zip(menu_focus_handles).map(
+                |((section, pages), focus_handle)| {
+                    let menu = SidebarMenu::new()
+                        .track_focus(&focus_handle)
+                        .children(pages.into_iter().map(&page_item));
+                    SidebarSection {
+                        heading: section.map(|ix| self.sections[ix].1.clone()),
+                        menu,
+                    }
+                },
+            ))
     }
 }
 
@@ -498,12 +531,19 @@ impl SettingsFilter {
 /// Create one to control the settings from outside, such as opening them at
 /// a page from a menu, at an item from a link, or searching them from a
 /// command, and hand it to [`Settings::state`]. Its focus handle is the
-/// search box's.
+/// search box's, or the page list's when the settings leave out the search
+/// field.
 pub struct SettingsState {
     pub(super) selected_index: SelectIndex,
     /// If set, defer scrolling to this group index after rendering.
     pub(super) deferred_scroll_group_ix: Option<usize>,
     pub(super) search_input: Entity<InputState>,
+    /// Whether the settings showed the search field when they last rendered.
+    searchable: bool,
+    /// The focus handles of the sidebar's menus, one for each run of pages.
+    menu_focus_handles: Vec<FocusHandle>,
+    /// The menu with the page on display.
+    selected_menu: usize,
     /// An item to reveal, looked up by the next render, which has the pages.
     pub(super) reveal_request: Option<ElementId>,
     pub(super) revealed: Option<RevealedItem>,
@@ -521,7 +561,10 @@ pub struct SettingsState {
 
 impl Focusable for SettingsState {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.search_input.focus_handle(cx)
+        match self.menu_focus_handles.get(self.selected_menu) {
+            Some(handle) if !self.searchable => handle.clone(),
+            _ => self.search_input.focus_handle(cx),
+        }
     }
 }
 
@@ -549,6 +592,9 @@ impl SettingsState {
 
         Self {
             search_input,
+            searchable: true,
+            menu_focus_handles: Vec::new(),
+            selected_menu: 0,
             selected_index,
             deferred_scroll_group_ix: None,
             reveal_request: None,

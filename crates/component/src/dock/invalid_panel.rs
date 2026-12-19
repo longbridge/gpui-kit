@@ -58,7 +58,7 @@ impl Render for InvalidPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .my_6()
+            .py_6()
             .flex()
             .flex_col()
             .items_center()

@@ -148,10 +148,21 @@ pub struct TextViewState {
     pub(super) link_hook: Option<std::sync::Arc<LinkFn>>,
     pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
     pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
+    pub(super) link_hover: Option<std::sync::Arc<super::text_view::LinkHoverFn>>,
     /// The link under the pointer and the rendering it is in. Two renderings
     /// of one document share a paragraph's state, so its key alone does not
     /// tell them apart; their bounds do.
     pub(super) link_tooltip_target: Option<((usize, Bounds<gpui::Pixels>), SharedString)>,
+    /// Whether the link under the pointer was painted under it this frame:
+    /// a painted view that leaves it unset has lost the link, as when it
+    /// scrolled out, and reports `None` to `link_hover`.
+    pub(super) link_hover_painted: bool,
+    /// Marks this frame's painting of the view, released in the first frame
+    /// that does not paint it, as when it is removed or scrolled out.
+    pub(super) link_hover_marker: Option<gpui::WeakEntity<super::text_view::LinkHoverMarker>>,
+    /// Reports `None` to `link_hover` when the marker of the view the
+    /// hovered link is in is released.
+    pub(super) link_hover_watch: Option<gpui::Subscription>,
     pub(super) task_toggle_handler: Option<std::sync::Arc<TaskToggleHandlerFn>>,
     pub(super) markdown_extensions: Arc<MarkdownExtensions>,
 
@@ -270,7 +281,11 @@ impl TextViewState {
             link_hook: None,
             link_tooltip: None,
             hovered_link_tooltip: None,
+            link_hover: None,
             link_tooltip_target: None,
+            link_hover_painted: false,
+            link_hover_marker: None,
+            link_hover_watch: None,
             task_toggle_handler: None,
             image_source: None,
             markdown_extensions: Arc::default(),
@@ -892,6 +907,19 @@ impl TextViewState {
         self.committed_revision
     }
 
+    /// Whether the text was replaced and the background parse of the new text
+    /// has not landed yet: the view still lays out the previous document (an
+    /// empty one for a new state), so its height is not final.
+    ///
+    /// Only large full replacements are parsed in the background; small ones
+    /// and appends are parsed at once and never count. It is set as soon as
+    /// [`Self::set_text`] returns, so a host can check it in the same frame.
+    /// A failed parse does not count either: the view then shows the error,
+    /// and its height is final.
+    pub fn is_parsing(&self) -> bool {
+        self.committed_revision < self.full_update_revision && self.parsed_error.is_none()
+    }
+
     /// Remove all range highlights.
     pub fn clear_range_highlights(&mut self, cx: &mut Context<Self>) {
         if self.range_highlights.take().is_some() {
@@ -1197,6 +1225,24 @@ impl TextViewState {
         self.select_all(cx);
     }
 
+    /// Forgets the link under the pointer, which is no longer painted under
+    /// it, and reports `None` to `link_hover` after this paint.
+    pub(super) fn report_link_hover_gone(
+        &mut self,
+        window: gpui::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.link_tooltip_target.take().is_none() {
+            return;
+        }
+        self.link_hover_painted = false;
+        if let Some(hover) = self.link_hover.clone() {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| hover(None, window, cx));
+            });
+        }
+    }
+
     pub(crate) fn is_selectable(&self) -> bool {
         self.selectable
     }
@@ -1205,6 +1251,13 @@ impl TextViewState {
     /// [`super::TextView`] sets its own cursor, then only mid-drag.
     pub(crate) fn shows_text_cursor(&self) -> bool {
         self.hover_cursor.is_none() || self.is_selecting
+    }
+
+    /// Whether the [`super::TextView`] asked for the text cursor
+    /// (`cursor_text`): it shows over its text, as a browser shows it, even
+    /// when the view is not selectable on its own.
+    pub(crate) fn text_cursor_requested(&self) -> bool {
+        self.hover_cursor == Some(gpui::CursorStyle::IBeam)
     }
 
     pub(crate) fn is_all_selected(&self) -> bool {
@@ -1413,7 +1466,6 @@ impl Render for TextViewState {
             foregrounds: Default::default(),
             reveal,
             body_font_size,
-            hit_testable: self.hit_testable,
         };
 
         let content = v_flex()
@@ -2134,6 +2186,7 @@ mod tests {
         });
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(state.is_parsing());
             assert_eq!(state.text.as_str(), markdown.as_str());
             assert!(state.source().as_str().is_empty());
             assert!(state.parsed_content.document.blocks.is_empty());
@@ -2147,6 +2200,7 @@ mod tests {
         cx.run_until_parked();
 
         markdown_state.read_with(cx, |state, _| {
+            assert!(!state.is_parsing());
             assert_eq!(state.source().as_str(), markdown.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
@@ -2154,6 +2208,22 @@ mod tests {
             assert_eq!(state.source().as_str(), html.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
+    }
+
+    /// `is_parsing` is set only while a large replacement's background parse
+    /// is pending.
+    #[gpui::test]
+    fn is_parsing_covers_only_pending_large_replacements(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("# small", cx)));
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
+        state.update(cx, |state, cx| state.push_str("\n\nmore", cx));
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
+        let large = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
+        state.update(cx, |state, cx| state.set_text(&large, cx));
+        state.read_with(cx, |state, _| assert!(state.is_parsing()));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| assert!(!state.is_parsing()));
     }
 
     #[gpui::test]

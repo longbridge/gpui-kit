@@ -390,7 +390,7 @@ window.open_alert_dialog(cx, |alert, _, _| {
 | `cancel_variant(variant)` | 设置取消按钮变体 |
 | `button_props(props)` | 只覆盖该值中显式设置的字段，其余保留 |
 | `show_cancel(bool)` | 显示或隐藏取消按钮，默认 `false` |
-| `width(px)` | 设置宽度，默认 `420px` |
+| `width(px)` | 设置宽度，默认 `448px` |
 | `overlay_closable(bool)` | 是否允许点击遮罩关闭，默认 `false` |
 | `close_button(bool)` | 是否显示关闭按钮，默认 `false` |
 | `keyboard(bool)` | 是否支持 ESC 关闭，默认 `true` |

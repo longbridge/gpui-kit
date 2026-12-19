@@ -272,12 +272,20 @@ impl RenderOnce for Checkbox {
         };
         let filled = state != CheckboxState::Unchecked;
         let has_content = self.label.is_some() || !self.children.is_empty();
-        let indicator_size = rems(match self.size {
-            Size::XSmall => 0.75,
-            Size::Small => 0.875,
-            Size::Large => 1.125,
-            _ => 1.,
-        });
+        // The indicator and the label text come from different ladders: at
+        // Medium a 1rem indicator sits beside 0.875rem text. Center the
+        // indicator on the label's first 1.25em line from both sizes instead
+        // of assuming the indicator is one em of text.
+        let (indicator_rem, label_rem) = match self.size {
+            Size::XSmall => (0.75, 0.75),
+            Size::Small => (0.875, 0.875),
+            Size::Medium => (1., 0.875),
+            Size::Large => (1.125, 1.),
+            // A custom size sets no text size, so keep its previous gap.
+            Size::Size(_) => (1., 1.),
+        };
+        let indicator_size = rems(indicator_rem);
+        let indicator_offset = rems(((label_rem * 1.25 - indicator_rem) * 0.5).max(0.));
 
         let base = self.base;
         let children = self.children;
@@ -346,7 +354,7 @@ impl RenderOnce for Checkbox {
                     .relative()
                     .size(indicator_size)
                     // Center on the first 1.25em line, including when the label wraps.
-                    .when(has_content, |this| this.mt(indicator_size * 0.125))
+                    .when(has_content, |this| this.mt(indicator_offset))
                     .flex_shrink_0()
                     .border_1()
                     .rounded(radius)
@@ -704,5 +712,85 @@ mod tests {
             assert_eq!(cleared.indeterminate(), Some(false));
             assert_eq!(cleared.checked(), Some(true));
         });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_checkbox_row_is_no_taller_than_its_label_line(cx: &mut TestAppContext) {
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(
+                        div()
+                            .debug_selector(|| "line-xs".into())
+                            .text_xs()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("xs")
+                            .label("Remember me")
+                            .with_size(Size::XSmall),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "line-sm".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("sm")
+                            .label("Remember me")
+                            .with_size(Size::Small),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "line-md".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(Checkbox::new("md").label("Remember me"))
+                    .child(
+                        div()
+                            .debug_selector(|| "line-lg".into())
+                            .text_base()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("lg")
+                            .label("Remember me")
+                            .with_size(Size::Large),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The indicator centers on the first line of the label, so a one-line
+        // row must be exactly that line tall. Measure the line from a text
+        // element with the same size rather than assuming the engine's rounding.
+        for (control, line) in [
+            ("xs", "line-xs"),
+            ("sm", "line-sm"),
+            ("md", "line-md"),
+            ("lg", "line-lg"),
+        ] {
+            let row = cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(control))
+                    .expect("the checkbox is observed")
+                    .bounds()
+            });
+            let line = cx
+                .debug_bounds(line)
+                .expect("the reference line is laid out");
+            assert_eq!(row.size.height, line.size.height, "{control} row height");
+        }
     }
 }

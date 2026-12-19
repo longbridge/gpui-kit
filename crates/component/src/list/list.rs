@@ -1,8 +1,10 @@
 use std::time::Duration;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
-use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
-use crate::input::InputState;
+use crate::actions::{
+    Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectUp,
+};
+use crate::input::{InputState, SelectAll};
 use crate::list::cache::{MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
     ActiveTheme, IconName, Size,
@@ -10,7 +12,7 @@ use crate::{
     scroll::Scrollbar,
     v_flex,
 };
-use crate::{ElementExt as _, Icon, IndexPath, Selectable, Sizable, StyledExt};
+use crate::{ElementExt as _, Icon, IndexPath, Selectable, SelectionKey, Sizable, StyledExt};
 use crate::{VirtualListScrollHandle, list::ListDelegate, v_virtual_list};
 use gpui::{
     App, AvailableSpace, ClickEvent, Context, DefiniteLength, EdgesRefinement, EventEmitter,
@@ -21,6 +23,7 @@ use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::{SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _};
 use rust_i18n::t;
 
 pub(crate) fn init(cx: &mut App) {
@@ -39,7 +42,89 @@ pub(crate) fn init(cx: &mut App) {
         ),
         KeyBinding::new("up", SelectUp, context),
         KeyBinding::new("down", SelectDown, context),
+        KeyBinding::new("shift-up", ExtendSelectionUp, context),
+        KeyBinding::new("shift-down", ExtendSelectionDown, context),
+        KeyBinding::new(
+            if cx.platform_info().is_mac() {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAll,
+            context,
+        ),
     ]);
+}
+
+/// The items of a list across its sections, in display order, as rows of a
+/// [`SelectionModel`].
+struct ListRows<'a, D> {
+    delegate: &'a D,
+    /// The row after the last item of each section.
+    ends: Vec<usize>,
+    cx: &'a App,
+}
+
+impl<'a, D: ListDelegate> ListRows<'a, D> {
+    fn new(delegate: &'a D, cx: &'a App) -> Self {
+        let mut end = 0;
+        let ends = (0..delegate.sections_count(cx).max(1))
+            .map(|section| {
+                end += delegate.items_count(section, cx);
+                end
+            })
+            .collect();
+        Self { delegate, ends, cx }
+    }
+
+    fn count(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    fn section_start(&self, section: usize) -> usize {
+        section
+            .checked_sub(1)
+            .map_or(0, |section| self.ends[section])
+    }
+
+    fn row_of(&self, ix: IndexPath) -> Option<usize> {
+        let end = *self.ends.get(ix.section)?;
+        let row = self.section_start(ix.section) + ix.row;
+        (row < end).then_some(row)
+    }
+
+    fn index_path(&self, row: usize) -> Option<IndexPath> {
+        let section = self.ends.partition_point(|end| *end <= row);
+        (section < self.ends.len()).then(|| {
+            IndexPath::default()
+                .section(section)
+                .row(row - self.section_start(section))
+        })
+    }
+
+    fn is_disabled(&self, row: usize) -> bool {
+        self.index_path(row)
+            .is_some_and(|ix| self.delegate.is_item_disabled(ix, self.cx))
+    }
+
+    /// The nearest enabled row after `row` (or before it), without wrapping.
+    fn next_enabled(&self, row: Option<usize>, forward: bool) -> Option<usize> {
+        match (row, forward) {
+            (Some(row), true) => (row + 1..self.count()).find(|row| !self.is_disabled(*row)),
+            (Some(row), false) => (0..row).rev().find(|row| !self.is_disabled(*row)),
+            (None, _) => (0..self.count()).find(|row| !self.is_disabled(*row)),
+        }
+    }
+}
+
+impl<D: ListDelegate> SelectionSource for ListRows<'_, D> {
+    fn row_count(&self) -> usize {
+        self.count()
+    }
+
+    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+        self.delegate.item_key(self.index_path(row)?, self.cx)
+    }
 }
 
 #[derive(Clone)]
@@ -89,7 +174,14 @@ pub struct ListState<D: ListDelegate> {
     last_query: Option<String>,
     scroll_handle: VirtualListScrollHandle,
     rows_cache: RowsCache,
+    /// The selected item, or with [`Self::multiple`] the lead item the
+    /// keyboard moves from and Enter confirms, selected or not.
     selected_index: Option<IndexPath>,
+    /// The selected items; used only with [`Self::multiple`].
+    selection: SelectionModel,
+    /// The item count `selection` last saw, to tell it when items change.
+    selection_rows_count: usize,
+    selection_events: Entity<SelectionEvents>,
     item_to_measure_index: IndexPath,
     deferred_scroll_to_index: Option<(IndexPath, ScrollStrategy)>,
     mouse_right_clicked_index: Option<IndexPath>,
@@ -133,6 +225,9 @@ where
             query_input,
             last_query: None,
             selected_index: None,
+            selection: SelectionModel::new(),
+            selection_rows_count: 0,
+            selection_events: cx.new(|_| SelectionEvents::new()),
             selectable: true,
             searchable: false,
             item_to_measure_index: IndexPath::default(),
@@ -178,6 +273,237 @@ where
         }
     }
 
+    /// Allows more than one selected item, default is `false`.
+    ///
+    /// A click then selects an item without confirming it; a double-click or
+    /// Enter confirms the lead item. A secondary-click (⌘ on macOS, Ctrl
+    /// elsewhere) adds or removes an item, Shift-click and Shift+Up/Down
+    /// select a range across sections, ⌘A / Ctrl+A selects every item, and
+    /// Escape clears the selection.
+    ///
+    /// Implement [`ListDelegate::item_key`] to keep the selection on its items
+    /// when a search changes the list.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.selection.set_multiple(multiple);
+        self
+    }
+
+    pub(crate) fn is_multiple(&self) -> bool {
+        self.selection.is_multiple()
+    }
+
+    /// The selected items in display order. A
+    /// [disabled](ListDelegate::is_item_disabled) item is never selected.
+    ///
+    /// Scans every item with [`ListDelegate::item_key`] or after selecting
+    /// all, so call it when acting on the selection, not while painting.
+    pub fn selected_indices(&self, cx: &App) -> Vec<IndexPath> {
+        if !self.is_multiple() {
+            return self.selected_index.into_iter().collect();
+        }
+        let rows = ListRows::new(&self.delegate, cx);
+        self.selection
+            .selected_rows(&rows)
+            .into_iter()
+            .filter_map(|row| rows.index_path(row))
+            .filter(|ix| !self.delegate.is_item_disabled(*ix, cx))
+            .collect()
+    }
+
+    /// Replaces the selected items; the first becomes the anchor of the next
+    /// Shift range and the last the lead. With [`Self::multiple`] disabled
+    /// items are skipped; without it only the last item is selected.
+    ///
+    /// Like [`Self::set_selected_index`], this does not scroll.
+    pub fn set_selected_indices(
+        &mut self,
+        indices: impl IntoIterator<Item = IndexPath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_multiple() {
+            let ix = indices.into_iter().last();
+            self.set_selected_index(ix, window, cx);
+            return;
+        }
+        let changed = self.update_selection(cx, |selection, rows| {
+            let indices = indices
+                .into_iter()
+                .filter_map(|ix| rows.row_of(ix))
+                .filter(|row| !rows.is_disabled(*row));
+            selection.select_rows(indices, rows)
+        });
+        self.sync_lead(cx);
+        self.delegate
+            .set_selected_index(self.selected_index, window, cx);
+        self.selection_changed(changed, cx);
+    }
+
+    /// Runs `change` on the multiple selection with the current items,
+    /// telling the selection first when the items changed. Returns whether
+    /// the selection, anchor or lead changed.
+    fn update_selection(
+        &mut self,
+        cx: &App,
+        change: impl FnOnce(&mut SelectionModel, &ListRows<'_, D>) -> bool,
+    ) -> bool {
+        let rows = ListRows::new(&self.delegate, cx);
+        let count = rows.count();
+        let mut changed = false;
+        if count != self.selection_rows_count {
+            self.selection_rows_count = count;
+            changed |= self.selection.invalidate_rows(count);
+        }
+        if count > 0 {
+            let keyed = rows.row_key(0).is_some();
+            if keyed != self.selection.is_keyed() {
+                changed |= self.selection.set_keyed(keyed, &rows);
+            }
+        }
+        changed | change(&mut self.selection, &rows)
+    }
+
+    /// Takes the lead item from the multiple selection, finding it again by
+    /// key after the items changed.
+    fn sync_lead(&mut self, cx: &App) {
+        let rows = ListRows::new(&self.delegate, cx);
+        self.selected_index = self
+            .selection
+            .lead_row(&rows)
+            .and_then(|row| rows.index_path(row));
+    }
+
+    fn selection_changed(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+            cx.notify();
+        }
+    }
+
+    /// Changes the multiple selection and moves the lead to `ix`, as a click
+    /// or a key does.
+    fn change_selection(
+        &mut self,
+        ix: IndexPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut SelectionModel, &ListRows<'_, D>, usize) -> bool,
+    ) {
+        if !self.selectable || self.delegate.is_item_disabled(ix, cx) {
+            return;
+        }
+        let changed = self.update_selection(cx, |selection, rows| {
+            rows.row_of(ix)
+                .is_some_and(|row| change(selection, rows, row))
+        });
+        self.selected_index = Some(ix);
+        // A secondary-click may have just deselected the lead.
+        self.delegate
+            .set_selected_index(self.selected_index(), window, cx);
+        cx.emit(ListEvent::Select(ix));
+        self.selection_changed(changed, cx);
+    }
+
+    /// A click on an item of a multiple selection.
+    fn click_item(
+        &mut self,
+        e: &ClickEvent,
+        ix: IndexPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = e.modifiers();
+        let secondary = modifiers.secondary(cx);
+        // A double-click selects only that item and confirms it, whatever
+        // the modifiers, rather than toggling it back out.
+        let double_click = e.click_count() >= 2;
+        self.change_selection(ix, window, cx, |selection, rows, row| {
+            if double_click {
+                selection.select_only(row, rows)
+            } else if modifiers.shift {
+                selection.extend_to(row, secondary, rows)
+            } else if secondary {
+                selection.toggle(row, rows)
+            } else {
+                selection.select_only(row, rows)
+            }
+        });
+        if double_click {
+            self.on_action_confirm(&Confirm { secondary: false }, window, cx);
+        }
+    }
+
+    /// Moves the lead to the next enabled item up or down, without wrapping,
+    /// and selects the range from the anchor to it.
+    fn extend_selection(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_lead(cx);
+        let rows = ListRows::new(&self.delegate, cx);
+        let lead = self.selected_index.and_then(|ix| rows.row_of(ix));
+        let Some(ix) = rows
+            .next_enabled(lead, forward)
+            .and_then(|row| rows.index_path(row))
+        else {
+            return;
+        };
+        self.change_selection(ix, window, cx, |selection, rows, row| {
+            selection.extend_to(row, false, rows)
+        });
+        self.scroll_to_selected_item(window, cx);
+    }
+
+    fn on_action_extend_up(
+        &mut self,
+        _: &ExtendSelectionUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(false, window, cx);
+    }
+
+    fn on_action_extend_down(
+        &mut self,
+        _: &ExtendSelectionDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(true, window, cx);
+    }
+
+    fn on_action_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selectable {
+            cx.propagate();
+            return;
+        }
+        let changed = self.update_selection(cx, |selection, rows| {
+            // The model counts disabled items, which are never selected, so
+            // ask whether an enabled one was not.
+            let adds_item = (0..rows.count()).any(|row| {
+                !rows.is_disabled(row) && !selection.is_row_selected(row, || rows.row_key(row))
+            });
+            selection.select_all(rows) && adds_item
+        });
+        self.selection_changed(changed, cx);
+    }
+
+    /// Selects only `ix` in a multiple selection, or clears it with `None`.
+    /// A disabled `ix` changes nothing.
+    fn select_only(&mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<Self>) {
+        if ix.is_some_and(|ix| self.delegate.is_item_disabled(ix, cx)) {
+            return;
+        }
+        let changed = match ix {
+            Some(ix) => self.update_selection(cx, |selection, rows| {
+                rows.row_of(ix)
+                    .is_some_and(|row| selection.select_only(row, rows))
+            }),
+            None => self.selection.clear(&ListRows::new(&self.delegate, cx)),
+        };
+        self.selected_index = ix;
+        self.delegate.set_selected_index(ix, window, cx);
+        self.selection_changed(changed, cx);
+    }
+
     /// Sets whether the list is selectable, default is true.
     pub fn selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
@@ -192,6 +518,14 @@ where
 
     pub fn delegate(&self) -> &D {
         &self.delegate
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// selection changes; read it with [`Self::selected_indices`].
+    ///
+    /// [`SelectionChange`]: gpui_base::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
     }
 
     pub fn delegate_mut(&mut self) -> &mut D {
@@ -220,25 +554,44 @@ where
             return;
         }
 
-        self.selected_index = ix;
-        self.delegate.set_selected_index(ix, window, cx);
+        if self.is_multiple() {
+            self.select_only(ix, window, cx);
+        } else {
+            self.selected_index = ix;
+            self.delegate.set_selected_index(ix, window, cx);
+        }
         self.scroll_to_selected_item(window, cx);
     }
 
     /// Set the selected index of the list,
     /// this method will not scroll to the selected item.
+    ///
+    /// With [`Self::multiple`], selects only that item, unless it is
+    /// [disabled](ListDelegate::is_item_disabled).
     pub fn set_selected_index(
         &mut self,
         ix: Option<IndexPath>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_multiple() {
+            self.select_only(ix, window, cx);
+            return;
+        }
         self.selected_index = ix;
         self.delegate.set_selected_index(ix, window, cx);
     }
 
+    /// The selected item. With [`Self::multiple`], the lead item while it is
+    /// selected; see [`Self::selected_indices`] for every selected item.
     pub fn selected_index(&self) -> Option<IndexPath> {
-        self.selected_index
+        self.selected_index.filter(|_| {
+            !self.is_multiple()
+                || self
+                    .selection
+                    .lead()
+                    .is_some_and(|lead| self.selection.contains(lead))
+        })
     }
 
     /// Set the index of the item that has been right clicked.
@@ -291,6 +644,11 @@ where
     ) {
         if ix.section == 0 && ix.row == 0 {
             // If the item is the first item, scroll to the top.
+            //
+            // The top is applied to the offset right away, so an earlier
+            // deferred target must be dropped: the next frame would resolve it
+            // and scroll away from the top again.
+            self.deferred_scroll_to_index = None;
             let mut offset = self.scroll_handle.base_handle().offset();
             offset.y = px(0.);
             self.scroll_handle.base_handle().set_offset(offset);
@@ -403,8 +761,26 @@ where
         self.set_searching(true, window, cx);
         let search = self.delegate.perform_search(&query, window, cx);
 
-        if highlight_first && self.rows_cache.len() > 0 {
-            self._set_selected_index(Some(IndexPath::default()), window, cx);
+        if self.is_multiple() {
+            // Keyed items keep their selection through the new results;
+            // positions would point at other items, so the selection, anchor
+            // and lead start over.
+            let changed = if self.selection.is_keyed() {
+                self.selection.invalidate_rows(self.selection_rows_count)
+            } else {
+                self.selection.reset(&ListRows::new(&self.delegate, cx))
+            };
+            self.selected_index = None;
+            self.selection_changed(changed, cx);
+        } else if highlight_first {
+            // The row cache is a frame behind the delegate: a search may have
+            // emptied or refilled the list since the last render. Ask the
+            // delegate which row exists now, rather than the cache, so that
+            // Enter confirms the first match instead of a row that is gone.
+            let first = (0..self.delegate.sections_count(cx).max(1))
+                .find(|section| self.delegate.items_count(*section, cx) > 0)
+                .map(|section| IndexPath::default().section(section));
+            self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -491,12 +867,12 @@ where
             return;
         }
 
-        let Some(ix) = self.selected_index else {
+        // In a multiple list, the lead only while it is selected.
+        let Some(ix) = self.selected_index() else {
             return;
         };
 
-        self.delegate
-            .set_selected_index(self.selected_index, window, cx);
+        self.delegate.set_selected_index(Some(ix), window, cx);
         self.delegate.confirm(confirm.secondary, window, cx);
         cx.emit(ListEvent::Confirm(ix));
         cx.notify();
@@ -504,6 +880,14 @@ where
 
     fn select_item(&mut self, ix: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selectable {
+            return;
+        }
+
+        if self.is_multiple() {
+            self.change_selection(ix, window, cx, |selection, rows, row| {
+                selection.select_only(row, rows)
+            });
+            self.scroll_to_selected_item(window, cx);
             return;
         }
 
@@ -524,8 +908,9 @@ where
             return;
         }
 
-        let prev_ix = self.rows_cache.prev(self.selected_index);
-        self.select_item(prev_ix, window, cx);
+        if let Some(ix) = self.adjacent_enabled_item(false, cx) {
+            self.select_item(ix, window, cx);
+        }
     }
 
     pub(crate) fn on_action_select_next(
@@ -538,8 +923,27 @@ where
             return;
         }
 
-        let next_ix = self.rows_cache.next(self.selected_index);
-        self.select_item(next_ix, window, cx);
+        if let Some(ix) = self.adjacent_enabled_item(true, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    /// The next item that is not disabled, wrapping at the ends, or `None`
+    /// when every item is disabled.
+    fn adjacent_enabled_item(&self, forward: bool, cx: &App) -> Option<IndexPath> {
+        let mut ix = self.selected_index;
+        for _ in 0..self.rows_cache.items_count() {
+            let next = if forward {
+                self.rows_cache.next(ix)
+            } else {
+                self.rows_cache.prev(ix)
+            };
+            if !self.delegate.is_item_disabled(next, cx) {
+                return Some(next);
+            }
+            ix = Some(next);
+        }
+        None
     }
 
     fn prepare_items_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -559,6 +963,9 @@ where
                 .find(|section| self.delegate.items_count(*section, cx) > 0)
                 .map(|section| IndexPath::default().section(section))
         };
+        // Empty sections are skipped, so section 0 may render no header or
+        // footer. Measure the section the sample row comes from instead.
+        let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
         if let Some(index) = item_to_measure {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
@@ -568,14 +975,14 @@ where
 
         if let Some(mut el) = self
             .delegate
-            .render_section_header(0, window, cx)
+            .render_section_header(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_header_size = el.layout_as_root(available_space, window, cx);
         }
         if let Some(mut el) = self
             .delegate
-            .render_section_footer(0, window, cx)
+            .render_section_footer(section_to_measure, window, cx)
             .map(|r| r.into_any_element())
         {
             measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
@@ -585,6 +992,15 @@ where
             .prepare_if_needed(sections_count, measured_size, cx, |section_ix, cx| {
                 self.delegate.items_count(section_ix, cx)
             });
+
+        let items_count = self.rows_cache.items_count();
+        if self.is_multiple() && items_count != self.selection_rows_count {
+            self.selection_rows_count = items_count;
+            if self.selection.invalidate_rows(items_count) {
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
+            }
+        }
     }
 
     fn render_list_item(
@@ -593,8 +1009,39 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selectable = self.selectable;
-        let selected = self.selected_index.map(|s| s.eq_row(ix)).unwrap_or(false);
+        let disabled = self.delegate.is_item_disabled(ix, cx);
+        let selectable = self.selectable && !disabled;
+        let multiple = self.is_multiple();
+        let position = self.rows_cache.item_position_of(&ix);
+        // A Select All or Shift range spans disabled items, but they are
+        // never selected.
+        let selected = if multiple {
+            !disabled
+                && position.is_some_and(|position| {
+                    self.selection
+                        .is_row_selected(position - 1, || self.delegate.item_key(ix, cx))
+                })
+        } else {
+            self.selected_index.map(|s| s.eq_row(ix)).unwrap_or(false)
+        };
+        // Neighbors in the same section only: a header or footer separates
+        // the items of different sections.
+        let (previous_selected, next_selected) = match position {
+            Some(position) if selected && multiple => {
+                let row_selected = |row: usize, ix: IndexPath| {
+                    !self.delegate.is_item_disabled(ix, cx)
+                        && self
+                            .selection
+                            .is_row_selected(row, || self.delegate.item_key(ix, cx))
+                };
+                (
+                    ix.row > 0 && row_selected(position - 2, ix.row(ix.row - 1)),
+                    ix.row + 1 < self.delegate.items_count(ix.section, cx)
+                        && row_selected(position, ix.row(ix.row + 1)),
+                )
+            }
+            _ => (false, false),
+        };
         let mouse_right_clicked = self
             .mouse_right_clicked_index
             .map(|s| s.eq_row(ix))
@@ -602,11 +1049,15 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        let position_in_set = position.unwrap_or(ix.row + 1);
+        let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
             .id(id)
+            .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(ix.row + 1)
+            .when_some(accessibility_label, |this, label| this.aria_label(label))
+            .aria_position_in_set(position_in_set)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
             .w_full()
@@ -614,11 +1065,16 @@ where
             .overflow_hidden()
             .children(self.delegate.render_item(ix, window, cx).map(|item| {
                 item.selected(selected)
+                    .selected_neighbors(previous_selected, next_selected)
                     .secondary_selected(mouse_right_clicked)
             }))
             .when(selectable, |this| {
                 this.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.set_right_clicked_index(None, window, cx);
+                    if multiple {
+                        this.click_item(e, ix, window, cx);
+                        return;
+                    }
                     this.selected_index = Some(ix);
                     this.on_action_confirm(
                         &Confirm {
@@ -801,6 +1257,7 @@ where
         let items_count = self.rows_cache.items_count();
         let entities_count = self.rows_cache.len();
         let mouse_right_clicked_index = self.mouse_right_clicked_index;
+        let multiple = self.is_multiple() && self.selectable;
 
         v_flex()
             .key_context("List")
@@ -837,6 +1294,13 @@ where
                     .on_action(cx.listener(Self::on_action_confirm))
                     .on_action(cx.listener(Self::on_action_select_next))
                     .on_action(cx.listener(Self::on_action_select_prev))
+                    // Registered only for a multiple selection, so these keys
+                    // keep propagating from a single-selection list.
+                    .when(multiple, |this| {
+                        this.on_action(cx.listener(Self::on_action_extend_up))
+                            .on_action(cx.listener(Self::on_action_extend_down))
+                            .on_action(cx.listener(Self::on_action_select_all))
+                    })
                     .map(|this| {
                         if let Some(view) = initial_view {
                             this.child(view)
@@ -1034,6 +1498,35 @@ mod measurement_tests {
         assert!(state.read_with(cx, |state, _| state.scroll_handle.offset().y) > end);
     }
 
+    #[gpui::test]
+    fn scrolling_to_the_top_supersedes_a_pending_scroll(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    // Queue a scroll to a row below the first screen.
+                    list.scroll_to_item(IndexPath::new(20), ScrollStrategy::Top, window, cx);
+                    assert!(list.deferred_scroll_to_index.is_some());
+
+                    // A jump to the top applies right away, so the queued
+                    // target must not be resolved on the next frame and scroll
+                    // away from the top again.
+                    list.scroll_to_item(IndexPath::default(), ScrollStrategy::Top, window, cx);
+                    assert!(
+                        list.deferred_scroll_to_index.is_none(),
+                        "the jump to the top supersedes the pending scroll"
+                    );
+                });
+                div()
+            },
+        );
+    }
+
     struct HeightProbe {
         list: Entity<ListState<Delegate>>,
         hold: bool,
@@ -1092,6 +1585,53 @@ mod measurement_tests {
                 assert_eq!(height.get(), px(36.), "reset releases the held height");
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_search_selects_the_first_row_of_its_results(cx: &mut TestAppContext) {
+        use crate::searchable_list::{SearchableVec, adapter::SearchableListAdapter};
+
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| {
+                    let adapter = SearchableListAdapter::new(
+                        SearchableVec::new(vec!["Rust", "Go", "Ruby"]),
+                        |_, _, _, _| {},
+                        |_, _, _| {},
+                        |_, _| div().into_any_element(),
+                    );
+                    ListState::new(adapter, window, cx).searchable(true)
+                });
+
+                list.update(cx, |list, cx| {
+                    // Seed the row cache as a first render would.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 5);
+
+                    // A search with no results leaves nothing selected, even
+                    // though the previous rows are still in the cache.
+                    list.set_query("zzz", window, cx);
+                    assert_eq!(list.selected_index(), None, "no row is left to select");
+
+                    // The empty result renders, then the next search selects
+                    // the first row of its results so Enter can confirm it.
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.rows_cache.len(), 0);
+                    list.set_query("ru", window, cx);
+                    assert_eq!(
+                        list.selected_index(),
+                        Some(IndexPath::default()),
+                        "the first match is selected"
+                    );
+                });
+
+                div()
+            },
+        );
     }
 
     #[gpui::test]
@@ -1166,6 +1706,607 @@ mod measurement_tests {
                 });
                 div()
             },
+        );
+    }
+
+    struct SectionedDelegate {
+        counts: Vec<usize>,
+    }
+
+    impl ListDelegate for SectionedDelegate {
+        type Item = ListItem;
+        fn sections_count(&self, _: &App) -> usize {
+            self.counts.len()
+        }
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.counts[section]
+        }
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+        fn render_item(
+            &mut self,
+            index: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(index.row))
+        }
+        fn render_section_header(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(24.)))
+        }
+        fn render_section_footer(
+            &mut self,
+            section: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            self.has_rows(section).then(|| div().h(px(16.)))
+        }
+    }
+
+    impl SectionedDelegate {
+        /// Empty sections are not rendered, so this delegate renders no
+        /// header or footer for them.
+        fn has_rows(&self, section: usize) -> bool {
+            self.counts.get(section).copied().unwrap_or(0) > 0
+        }
+    }
+
+    #[gpui::test]
+    fn measures_section_chrome_from_a_section_that_renders(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                for counts in [vec![0, 2], vec![2, 0]] {
+                    let list = cx.new(|cx| {
+                        ListState::new(
+                            SectionedDelegate {
+                                counts: counts.clone(),
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                    list.update(cx, |list, cx| {
+                        list.prepare_items_if_needed(window, cx);
+                        let section = counts.iter().position(|count| *count > 0).unwrap();
+                        for (entry, expected) in [
+                            (RowEntry::SectionHeader(section), px(24.)),
+                            (RowEntry::SectionFooter(section), px(16.)),
+                        ] {
+                            let position = list
+                                .rows_cache
+                                .entities
+                                .iter()
+                                .position(|row| *row == entry)
+                                .unwrap_or_else(|| panic!("{counts:?} renders {entry:?}"));
+                            assert_eq!(
+                                list.rows_cache.entries_sizes[position].height, expected,
+                                "{counts:?} measures {entry:?}"
+                            );
+                        }
+                    });
+                }
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn list_rows_are_numbered_across_sections(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![2, 3] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    for (index, position) in [
+                        (IndexPath::new(0), 1),
+                        (IndexPath::new(1), 2),
+                        (IndexPath::new(0).section(1), 3),
+                        (IndexPath::new(2).section(1), 5),
+                    ] {
+                        let element = list.render_list_item(index, window, cx).into_element();
+                        let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
+                        element.write_a11y_info(&mut node);
+                        assert_eq!(
+                            node.position_in_set(),
+                            Some(position),
+                            "position of {index}"
+                        );
+                        assert_eq!(node.size_of_set(), Some(5), "set size for {index}");
+                    }
+                });
+                div()
+            },
+        );
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod multiple_selection_tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{Modifiers, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::{SelectionChange, list::ListItem};
+
+    struct SelectDelegate {
+        /// The ids of each section, as the current search shows them.
+        sections: Vec<Vec<u64>>,
+        all: Vec<Vec<u64>>,
+        keyed: bool,
+        /// The ids of items that cannot be selected.
+        disabled: Vec<u64>,
+        /// The last index given to `set_selected_index`.
+        selected_index: Option<IndexPath>,
+    }
+
+    impl SelectDelegate {
+        fn new(counts: &[usize], keyed: bool) -> Self {
+            let mut id = 0;
+            let sections: Vec<Vec<u64>> = counts
+                .iter()
+                .map(|count| {
+                    (0..*count)
+                        .map(|_| {
+                            id += 1;
+                            id
+                        })
+                        .collect()
+                })
+                .collect();
+            Self {
+                all: sections.clone(),
+                sections,
+                keyed,
+                disabled: Vec::new(),
+                selected_index: None,
+            }
+        }
+
+        fn disabled(mut self, ids: &[u64]) -> Self {
+            self.disabled = ids.to_vec();
+            self
+        }
+    }
+
+    impl ListDelegate for SelectDelegate {
+        type Item = ListItem;
+
+        fn sections_count(&self, _: &App) -> usize {
+            self.sections.len()
+        }
+
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.sections[section].len()
+        }
+
+        fn item_key(&self, ix: IndexPath, _: &App) -> Option<SelectionKey> {
+            if !self.keyed {
+                return None;
+            }
+            let id = *self.sections.get(ix.section)?.get(ix.row)?;
+            Some(SelectionKey::from(id))
+        }
+
+        fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
+            self.sections
+                .get(ix.section)
+                .and_then(|ids| ids.get(ix.row))
+                .is_some_and(|id| self.disabled.contains(id))
+        }
+
+        /// "even" keeps the even ids; anything else shows every id.
+        fn perform_search(
+            &mut self,
+            query: &str,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Task<()> {
+            self.sections = self
+                .all
+                .iter()
+                .map(|ids| {
+                    ids.iter()
+                        .copied()
+                        .filter(|id| query != "even" || id % 2 == 0)
+                        .collect()
+                })
+                .collect();
+            Task::ready(())
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            cx: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            let disabled = self.is_item_disabled(ix, cx);
+            Some(ListItem::new(ix.row).h(px(24.)).disabled(disabled))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            ix: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+            self.selected_index = ix;
+        }
+    }
+
+    #[derive(Default)]
+    struct Events {
+        confirmed: Vec<IndexPath>,
+        selection_changes: usize,
+    }
+
+    struct SelectList {
+        list: Entity<ListState<SelectDelegate>>,
+        _subscriptions: Vec<Subscription>,
+    }
+
+    impl Render for SelectList {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .h(px(400.))
+                .child(List::new(&self.list).size_full())
+        }
+    }
+
+    fn open_list(
+        cx: &mut TestAppContext,
+        delegate: SelectDelegate,
+        multiple: bool,
+    ) -> (
+        Entity<ListState<SelectDelegate>>,
+        Rc<RefCell<Events>>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let events = Rc::new(RefCell::new(Events::default()));
+        let (view, cx) = cx.add_window_view({
+            let events = events.clone();
+            move |window, cx| {
+                let list = cx.new(|cx| ListState::new(delegate, window, cx).multiple(multiple));
+                let selection_events = list.read(cx).selection_events().clone();
+                let _subscriptions = vec![
+                    cx.subscribe(&list, {
+                        let events = events.clone();
+                        move |_, _, event: &ListEvent, _| {
+                            if let ListEvent::Confirm(ix) = event {
+                                events.borrow_mut().confirmed.push(*ix);
+                            }
+                        }
+                    }),
+                    cx.subscribe(&selection_events, {
+                        let events = events.clone();
+                        move |_, _, _: &SelectionChange, _| {
+                            events.borrow_mut().selection_changes += 1
+                        }
+                    }),
+                ];
+                SelectList {
+                    list,
+                    _subscriptions,
+                }
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let list = view.read_with(cx, |view, _| view.list.clone());
+        (list, events, cx)
+    }
+
+    fn item(section: usize, row: usize) -> IndexPath {
+        IndexPath::new(row).section(section)
+    }
+
+    fn click(cx: &mut VisualTestContext, ix: IndexPath, modifiers: Modifiers, click_count: usize) {
+        let id = gpui::ElementId::Name(format!("list-item-{ix}").into());
+        let position = cx
+            .update(|window, _| gpui_base::test_support::find(window, &[], &id))
+            .expect("the item is painted")
+            .bounds()
+            .center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn selected(
+        cx: &mut VisualTestContext,
+        list: &Entity<ListState<SelectDelegate>>,
+    ) -> Vec<IndexPath> {
+        list.read_with(cx, |list, cx| list.selected_indices(cx))
+    }
+
+    #[gpui::test]
+    fn a_click_selects_without_confirming_and_a_double_click_confirms(cx: &mut TestAppContext) {
+        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        click(cx, item(0, 1), Modifiers::default(), 1);
+        click(cx, item(0, 3), secondary, 1);
+        assert_eq!(selected(cx, &list), vec![item(0, 1), item(0, 3)]);
+        assert!(events.borrow().confirmed.is_empty(), "a click only selects");
+
+        click(cx, item(0, 2), Modifiers::default(), 1);
+        click(cx, item(0, 2), Modifiers::default(), 2);
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+        assert_eq!(selected(cx, &list), vec![item(0, 2)]);
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_confirm(&Confirm { secondary: false }, window, cx)
+            })
+        });
+        assert_eq!(
+            events.borrow().confirmed,
+            vec![item(0, 2), item(0, 2)],
+            "Enter confirms the lead"
+        );
+    }
+
+    #[gpui::test]
+    fn ranges_run_across_sections(cx: &mut TestAppContext) {
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[2, 0, 3], false), true);
+
+        click(cx, item(0, 1), Modifiers::default(), 1);
+        click(cx, item(2, 1), Modifiers::shift(), 1);
+        assert_eq!(
+            selected(cx, &list),
+            vec![item(0, 1), item(2, 0), item(2, 1)],
+            "the empty section is skipped"
+        );
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_extend_down(&ExtendSelectionDown, window, cx);
+                list.on_action_extend_down(&ExtendSelectionDown, window, cx);
+            })
+        });
+        assert_eq!(
+            selected(cx, &list),
+            vec![item(0, 1), item(2, 0), item(2, 1), item(2, 2)],
+            "Shift+Down stops at the last item"
+        );
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_select_all(&SelectAll, window, cx)
+            })
+        });
+        assert_eq!(selected(cx, &list).len(), 5);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.on_action_cancel(&Cancel, window, cx))
+        });
+        assert!(
+            selected(cx, &list).is_empty(),
+            "Escape clears the selection"
+        );
+    }
+
+    #[gpui::test]
+    fn keyed_items_keep_their_selection_through_a_search(cx: &mut TestAppContext) {
+        // Ids 1..=6 in two sections: [1, 2, 3] and [4, 5, 6].
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[3, 3], true), true);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.set_selected_indices([item(0, 1), item(1, 0), item(1, 2)], window, cx);
+                list.set_query("even", window, cx);
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The search shows [2] and [4, 6]: ids 2, 4 and 6 are still selected.
+        assert_eq!(
+            selected(cx, &list),
+            vec![item(0, 0), item(1, 0), item(1, 1)]
+        );
+        assert_eq!(list.read_with(cx, |list, _| list.selected_index()), None);
+
+        // Without keys the selection would point at other items, so a
+        // search clears it.
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[3, 3], false), true);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.set_selected_indices([item(0, 1)], window, cx);
+                list.set_query("even", window, cx);
+            })
+        });
+        assert!(selected(cx, &list).is_empty());
+    }
+
+    #[gpui::test]
+    fn selection_events_fire_only_when_the_selection_changes(cx: &mut TestAppContext) {
+        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[5], false), true);
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        assert_eq!(events.borrow().selection_changes, 1);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.set_selected_indices([item(0, 1), item(0, 2)], window, cx);
+                list.set_selected_indices([item(0, 1), item(0, 2)], window, cx);
+                list.on_action_select_all(&SelectAll, window, cx);
+                list.on_action_select_all(&SelectAll, window, cx);
+            })
+        });
+        assert_eq!(events.borrow().selection_changes, 3);
+    }
+
+    #[gpui::test]
+    fn a_double_click_confirms_only_that_item_whatever_the_modifiers(cx: &mut TestAppContext) {
+        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let delegate_index = |cx: &mut VisualTestContext| {
+            list.read_with(cx, |list, _| list.delegate().selected_index)
+        };
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        click(cx, item(0, 2), secondary, 1);
+        click(cx, item(0, 2), secondary, 2);
+        assert_eq!(selected(cx, &list), vec![item(0, 2)]);
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+
+        // Deselecting the lead leaves nothing for Enter to confirm, and the
+        // delegate is not told it is selected.
+        click(cx, item(0, 0), secondary, 1);
+        click(cx, item(0, 2), secondary, 1);
+        assert_eq!(selected(cx, &list), vec![item(0, 0)]);
+        assert_eq!(delegate_index(cx), None);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_confirm(&Confirm { secondary: false }, window, cx)
+            })
+        });
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+
+        click(cx, item(0, 2), secondary, 1);
+        assert_eq!(delegate_index(cx), Some(item(0, 2)));
+    }
+
+    #[gpui::test]
+    fn a_search_without_keys_also_forgets_the_anchor(cx: &mut TestAppContext) {
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[6], false), true);
+        click(cx, item(0, 4), Modifiers::default(), 1);
+        cx.update(|window, cx| list.update(cx, |list, cx| list.set_query("even", window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(selected(cx, &list).is_empty());
+
+        // Shift-click in the results starts a new range at the clicked item.
+        click(cx, item(0, 1), Modifiers::shift(), 1);
+        assert_eq!(selected(cx, &list), vec![item(0, 1)]);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.on_action_extend_down(&ExtendSelectionDown, window, cx)
+            })
+        });
+        assert_eq!(selected(cx, &list), vec![item(0, 1), item(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn a_single_selection_list_still_confirms_on_click(cx: &mut TestAppContext) {
+        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[3], true), false);
+
+        click(cx, item(0, 2), Modifiers::shift(), 1);
+        assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
+        assert_eq!(selected(cx, &list), vec![item(0, 2)]);
+        assert_eq!(events.borrow().selection_changes, 0);
+    }
+
+    /// A disabled item is never selected: a Shift range or Select All that
+    /// spans it leaves it out, as `NSTableView` leaves out a row that cannot
+    /// be selected, and the arrow keys pass over it.
+    #[gpui::test]
+    fn a_disabled_item_is_never_selected(cx: &mut TestAppContext) {
+        // Ids start at 1, so id 3 is the third item.
+        let delegate = SelectDelegate::new(&[5], false).disabled(&[3]);
+        let (list, events, cx) = open_list(cx, delegate, true);
+        let act = |cx: &mut VisualTestContext,
+                   f: &dyn Fn(
+            &mut ListState<SelectDelegate>,
+            &mut Window,
+            &mut Context<ListState<SelectDelegate>>,
+        )| {
+            cx.update(|window, cx| list.update(cx, |list, cx| f(list, window, cx)));
+            list.read_with(cx, |list, cx| list.selected_indices(cx))
+        };
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        click(cx, item(0, 3), Modifiers::shift(), 1);
+        assert_eq!(
+            selected(cx, &list),
+            vec![item(0, 0), item(0, 1), item(0, 3)],
+            "the Shift range skips it"
+        );
+
+        // Every enabled item is selected, so Select All changes nothing a
+        // user can see.
+        click(cx, item(0, 4), Modifiers::shift(), 1);
+        let before = events.borrow().selection_changes;
+        assert_eq!(
+            act(cx, &|list, window, cx| list
+                .on_action_select_all(&SelectAll, window, cx)),
+            vec![item(0, 0), item(0, 1), item(0, 3), item(0, 4)]
+        );
+        assert_eq!(events.borrow().selection_changes, before);
+
+        act(cx, &|list, window, cx| {
+            list.set_selected_index(Some(item(0, 1)), window, cx)
+        });
+        assert_eq!(
+            act(cx, &|list, window, cx| list.on_action_extend_down(
+                &ExtendSelectionDown,
+                window,
+                cx
+            )),
+            vec![item(0, 1), item(0, 3)],
+            "Shift+Down passes over it"
+        );
+        assert_eq!(
+            act(cx, &|list, window, cx| list
+                .on_action_select_prev(&SelectUp, window, cx)),
+            vec![item(0, 1)],
+            "Up passes over it"
+        );
+
+        act(cx, &|list, window, cx| {
+            list.set_selected_indices([item(0, 2)], window, cx)
+        });
+        assert!(selected(cx, &list).is_empty(), "nor can code select it");
+    }
+
+    #[gpui::test]
+    fn clicking_a_disabled_item_does_nothing(cx: &mut TestAppContext) {
+        let delegate = SelectDelegate::new(&[3], false).disabled(&[2]);
+        let (list, events, cx) = open_list(cx, delegate, true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        click(cx, item(0, 0), Modifiers::default(), 1);
+        let before = events.borrow().selection_changes;
+        for modifiers in [Modifiers::default(), secondary, Modifiers::shift()] {
+            click(cx, item(0, 1), modifiers, 1);
+            assert_eq!(selected(cx, &list), vec![item(0, 0)], "{modifiers:?}");
+        }
+        click(cx, item(0, 1), Modifiers::default(), 2);
+        assert_eq!(selected(cx, &list), vec![item(0, 0)]);
+        assert!(events.borrow().confirmed.is_empty(), "nor confirms it");
+        assert_eq!(events.borrow().selection_changes, before);
+        assert_eq!(
+            list.read_with(cx, |list, _| list.selected_index()),
+            Some(item(0, 0)),
+            "the lead stays"
         );
     }
 }

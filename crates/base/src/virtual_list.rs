@@ -148,6 +148,9 @@ impl VirtualListScrollHandle {
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
 ///
+/// Rows are laid out independently. Set `.w_full()` on the row root to
+/// fill the viewport width.
+///
 /// See also [`h_virtual_list`]
 #[inline]
 pub fn v_virtual_list<R, V>(
@@ -168,6 +171,9 @@ where
 /// The `item_sizes` is the size of each column. Only the `width` is used; `height` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
+///
+/// Columns are laid out independently. Set `.h_full()` on the column root
+/// to fill the viewport height.
 ///
 /// See also [`v_virtual_list`]
 #[inline]
@@ -379,6 +385,9 @@ pub struct ItemSizeLayout {
     content_size: Size<Pixels>,
     sizes: Rc<[Pixels]>,
     origins: Rc<[Pixels]>,
+    /// The snapped gap between items, included in every `sizes` entry but
+    /// the last.
+    gap: Pixels,
     last_layout_bounds: Bounds<Pixels>,
 }
 
@@ -392,7 +401,13 @@ impl ItemSizeLayout {
         content_bounds: &Bounds<Pixels>,
     ) -> Option<Bounds<Pixels>> {
         let origin = *self.origins.get(ix)?;
-        let item_size = self.sizes[ix];
+        // A size carries the gap that follows its item, but the gap is not
+        // part of the item.
+        let item_size = if ix + 1 < self.sizes.len() {
+            self.sizes[ix] - self.gap
+        } else {
+            self.sizes[ix]
+        };
         Some(match axis {
             Axis::Horizontal => Bounds {
                 origin: point(content_bounds.left() + origin, px(0.)),
@@ -431,6 +446,10 @@ fn visible_range(origins: &[Pixels], sizes: &[Pixels], viewport: Range<Pixels>) 
     let past_end = ends_before(viewport.end);
     let last = if past_end == count {
         count
+    } else if origins[past_end] >= viewport.end {
+        // The item at `past_end` starts at or past the viewport end, so it is
+        // the one item of overdraw; adding another would prepare two.
+        (past_end + 1).min(count)
     } else {
         (past_end + 2).min(count)
     };
@@ -501,6 +520,7 @@ impl Element for VirtualList {
                             // Snap to device pixels so fractional sizes do not
                             // accumulate into misaligned origins and seams.
                             let gap = window.pixel_snap(gap);
+                            state.gap = gap;
                             // Prepare each item's size by axis
                             state.sizes = self
                                 .item_sizes
@@ -784,6 +804,11 @@ impl Element for VirtualList {
     ) {
         if let Some(hitbox) = hitbox.as_ref() {
             self.paint_scroll_claim(hitbox, window);
+            crate::reveal_tab_focus::viewport(
+                window,
+                Rc::new(self.scroll_handle.clone()),
+                self.axis.into(),
+            );
         }
         self.base.interactivity().paint(
             global_id,
@@ -817,6 +842,7 @@ impl VirtualList {
         // Registered before the base paints: capture runs before the
         // children claim, and bubble runs after the base's own handler.
         window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+            crate::scroll_bounce::observe_scroll(event, phase, window, cx);
             if !id.should_handle_scroll(window) {
                 return;
             }
@@ -844,9 +870,9 @@ impl VirtualList {
                     && has_room
                     && !crate::scroll_bounce::owner_scrolls(key, cx)
                 {
-                    crate::scroll_bounce::claim_scroll(id, Some(key), cx);
+                    crate::scroll_bounce::claim_scroll(id, Some(key), false, event, window, cx);
                 }
-            } else if crate::scroll_bounce::owns_scroll(id, cx) {
+            } else if crate::scroll_bounce::take_scroll(id, event, cx).is_some() {
                 cx.stop_propagation();
             }
         });
@@ -941,7 +967,7 @@ mod tests {
     #[test]
     fn visible_range_starts_at_the_first_item_crossing_the_viewport() {
         let (origins, sizes) = layout(&[20.; 10]);
-        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..5);
+        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..4);
         assert_eq!(visible_range(&origins, &sizes, px(50.)..px(110.)), 2..7);
     }
 
@@ -1134,6 +1160,71 @@ mod tests {
         assert_eq!(second_item_offset(cx), point(px(30.), px(0.)));
     }
 
+    /// Ten 10px rows with `gap` between them, in a 120 by 100 viewport.
+    struct GapHarness {
+        gap: Pixels,
+        scroll_handle: VirtualListScrollHandle,
+    }
+
+    impl Render for GapHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-gap",
+                Axis::Vertical,
+                Rc::new(vec![size(px(30.), px(10.)); 10]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.))
+                                .debug_selector(move || format!("gap-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .track_scroll(&self.scroll_handle)
+            .gap(self.gap)
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    #[gpui::test]
+    fn scroll_to_item_aligns_the_item_not_the_gap_after_it(cx: &mut TestAppContext) {
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (view, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| GapHarness {
+                gap: px(20.),
+                scroll_handle,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Bottom puts the item bottom edge on the viewport bottom, not the
+        // bottom of the gap that follows it.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Bottom);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().bottom(), px(100.));
+
+        // Center puts the item middle on the viewport middle.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Center);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().center().y, px(50.));
+    }
+
     #[gpui::test]
     fn a_horizontal_list_infers_its_height_from_its_items(cx: &mut TestAppContext) {
         struct InferHarness;
@@ -1191,7 +1282,8 @@ mod tests {
 
     /// A 100px list 100px down a 300px page in a `ScrollBounce`, as
     /// `Scrollable` builds it; `own_bounce` wraps the list in a bounce of its
-    /// own, as `List` and `Command` do.
+    /// own, as `List` and `Command` do, and makes both bounce on every
+    /// platform (bounce is off by default on Linux and Windows).
     struct PageHarness {
         page: ScrollHandle,
         list: VirtualListScrollHandle,
@@ -1218,7 +1310,9 @@ mod tests {
             .w(px(if self.fills_page { 200. } else { 100. }))
             .h(px(if self.fills_page { 300. } else { 100. }));
             let list = if self.own_bounce {
-                crate::ScrollBounce::new("list-bounce", &self.list, list).into_any_element()
+                crate::ScrollBounce::new("list-bounce", &self.list, list)
+                    .enabled(true)
+                    .into_any_element()
             } else {
                 list.into_any_element()
             };
@@ -1237,6 +1331,7 @@ mod tests {
                     .child(list)
                     .child(div().h(px(600.)).w_full()),
             )
+            .enabled(self.own_bounce || crate::ScrollBounce::enabled_by_default())
         }
     }
 

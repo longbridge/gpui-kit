@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::spring;
+use gpui_base::{A11yDisabledExt as _, spring};
 use rust_i18n::t;
 
 use super::{CONTEXT, scroll_mask::CarouselScrollMask, state::CarouselState};
@@ -127,7 +127,6 @@ impl RenderOnce for Carousel {
             .gap_4()
             .role(Role::Region)
             .aria_label(self.accessibility_label)
-            .track_focus(&focus_handle.tab_stop(true))
             .key_context(CONTEXT)
             .on_mouse_down(MouseButton::Left, {
                 let state = self.state.clone();
@@ -203,6 +202,7 @@ impl RenderOnce for Carousel {
                 })
             })
             .refine_style(&self.style)
+            .track_control_focus(&focus_handle.tab_stop(true))
     }
 }
 

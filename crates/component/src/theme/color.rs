@@ -218,9 +218,9 @@ impl Colorize for Hsla {
 
         Hsla {
             h: lerp_hue(self.h * 360., other.h * 360., factor) / 360.,
-            s: self.s * factor + other.s * inv,
-            l: self.l * factor + other.l * inv,
-            a: self.a * factor + other.a * inv,
+            s: self.s * inv + other.s * factor,
+            l: self.l * inv + other.l * factor,
+            a: self.a * inv + other.a * factor,
         }
     }
 
@@ -574,7 +574,7 @@ fn from_hsl_channel<'de, D>(deserializer: D) -> Result<Hsla, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s: String = Deserialize::deserialize(deserializer).unwrap();
+    let s: String = Deserialize::deserialize(deserializer)?;
 
     let mut parts = s.split_whitespace();
     if parts.clone().count() != 3 {
@@ -583,19 +583,23 @@ where
         ));
     }
 
-    fn parse_number(s: &str) -> f32 {
+    fn parse_number(s: &str) -> Option<f32> {
         s.trim_end_matches('%')
-            .parse()
-            .expect("failed to parse number")
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
     }
 
-    let (h, s, l) = (
+    match (
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
-    );
-
-    Ok(hsl(h, s, l))
+    ) {
+        (Some(h), Some(s), Some(l)) => Ok(hsl(h, s, l)),
+        _ => Err(D::Error::custom(
+            "expected numeric hslChannel values, e.g: '210 40% 98%'",
+        )),
+    }
 }
 
 macro_rules! color_method {
@@ -1042,6 +1046,24 @@ mod tests {
     }
 
     #[test]
+    fn test_mix_uses_the_same_weight_for_every_channel() {
+        let green = Hsla::parse_hex("#00FF00").unwrap();
+        let gray = Hsla::parse_hex("#808080").unwrap();
+
+        // The factor is the weight of `other` for the hue and the other
+        // channels alike, so 0 is `self` and 1 is `other` for all of them.
+        // Weighting only some channels the other way returns a color that is
+        // neither endpoint: green mixed with gray used to give gray at 0 and
+        // red at 1.
+        assert_eq!(green.mix(gray, 0.0).to_hex(), green.to_hex());
+        assert_eq!(green.mix(gray, 1.0).to_hex(), gray.to_hex());
+
+        let transparent_gray = Hsla { a: 0.0, ..gray };
+        assert_eq!(green.mix(transparent_gray, 0.0).a, green.a);
+        assert_eq!(green.mix(transparent_gray, 1.0).a, transparent_gray.a);
+    }
+
+    #[test]
     fn test_mix_oklab() {
         let red = Hsla::parse_hex("#FF0000").unwrap();
         let blue = Hsla::parse_hex("#0000FF").unwrap();
@@ -1165,5 +1187,25 @@ mod tests {
                 gpui::linear_color_stop(crate::blue_600(), 0.75)
             )
         );
+    }
+
+    #[test]
+    fn test_hsl_channel_deserialization_rejects_malformed_values() {
+        // A malformed channel used to panic inside the deserializer, or to
+        // produce a NaN color. Deserializing must report an error instead.
+        for value in [
+            r#"{"hsla": "not-a-number 40% 98%"}"#,
+            r#"{"hsla": "210 40%"}"#,
+            r#"{"hsla": "NaN 40% 98%"}"#,
+            r#"{"hsla": 210}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ShadcnColor>(value).is_err(),
+                "{value} should not deserialize"
+            );
+        }
+
+        let color: ShadcnColor = serde_json::from_str(r#"{"hsla": "210 40% 98%"}"#).unwrap();
+        assert_eq!(color.hsla, hsl(210., 40., 98.));
     }
 }

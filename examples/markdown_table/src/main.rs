@@ -13,6 +13,7 @@
 //!
 //! Run: `cargo run -p markdown_table`
 
+extern crate gpui_kit as gpui;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{
     button::Button,

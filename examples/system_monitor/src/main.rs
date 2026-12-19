@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use std::collections::VecDeque;
 use std::time::Duration;
 

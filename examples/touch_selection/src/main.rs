@@ -18,6 +18,7 @@
 //!
 //! Run: `cargo run -p touch_selection`
 
+extern crate gpui_kit as gpui;
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::assets::Assets;

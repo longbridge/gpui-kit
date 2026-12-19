@@ -96,6 +96,43 @@ impl InlayHints {
         self.version += 1;
     }
 
+    /// Move the hints over a sorted, disjoint batch of `(pre_edit_range, inserted_len)` edits.
+    pub(crate) fn adjust_batch(&mut self, edits: &[(Range<usize>, usize)]) {
+        if self.inlays.is_empty() || edits.is_empty() {
+            return;
+        }
+        if edits.len() == 1 {
+            self.adjust(&edits[0].0, edits[0].1);
+            return;
+        }
+        let prefix = crate::input::decorations::prefix_deltas(edits);
+        self.inlays.retain_mut(|inlay| {
+            let mut ix = edits.partition_point(|(r, _)| {
+                r.end < inlay.offset || (!r.is_empty() && r.end == inlay.offset)
+            });
+            if inlay.caret_before {
+                while ix < edits.len()
+                    && edits[ix].0.is_empty()
+                    && edits[ix].0.start == inlay.offset
+                {
+                    ix += 1;
+                }
+            }
+            if let Some((r, _)) = edits.get(ix)
+                && r.start < inlay.offset
+                && inlay.offset < r.end
+            {
+                return false;
+            }
+            inlay.offset = inlay.offset.saturating_add_signed(prefix[ix]);
+            true
+        });
+        // Deleting the text between two hints brings them to one offset.
+        self.inlays
+            .sort_by_key(|inlay| (inlay.offset, inlay.caret_before));
+        self.version += 1;
+    }
+
     pub(crate) fn clear(&mut self) {
         if !self.inlays.is_empty() {
             self.set(Vec::new());

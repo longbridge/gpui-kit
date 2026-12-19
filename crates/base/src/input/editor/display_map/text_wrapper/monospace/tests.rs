@@ -69,6 +69,28 @@ fn line_widths_that_differ_from_glyph_positions_are_rejected() {
 }
 
 #[test]
+fn line_widths_that_differ_only_by_f32_rounding_are_accepted() {
+    // Seen with JetBrains Mono: a line shaped on its own is a few `f32` steps off the run's
+    // position for the same count (85.68 against 85.68001, 783.3596 against 783.36005).
+    let rounded = |text: &str| {
+        let width = f32::from(monospace(text));
+        match text.len() % 3 {
+            0 => px(width),
+            1 => px(f32::from_bits(width.to_bits() + 1)),
+            _ => px(width * (1. - 5. * f32::EPSILON)),
+        }
+    };
+    assert!(MonospaceWidths::detect(monospace_starts, rounded).is_some());
+}
+
+#[test]
+fn line_widths_that_differ_by_more_than_f32_rounding_are_rejected() {
+    // A hundredth of a pixel on one short sample is a real difference, not rounding.
+    let off = |text: &str| monospace(text) + px(if text.len() == 7 { 0.01 } else { 0. });
+    assert_eq!(MonospaceWidths::detect(monospace_starts, off), None);
+}
+
+#[test]
 fn unusable_runs_are_rejected() {
     assert_eq!(MonospaceWidths::detect(|_| vec![px(0.)], monospace), None);
     let flat = |text: &str| vec![px(0.); text.len() + 1];

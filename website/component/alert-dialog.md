@@ -400,7 +400,7 @@ window.open_alert_dialog(cx, |alert, _, _| {
 | `cancel_variant(variant)`| Set cancel button variant                                     |
 | `button_props(props)`    | Override the button properties the value sets, keep the rest  |
 | `show_cancel(bool)`      | Show/hide cancel button, default `false`                      |
-| `width(px)`              | Set dialog width, default `420px`                             |
+| `width(px)`              | Set dialog width, default `448px`                             |
 | `overlay_closable(bool)` | Allow clicking overlay to close, default `false`              |
 | `close_button(bool)`     | Show/hide close button, default `false`                       |
 | `keyboard(bool)`         | Support ESC key to close, default `true`                      |

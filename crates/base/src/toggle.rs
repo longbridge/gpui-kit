@@ -203,9 +203,11 @@ impl RenderOnce for Toggle {
             .when_some(
                 (!disabled).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(!pressed, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(!pressed, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)

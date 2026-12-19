@@ -34,6 +34,10 @@ for app submissions and full-window screenshot instructions.
 
 ## Writing documentation
 
+Follow [docs/DOCUMENTATION.md](../docs/DOCUMENTATION.md) for Diátaxis page
+roles, scannable prose, progressive disclosure, sidebar grouping, and AI
+readability rules.
+
 The site is published once per version: the latest release at `/`, `main` at
 `/versions/main`, and older releases at `/versions/<tag>`. Pages must keep the
 reader in the version they are reading.

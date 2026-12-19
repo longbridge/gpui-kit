@@ -9,6 +9,7 @@
 //!
 //! Run: `cargo run -p text_selection`
 
+extern crate gpui_kit as gpui;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{
     button::Button,

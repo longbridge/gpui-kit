@@ -9,7 +9,7 @@ exclude = ["examples/"]
 repository = "https://github.com/longbridge/gpui-kit"
 homepage = "https://gpui-kit.com"
 documentation = "https://docs.rs/gpui-base"
-version = "0.13.0"
+version = "1.0.0"
 publish = true
 edition.workspace = true
 
@@ -22,6 +22,10 @@ harness = false
 
 [[bench]]
 name = "text_view_scroll"
+harness = false
+
+[[bench]]
+name = "selection"
 harness = false
 
 [features]
@@ -54,6 +58,7 @@ markup5ever_rcdom = "0.3.0"
 num-traits = "0.2"
 ropey.workspace = true
 regex = "1"
+rustc-hash = "2"
 rust_decimal = { version = "1.37.0", optional = true }
 schemars.workspace = true
 serde.workspace = true
@@ -78,7 +83,7 @@ jiff = { version = "1.0", features = ["js"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle.workspace = true
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSEvent", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -96,12 +101,11 @@ gpui-base = { path = ".", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 gpui-fast = { workspace = true, features = ["test-support", "bench-support"] }
 gpui_platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
-gpui-fast-platform = { workspace = true, features = ["bench-support", "multithreaded", "x11"] }
+gpui-fast-platform = { workspace = true, features = ["bench-support", "multithreaded", "x11", "windows-manifest-provided-by-host"] }
 # Same minor version as `gpui`'s own, so the crate is shared instead of
 # compiled twice: the test-support image helpers build `Frame`s.
 image = "0.25"
 indoc = "2"
-reqwest_client.workspace = true
 
 [lints]
 workspace = true

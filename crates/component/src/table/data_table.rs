@@ -1,9 +1,11 @@
 use crate::{
     ActiveTheme, Sizable, Size, ThemeStyled as _,
     actions::{
-        Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
-        SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
+        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
     },
+    input::SelectAll,
     scroll::ScrollbarMode,
     table::{TableDelegate, TableState},
 };
@@ -12,7 +14,7 @@ use gpui::{
     Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
 
 const CONTEXT: &'static str = "DataTable";
 pub(super) fn init(cx: &mut App) {
@@ -26,6 +28,21 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("pageup", SelectPageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
+        KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
+        KeyBinding::new("shift-home", ExtendSelectionToFirst, Some(CONTEXT)),
+        KeyBinding::new("shift-end", ExtendSelectionToLast, Some(CONTEXT)),
+        KeyBinding::new("shift-pageup", ExtendSelectionPageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-pagedown", ExtendSelectionPageDown, Some(CONTEXT)),
+        KeyBinding::new(
+            if cx.platform_info().is_mac() {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAll,
+            Some(CONTEXT),
+        ),
     ]);
 }
 
@@ -220,7 +237,7 @@ where
         let bordered = self.options.bordered;
         let focus_ring_enabled = self.focus_ring_enabled;
         let focus_handle = self.state.focus_handle(cx);
-        let (role, rows_count, columns_count) = self.state.update(cx, |state, cx| {
+        let (role, rows_count, columns_count, multiple) = self.state.update(cx, |state, cx| {
             state.options = self.options;
             // A table that selects rows or cells is a grid.
             let role = if state.row_selectable || state.cell_selectable {
@@ -229,7 +246,12 @@ where
                 gpui::Role::Table
             };
             let delegate = state.delegate();
-            (role, delegate.rows_count(cx), delegate.columns_count(cx))
+            (
+                role,
+                delegate.rows_count(cx),
+                delegate.columns_count(cx),
+                state.is_multiple(),
+            )
         });
 
         // The element that holds the keyboard focus is the table's
@@ -248,7 +270,6 @@ where
             .aria_column_count(columns_count)
             .size_full()
             .key_context(CONTEXT)
-            .track_focus(&focus_handle)
             .on_action(window.listener_for(&self.state, TableState::action_cancel))
             .on_action(window.listener_for(&self.state, TableState::action_select_next))
             .on_action(window.listener_for(&self.state, TableState::action_select_prev))
@@ -258,6 +279,19 @@ where
             .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            // Registered only for a multiple selection, so these keys keep
+            // propagating from a single-selection table.
+            .when(multiple, |this| {
+                this.on_action(window.listener_for(&self.state, TableState::action_extend_up))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_first))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_last))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_page_up))
+                    .on_action(
+                        window.listener_for(&self.state, TableState::action_extend_page_down),
+                    )
+                    .on_action(window.listener_for(&self.state, TableState::action_select_all))
+            })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {
                 this.rounded(cx.theme().radius)
@@ -273,6 +307,7 @@ where
                     && window.last_input_was_keyboard(),
                 |this| this.focus_ring_style(window, cx),
             )
+            .track_control_focus(&focus_handle)
     }
 }
 
@@ -342,6 +377,110 @@ mod tests {
         cx.simulate_keystrokes("down");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx
+    }
+
+    struct WideDelegate(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl TableDelegate for WideDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            500
+        }
+        fn rows_count(&self, _: &App) -> usize {
+            10
+        }
+        fn column(&self, ix: usize, _: &App) -> Column {
+            Column::new(format!("c{ix}"), format!("c{ix}")).width(px(120.))
+        }
+        fn render_th(
+            &mut self,
+            ix: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().child(format!("c{ix}"))
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(format!("{row}:{col}"))
+        }
+    }
+
+    struct WideHarness(Entity<TableState<WideDelegate>>);
+
+    impl Render for WideHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    /// Issue #4801: the first frame, before the table knows its bounds, must
+    /// not build a header cell for every column.
+    #[gpui::test]
+    fn first_frame_builds_only_visible_header_columns(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let built = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let built = built.clone();
+            move |window, cx| {
+                WideHarness(cx.new(|cx| TableState::new(WideDelegate(built), window, cx)))
+            }
+        });
+        // The window draws its first frame while it is created.
+        let mut first = built.get();
+        if first == 0 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            first = built.get();
+        }
+        let viewport = cx.update(|window, _| window.viewport_size().width);
+        let fit = ((viewport + px(200.)) / px(120.)).ceil() as usize + 2;
+        assert!(first > 0, "header must render on the first frame");
+        assert!(
+            first <= fit,
+            "first frame built {first} header cells, expected <= {fit}"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_a_table_into_view(cx: &mut TestAppContext) {
+        use crate::scroll::ScrollableElement as _;
+        struct Form(Entity<TableState<RowsDelegate>>);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::v_flex()
+                    .w(px(240.))
+                    .h(px(200.))
+                    .overflow_y_scrollbar()
+                    .child(div().h(px(320.)).flex_none())
+                    .child(
+                        div()
+                            .debug_selector(|| "frame".into())
+                            .h(px(160.))
+                            .flex_none()
+                            .child(DataTable::new(&self.0)),
+                    )
+                    .child(div().h(px(100.)).flex_none())
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| TableState::new(RowsDelegate, window, cx));
+            let view = cx.new(|_| Form(state));
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("frame").unwrap().top(), px(320.));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("frame").unwrap().bottom(), px(200.));
     }
 
     #[gpui::test]

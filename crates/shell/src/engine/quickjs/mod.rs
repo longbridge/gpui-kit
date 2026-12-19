@@ -1105,6 +1105,13 @@ pub(crate) fn task_count() -> usize {
     scheduler::task_count()
 }
 
+/// Who registered a callback; see [`ShellRuntime::callback_registrant`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallbackRegistrant {
+    application: Option<u64>,
+    view: Option<gpui::EntityId>,
+}
+
 pub(super) struct InputCallbackOwner {
     policy: Rc<Policy>,
     application: Option<Rc<ApplicationGeneration>>,
@@ -4297,6 +4304,67 @@ impl ShellRuntime {
         });
     }
 
+    /// Who registered a callback — the application and the view — so an
+    /// observer can tell a new listener (a reloaded application, another view
+    /// rendering the same element id) from the one it already reported to.
+    pub(crate) fn callback_registrant(&self, id: CallbackId) -> CallbackRegistrant {
+        let callbacks = self.callbacks.borrow();
+        let Some(entry) = callbacks.get(id) else {
+            return CallbackRegistrant::default();
+        };
+        CallbackRegistrant {
+            application: entry
+                .application
+                .as_ref()
+                .map(|application| application.id()),
+            view: entry.view.as_ref().map(|view| view.entity_id()),
+        }
+    }
+
+    /// Delivers an element's laid-out size as `{ width, height }` in logical
+    /// pixels, border included.
+    pub(crate) fn dispatch_size_change(
+        self: &Rc<Self>,
+        id: CallbackId,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_simple_event(id, "size change", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("width", f32::from(size.width))?;
+            payload.set("height", f32::from(size.height))?;
+            Ok(payload)
+        });
+    }
+
+    /// Delivers a drop of paths as `{ paths }`, whether they came from the
+    /// desktop or from a `drag_paths` source in this window.
+    ///
+    /// The paths are lossily converted: a script works in strings, and a name
+    /// that is not valid Unicode has no faithful string to give it anyway.
+    pub(crate) fn dispatch_path_drop(
+        self: &Rc<Self>,
+        id: CallbackId,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.dispatch_simple_event(id, "path drop", window, cx, move |ctx| {
+            let payload = Object::new(ctx.clone())?;
+            let list = rquickjs::Array::new(ctx.clone())?;
+            for (index, path) in paths.into_iter().enumerate() {
+                list.set(index, path)?;
+            }
+            payload.set("paths", list)?;
+            Ok(payload)
+        });
+    }
+
     /// Delivers one mouse press or release to a script handler.
     ///
     /// One method for four element builders because the payload is the same
@@ -4339,7 +4407,7 @@ impl ShellRuntime {
         let pixels = event.delta.pixel_delta(line_height);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(lines) => Some(lines),
-            gpui::ScrollDelta::Pixels(_) => None,
+            _ => None,
         };
         let position = event.position;
         let modifiers = event.modifiers;
@@ -6362,7 +6430,7 @@ globalThis.__gpui = (() => {
   // to read it back off `this`.
   const tokenStateMethods = (handle, invoke) => Object.fromEntries([
     "content", "tokens", "replace_with_token", "replace_range_with_token",
-    "set_selected_range", "replace"
+    "set_selected_range", "selected_range", "replace"
   ].map(name => [name, (...args) => invoke(handle, name, args)]));
   // A value is plain text or a content snapshot with tokens.
   const setValue = (handle, setText, invoke) => (next) =>
@@ -6602,6 +6670,15 @@ globalThis.__gpui = (() => {
   methods.toggle_zoom = function (group) {
     const api = "toggle_zoom(group)";
     __apply(this.__id, "toggle_zoom", [dockTarget(group, api), groupNode(group, api)]);
+    return this;
+  };
+  // The paths cross as one argument each: the bridge carries strings, not
+  // arrays, and the list is what the drop receives back.
+  methods.drag_paths = function (paths) {
+    if (!Array.isArray(paths)) {
+      throw new TypeError("drag_paths(paths) expects an array of path strings");
+    }
+    __apply(this.__id, "drag_paths", paths);
     return this;
   };
   methods.drag_tab = function (group, index) {
@@ -7385,6 +7462,7 @@ impl ShellRuntime {
                 "on_mouse_up",
                 "on_window_mouse_up",
                 "on_mouse_down_out",
+                "on_drop",
                 "on_scroll_wheel",
                 "on_pinch",
                 "on_action",
@@ -7427,6 +7505,7 @@ impl ShellRuntime {
                 "viewport_from_layout",
                 "controls_right",
                 "on_resize",
+                "on_size_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8368,6 +8447,7 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_resize"
+            | "on_size_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -8386,6 +8466,7 @@ impl ShellRuntime {
             | "on_key_up"
             | "on_modifiers_changed"
             | "on_mouse_down_out"
+            | "on_drop"
             | "on_scroll_wheel"
             | "on_pinch"
             | "tab_bar"
@@ -8450,6 +8531,7 @@ impl ShellRuntime {
             | "tab_index"
             | "tab_stop"
             | "href"
+            | "drag_paths"
             | "id"
             | "group"
             | "overflow_scroll"
@@ -8545,6 +8627,7 @@ impl ShellRuntime {
                     "spin" => "spin",
                     "spring" => "spring",
                     "href" => "href",
+                    "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
                 if name == "id"
@@ -8696,6 +8779,21 @@ impl ShellRuntime {
                     return Err(js_error::type_error(
                         ctx,
                         "tab_index(index) expects a whole number",
+                    ));
+                }
+                // A path is opaque data here, but an empty one or one with a
+                // NUL in it is no path any platform can hand over.
+                if name == "drag_paths"
+                    && (bridged.is_empty()
+                        || !bridged.iter().all(|value| {
+                            value
+                                .as_str()
+                                .is_ok_and(|path| !path.is_empty() && !path.contains('\0'))
+                        }))
+                {
+                    return Err(js_error::type_error(
+                        ctx,
+                        "drag_paths(paths) expects a non-empty array of non-empty path strings",
                     ));
                 }
                 if name == "href" {
@@ -10621,12 +10719,14 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_key_up" => "on_key_up",
         "on_modifiers_changed" => "on_modifiers_changed",
         "on_mouse_down_out" => "on_mouse_down_out",
+        "on_drop" => "on_drop",
         "on_scroll_wheel" => "on_scroll_wheel",
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_visible_range_change" => "on_visible_range_change",
         "on_resize" => "on_resize",
+        "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

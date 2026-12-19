@@ -584,6 +584,16 @@ but a plain `div` between it and the flex container still needs the minimum
 released. Avoid accidental nested scrolling; route wheel input to the intended
 axis and preserve platform/wasm differences when an API is not portable.
 
+A raw `overflow_*_scroll()` pane measures its scroll range from the layout
+bounds of its direct children only; overflow from deeper descendants does not
+count. A direct child sized with a percentage (`size_full()`, `h_full()`,
+`w_full()` on the scrolled axis) resolves to the pane's own size, so the
+range collapses to zero and the content is clipped but cannot be scrolled.
+Keep the scrolled child content-sized (`v_flex()` without `size_full()`), or
+use `Scrollable` (`overflow_*_scrollbar()`), which sizes its content wrapper
+with `min_h_full()` / `min_w_full()` on the scrolled axis so a `size_full()`
+view still fills the pane and scrolls past it.
+
 Attach `Scrollable` to the element that owns the full panel, editor, or window
 viewport so its scrollbar resolves against the region edge. Put content inset
 inside that scroll owner rather than wrapping the scroll owner in a padded
@@ -615,6 +625,39 @@ content changes. Keyboard selection and scroll-to-item must operate in model
 coordinates even when most elements do not exist in the current frame.
 
 ## Public API design
+
+Check the shape before the names. A good name does not save a shape with too
+many concepts. In this order, for every public API a change adds:
+
+1. **Can it not be added?** When existing API does it at small cost, show the
+   code instead. When a default can change and nobody reasonably wants the old
+   behavior, change the behavior instead of adding a switch. When something must
+   be added, extend what exists: a field on an existing event, then a new
+   callback, a new builder method, a new type, a new component.
+2. **Fewest concepts.** One need introduces at most one new name. A new type, a
+   new builder and several variants for one need is over-design: go back to the
+   need. A one-bit behavior never gets a mode enum (`*Mode`, `*Behavior`,
+   `*Strategy`); an enum is for three or more variants that will grow.
+   Preferring an enum to a negated boolean decides how a mode is spelled once
+   one is needed, not whether to add one.
+3. **The sibling's vocabulary.** Use the words the component already has, and
+   look up how sibling components answer the same question; answer it the same
+   way. Consistency beats a local optimum.
+4. **One sentence.** The first sentence of its documentation says completely
+   what it does. Needing "except" or "but when" means the shape is wrong.
+5. **References.** Name two or three mature projects' equivalents (AppKit,
+   SwiftUI, WinUI, established component libraries) and why this shape follows
+   or differs from them; with none, say why.
+
+Example: single-press opening in a tree was first proposed as an activation
+mode enum with double-press and single-press variants: a type, a builder and two
+variants for one bit, a word the tree did not use, and exceptions for folders,
+keys and double presses. It became one item press callback carrying the click
+count, the same shape as the data table's row press; the app decides whether a
+single press opens.
+
+A use case accepted in an issue does not settle the shape, and neither do
+passing tests. A shape problem is a blocking review finding.
 
 For reusable components:
 

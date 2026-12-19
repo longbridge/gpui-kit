@@ -10,8 +10,8 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, PathBuilder, Pixels,
-    Refineable as _, RenderOnce, ShapedLine, SharedString, Size, StyleRefinement, Styled,
-    StyledImage as _, TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
+    Refineable as _, ShapedLine, SharedString, Size, StyleRefinement, Styled, StyledImage as _,
+    TextAlign, TextRun, TextStyle, WhiteSpace, Window, canvas, div, img, point,
     prelude::FluentBuilder as _, px, relative, size,
 };
 
@@ -26,7 +26,7 @@ use super::{
     },
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
-    range_highlight::RevealAt,
+    range_highlight::{RangePaint, RevealAt},
 };
 
 const IMAGE_LEN: usize = 1;
@@ -68,7 +68,7 @@ pub(super) enum InlineFlowItem {
         highlights: Arc<[(Range<usize>, InlineHighlight)]>,
         /// Range highlight backgrounds, in this item's byte space. They are
         /// only painted, so unlike `highlights` they take no part in layout.
-        backgrounds: Vec<(Range<usize>, Hsla)>,
+        backgrounds: Vec<(Range<usize>, RangePaint)>,
         /// The start of a pending reveal, when it is in this item.
         reveal: Option<RevealAt>,
     },
@@ -237,10 +237,13 @@ enum PositionedFragment {
     },
 }
 
-/// The union of the flow's rows, in window coordinates, spanning the flow's
-/// width, with the heights of its first and last rows.
-fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> ParagraphRows {
-    let rows = fragments.iter().filter_map(|fragment| match fragment {
+/// The union of the rows of `fragments`, in window coordinates, spanning
+/// the flow's width, with the heights of the first and last rows.
+fn paragraph_rows<'a>(
+    fragments: impl IntoIterator<Item = &'a PositionedFragment>,
+    bounds: Bounds<Pixels>,
+) -> ParagraphRows {
+    let rows = fragments.into_iter().filter_map(|fragment| match fragment {
         PositionedFragment::Object {
             selection_bounds, ..
         }
@@ -270,6 +273,64 @@ fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> P
         first_row_height: first.size.height,
         last_row_height: last.size.height,
     }
+}
+
+/// The rows a triple click selects for each of `fragments`: those of the
+/// line between hard breaks it is laid out on, across every piece (text,
+/// code, links, emphasis, objects) on them, as a browser selects a line
+/// that ends at a `<br>`.
+fn line_rows_of_fragments(
+    items: &[InlineFlowItem],
+    fragments: &[PositionedFragment],
+    bounds: Bounds<Pixels>,
+) -> Vec<ParagraphRows> {
+    let mut starts = Vec::with_capacity(items.len());
+    let mut breaks = Vec::new();
+    let mut at = 0;
+    for item in items {
+        starts.push(at);
+        match item {
+            InlineFlowItem::Text { text, .. } => {
+                breaks.extend(text.match_indices('\n').map(|(ix, _)| at + ix));
+                at += text.len();
+            }
+            InlineFlowItem::Object { .. } | InlineFlowItem::Image { .. } => at += IMAGE_LEN,
+        }
+    }
+    let lines = fragments
+        .iter()
+        .map(|fragment| {
+            let offset = match fragment {
+                PositionedFragment::Text {
+                    item_ix,
+                    source_range,
+                    ..
+                } => starts[*item_ix] + source_range.start,
+                PositionedFragment::Object { item_ix, .. }
+                | PositionedFragment::Image { item_ix, .. } => starts[*item_ix],
+            };
+            breaks.partition_point(|newline| *newline < offset)
+        })
+        .collect::<Vec<_>>();
+    if breaks.is_empty() {
+        return vec![paragraph_rows(fragments, bounds); fragments.len()];
+    }
+    let mut rows_of_line = vec![None; breaks.len() + 1];
+    lines
+        .iter()
+        .map(|&line| {
+            *rows_of_line[line].get_or_insert_with(|| {
+                paragraph_rows(
+                    fragments
+                        .iter()
+                        .zip(&lines)
+                        .filter(|(_, other)| **other == line)
+                        .map(|(fragment, _)| fragment),
+                    bounds,
+                )
+            })
+        })
+        .collect()
 }
 
 enum MeasureItem {
@@ -631,9 +692,10 @@ impl Element for InlineFlow {
             overlays
         };
 
-        // A triple click anywhere in the flow selects the whole paragraph,
-        // every row of it, as it does in a paragraph of plain text.
-        let paragraph_rows = paragraph_rows(&layout.fragments, bounds);
+        // A triple click anywhere in the flow selects the line between hard
+        // breaks it lands on, every row of it, as it does in a paragraph of
+        // plain text: the whole paragraph when it has no hard break.
+        let line_rows = line_rows_of_fragments(&self.items, &layout.fragments, bounds);
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
             let flow_origin = bounds.origin
@@ -669,7 +731,7 @@ impl Element for InlineFlow {
                         (**object).clone(),
                         selected.clone(),
                         Bounds::new(flow_origin + selection_bounds.origin, selection_bounds.size),
-                        paragraph_rows,
+                        line_rows[fragment_ix],
                     )
                     .link(link.clone(), self.link_click_handler.clone())
                     .into_any_element();
@@ -760,7 +822,7 @@ impl Element for InlineFlow {
                             point(bounds.left(), bounds.top() + selection_bounds.top()),
                             size(bounds.size.width, selection_bounds.size.height),
                         ))
-                        .paragraph_rows(paragraph_rows)
+                        .paragraph_rows(line_rows[fragment_ix])
                         .paint_origin(flow_origin + origin + point(insets.left, insets.top))
                         .into_any_element();
                     // The `Inline` is its own layout root, with no box around
@@ -1148,8 +1210,8 @@ fn layout_measured_flow(
         .iter()
         .map(|object| object.clone().map(|object| object.fit_text(wrap_width)))
         .collect::<Vec<_>>();
-    // An image wider than the wrap is narrowed to it, in its ratio, the way
-    // the image-alone path narrows with `max_w(relative(1.))`; text objects
+    // An image wider than the wrap is narrowed to it, in its ratio, as
+    // `max-width: 100%` narrows an `<img>`; text objects
     // already fit above. The measured sizes stay cached: this makes a
     // per-layout copy, as `fit_text` does for objects.
     let image_sizes = image_sizes
@@ -2425,36 +2487,6 @@ pub(super) fn broken_image_size(
         width += gap + shape_line(alt, font_size, &[run], window).width;
     }
     size(width.ceil(), line_height.max(icon))
-}
-
-/// A broken image for a block of its own, outside a flow: the icon and alt
-/// text of [`broken_image`], in the typography it is laid out in.
-///
-/// An `Img` fallback is built without a window, so the text style is read
-/// when the placeholder is laid out, where the block's style is in effect.
-#[derive(IntoElement)]
-pub(super) struct BrokenImage {
-    alt: SharedString,
-}
-
-impl BrokenImage {
-    pub(super) fn new(alt: SharedString) -> Self {
-        Self { alt }
-    }
-}
-
-impl RenderOnce for BrokenImage {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let text_style = window.text_style();
-        let rem_size = window.rem_size();
-        let line_height = window.line_height();
-        let size = broken_image_size(&self.alt, &text_style, line_height, rem_size, window);
-        div()
-            .w(size.width)
-            .max_w_full()
-            .h(size.height)
-            .child(broken_image(self.alt, &text_style, rem_size))
-    }
 }
 
 /// What an image that cannot be loaded shows in its place: a broken image

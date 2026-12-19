@@ -100,7 +100,7 @@ GPUI Kit 从第一天起就用于构建 [Longbridge Pro](https://longbridge.com/
 
 ```toml
 [dependencies]
-gpui-kit = "0.12"
+gpui-kit = "1"
 ```
 
 `gpui-kit` 始终引入 GPUI 和 `gpui-base`；`gpui-component` 和默认图标集默认开启。如需关闭默认 feature，请显式选择后端（`gpui-pre` 或 `gpui-fast`）和所需的层。`gpui-component` 的 feature（`inspector`、`decimal`、`tree-sitter` 及各 `tree-sitter-<language>`）在 `gpui-kit` 上同名可用。
@@ -112,7 +112,7 @@ Kit 层统一选择 [GPUI Fast](https://github.com/longbridge/gpui-fast)：
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", features = ["gpui-fast"] }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
 ```
 
 原有导入、初始化流程和测试宏保持不变，应用无需 `[patch]` 或 crate 别名。
@@ -121,7 +121,7 @@ gpui-kit = { version = "0.12", features = ["gpui-fast"] }
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 ```
 
 Cargo features 是累加的。如果依赖图中的任一 crate 启用了 `gpui-pre`（例如使用默认 feature 依赖其他 Kit crate），
@@ -258,3 +258,7 @@ Docs、Base、Component、Shell 各章节（含中文译文）中 GPUI Kit 有�
 - 基于 Zed Industries 的 [GPUI](https://github.com/zed-industries/zed) 构建，GPUI 同样采用 Apache-2.0。`gpui-pre-*` 是它的快照，发布时保留 Zed 的许可证与声明。
 - UI 设计基于 [shadcn/ui](https://ui.shadcn.com)，部分来自 [Reui](https://reui.io)。
 - 图标来自 [Lucide](https://lucide.dev)。
+
+按钮按下样式贡献。[^ai-curated]
+
+[^ai-curated]: `Button::active` 构建方法、按下样式渲染修改、回归测试、Story 示例及中英文文档使用了 AI 辅助整理：原始提案由 Anthropic 辅助，修正实现、扩展测试和文档由 OpenAI 辅助。

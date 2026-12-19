@@ -277,6 +277,18 @@ impl Render for ReportView {
 The group does not reconcile a state in which several items are `checked(true)`;
 keep at most one checked in your view model.
 
+### Naming the Group
+
+A screen reader announces the group as a toolbar and each toggle by its label.
+Give the group a name for what the toggles are for:
+
+```rust
+ToggleGroup::new("days")
+    .accessibility_label("Working days")
+    .child(Toggle::new(0).label("Mon"))
+    .child(Toggle::new(1).label("Tue"))
+```
+
 ## Event Handling
 
 ### Individual Toggle Events

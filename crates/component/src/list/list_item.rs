@@ -31,6 +31,8 @@ pub struct ListItem {
     disabled: bool,
     selected: bool,
     secondary_selected: bool,
+    previous_selected: bool,
+    next_selected: bool,
     confirmed: bool,
     check_icon: Option<Icon>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
@@ -52,6 +54,8 @@ impl ListItem {
             disabled: false,
             selected: false,
             secondary_selected: false,
+            previous_selected: false,
+            next_selected: false,
             confirmed: false,
             on_click: None,
             on_mouse_down: HashMap::new(),
@@ -160,6 +164,12 @@ impl Selectable for ListItem {
         self.secondary_selected = selected;
         self
     }
+
+    fn selected_neighbors(mut self, previous: bool, next: bool) -> Self {
+        self.previous_selected = previous;
+        self.next_selected = next;
+        self
+    }
 }
 
 impl Styled for ListItem {
@@ -265,6 +275,16 @@ impl RenderOnce for ListItem {
                         .text_color(cx.theme().accent_foreground)
                 }
             })
+            // A run of selected items draws as one block: square the corners
+            // where it meets the selected item before or after.
+            .when(
+                is_selectable && self.selected && self.previous_selected,
+                |this| this.rounded_t_none(),
+            )
+            .when(
+                is_selectable && self.selected && self.next_selected,
+                |this| this.rounded_b_none(),
+            )
             .when(is_selectable && self.secondary_selected, |this| {
                 this.child(
                     div()

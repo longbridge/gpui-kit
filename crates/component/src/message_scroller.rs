@@ -29,6 +29,29 @@ pub struct MessageScrollerState {
     /// The hint still has to reach the list. GPUI's list drops every height
     /// hint on its first layout, so a hint is applied once it has laid out.
     uniform_item_height_pending: bool,
+    /// What a scroll last reported to observers, see
+    /// [`Self::notify_if_scrolled_changed`].
+    reported: std::cell::Cell<Option<ScrolledState>>,
+    /// Which rows the list holds: a new number for each new state and each
+    /// [`Self::reset`], so a new transcript does not carry the last one's
+    /// transitions.
+    generation: u64,
+    /// The list has not laid out since the state was made or reset, so
+    /// whether it is scrolled up is not known while it renders.
+    unsettled: std::cell::Cell<bool>,
+}
+
+/// The next [`MessageScrollerState::generation`].
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a scroll can change of what the state reports to its observers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScrolledState {
+    scrolled_up: bool,
+    following_tail: bool,
 }
 
 impl MessageScrollerState {
@@ -44,6 +67,9 @@ impl MessageScrollerState {
             entity,
             uniform_item_height: None,
             uniform_item_height_pending: false,
+            reported: std::cell::Cell::new(None),
+            generation: next_generation(),
+            unsettled: std::cell::Cell::new(true),
         }
     }
 
@@ -59,12 +85,35 @@ impl MessageScrollerState {
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
 
-            cx.defer(move |cx| {
-                let _ = weak_state.update(cx, |_, cx| cx.notify());
-            });
+            cx.defer(move |cx| Self::notify_if_scrolled_changed(&weak_state, cx));
         });
 
         list_state
+    }
+
+    /// Notify observers after a scroll only when it changed whether the list
+    /// is scrolled up or following its tail.
+    ///
+    /// The list already redraws the view holding it on every scroll. A
+    /// notification on every scroll event would make that view count as
+    /// changed, so a scroll layer (GPUI Fast) renders all its rows again each
+    /// frame. Observers that need the exact position read
+    /// [`Self::logical_scroll_top`] when they render.
+    fn notify_if_scrolled_changed(state: &gpui::WeakEntity<Self>, cx: &mut App) {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let changed = {
+            let state = state.read(cx);
+            let now = ScrolledState {
+                scrolled_up: state.is_scrolled_up(),
+                following_tail: state.is_following_tail(),
+            };
+            state.reported.replace(Some(now)) != Some(now)
+        };
+        if changed {
+            state.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// Estimate every row not yet measured at `height`, so the scrollbar is
@@ -139,6 +188,8 @@ impl MessageScrollerState {
             _ => self.list_state.reset(item_count),
         }
         self.list_state.set_follow_mode(FollowMode::Tail);
+        self.generation = next_generation();
+        self.unsettled.set(true);
         cx.notify();
     }
 
@@ -468,12 +519,14 @@ impl Styled for MessageScroller {
 impl RenderOnce for MessageScroller {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let root_id = self.id.clone();
-        let (list_state, scrolled_up, hint_pending) = {
+        let (list_state, scrolled_up, hint_pending, generation, unsettled) = {
             let state = self.state.read(cx);
             (
                 state.list_state.clone(),
                 state.is_scrolled_up(),
                 state.uniform_item_height_pending,
+                state.generation,
+                state.unsettled.get(),
             )
         };
         if hint_pending {
@@ -496,10 +549,15 @@ impl RenderOnce for MessageScroller {
             0.
         };
         // At the live edge nothing is clipped below, so a visible fade would
-        // suggest more content than there is.
-        let bottom_fade_visibility = if self.bottom_fade.is_some() {
+        // suggest more content than there is. A new transcript has not laid
+        // out yet, so the fade waits for the rows below (see `Settled`) and
+        // its transition starts with the next render, at its final state.
+        let bottom_fade_visibility = if self.bottom_fade.is_some() && !unsettled {
             transition(
-                (root_id.clone(), "bottom-fade-visibility"),
+                (
+                    root_id.clone(),
+                    format!("bottom-fade-visibility-{generation}"),
+                ),
                 if scrolled_up { 1. } else { 0. },
                 Transition::new(BOTTOM_FADE_TRANSITION),
                 window,
@@ -577,30 +635,35 @@ impl RenderOnce for MessageScroller {
                 gpui_base::ScrollBounce::new((root_id.clone(), "bounce"), &list_state, list)
                     .on_scroll({
                         let state = self.state.downgrade();
-                        move |_, cx| {
-                            let _ = state.update(cx, |_, cx| cx.notify());
-                        }
+                        move |_, cx| MessageScrollerState::notify_if_scrolled_changed(&state, cx)
                     }),
             )
             // The fade sits above the rows but below the scrollbar and the
             // jump button, so neither control is washed out by it.
             .when_some(
-                self.bottom_fade.filter(|_| bottom_fade_visibility > 0.),
+                self.bottom_fade
+                    .filter(|_| unsettled || bottom_fade_visibility > 0.),
                 |this, color| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(rems(3.))
-                            .opacity(bottom_fade_visibility)
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(color.opacity(0.), 0.),
-                                linear_color_stop(color, 1.),
-                            )),
-                    )
+                    let fade = div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(rems(3.))
+                        .debug_selector(|| "message-scroller-bottom-fade".into())
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(color.opacity(0.), 0.),
+                            linear_color_stop(color, 1.),
+                        ));
+                    if unsettled {
+                        this.child(Settled {
+                            state: self.state.clone(),
+                            fade: fade.into_any_element(),
+                        })
+                    } else {
+                        this.child(fade.opacity(bottom_fade_visibility))
+                    }
                 },
             )
             .when(self.scrollbar, |this| this.vertical_scrollbar(&list_state))
@@ -651,6 +714,71 @@ impl RenderOnce for MessageScroller {
                 )
             })
             .refine_style(&self.style)
+    }
+}
+
+/// A new transcript's bottom fade, which waits for the rows before it to lay
+/// out: it marks the state settled and paints the fade, at full strength,
+/// only if the list turned out scrolled up. The fade takes no room, so it is
+/// always laid out.
+struct Settled {
+    state: Entity<MessageScrollerState>,
+    fade: AnyElement,
+}
+
+impl gpui::Element for Settled {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.fade.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let state = self.state.read(cx);
+        state.unsettled.set(false);
+        let visible = state.is_scrolled_up();
+        if visible {
+            self.fade.prepaint(window, cx);
+        }
+        visible
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<Pixels>,
+        _: &mut (),
+        visible: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *visible {
+            self.fade.paint(window, cx);
+        }
     }
 }
 
@@ -1363,5 +1491,141 @@ mod tests {
         assert!(scroller.jump_button_renderer.is_some());
         assert_eq!(scroller.jump_button_transition, Duration::from_millis(300));
         assert_eq!(scroller.bottom_fade, Some(gpui::white()));
+    }
+
+    struct FadeHarness {
+        state: Entity<MessageScrollerState>,
+    }
+
+    impl gpui::Render for FadeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(400.)).child(
+                MessageScroller::new("messages", self.state.clone(), |_, _, _| div().h(px(40.)))
+                    .scrollbar(false)
+                    .jump_button(false)
+                    .with_bottom_fade(gpui::white()),
+            )
+        }
+    }
+
+    /// A state for 300 rows, opened at row `at` or, with `None`, at its end.
+    fn opened_at(at: Option<usize>, cx: &mut App) -> Entity<MessageScrollerState> {
+        cx.new(|cx| {
+            let mut state = MessageScrollerState::new(300, cx);
+            if let Some(row) = at {
+                state.scroll_to_item(row, cx);
+            }
+            state
+        })
+    }
+
+    fn fade_shown(cx: &mut gpui::VisualTestContext) -> bool {
+        cx.debug_bounds("message-scroller-bottom-fade").is_some()
+    }
+
+    fn draw_once(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// A transcript opened away from its end has its bottom fade in the
+    /// first frame, rather than fading it in once it has laid out; one at
+    /// its end has none.
+    #[gpui::test]
+    fn a_new_transcript_shows_its_bottom_fade_from_the_first_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| opened_at(Some(100), cx));
+        let (view, cx) = cx.add_window_view(move |_, _| FadeHarness { state });
+        draw_once(cx);
+        assert!(fade_shown(cx), "the fade shows in the first frame");
+        draw_once(cx);
+        assert!(fade_shown(cx));
+
+        // Another transcript in the same scroller, at its end: no fade.
+        let state = cx.update(|_, cx| opened_at(None, cx));
+        view.update(cx, |view, cx| {
+            view.state = state;
+            cx.notify();
+        });
+        draw_once(cx);
+        assert!(!fade_shown(cx), "no fade at the end");
+
+        // And one away from its end again: the fade is there at once,
+        // although the last transcript had none.
+        let state = cx.update(|_, cx| opened_at(Some(100), cx));
+        view.update(cx, |view, cx| {
+            view.state = state;
+            cx.notify();
+        });
+        draw_once(cx);
+        assert!(fade_shown(cx), "the fade shows in the first frame");
+    }
+
+    /// Once laid out, the fade follows the reader as before: it goes when
+    /// they return to the end.
+    #[gpui::test]
+    fn the_bottom_fade_goes_at_the_end(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| opened_at(Some(100), cx));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| FadeHarness { state }
+        });
+        draw_once(cx);
+        draw_once(cx);
+        assert!(fade_shown(cx));
+        state.update(cx, |state, cx| state.scroll_to_end(cx));
+        for _ in 0..30 {
+            cx.run_until_parked();
+            draw_once(cx);
+            cx.executor().advance_clock(Duration::from_millis(20));
+        }
+        assert!(!fade_shown(cx));
+    }
+
+    /// A wheel scroll notifies the state's observers only when it changes
+    /// whether the list is scrolled up or following its tail, not once per
+    /// scroll event: the list already redraws its holder on every scroll.
+    #[gpui::test]
+    fn scrolling_notifies_observers_only_when_the_scrolled_state_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let state = cx.new(|cx| MessageScrollerState::new(300, cx));
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _observer = cx.update({
+            let notified = notified.clone();
+            let state = state.clone();
+            move |cx| cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| ScrollerHarness { state }
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+        draw(cx);
+        cx.update(|_, cx| assert!(state.read(cx).is_following_tail()));
+        let before = notified.get();
+
+        for _ in 0..20 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(200.), px(200.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(30.))),
+                ..Default::default()
+            });
+            draw(cx);
+        }
+        cx.update(|_, cx| assert!(state.read(cx).is_scrolled_up()));
+        let during = notified.get() - before;
+        assert!(
+            (1..=2).contains(&during),
+            "20 wheel steps away from the tail notified {during} times"
+        );
     }
 }

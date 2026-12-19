@@ -46,7 +46,7 @@ div().flex_1().child(webview.clone())
 
 ## GPUI Fast 原生合成
 
-GPUI [后端](./getting-started.md#使用-gpui-fast)由 `gpui-kit` 决定，`gpui-webview` 跟随它。要使用 GPUI Fast，两个 crate 的 `gpui-fast` feature 都要启用：
+GPUI [后端](./faq.md#配置-gpui-fast)由 `gpui-kit` 决定，`gpui-webview` 跟随它。要使用 GPUI Fast，两个 crate 的 `gpui-fast` feature 都要启用：
 
 ```toml
 [dependencies]

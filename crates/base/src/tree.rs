@@ -3,15 +3,20 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, RenderOnce,
-    SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, MouseButton,
+    ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
     LayoutDirection,
-    actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
+    actions::{
+        Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectLeft, SelectRight,
+        SelectUp,
+    },
+    input::SelectAll,
+    selection::{SelectionEvents, SelectionKey, SelectionModel, SelectionSource},
     styled::StyledExt as _,
 };
 
@@ -24,6 +29,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
+        KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
+        KeyBinding::new(
+            if cx.platform_info().is_mac() {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAll,
+            Some(CONTEXT),
+        ),
     ]);
 }
 
@@ -35,6 +51,7 @@ pub const fn key_context() -> &'static str {
 struct TreeItemState {
     expanded: bool,
     disabled: bool,
+    folder: bool,
 }
 
 /// A tree item with a stable id, display label, children, and shared state.
@@ -105,6 +122,7 @@ impl TreeItem {
             state: Rc::new(RefCell::new(TreeItemState {
                 expanded: false,
                 disabled: false,
+                folder: false,
             })),
         }
     }
@@ -129,9 +147,19 @@ impl TreeItem {
         self
     }
 
+    /// Marks this item as a folder even when it has no children yet, such as
+    /// an empty directory or a branch whose children are loaded on expand.
+    ///
+    /// Passing `false` clears the explicit flag; an item with children is
+    /// still treated as a folder.
+    pub fn folder(self, folder: bool) -> Self {
+        self.state.borrow_mut().folder = folder;
+        self
+    }
+
     #[inline]
     pub fn is_folder(&self) -> bool {
-        !self.children.is_empty()
+        self.state.borrow().folder || !self.children.is_empty()
     }
 
     pub fn is_disabled(&self) -> bool {
@@ -171,6 +199,8 @@ impl TreeItem {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeEntryState {
     selected: bool,
+    previous_selected: bool,
+    next_selected: bool,
     right_clicked: bool,
 }
 
@@ -178,6 +208,20 @@ impl TreeEntryState {
     #[inline]
     pub fn is_selected(self) -> bool {
         self.selected
+    }
+
+    /// Whether the entry drawn right before this one is selected too; only
+    /// set on a selected entry of a [`TreeState::multiple`] tree.
+    #[inline]
+    pub fn is_previous_selected(self) -> bool {
+        self.previous_selected
+    }
+
+    /// Whether the entry drawn right after this one is selected too; only
+    /// set on a selected entry of a [`TreeState::multiple`] tree.
+    #[inline]
+    pub fn is_next_selected(self) -> bool {
+        self.next_selected
     }
 
     #[inline]
@@ -188,12 +232,32 @@ impl TreeEntryState {
 
 type RenderItem = dyn Fn(usize, &TreeEntry, TreeEntryState, &mut Window, &mut App) -> AnyElement;
 
+/// The visible entries as rows of a [`SelectionModel`], keyed by item id.
+struct TreeRows<'a>(&'a [TreeEntry]);
+
+impl SelectionSource for TreeRows<'_> {
+    fn row_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+        self.0
+            .get(row)
+            .map(|entry| SelectionKey::from(entry.item.id.clone()))
+    }
+}
+
 /// Behavior and interaction state for a virtualized tree.
 pub struct TreeState {
     focus_handle: FocusHandle,
     entries: Vec<TreeEntry>,
     scroll_handle: UniformListScrollHandle,
+    /// The selected entry, or with [`Self::multiple`] the lead entry the
+    /// keyboard moves from, selected or not.
     selected_ix: Option<usize>,
+    /// Used only with [`Self::multiple`].
+    selection: SelectionModel,
+    selection_events: Entity<SelectionEvents>,
     right_clicked_ix: Option<usize>,
     render_item: Rc<RenderItem>,
     list_style: StyleRefinement,
@@ -214,10 +278,78 @@ impl TreeState {
             entries: Vec::new(),
             scroll_handle: UniformListScrollHandle::default(),
             selected_ix: None,
+            selection: SelectionModel::new().keyed(true),
+            selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_ix: None,
             render_item: Rc::new(|_, _, _, _, _| div().into_any_element()),
             list_style: StyleRefinement::default(),
         }
+    }
+
+    /// Allows more than one selected entry, default is `false`.
+    ///
+    /// A secondary-click (⌘ on macOS, Ctrl elsewhere) adds or removes an
+    /// entry without expanding it, Shift-click and Shift+Up/Down select a
+    /// range, and ⌘A / Ctrl+A selects every entry, including those in
+    /// collapsed folders and those added later. Entries keep their selection
+    /// by item id while folders expand and collapse.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.selection.set_multiple(multiple);
+        self
+    }
+
+    /// Returns the entity that emits [`SelectionChange`] when the multiple
+    /// selection changes; read it with [`Self::selected_indices`].
+    ///
+    /// [`SelectionChange`]: crate::SelectionChange
+    pub fn selection_events(&self) -> &Entity<SelectionEvents> {
+        &self.selection_events
+    }
+
+    pub(crate) fn is_multiple(&self) -> bool {
+        self.selection.is_multiple()
+    }
+
+    /// The selected entries in display order.
+    ///
+    /// Entries hidden in a collapsed folder are left out but stay selected,
+    /// and show it again when the folder expands. A disabled entry is never
+    /// selected. Scans the visible entries with [`Self::multiple`].
+    pub fn selected_indices(&self) -> Vec<usize> {
+        if self.is_multiple() {
+            let mut rows = self.selection.selected_rows(&TreeRows(&self.entries));
+            rows.retain(|&ix| !self.entries[ix].is_disabled());
+            rows
+        } else {
+            self.selected_ix.into_iter().collect()
+        }
+    }
+
+    /// Replaces the selection with the entries at `indices`; the first
+    /// becomes the anchor of the next Shift range and the last the lead.
+    ///
+    /// With [`Self::multiple`] disabled entries are skipped; without it only
+    /// the last entry is selected.
+    pub fn set_selected_indices(
+        &mut self,
+        indices: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.entries.len();
+        let indices = indices.into_iter().filter(|ix| *ix < len);
+        if !self.is_multiple() {
+            let ix = indices.last();
+            if ix != self.selected_ix {
+                self.set_selected_index(ix, cx);
+            }
+            return;
+        }
+        let entries = &self.entries;
+        let indices =
+            indices.filter(|ix| entries.get(*ix).is_some_and(|entry| !entry.is_disabled()));
+        let changed = self.selection.select_rows(indices, &TreeRows(entries));
+        self.sync_lead();
+        self.selection_changed(changed, cx);
     }
 
     pub fn items(mut self, items: impl Into<Vec<TreeItem>>) -> Self {
@@ -226,41 +358,119 @@ impl TreeState {
     }
 
     pub fn set_items(&mut self, items: impl Into<Vec<TreeItem>>, cx: &mut Context<Self>) {
+        let multiple = self.is_multiple();
+        let selection_changed = multiple
+            && (!self.selection.is_empty(&TreeRows(&self.entries))
+                || self.selection.lead().is_some());
         self.replace_items(items.into());
         self.selected_ix = None;
         self.right_clicked_ix = None;
+        if multiple {
+            self.selection = SelectionModel::new().keyed(true).multiple(true);
+        }
+        if selection_changed {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+        }
         cx.notify();
     }
 
+    /// The selected entry. With [`Self::multiple`], the lead entry while it
+    /// is selected.
     pub fn selected_index(&self) -> Option<usize> {
+        if self.is_multiple() && !self.is_lead_selected() {
+            return None;
+        }
         self.selected_ix
     }
 
+    /// Selects only the entry at `ix`, or clears the selection with `None`.
     pub fn set_selected_index(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if self.is_multiple() {
+            self.select_only(ix, cx);
+            return;
+        }
         self.selected_ix = ix;
         cx.notify();
     }
 
     pub fn set_selected_item(&mut self, item: Option<&TreeItem>, cx: &mut Context<Self>) {
-        if let Some(item) = item {
-            self.selected_ix = self.index_of(&item.id);
-            if self.selected_ix.is_none() {
+        let ix = if let Some(item) = item {
+            let mut ix = self.index_of(&item.id);
+            if ix.is_none() {
                 self.expand_ancestors(item.id.clone(), cx);
-                self.selected_ix = self.index_of(&item.id);
+                ix = self.index_of(&item.id);
             }
+            ix
         } else {
-            self.selected_ix = None;
+            None
+        };
+        if self.is_multiple() {
+            self.select_only(ix, cx);
+            return;
         }
+        self.selected_ix = ix;
         cx.notify();
     }
 
     pub fn selected_item(&self) -> Option<&TreeItem> {
-        self.selected_ix
+        self.selected_index()
             .and_then(|ix| self.entries.get(ix).map(TreeEntry::item))
     }
 
     pub fn selected_entry(&self) -> Option<&TreeEntry> {
-        self.selected_ix.and_then(|ix| self.entries.get(ix))
+        self.selected_index().and_then(|ix| self.entries.get(ix))
+    }
+
+    fn is_lead_selected(&self) -> bool {
+        self.selected_ix
+            .and_then(|ix| self.entries.get(ix))
+            .is_some_and(|entry| !entry.is_disabled())
+            && self
+                .selection
+                .lead()
+                .is_some_and(|lead| self.selection.contains(lead))
+    }
+
+    /// Whether the entry at `ix` is drawn selected. With [`Self::multiple`]
+    /// a disabled entry never is, though a Select All or Shift range spans
+    /// it, as an `NSTableView` row that cannot be selected.
+    fn is_entry_selected(&self, ix: usize) -> bool {
+        if self.is_multiple() {
+            self.entries
+                .get(ix)
+                .is_some_and(|entry| !entry.is_disabled())
+                && self
+                    .selection
+                    .is_row_selected(ix, || TreeRows(&self.entries).row_key(ix))
+        } else {
+            self.selected_ix == Some(ix)
+        }
+    }
+
+    /// Selects only `ix` in a multiple selection, or clears it with `None`.
+    fn select_only(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        let changed = match ix.filter(|ix| *ix < self.entries.len()) {
+            Some(ix) => self.selection.select_only(ix, &TreeRows(&self.entries)),
+            None => self.selection.clear(&TreeRows(&self.entries)),
+        };
+        if ix.is_some() {
+            self.selected_ix = ix;
+        }
+        self.selection_changed(changed, cx);
+    }
+
+    /// Takes the lead entry from the selection model.
+    fn sync_lead(&mut self) {
+        self.selected_ix = self.selection.lead_row(&TreeRows(&self.entries));
+    }
+
+    fn selection_changed(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed {
+            self.selection_events
+                .update(cx, SelectionEvents::emit_change);
+            cx.notify();
+        }
     }
 
     pub fn entry(&self, ix: usize) -> Option<&TreeEntry> {
@@ -357,7 +567,9 @@ impl TreeState {
         let Some(entry) = self.entries.get(ix) else {
             return;
         };
-        if !entry.is_folder() {
+        // A disabled entry is inert: the pointer path skips it when rendering,
+        // and the keyboard path lands here, so the guard belongs here too.
+        if !entry.is_folder() || entry.is_disabled() {
             return;
         }
 
@@ -374,12 +586,29 @@ impl TreeState {
     }
 
     fn rebuild_entries(&mut self) {
+        // Rebuilding can insert or remove entries before the selected and
+        // right-clicked ones, so keep those by id instead of by index.
+        let selected_id = self
+            .selected_ix
+            .and_then(|ix| self.entries.get(ix))
+            .map(|entry| entry.item.id.clone());
+        let right_clicked_id = self
+            .right_clicked_ix
+            .and_then(|ix| self.entries.get(ix))
+            .map(|entry| entry.item.id.clone());
+
         let roots = std::mem::take(&mut self.entries)
             .into_iter()
             .filter(TreeEntry::is_root)
             .map(|entry| entry.item)
             .collect::<Vec<_>>();
         self.replace_items(roots);
+
+        self.selected_ix = selected_id.and_then(|id| self.index_of(&id));
+        self.right_clicked_ix = right_clicked_id.and_then(|id| self.index_of(&id));
+        if self.is_multiple() {
+            self.selection.invalidate_rows(self.entries.len());
+        }
     }
 
     fn on_action_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -422,31 +651,144 @@ impl TreeState {
     }
 
     fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let mut ix = self.selected_ix.unwrap_or(0);
-        ix = ix
-            .checked_sub(1)
-            .unwrap_or_else(|| self.entries.len().saturating_sub(1));
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
-        cx.notify();
+        self.select_adjacent_entry(false, cx);
     }
 
     fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        let mut ix = self.selected_ix.unwrap_or(0);
-        ix = if ix + 1 < self.entries.len() {
-            ix + 1
-        } else {
-            0
-        };
-        self.selected_ix = Some(ix);
-        self.scroll_handle
-            .scroll_to_item(ix, gpui::ScrollStrategy::Bottom);
-        cx.notify();
+        self.select_adjacent_entry(true, cx);
     }
 
-    fn on_entry_click(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn on_action_extend_up(
+        &mut self,
+        _: &ExtendSelectionUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_to_adjacent_entry(false, cx);
+    }
+
+    fn on_action_extend_down(
+        &mut self,
+        _: &ExtendSelectionDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_to_adjacent_entry(true, cx);
+    }
+
+    fn on_action_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        // The model counts disabled entries, which are never selected, so ask
+        // whether an enabled one was not.
+        let adds_entry = (0..self.entries.len())
+            .any(|ix| !self.entries[ix].is_disabled() && !self.is_entry_selected(ix));
+        let changed = self.selection.select_all(&TreeRows(&self.entries)) && adds_entry;
+        self.selection_changed(changed, cx);
+    }
+
+    /// Moves the lead to the next enabled entry and selects the range from
+    /// the anchor to it. Stops at the ends instead of wrapping, so a range
+    /// never jumps across the whole tree.
+    fn extend_to_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.entries.len();
+        let Some(lead) = self.selected_ix.filter(|ix| *ix < len) else {
+            self.select_adjacent_entry(forward, cx);
+            return;
+        };
+        let next = if forward {
+            (lead + 1..len).find(|ix| !self.entries[*ix].is_disabled())
+        } else {
+            (0..lead).rev().find(|ix| !self.entries[*ix].is_disabled())
+        };
+        let Some(ix) = next else {
+            return;
+        };
+        let changed = self
+            .selection
+            .extend_to(ix, false, &TreeRows(&self.entries));
         self.selected_ix = Some(ix);
+        self.scroll_handle.scroll_to_item(
+            ix,
+            if forward {
+                gpui::ScrollStrategy::Bottom
+            } else {
+                gpui::ScrollStrategy::Top
+            },
+        );
+        self.selection_changed(changed, cx);
+    }
+
+    /// Select the next enabled entry in the asked direction, wrapping at the
+    /// ends.
+    ///
+    /// A disabled entry is skipped, as the pointer path and the other roving
+    /// widgets (`Tabs`, `RadioGroup`, the menu) already skip theirs: the
+    /// selection must not rest on an entry nothing can activate. When every
+    /// entry is disabled the selection stays where it is.
+    fn select_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.entries.len();
+        if len == 0 {
+            return;
+        }
+        let step = if forward { 1 } else { len - 1 };
+        let mut ix = match self.selected_ix {
+            Some(ix) if ix < len => (ix + step) % len,
+            // Nothing is selected, or the selection is past a rebuilt list:
+            // start from the matching end.
+            _ if forward => 0,
+            _ => len - 1,
+        };
+        for _ in 0..len {
+            if !self.entries[ix].is_disabled() {
+                if self.is_multiple() {
+                    let changed = self.selection.select_only(ix, &TreeRows(&self.entries));
+                    if changed {
+                        self.selection_events
+                            .update(cx, SelectionEvents::emit_change);
+                    }
+                }
+                self.selected_ix = Some(ix);
+                self.scroll_handle.scroll_to_item(
+                    ix,
+                    if forward {
+                        gpui::ScrollStrategy::Bottom
+                    } else {
+                        gpui::ScrollStrategy::Top
+                    },
+                );
+                cx.notify();
+                return;
+            }
+            ix = (ix + step) % len;
+        }
+    }
+
+    fn on_entry_click(&mut self, ix: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
+        // The click closes the row menu, so its outline goes with it.
+        self.right_clicked_ix = None;
+        if self.is_multiple() {
+            let rows = TreeRows(&self.entries);
+            let secondary = modifiers.secondary(cx);
+            let changed = if modifiers.shift {
+                self.selection.extend_to(ix, secondary, &rows)
+            } else if secondary {
+                self.selection.toggle(ix, &rows)
+            } else {
+                self.selection.select_only(ix, &rows)
+            };
+            self.selected_ix = Some(ix);
+            if changed {
+                self.selection_events
+                    .update(cx, SelectionEvents::emit_change);
+            }
+            // A modified click edits the selection; only a plain click opens
+            // or closes a folder.
+            if modifiers.shift || secondary {
+                cx.notify();
+                return;
+            }
+        } else {
+            self.selected_ix = Some(ix);
+        }
         self.toggle_expand(ix, cx);
         cx.notify();
     }
@@ -460,8 +802,14 @@ impl Render for TreeState {
                 visible_range
                     .map(|ix| {
                         let entry = &state.entries[ix];
+                        let selected = state.is_entry_selected(ix);
+                        let joined = selected && state.is_multiple();
                         let entry_state = TreeEntryState {
-                            selected: Some(ix) == state.selected_ix,
+                            selected,
+                            previous_selected: joined && ix > 0 && state.is_entry_selected(ix - 1),
+                            next_selected: joined
+                                && ix + 1 < state.entries.len()
+                                && state.is_entry_selected(ix + 1),
                             right_clicked: Some(ix) == state.right_clicked_ix,
                         };
                         div()
@@ -477,9 +825,11 @@ impl Render for TreeState {
                             .when(!entry.is_disabled(), |this| {
                                 // Select and toggle on a full click, like `List` and `Table`
                                 // rows, so a press that is dragged away leaves the entry alone.
-                                this.on_click(cx.listener(move |state, _, _, cx| {
-                                    state.on_entry_click(ix, cx);
-                                }))
+                                this.on_click(cx.listener(
+                                    move |state, event: &ClickEvent, _, cx| {
+                                        state.on_entry_click(ix, event.modifiers(), cx);
+                                    },
+                                ))
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |state, _, _, cx| {
@@ -548,7 +898,14 @@ impl Styled for Tree {
 
 impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus_handle = self.state.read(cx).focus_handle.clone();
+        let (focus_handle, right_clicked, multiple) = {
+            let state = self.state.read(cx);
+            (
+                state.focus_handle.clone(),
+                state.right_clicked_ix.is_some(),
+                state.is_multiple(),
+            )
+        };
         self.state.update(cx, |state, _| {
             state.render_item = self.render_item;
             state.list_style = self.list_style;
@@ -556,6 +913,15 @@ impl RenderOnce for Tree {
 
         div()
             .id(self.id)
+            .when(right_clicked, |this| {
+                let state = self.state.clone();
+                this.on_mouse_down_out(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.right_clicked_ix = None;
+                        cx.notify();
+                    });
+                })
+            })
             .test_support()
             .role(gpui::Role::Tree)
             .key_context(CONTEXT)
@@ -565,6 +931,11 @@ impl RenderOnce for Tree {
             .on_action(window.listener_for(&self.state, TreeState::on_action_right))
             .on_action(window.listener_for(&self.state, TreeState::on_action_up))
             .on_action(window.listener_for(&self.state, TreeState::on_action_down))
+            .when(multiple, |this| {
+                this.on_action(window.listener_for(&self.state, TreeState::on_action_extend_up))
+                    .on_action(window.listener_for(&self.state, TreeState::on_action_extend_down))
+                    .on_action(window.listener_for(&self.state, TreeState::on_action_select_all))
+            })
             .child(self.state)
             .refine_style(&self.style)
     }
@@ -573,9 +944,10 @@ impl RenderOnce for Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SelectionChange;
     use gpui::{
-        AppContext as _, Modifiers, MouseUpEvent, Pixels, Point, Subscription, TestAppContext,
-        VisualTestContext, point, px,
+        Modifiers, MouseUpEvent, Pixels, Point, Subscription, TestAppContext, VisualTestContext,
+        point, px,
     };
 
     struct EventCollector {
@@ -694,6 +1066,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn revealing_an_item_keeps_the_selected_entry(cx: &mut gpui::TestAppContext) {
+        let docs = TreeItem::new("docs", "docs")
+            .child(TreeItem::new("docs/guide", "guide").child(TreeItem::new("docs/guide/a", "a")));
+        let src = TreeItem::new("src", "src");
+        let state = cx.new(|cx| TreeState::new(cx).items(vec![docs, src]));
+
+        state.update(cx, |state, cx| {
+            state.set_selected_index(Some(1), cx);
+            assert_eq!(
+                state.selected_item().map(|item| item.id.as_str()),
+                Some("src")
+            );
+
+            // Expanding the earlier root inserts entries before the selected
+            // one; the selection must keep pointing at the same item.
+            state.reveal_item(&"docs/guide/a".into(), gpui::ScrollStrategy::Top, cx);
+
+            assert_eq!(state.entries.len(), 4);
+            assert_eq!(
+                state.selected_item().map(|item| item.id.as_str()),
+                Some("src"),
+                "revealing another item must not move the selection"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn arrow_keys_expand_toward_the_end_edge(cx: &mut gpui::TestAppContext) {
         let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
         for (direction, expand, collapse) in [
@@ -730,6 +1129,108 @@ mod tests {
             );
             assert!(!press(collapse, cx), "{direction:?}: {collapse} collapses");
         }
+    }
+
+    #[gpui::test]
+    fn the_first_arrow_key_selects_from_the_matching_end(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| {
+            TreeState::new(cx).items(vec![
+                TreeItem::new("a", "a"),
+                TreeItem::new("b", "b"),
+                TreeItem::new("c", "c"),
+            ])
+        });
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| match key {
+                    "up" => state.on_action_up(&SelectUp, window, cx),
+                    _ => state.on_action_down(&SelectDown, window, cx),
+                })
+            });
+            state.read_with(cx, |state, _| state.selected_index())
+        };
+
+        // Nothing is selected yet: Down starts at the first entry and Up at
+        // the last, instead of stepping off an unselected start.
+        assert_eq!(press("down", cx), Some(0));
+        assert_eq!(press("up", cx), Some(2));
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_index(None, cx)));
+        assert_eq!(press("up", cx), Some(2));
+
+        // An empty tree has nothing to select, so the arrows leave the
+        // selection alone.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_items(Vec::new(), cx)));
+        assert_eq!(press("down", cx), None);
+        assert_eq!(press("up", cx), None);
+    }
+
+    /// The arrow keys skip a disabled entry, as the pointer path and the
+    /// other roving widgets (`Tabs`, `RadioGroup`, the menu) already do, so
+    /// the selection never rests on an entry no input can activate.
+    #[gpui::test]
+    fn arrow_keys_skip_disabled_entries(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("a", "a"),
+                        TreeItem::new("b", "b").disabled(true),
+                        TreeItem::new("c", "c"),
+                    ],
+                    cx,
+                );
+            });
+        });
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| match key {
+                    "up" => state.on_action_up(&SelectUp, window, cx),
+                    _ => state.on_action_down(&SelectDown, window, cx),
+                })
+            });
+            state.read_with(cx, |state, _| state.selected_index())
+        };
+
+        // Nothing is selected yet: Down starts at the first entry.
+        assert_eq!(press("down", cx), Some(0));
+        // The disabled middle entry is passed over in both directions, and
+        // each end wraps onto the other.
+        assert_eq!(press("down", cx), Some(2), "Down skips the disabled entry");
+        assert_eq!(press("down", cx), Some(0), "Down wraps");
+        assert_eq!(press("up", cx), Some(2), "Up wraps");
+        assert_eq!(press("up", cx), Some(0), "Up skips the disabled entry");
+    }
+
+    /// A disabled entry is inert for the keyboard as it is for the pointer:
+    /// the arrow keys and Confirm must not expand or collapse it.
+    #[gpui::test]
+    fn a_disabled_entry_ignores_keyboard_expansion(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        let collector = cx.new(|cx| EventCollector::new(&state, cx));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(
+                    vec![
+                        TreeItem::new("src", "src")
+                            .disabled(true)
+                            .child(TreeItem::new("src/lib.rs", "lib.rs")),
+                    ],
+                    cx,
+                );
+                state.set_selected_index(Some(0), cx);
+                state.on_action_right(&SelectRight, window, cx);
+                state.on_action_left(&SelectLeft, window, cx);
+                state.on_action_confirm(&Confirm { secondary: false }, window, cx);
+            });
+        });
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.entries.len(), 1, "a disabled entry must not expand");
+        });
+        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
+        assert!(events.is_empty(), "no expansion event: {events:?}");
     }
 
     struct TreeHarness {
@@ -789,6 +1290,84 @@ mod tests {
 
     fn folder() -> TreeItem {
         TreeItem::new("src", "src").child(TreeItem::new("src/lib.rs", "lib.rs"))
+    }
+
+    struct CompactTreeHarness {
+        state: Entity<TreeState>,
+    }
+
+    impl Render for CompactTreeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Tree::new(&self.state)
+                    .w(px(200.))
+                    .h(px(100.))
+                    .list_style(StyleRefinement::default().size_full())
+                    .item(|ix, _, _, _, _| {
+                        div()
+                            .id(("tree-entry", ix))
+                            .debug_selector(move || format!("tree-entry-{ix}"))
+                            .h(px(20.))
+                            .w_full()
+                            .into_any_element()
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_an_entry_clears_the_right_clicked_highlight(cx: &mut TestAppContext) {
+        let (state, cx, entry) =
+            open_tree(cx, vec![folder(), TreeItem::new("readme", "readme")], false);
+
+        cx.simulate_mouse_down(entry, MouseButton::Right, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, Some(0));
+        });
+
+        // A click on another entry (a leaf, which does not rebuild the
+        // entries) dismisses the row menu; its outline must go with it.
+        let leaf = cx
+            .debug_bounds("tree-entry-1")
+            .expect("the second entry is painted")
+            .center();
+        cx.simulate_click(leaf, Modifiers::default());
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(1));
+            assert_eq!(
+                state.right_clicked_ix, None,
+                "clicking another entry clears the right-click highlight"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_outside_the_tree_clears_the_right_clicked_highlight(cx: &mut TestAppContext) {
+        let state = cx.new(|cx| TreeState::new(cx).items(vec![folder()]));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| CompactTreeHarness { state }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let entry = cx
+            .debug_bounds("tree-entry-0")
+            .expect("the first entry is painted")
+            .center();
+        cx.simulate_mouse_down(entry, MouseButton::Right, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, Some(0));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // A press outside the tree dismisses the row menu; its outline must
+        // go with it, as it does in `List`.
+        let outside = point(px(400.), px(300.));
+        cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.right_clicked_ix, None);
+        });
     }
 
     #[gpui::test]
@@ -907,5 +1486,364 @@ mod tests {
                 TreeEvent::Collapsed("src".into()),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn empty_declared_folder_expands_and_emits_events(cx: &mut TestAppContext) {
+        let lazy = TreeItem::new("lazy", "Lazy").folder(true);
+        lazy.clone().folder(false);
+        assert!(!lazy.is_folder());
+        let leaf = TreeItem::new("leaf", "Leaf");
+        assert!(!leaf.is_folder());
+        assert!(folder().folder(false).is_folder());
+
+        let (state, cx, entry) = open_tree(cx, vec![lazy.clone().folder(true), leaf], false);
+        let collector = cx.new(|cx| EventCollector::new(&state, cx));
+        cx.update(|_, cx| init(cx));
+
+        cx.simulate_click(entry, Modifiers::default());
+        assert!(lazy.is_expanded());
+        cx.simulate_click(entry, Modifiers::default());
+        assert!(!lazy.is_expanded());
+
+        // A second Right has no child to select and must not move to the next row.
+        cx.simulate_keystrokes("right right");
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(0));
+            assert!(state.entry(0).unwrap().is_expanded());
+        });
+        cx.simulate_keystrokes("left");
+        assert!(!lazy.is_expanded());
+        cx.dispatch_action(Confirm { secondary: false });
+        assert!(lazy.is_expanded());
+
+        let leaf = cx
+            .debug_bounds("tree-entry-1")
+            .expect("the second entry is painted")
+            .center();
+        cx.simulate_click(leaf, Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_index(), Some(1));
+            assert!(!state.entry(1).unwrap().is_expanded());
+        });
+
+        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
+        assert_eq!(
+            events,
+            vec![
+                TreeEvent::Expanded("lazy".into()),
+                TreeEvent::Collapsed("lazy".into()),
+                TreeEvent::Expanded("lazy".into()),
+                TreeEvent::Collapsed("lazy".into()),
+                TreeEvent::Expanded("lazy".into()),
+            ]
+        );
+    }
+
+    struct SelectionCounter {
+        count: Rc<RefCell<usize>>,
+        _subscription: Subscription,
+    }
+
+    impl SelectionCounter {
+        fn new(state: &Entity<TreeState>, cx: &mut Context<Self>) -> Self {
+            let count = Rc::new(RefCell::new(0));
+            let captured = count.clone();
+            let events = state.read(cx).selection_events().clone();
+            let subscription = cx.subscribe(&events, move |_, _, _: &SelectionChange, _| {
+                *captured.borrow_mut() += 1;
+            });
+            Self {
+                count,
+                _subscription: subscription,
+            }
+        }
+    }
+
+    impl Render for SelectionCounter {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// Paints a multiple-selection tree of `items` and returns the center of
+    /// each painted entry.
+    fn open_multiple_tree(
+        cx: &mut TestAppContext,
+        items: Vec<TreeItem>,
+    ) -> (
+        Entity<TreeState>,
+        &mut VisualTestContext,
+        Vec<Point<Pixels>>,
+    ) {
+        let state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| TreeHarness {
+                state,
+                draggable: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let len = state.read_with(cx, |state, _| state.entries.len());
+        let entries = [
+            "tree-entry-0",
+            "tree-entry-1",
+            "tree-entry-2",
+            "tree-entry-3",
+            "tree-entry-4",
+        ][..len]
+            .iter()
+            .map(|selector| {
+                cx.debug_bounds(selector)
+                    .expect("the entry is painted")
+                    .center()
+            })
+            .collect();
+        (state, cx, entries)
+    }
+
+    fn leaves(count: usize) -> Vec<TreeItem> {
+        (0..count)
+            .map(|ix| TreeItem::new(format!("leaf-{ix}"), format!("leaf {ix}")))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn multiple_selection_toggles_and_extends_with_modifier_clicks(cx: &mut TestAppContext) {
+        let (state, cx, entries) = open_multiple_tree(cx, leaves(5));
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let selected =
+            |cx: &mut VisualTestContext| state.read_with(cx, |state, _| state.selected_indices());
+
+        cx.simulate_click(entries[1], Modifiers::default());
+        assert_eq!(selected(cx), vec![1]);
+        cx.simulate_click(entries[3], secondary);
+        assert_eq!(selected(cx), vec![1, 3], "secondary-click adds");
+        cx.simulate_click(entries[1], secondary);
+        assert_eq!(selected(cx), vec![3], "secondary-click removes");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.selected_index()),
+            None,
+            "the lead was removed, so no single entry is selected"
+        );
+
+        // Shift extends from the anchor, the last secondary-clicked entry.
+        cx.simulate_click(entries[4], Modifiers::shift());
+        assert_eq!(selected(cx), vec![1, 2, 3, 4]);
+        cx.simulate_click(entries[2], Modifiers::shift());
+        assert_eq!(
+            selected(cx),
+            vec![1, 2],
+            "a new Shift range replaces the old"
+        );
+
+        cx.simulate_click(entries[0], Modifiers::default());
+        assert_eq!(
+            selected(cx),
+            vec![0],
+            "a plain click selects only its entry"
+        );
+    }
+
+    #[gpui::test]
+    fn a_modified_click_on_a_folder_selects_without_expanding(cx: &mut TestAppContext) {
+        let (state, cx, entries) =
+            open_multiple_tree(cx, vec![TreeItem::new("readme", "readme"), folder()]);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        cx.simulate_click(entries[1], secondary);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_indices(), vec![1]);
+            assert_eq!(state.entries.len(), 2, "the folder stays collapsed");
+        });
+
+        cx.simulate_click(entries[1], Modifiers::default());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.entries.len(), 3, "a plain click still expands");
+        });
+    }
+
+    #[gpui::test]
+    fn single_selection_treats_a_secondary_click_as_a_plain_click(cx: &mut TestAppContext) {
+        let (state, cx, entry) = open_tree(cx, vec![folder()], false);
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        cx.simulate_click(entry, secondary);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_indices(), vec![0]);
+            assert_eq!(state.entries.len(), 2, "the folder expands as before");
+        });
+        assert_eq!(
+            *events
+                .read_with(cx, |events, _| events.count.clone())
+                .borrow(),
+            0
+        );
+    }
+
+    #[gpui::test]
+    fn shift_arrows_extend_from_the_anchor_and_select_all_selects_every_entry(
+        cx: &mut TestAppContext,
+    ) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx).multiple(true));
+        let mut items = leaves(5);
+        items[3] = TreeItem::new("leaf-3", "leaf 3").disabled(true);
+        let act =
+            |cx: &mut VisualTestContext,
+             f: &dyn Fn(&mut TreeState, &mut Window, &mut Context<TreeState>)| {
+                cx.update(|window, cx| state.update(cx, |state, cx| f(state, window, cx)));
+                state.read_with(cx, |state, _| state.selected_indices())
+            };
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_items(items, cx)));
+
+        act(cx, &|state, _, cx| state.set_selected_index(Some(1), cx));
+        assert_eq!(
+            act(cx, &|state, window, cx| state.on_action_extend_down(
+                &ExtendSelectionDown,
+                window,
+                cx
+            )),
+            vec![1, 2]
+        );
+        assert_eq!(
+            act(cx, &|state, window, cx| state.on_action_extend_down(
+                &ExtendSelectionDown,
+                window,
+                cx
+            )),
+            vec![1, 2, 4],
+            "the lead skips the disabled entry, which the range leaves out"
+        );
+        assert_eq!(
+            act(cx, &|state, window, cx| state.on_action_extend_down(
+                &ExtendSelectionDown,
+                window,
+                cx
+            )),
+            vec![1, 2, 4],
+            "the range stops at the last entry instead of wrapping"
+        );
+        assert_eq!(
+            act(cx, &|state, window, cx| state.on_action_extend_up(
+                &ExtendSelectionUp,
+                window,
+                cx
+            )),
+            vec![1, 2]
+        );
+        assert_eq!(
+            act(cx, &|state, window, cx| state.on_action_down(
+                &SelectDown,
+                window,
+                cx
+            )),
+            vec![4],
+            "a plain arrow selects only the next entry"
+        );
+        assert_eq!(
+            act(cx, &|state, window, cx| state
+                .on_action_select_all(&SelectAll, window, cx)),
+            vec![0, 1, 2, 4],
+            "Select All leaves out the disabled entry"
+        );
+    }
+
+    /// A disabled entry is never selected: a Shift range or Select All that
+    /// spans it leaves it out, as `NSTableView` leaves out a row that cannot
+    /// be selected.
+    #[gpui::test]
+    fn a_disabled_entry_is_never_selected(cx: &mut TestAppContext) {
+        let mut items = leaves(4);
+        items[2] = TreeItem::new("leaf-2", "leaf 2").disabled(true);
+        let (state, cx, entries) = open_multiple_tree(cx, items);
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
+        let count = events.read_with(cx, |events, _| events.count.clone());
+        let selected =
+            |cx: &mut VisualTestContext| state.read_with(cx, |state, _| state.selected_indices());
+
+        cx.simulate_click(entries[0], Modifiers::default());
+        cx.simulate_click(entries[3], Modifiers::shift());
+        assert_eq!(selected(cx), vec![0, 1, 3], "the Shift range skips it");
+        assert!(
+            !state.read_with(cx, |state, _| state.is_entry_selected(2)),
+            "nor is it drawn selected"
+        );
+
+        // Every enabled entry is already selected, so Select All changes
+        // nothing a user can see.
+        let before = *count.borrow();
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.on_action_select_all(&SelectAll, window, cx)
+            })
+        });
+        assert_eq!(selected(cx), vec![0, 1, 3]);
+        assert_eq!(*count.borrow(), before, "no event for a disabled entry");
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_indices([2], cx)));
+        assert_eq!(selected(cx), Vec::<usize>::new(), "nor can code select it");
+        assert_eq!(state.read_with(cx, |state, _| state.selected_index()), None);
+    }
+
+    #[gpui::test]
+    fn multiple_selection_follows_items_when_folders_expand(cx: &mut TestAppContext) {
+        let docs = TreeItem::new("docs", "docs")
+            .child(TreeItem::new("docs/guide", "guide").child(TreeItem::new("docs/guide/a", "a")));
+        let src = TreeItem::new("src", "src");
+        let state = cx.new(|cx| TreeState::new(cx).multiple(true).items(vec![docs, src]));
+
+        state.update(cx, |state, cx| {
+            state.set_selected_indices([0, 1], cx);
+            assert_eq!(state.selected_indices(), vec![0, 1]);
+
+            // Expanding the first root inserts entries before "src"; the
+            // selection keeps both items at their new indices.
+            state.reveal_item(&"docs/guide/a".into(), gpui::ScrollStrategy::Top, cx);
+            assert_eq!(state.entries.len(), 4);
+            assert_eq!(state.selected_indices(), vec![0, 3]);
+            assert_eq!(state.selected_index(), Some(3), "the lead is the last item");
+
+            // Collapsing hides a selected entry; expanding shows it again.
+            state.set_selected_indices([0, 2], cx);
+            state.toggle_expand(1, cx);
+            assert_eq!(state.selected_indices(), vec![0]);
+            state.toggle_expand(1, cx);
+            assert_eq!(state.selected_indices(), vec![0, 2]);
+
+            // A single selection replaces the set.
+            state.set_selected_index(Some(3), cx);
+            assert_eq!(state.selected_indices(), vec![3]);
+        });
+    }
+
+    #[gpui::test]
+    fn selection_events_fire_only_when_the_selection_changes(cx: &mut TestAppContext) {
+        let (state, cx, entries) = open_multiple_tree(cx, leaves(3));
+        let events = cx.new(|cx| SelectionCounter::new(&state, cx));
+        let count = events.read_with(cx, |events, _| events.count.clone());
+
+        cx.simulate_click(entries[0], Modifiers::default());
+        assert_eq!(*count.borrow(), 1);
+        cx.simulate_click(entries[0], Modifiers::default());
+        assert_eq!(*count.borrow(), 1, "clicking the only selected entry again");
+
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_indices([0], cx);
+                state.set_selected_indices([0, 2], cx);
+                state.set_selected_indices([0, 2], cx);
+            })
+        });
+        assert_eq!(*count.borrow(), 2);
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.on_action_select_all(&SelectAll, window, cx);
+                state.on_action_select_all(&SelectAll, window, cx);
+            })
+        });
+        assert_eq!(*count.borrow(), 3);
     }
 }

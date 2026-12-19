@@ -1,6 +1,6 @@
 [package]
 name = "gpui-kit"
-version = "0.13.0"
+version = "1.0.0"
 description = "GPUI Kit: one dependency for building desktop applications with GPUI, GPUI Base, GPUI Component and default assets."
 keywords = ["desktop", "gpui", "shadcn", "ui", "uikit"]
 categories = ["gui"]
@@ -19,7 +19,7 @@ workspace = true
 default = ["gpui-pre", "component", "assets", "x11", "web-threads"]
 # The default engine, Zed's GPUI through the `gpui-pre` crates. Turn default
 # features off and enable `gpui-fast` instead to build without it.
-gpui-pre = ["dep:gpui", "dep:gpui_platform", "dep:gpui_web", "gpui-base/gpui-pre", "gpui-component?/gpui-pre", "gpui-kit-assets?/gpui-pre"]
+gpui-pre = ["dep:gpui", "gpui-fast-platform?/windows-manifest-provided-by-host", "dep:gpui_platform", "dep:gpui_web", "gpui-base/gpui-pre", "gpui-component?/gpui-pre", "gpui-kit-assets?/gpui-pre"]
 # Linux and FreeBSD keep Wayland enabled when X11 is omitted.
 x11 = ["gpui_platform?/x11", "gpui-fast-platform?/x11"]
 # Run the browser platform on Web Workers. It needs a nightly toolchain with
@@ -30,9 +30,21 @@ gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform", "dep:gpui-fast-web", "gp
 # The styled component library, `gpui_kit::component`. Initializes `gpui-base` too.
 component = ["dep:gpui-component"]
 # The default icon set for `gpui-component`, `gpui_kit::assets`.
-assets = ["dep:gpui-kit-assets"]
+assets = ["dep:gpui-kit-assets", "gpui-kit-assets/bundled"]
 # GPUI's test harness, native-platform rendering, and Kit UI test helpers.
 test-support = ["gpui?/test-support", "gpui_platform?/test-support", "gpui-base/test-support", "gpui-component?/test-support", "gpui-fast?/test-support", "gpui-fast-platform?/test-support"]
+# `gpui_kit::driver`: drive the application's real windows in-process from a
+# script or a local socket (input, screenshots, recordings) for verification.
+# It starts only in debug builds, unless `driver-in-release` is enabled, and
+# only when `GPUI_KIT_DRIVER` is set.
+driver = ["test-support", "dep:anyhow", "dep:image", "dep:serde_json", "dep:smol", "dep:objc2", "dep:objc2-app-kit", "dep:windows"]
+# Lets the driver start in builds without debug assertions. Any process run by
+# the same user can then take full control of the application by setting
+# `GPUI_KIT_DRIVER` or connecting to its socket, so enable it only in builds
+# distributed internally to trusted machines. It is separate from `driver` so
+# that `driver` reaching a release build through feature unification is still
+# refused; turning it on must be a deliberate choice.
+driver-in-release = ["driver"]
 # Frame-event instrumentation remains opt-in for performance builds.
 profiler = ["gpui?/profiler", "gpui-fast?/profiler"]
 inspector = ["gpui?/inspector", "gpui-base/inspector", "gpui-component?/inspector", "gpui-fast?/inspector"]
@@ -90,6 +102,26 @@ gpui-fast = { workspace = true, optional = true }
 gpui-base.workspace = true
 gpui-component = { workspace = true, optional = true }
 gpui-kit-assets = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+serde_json = { workspace = true, optional = true }
+smol = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# The named pipe the driver serves on Windows, restricted to the current user.
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 gpui_platform = { workspace = true, optional = true }
@@ -105,6 +137,14 @@ gpui-fast = { workspace = true, features = ["test-support"] }
 jiff = "1.0"
 lsp-types.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
+
+[[example]]
+name = "driver_smoke"
+required-features = ["driver"]
 
 [[example]]
 name = "data_table_workflows"
@@ -127,3 +167,18 @@ name = "native_shutdown"
 # Run explicitly with `cargo test -p gpui-kit --test native_shutdown`.
 test = false
 harness = false
+
+[[test]]
+name = "driver_rendering"
+# Requires Metal (macOS) or WGPU (Linux); select explicitly with --test driver_rendering.
+test = false
+harness = false
+required-features = ["driver", "component", "assets"]
+
+[[test]]
+name = "driver_native"
+# Drives a real application in a child process; requires a macOS desktop session.
+# Run explicitly with `cargo test -p gpui-kit --features driver --test driver_native`.
+test = false
+harness = false
+required-features = ["driver", "component", "assets"]

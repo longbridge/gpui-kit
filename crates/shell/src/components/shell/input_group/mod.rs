@@ -60,6 +60,10 @@ enum Op {
 
 struct Materializer;
 
+// The wrapper is consumed when the control is added to a group or rendered on
+// its own. Keeping both variants inline avoids an extra heap allocation for
+// each materialized control.
+#[allow(clippy::large_enum_variant)]
 enum Control {
     Input(InputGroupInput),
     Textarea(InputGroupTextarea),

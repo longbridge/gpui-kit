@@ -6,6 +6,7 @@
 //! cargo run -p example-syntect --release
 //! ```
 
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme, Selectable as _, Sizable,
     button::{Button, ButtonVariants as _},

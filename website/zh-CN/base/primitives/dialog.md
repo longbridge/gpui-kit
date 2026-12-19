@@ -34,6 +34,8 @@ use gpui_kit::base::{Dialog, DialogBackdrop, DialogClose, DialogDescription, Dia
 
 受控状态应保存在父渲染类型或 GPUI entity 中；在回调中更新并调用 `cx.notify()`，不要在每次渲染时重建持久 entity。
 
+`DialogHandle::open` 和 `DialogHandle::close` 在改变打开状态时，会同步调用已注册的 `on_open_change` 回调。如果回调需要更新调用方正在更新的同一个 entity，请用 `window.defer` 延后这次更新，以免触发 panic。
+
 ## 完整 Rust 示例
 
 <<< ../../../../crates/base/examples/showcase/components/dialog.rs{rust}

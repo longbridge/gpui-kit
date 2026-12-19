@@ -8,11 +8,10 @@ use std::{
 use gpui::{
     AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
     GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
-    InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
-    ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
-    StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, TextAlign,
-    TextStyleRefinement, WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative,
-    rems,
+    InteractiveElement as _, IntoElement, IsZero as _, LayoutId, Overflow, ParentElement, Pixels,
+    Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
+    StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextStyleRefinement,
+    WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
 
@@ -23,15 +22,13 @@ use crate::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
         MarkdownExtensions, MarkdownNode, TableActionsFn, TaskToggleEvent, TaskToggleHandlerFn,
         document::{NodeRenderOptions, PrevBlock, flow_position},
-        hit_test::PaintedImage,
         inline::{
             Inline, InlineHighlight, InlineState, code_insets, combine_highlights, fade_highlights,
             foreground_highlights, point_in_text_selection, text_runs, text_size_ranges,
         },
-        inline_flow::{BrokenImage, InlineFlow, InlineFlowItem, slice_ranges},
-        range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
+        inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
+        range_highlight::{RangeHighlightFrame, RangePaint, RevealAt, RevealRequest},
         stream_fade::{StreamFadeFrame, TextLeafKey},
-        text_view::linked_image,
     },
     theme::ActiveTheme as _,
 };
@@ -135,6 +132,9 @@ pub enum BlockNode {
 pub struct BlockState {
     // None is unobserved, allowing virtualized copy to include enclosed blocks.
     selection: Arc<Mutex<Option<BlockSelection>>>,
+    /// Whether the plugin drew nothing (zero height) when last laid out. An
+    /// empty block takes no gap below it, like `display: none` in a browser.
+    empty: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +144,15 @@ enum BlockSelection {
 }
 
 impl BlockState {
+    fn is_empty(&self) -> bool {
+        self.empty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records whether the block drew nothing; returns `true` when that changed.
+    fn set_empty(&self, empty: bool) -> bool {
+        self.empty.swap(empty, std::sync::atomic::Ordering::Relaxed) != empty
+    }
+
     fn selection(&self) -> Option<BlockSelection> {
         self.selection.lock().ok().and_then(|selection| *selection)
     }
@@ -328,6 +337,11 @@ impl Element for CustomBlockElement {
         cx: &mut App,
     ) {
         self.content.prepaint(window, cx);
+        // The gap below the block is chosen when it renders, so a change in
+        // emptiness is applied on the next frame.
+        if self.state.set_empty(bounds.size.height <= Pixels::ZERO) {
+            window.refresh();
+        }
         if let Some(reveal) = &self.reveal {
             // A list scrolls to its edge, which layout may miss by a fraction of
             // a pixel.
@@ -1138,6 +1152,7 @@ pub struct InlineNode {
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
     /// Rendered UTF-8 byte spans paired with their exact Markdown source spans.
     pub(crate) source_segments: Vec<SourceSegment>,
+    pub(crate) soft_break_ranges: Vec<Range<usize>>,
 
     pub(super) state: Arc<Mutex<InlineState>>,
 }
@@ -1149,6 +1164,7 @@ impl PartialEq for InlineNode {
             && self.custom == other.custom
             && self.marks == other.marks
             && self.source_segments == other.source_segments
+            && self.soft_break_ranges == other.soft_break_ranges
     }
 }
 
@@ -1165,7 +1181,8 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
         selection_rows: None,
         cleanup_senders: Vec::new(),
         hovered_link: None,
-        ..Default::default()
+        selection: None,
+        link_focus: Vec::new(),
     }));
 }
 
@@ -1286,22 +1303,44 @@ impl MarkdownSource {
         if start >= end {
             return;
         }
-        let mut cursor = start;
-        for (range, mark) in marks {
+        // Marks overlap (a parent mark covers its children's) and need not be
+        // sorted, but one piece carries one mark: cut the selection at every
+        // mark edge and merge the marks active on each part. Emitting each
+        // mark's range over the text would write the overlap twice.
+        let mut boundaries = vec![start, end];
+        for (range, _) in marks {
             let lo = range.start.max(start);
             let hi = range.end.min(end);
-            if lo >= hi {
-                continue;
+            if lo < hi {
+                boundaries.push(lo);
+                boundaries.push(hi);
             }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+
+        let mut cursor = start;
+        for part in boundaries.windows(2) {
+            let (lo, hi) = (part[0], part[1]);
             if cursor < lo {
                 self.push_str(&text[cursor..lo]);
             }
-            self.push_marked(&text[lo..hi], mark);
+            let mut mark = TextMark::default();
+            let mut marked = false;
+            for (range, candidate) in marks {
+                if range.start <= lo && hi <= range.end {
+                    mark.merge(candidate.clone());
+                    marked = true;
+                }
+            }
+            if marked {
+                self.push_marked(&text[lo..hi], &mark);
+            } else {
+                self.push_str(&text[lo..hi]);
+            }
             cursor = hi;
         }
-        if cursor < end {
-            self.push_str(&text[cursor..end]);
-        }
+        debug_assert_eq!(cursor, end);
     }
 
     fn push_images(&mut self, images: &[String]) {
@@ -1638,6 +1677,7 @@ impl InlineNode {
             custom_selection: Arc::default(),
             marks: vec![],
             source_segments: vec![],
+            soft_break_ranges: vec![],
             state: Arc::new(Mutex::new(InlineState::default())),
         }
     }
@@ -1665,6 +1705,14 @@ impl InlineNode {
     /// The text of the run (the fallback text of a custom node, empty for an image).
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The Markdown soft breaks as UTF-8 byte ranges in [Self::text].
+    ///
+    /// Each range covers the space displayed for the break, or is empty at
+    /// the join when the break displays no space. Hard breaks are excluded.
+    pub fn soft_break_ranges(&self) -> &[Range<usize>] {
+        &self.soft_break_ranges
     }
 
     /// The image, when this run is an image.
@@ -2839,6 +2887,31 @@ impl CodeBlock {
                     .child(lang)
             });
 
+        let scroll_x = matches!(style.code_block().overflow.x, Some(Overflow::Scroll));
+        let scroll_y = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
+        let code = Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(
+                node_cx
+                    .code_block_highlighter
+                    .as_ref()
+                    .map(|highlighter| self.highlighted_styles(highlighter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+                    .collect(),
+                node_cx.stream_fades(leaf_key),
+            ),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()));
+        // In a block the code is only ever as wide as the block, so lines
+        // that don't wrap would paint past its edge with nothing to scroll.
+        // As the only item of a flex row, the code is at least as wide as its
+        // longest line and still fills the block.
+        let unwrapped = scroll_x && style.code_block().text.white_space == Some(WhiteSpace::Nowrap);
         let block = div()
             .w_full()
             .min_w_0()
@@ -2857,26 +2930,12 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
+            .when(unwrapped, |this| this.flex())
+            .child(if unwrapped {
+                div().flex_grow_1().child(code).into_any_element()
+            } else {
+                code.into_any_element()
+            });
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
@@ -2890,7 +2949,7 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
+        let block = if scroll_x || scroll_y {
             let scroll_handle = window
                 .use_keyed_state(
                     block_element_id("codeblock-scroll", self.span, options.ix),
@@ -2900,24 +2959,45 @@ impl CodeBlock {
                 .read(cx)
                 .clone();
             // Scroll mode is opted in by setting `style.code_block`'s
-            // `overflow.y` to `Overflow::Scroll`.
-            // The mask consumes the wheel in the capture phase, so an ancestor
-            // `gpui::list` doesn't scroll on the same event. Mask, scrollbar
+            // `overflow.x` or `overflow.y` to `Overflow::Scroll`.
+            // The masks consume the wheel in the capture phase, so an ancestor
+            // `gpui::list` doesn't scroll on the same event. Masks, scrollbar
             // and actions are siblings of the scrolled block, so they stay
-            // pinned to the viewport instead of moving with the code.
+            // pinned to the viewport instead of moving with the code, and
+            // stay out of the content size: absolute children count toward
+            // it, and actions inset less than the padding would make every
+            // block scroll sideways by the difference.
+            //
+            // Sideways the block clips instead of scrolling: gpui turns a
+            // plain wheel's vertical lines into horizontal scrolling of an
+            // `overflow_x_scroll` element, taking the wheel from the view
+            // around it. The horizontal mask scrolls it on horizontal deltas
+            // only (shift and a wheel give those), as it does a table.
+            let block = block.id("scroll").track_scroll(&scroll_handle);
             div()
                 .id(id.clone())
                 .w_full()
                 .min_w_0()
                 .relative()
-                .child(block.id("scroll").track_scroll(&scroll_handle))
-                .child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&scroll_handle)),
-                )
+                .child(if scroll_x {
+                    block.overflow_x_hidden()
+                } else {
+                    block
+                })
+                .when(scroll_x, |this| {
+                    this.child(ScrollableMask::new(Axis::Horizontal, &scroll_handle).id(
+                        block_element_id("codeblock-scroll-x", self.span, options.ix),
+                    ))
+                })
+                .when(scroll_y, |this| {
+                    this.child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(Scrollbar::vertical(&scroll_handle)),
+                        )
+                })
                 .children(actions)
                 .children(lang_label)
                 .into_any_element()
@@ -2971,9 +3051,6 @@ pub(crate) struct NodeContext {
     /// The font size the text view inherits this frame, or zero when not
     /// resolved; read it through `body_font_size`.
     pub(crate) body_font_size: Pixels,
-    /// Whether the view records what it paints for hit testing, which an
-    /// image outside an inline flow needs an element of its own for.
-    pub(crate) hit_testable: bool,
 }
 
 impl NodeContext {
@@ -3029,7 +3106,7 @@ impl NodeContext {
 
     /// The range highlight backgrounds of the text leaf `key`, in its
     /// rendered byte space.
-    fn range_backgrounds(&self, key: Option<TextLeafKey>) -> &[(Range<usize>, Hsla)] {
+    fn range_backgrounds(&self, key: Option<TextLeafKey>) -> &[(Range<usize>, RangePaint)] {
         match (&self.range_highlights, key) {
             (Some(frame), Some(key)) => frame.backgrounds(key),
             _ => &[],
@@ -3203,7 +3280,6 @@ impl Paragraph {
         _window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let children = &self.children;
         let fades = node_cx.stream_fades(fade_key);
         let backgrounds = node_cx.range_backgrounds(fade_key);
 
@@ -3217,152 +3293,30 @@ impl Paragraph {
             .into_any_element();
         }
 
-        let has_image = children.iter().any(|child| child.image.is_some());
         // Text alone is one `Inline`, which needs no box of its own, and its
-        // text, highlights and links are cached across frames.
-        if !has_image {
-            let (text, highlights, links) = self.plain_render(node_cx, cx);
-            // An editor leaf is laid out even when empty, so the editor gets
-            // a line box for the caret.
-            if text.is_empty() && self.leaf_key().is_none() {
-                return div().into_any_element();
-            }
-            let highlights = fade_highlights(highlights, &slice_fades(fades, 0, text.len()));
-            let backgrounds = slice_backgrounds(backgrounds, 0, text.len());
-            let reveal = node_cx.reveal_at(fade_key, 0, text.len());
-            if let Ok(mut state) = self.state.lock() {
-                state.set_text(text);
-            }
-            return Inline::new(
-                self.state.clone(),
-                links,
-                highlights,
-                node_cx.link_click_handler.clone(),
-            )
-            .range_backgrounds(backgrounds)
-            .reveal(reveal)
-            .into_any_element();
+        // text, highlights and links are cached across frames. A paragraph
+        // with an image always takes the flow above.
+        let (text, highlights, links) = self.plain_render(node_cx, cx);
+        // An editor leaf is laid out even when empty, so the editor gets
+        // a line box for the caret.
+        if text.is_empty() && self.leaf_key().is_none() {
+            return div().into_any_element();
         }
-
-        let mut child_nodes: Vec<AnyElement> = vec![];
-
-        let mut text = String::new();
-        let mut highlights: Vec<(Range<usize>, InlineHighlight)> = vec![];
-        let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
-        let mut offset = 0;
-        // Where `text` starts in the paragraph's whole rendered text, which
-        // is the byte space the fade ranges use.
-        let mut consumed = 0;
-
-        for (ix, inline_node) in children.iter().enumerate() {
-            let text_len = inline_node.text.len();
-            text.push_str(&inline_node.text);
-
-            if let Some(image) = &inline_node.image {
-                if text.len() > 0 {
-                    if let Ok(mut state) = inline_node.state.lock() {
-                        state.set_text(text.clone().into());
-                    }
-                    child_nodes.push(
-                        Inline::new(
-                            inline_node.state.clone(),
-                            links.clone(),
-                            fade_highlights(
-                                highlights.clone(),
-                                &slice_fades(fades, consumed, consumed + text.len()),
-                            ),
-                            node_cx.link_click_handler.clone(),
-                        )
-                        .range_backgrounds(slice_backgrounds(
-                            backgrounds,
-                            consumed,
-                            consumed + text.len(),
-                        ))
-                        .reveal(node_cx.reveal_at(fade_key, consumed, consumed + text.len()))
-                        .into_any_element(),
-                    );
-                }
-                let link_click_handler = node_cx.link_click_handler.clone();
-                let image_link = image.link.as_ref().and_then(|link| node_cx.link(link, cx));
-                let alt = image.alt.clone().unwrap_or_default();
-                let element = img(node_cx.image_source(image))
-                    .id(ix)
-                    .object_fit(ObjectFit::Contain)
-                    .max_w(relative(1.))
-                    .when_some(image.width, |this, width| this.w(width))
-                    .when_some(image.height, |this, height| this.h(height))
-                    .with_fallback(move || BrokenImage::new(alt.clone()).into_any_element())
-                    .when_some(image_link, |this, link| {
-                        linked_image(this, link.url, link_click_handler.clone())
-                    })
-                    .into_any_element();
-                child_nodes.push(match image.span {
-                    Some(span) if node_cx.hit_testable => {
-                        PaintedImage::new(element, span.start..span.end).into_any_element()
-                    }
-                    _ => element,
-                });
-
-                consumed += text.len();
-                text.clear();
-                links.clear();
-                highlights.clear();
-                offset = 0;
-            } else {
-                let mut node_highlights = vec![];
-                for (range, style) in &inline_node.marks {
-                    let inner_range = (offset + range.start)..(offset + range.end);
-                    let mut highlight = mark_highlight(style, node_cx, cx);
-
-                    if let Some(link_mark) = style.link.as_ref()
-                        && let Some(link) = node_cx.link(link_mark, cx)
-                    {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
-                        links.push((inner_range.clone(), link));
-                    }
-
-                    node_highlights.push((inner_range, highlight));
-                }
-
-                append_node_highlights(&mut highlights, node_highlights);
-                offset += text_len;
-            }
+        let highlights = fade_highlights(highlights, &slice_fades(fades, 0, text.len()));
+        let backgrounds = slice_backgrounds(backgrounds, 0, text.len());
+        let reveal = node_cx.reveal_at(fade_key, 0, text.len());
+        if let Ok(mut state) = self.state.lock() {
+            state.set_text(text);
         }
-
-        // Add the last text node
-        if text.len() > 0 {
-            let text_end = consumed + text.len();
-            let highlights = fade_highlights(highlights, &slice_fades(fades, consumed, text_end));
-            if let Ok(mut state) = self.state.lock() {
-                state.set_text(text.into());
-            }
-            child_nodes.push(
-                Inline::new(
-                    self.state.clone(),
-                    links,
-                    highlights,
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(slice_backgrounds(backgrounds, consumed, text_end))
-                .reveal(node_cx.reveal_at(fade_key, consumed, text_end))
-                .into_any_element(),
-            );
-        }
-
-        // Text alone is one `Inline`, which needs no box of its own. Images
-        // keep an identified box: an image's element state is its animation,
-        // and the box scopes that state per paragraph.
-        if !has_image {
-            return child_nodes
-                .pop()
-                .unwrap_or_else(|| div().into_any_element());
-        }
-
-        div()
-            .id(self.element_id(fade_key))
-            .children(child_nodes)
-            .into_any_element()
+        Inline::new(
+            self.state.clone(),
+            links,
+            highlights,
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(backgrounds)
+        .reveal(reveal)
+        .into_any_element()
     }
 
     /// The element id of this paragraph when it needs one: an inline flow,
@@ -3388,25 +3342,15 @@ impl Paragraph {
     }
 
     fn should_render_inline_flow(&self) -> bool {
-        let images = self
-            .children
-            .iter()
-            .filter(|child| child.image.is_some())
-            .count();
-        let has_text = self.children.iter().any(|child| !child.text.is_empty());
-        // An editor leaf with an image always uses the flow, which reports
-        // its pieces to the editor (an image-only paragraph would otherwise
-        // take the plain image path, which reports nothing).
-        if images > 0 && self.leaf_key().is_some() {
-            return true;
-        }
-        // Images are inline content: several of them share a line, as words
-        // do, even with nothing between them. The plain path stacks them.
+        let has_image = self.children.iter().any(|child| child.image.is_some());
+        // Images are inline content: they stand on the baseline of a line,
+        // as a browser draws `<img>`, so even a lone image has the line's
+        // room below the baseline under it (#4787), and several share a
+        // line, as words do. The plain path draws a bare image box.
         // A script mark needs the flow too: a plain `Inline` is one
         // `StyledText`, and its runs cannot change font size or baseline.
         self.children.iter().any(|child| child.custom.is_some())
-            || images > 1
-            || (images > 0 && has_text)
+            || has_image
             || self.children.iter().any(|child| {
                 child
                     .marks
@@ -3423,7 +3367,7 @@ impl Paragraph {
         &self,
         leaf_key: Option<TextLeafKey>,
         fades: &[(Range<usize>, f32)],
-        backgrounds: &[(Range<usize>, Hsla)],
+        backgrounds: &[(Range<usize>, RangePaint)],
         node_cx: &NodeContext,
         cx: &mut App,
     ) -> Vec<InlineFlowItem> {
@@ -3716,11 +3660,11 @@ fn slice_fades(
 /// The range highlight backgrounds overlapping `start..end`, rebased to
 /// start at `start`.
 fn slice_backgrounds(
-    backgrounds: &[(Range<usize>, Hsla)],
+    backgrounds: &[(Range<usize>, RangePaint)],
     start: usize,
     end: usize,
-) -> Vec<(Range<usize>, Hsla)> {
-    slice_ranges(backgrounds, start, end, |range, color| (range, *color))
+) -> Vec<(Range<usize>, RangePaint)> {
+    slice_ranges(backgrounds, start, end, |range, paint| (range, *paint))
 }
 
 /// A table column's cell widths for layout, excluding the divider after it.
@@ -4925,8 +4869,12 @@ impl BlockNode {
                     None => div().child(node.as_text().to_string()).into_any_element(),
                 };
 
-                div()
-                    .pb(mb)
+                let mb = if state.is_empty() { rems(0.) } else { mb };
+                let mut block = div().pb(mb);
+                if let Some(style) = node_cx.style.block_style(node.name()) {
+                    block = block.refine_style(style);
+                }
+                block
                     .child(CustomBlockElement {
                         content: inner,
                         state: state.clone(),
@@ -7191,7 +7139,7 @@ mod tests {
 
         let mut node_cx = NodeContext::default();
         for (source, expected) in [
-            ("![a](a.png)", false),
+            ("![a](a.png)", true),
             ("![a](a.png)![b](b.png)", true),
             (
                 "[![a](a.png)](https://a.com)[![b](b.png)](https://b.com)",
@@ -7242,8 +7190,8 @@ mod tests {
         }
     }
 
-    /// A paragraph that is only an image takes the plain image path, not the
-    /// flow; when the image fails to load it still shows the broken image
+    /// A paragraph that is only an image takes the flow, like any image
+    /// (#4787); when the image fails to load it still shows the broken image
     /// icon and alt text in the paragraph's typography, instead of nothing.
     #[test]
     fn image_only_paragraph_that_fails_to_load_shows_its_alt_text() {
@@ -7276,7 +7224,7 @@ mod tests {
                             })
                         }));
                         let paragraph = image_paragraph("The build graph", "missing.png");
-                        assert!(!paragraph.should_render_inline_flow());
+                        assert!(paragraph.should_render_inline_flow());
                         window.with_text_style(
                             Some(style.subtract(&Default::default())),
                             |window| {
@@ -7319,7 +7267,12 @@ mod tests {
             expected.width > alt_width,
             "{expected:?} has room for the icon and the alt text"
         );
-        assert_eq!(laid_out.height, expected.height);
+        // The placeholder stands on the line's baseline, as a broken `<img>`
+        // does in a browser, so the line's room below it adds to its height.
+        assert!(
+            laid_out.height > expected.height,
+            "{laid_out:?} holds the broken image {expected:?} on a line"
+        );
         assert!(
             laid_out.width >= expected.width,
             "{laid_out:?} holds the broken image {expected:?}"
@@ -7395,6 +7348,27 @@ mod tests {
             })),
             "[x](https://example.com \"Tip\")"
         );
+    }
+
+    /// A parent mark covers its children's, so the marks of one run overlap.
+    /// Copying such a run writes each byte once, with every mark on it.
+    #[test]
+    fn paragraph_selected_source_keeps_overlapping_marks() {
+        let children = vec![InlineNode::new("abcd").marks(vec![
+            (0..2, TextMark::default().underline()),
+            (0..4, TextMark::default().strikethrough()),
+        ])];
+        let paragraph = paragraph_with_children(children);
+        set_paragraph_selection(&paragraph, 0..4);
+        assert_eq!(paragraph.selected_source(), "~~<u>ab</u>cd~~");
+
+        let children = vec![InlineNode::new("bold code").marks(vec![
+            (5..9, TextMark::default().code()),
+            (0..9, TextMark::default().bold()),
+        ])];
+        let paragraph = paragraph_with_children(children);
+        set_paragraph_selection(&paragraph, 0..9);
+        assert_eq!(paragraph.selected_source(), "**bold `code`**");
     }
 
     /// A block the selection covers whole comes straight from the source, so it

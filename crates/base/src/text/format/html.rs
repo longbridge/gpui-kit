@@ -610,15 +610,17 @@ fn parse_node(
                 }
             }
             local_name!("img") => {
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-
+                // A browser draws nothing for an image without a source, so
+                // leave the paragraph around it as it is.
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
                         tracing::warn!("image node missing src attribute");
                     }
                     return None;
                 };
+
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
 
                 let alt = attr_value(&attrs, local_name!("alt"));
                 let title = attr_value(&attrs, local_name!("title"));
@@ -1255,6 +1257,16 @@ mod tests {
             block_texts(r#"<dl><dd align="right">D</dd></dl>"#),
             vec![text("D", Some(TextAlign::Right), 1)]
         );
+    }
+
+    #[test]
+    fn test_img_without_src_keeps_the_text_around_it() {
+        // A browser draws nothing for an image without a source, and the
+        // text on both sides stays.
+        assert_eq!(paragraph_text("one<img>two"), "onetwo");
+        assert_eq!(paragraph_text("one<img alt=\"x\">two"), "onetwo");
+        assert_eq!(paragraph_text("<img>two"), "two");
+        assert_eq!(paragraph_text("one<img>"), "one");
     }
 
     #[test]

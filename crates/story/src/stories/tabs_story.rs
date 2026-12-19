@@ -121,6 +121,28 @@ impl TabsStory {
         }
         cx.notify();
     }
+
+    /// Apply a drag-reorder drop to the dynamic tab list. `to` counts after
+    /// the move removes the tab, the same contract as `TabBar::on_reorder`;
+    /// the active tab keeps following its id across the move.
+    fn apply_dynamic_reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.dynamic_tabs.len() {
+            return;
+        }
+        let tab = self.dynamic_tabs.remove(from);
+        let to = to.min(self.dynamic_tabs.len());
+        self.dynamic_tabs.insert(to, tab);
+        self.dynamic_active_tab_ix = if self.dynamic_active_tab_ix == from {
+            to
+        } else if from < self.dynamic_active_tab_ix && self.dynamic_active_tab_ix <= to {
+            self.dynamic_active_tab_ix - 1
+        } else if to <= self.dynamic_active_tab_ix && self.dynamic_active_tab_ix < from {
+            self.dynamic_active_tab_ix + 1
+        } else {
+            self.dynamic_active_tab_ix
+        };
+        cx.notify();
+    }
 }
 
 impl Focusable for TabsStory {
@@ -370,7 +392,7 @@ impl Render for TabsStory {
             .child(
                 section("Dynamic Tabs")
                     .description(
-                        "Tabs can be added, removed, and composed with prefix and suffix content. Right-click a tab to close it, the others, or those to its right.",
+                        "Tabs can be added, removed, and composed with prefix and suffix content. Right-click a tab to close it, the others, or those to its right. Drag a tab onto another to move it before or after that tab.",
                     )
                     .w_full()
                     .child(
@@ -397,6 +419,14 @@ impl Render for TabsStory {
                             .segmented()
                             .with_size(self.size)
                             .when_some(max_width, |this, max_width| this.max_width(max_width))
+                            .on_reorder({
+                                let view = cx.entity();
+                                move |from, to, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.apply_dynamic_reorder(from, to, cx);
+                                    });
+                                }
+                            })
                             .selected_index(self.dynamic_active_tab_ix)
                             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                                 this.set_dynamic_active_tab(*ix, window, cx);

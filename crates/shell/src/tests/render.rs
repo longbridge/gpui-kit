@@ -6310,6 +6310,55 @@ export default class Note extends View {
     draw(&mut context, &view);
 }
 
+/// A script that formats the selection reads it back in UTF-16 offsets, the
+/// same units `set_selected_range` takes, on both single- and multi-line state.
+#[gpui::test]
+fn input_and_textarea_states_read_back_their_selection(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { InputState, TextareaState } from "gpui-base";
+
+const range = (r) => `${r.start}-${r.end}`;
+
+export default class Format extends View {
+  init() {
+    this.title = InputState.new({ value: "😀 bold" });
+    this.body = TextareaState.new({ value: "one\ntwo" });
+    this.caret = range(this.title.selected_range());
+    this.title.set_selected_range({ start: 3, end: 7 });
+    const picked = this.title.selected_range();
+    this.picked = range(picked);
+    this.title.replace(`**${this.title.value().slice(picked.start, picked.end)}**`);
+    this.body.set_selected_range({ start: 4, end: 7 });
+    this.lines = range(this.body.selected_range());
+  }
+  render(cx) {
+    return div().child(
+      `caret ${this.caret} picked ${this.picked} after ${range(this.title.selected_range())} ` +
+        `value ${this.title.value()} lines ${this.lines}`,
+    );
+  }
+}
+"#;
+    let view_type = runtime.load_source("format", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(
+        tree.contains("caret 7-7 picked 3-7 after 11-11 value 😀 **bold** lines 4-7"),
+        "{tree}"
+    );
+}
+
 #[gpui::test]
 fn an_unknown_input_event_names_the_valid_ones(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
@@ -12468,4 +12517,241 @@ export default class Busy extends View {
     });
     assert!(tree.contains(":frames(80ms, a|b)"), "{tree}");
     assert!(tree.contains(":spin(900ms)"), "{tree}");
+}
+
+/// One `on_drop` hears both shapes a path drag arrives in: files dragged in
+/// from the desktop, and a `drag_paths` row in the same window. A plain click
+/// on the row is still a click.
+#[gpui::test]
+fn a_drop_zone_receives_desktop_files_and_dragged_path_rows(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Files extends View {
+  init(_props, _cx) {
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(300)
+      .h(300)
+      .child(
+        div()
+          .id("row")
+          .w(300)
+          .h(50)
+          .drag_paths(["/tmp/a/report.md", "/tmp/b"])
+          .on_click((_event, cx) => {
+            this.log.push("click");
+            cx.notify();
+          }),
+      )
+      .child(
+        div()
+          .id("zone")
+          .w(300)
+          .h(100)
+          .on_drop((event, cx) => {
+            this.log.push(`drop:${event.paths.join(",")}`);
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+
+    let row = point(px(20.), px(20.));
+    let zone = point(px(20.), px(100.));
+
+    // A click without movement stays a click.
+    context.simulate_click(row, Modifiers::default());
+    context.run_until_parked();
+
+    // Files from the desktop.
+    context.simulate_event(gpui::FileDropEvent::Entered {
+        position: zone,
+        paths: gpui::ExternalPaths(
+            [std::path::PathBuf::from("/Users/me/photo.png")]
+                .into_iter()
+                .collect(),
+        ),
+    });
+    context.simulate_event(gpui::FileDropEvent::Submit { position: zone });
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    // The row dragged onto the zone.
+    context.simulate_mouse_move(row, None, Modifiers::default());
+    context.simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(
+        point(px(40.), px(60.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_move(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(zone, gpui::MouseButton::Left, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        tree.contains("log=click drop:/Users/me/photo.png drop:/tmp/a/report.md,/tmp/b"),
+        "a click, a desktop drop and a dragged row, each heard once: {tree}"
+    );
+}
+
+/// `drag_paths` refuses what no platform could hand over as a path.
+#[gpui::test]
+fn drag_paths_refuses_an_empty_list(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Files extends View {
+  render(_cx) {
+    let message = "none";
+    try {
+      div().id("row").drag_paths([]);
+    } catch (error) {
+      message = `${error.name}`;
+    }
+    return div().child(`error=${message}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("drop-empty", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree.contains("error=TypeError"), "{tree}");
+}
+
+/// `on_size_change` reports the border box once after the first layout, stays
+/// quiet on a repaint at the same size, and reports again when the size
+/// changes — with no pointer involved.
+#[gpui::test]
+fn an_element_reports_its_size_when_it_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Sized extends View {
+  init(_props, _cx) {
+    this.wide = false;
+    this.log = [];
+  }
+
+  render(_cx) {
+    return v_flex()
+      .w(400)
+      .h(300)
+      .child(
+        div()
+          .id("box")
+          .w(this.wide ? 200 : 100)
+          .h(50)
+          .border_4()
+          .p(6)
+          .on_size_change((size, cx) => {
+            this.log.push(`${size.width}x${size.height}`);
+            cx.notify();
+          })
+          .on_click((_event, cx) => {
+            this.wide = true;
+            cx.notify();
+          }),
+      )
+      .child(div().child(`log=${this.log.join(" ")}`));
+  }
+}
+"#;
+    let view_type = runtime.load_source("size", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let tree = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.run_until_parked();
+        }
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+
+    let first = tree(&mut context);
+    assert!(
+        first.contains("log=100x50"),
+        "one report of the border box after the first layout, none for the repaints that followed: {first}"
+    );
+    assert!(!first.contains("100x50 100x50"), "{first}");
+
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    let second = tree(&mut context);
+    assert!(
+        second.contains("log=100x50 200x50"),
+        "a second report once the width changed: {second}"
+    );
+    assert!(!second.contains("200x50 200x50"), "{second}");
 }

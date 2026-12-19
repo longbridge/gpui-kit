@@ -23,7 +23,7 @@ pub struct SelectableText {
     handle: Option<TextSelectionHandle>,
     text: SharedString,
     styled_text: StyledText,
-    document_order: u64,
+    document_order: Option<u64>,
     text_style: Option<TextStyleRefinement>,
     selection_color: Option<Hsla>,
     reveal_range: Option<Range<usize>>,
@@ -55,7 +55,7 @@ impl SelectableText {
             handle,
             styled_text: StyledText::new(text.clone()),
             text,
-            document_order: 0,
+            document_order: Some(0),
             text_style: None,
             selection_color: None,
             reveal_range: None,
@@ -65,7 +65,16 @@ impl SelectableText {
 
     /// Places this run in reading order among the others sharing its handle.
     pub fn document_order(mut self, order: u64) -> Self {
-        self.document_order = order;
+        self.document_order = Some(order);
+        self
+    }
+
+    /// Places an independent run in paint order alongside selectable `TextView`s.
+    ///
+    /// Use this with [`Self::new`] when the window mixes text renderers.
+    /// For runs sharing a handle, use [`Self::document_order`] to set their order.
+    pub fn in_paint_order(mut self) -> Self {
+        self.document_order = None;
         self
     }
 
@@ -146,6 +155,24 @@ impl SelectableText {
         } else {
             window.request_autoscroll(line);
         }
+    }
+
+    fn register_selection(
+        &self,
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        handle: &TextSelectionHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let registration = TextSelectionRegistration::new(hitbox, bounds)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(handle, window, cx);
+        let registration = match self.document_order {
+            Some(order) => registration.with_document_order(order),
+            None => registration.in_paint_order(),
+        };
+        handle.register(registration, window, cx);
     }
 
     fn paint_selection(
@@ -269,11 +296,9 @@ impl Element for SelectableText {
         self.styled_text
             .prepaint(global_id, inspector_id, bounds, &mut (), window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
-            .with_document_order(self.document_order)
-            .with_text_bounds(vec![bounds])
-            .with_rendered_element(handle, window, cx);
-        handle.register(registration, window, cx);
+        if self.document_order.is_some() {
+            self.register_selection(hitbox.clone(), bounds, handle, window, cx);
+        }
         self.reveal(global_id, bounds, window, cx);
         hitbox
     }
@@ -284,16 +309,20 @@ impl Element for SelectableText {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         handle: &mut Self::RequestLayoutState,
-        _: &mut Self::PrepaintState,
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.document_order.is_none() {
+            // TextViews register during paint, so register in the same phase.
+            self.register_selection(hitbox.clone(), bounds, handle, window, cx);
+        }
         let layout = self.styled_text.layout().clone();
         let copy_text_before = handle.projected_copy_text(cx);
         let projection = handle.update_runs(
             &[
                 TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)
-                    .with_document_order(self.document_order),
+                    .with_document_order(self.document_order.unwrap_or_default()),
             ],
             cx,
         );
@@ -376,6 +405,43 @@ mod tests {
         cx.update(|window, cx| {
             let _ = window.draw(cx);
             assert_eq!(TextSelection::selected_text(window, cx), "alpha beta");
+        });
+    }
+
+    struct FixedOrderTextView;
+
+    impl Render for FixedOrderTextView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(TextSelectionLayer).children(
+                [("start", 0), ("third", 2), ("second", 1), ("end", 3)]
+                    .into_iter()
+                    .map(|(text, order)| {
+                        div()
+                            .h(px(32.))
+                            .child(SelectableText::new(text, text).document_order(order))
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn explicit_document_order_still_overrides_paint_order(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FixedOrderTextView);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let start = point(px(1.), px(12.));
+        let end = point(px(220.), px(108.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(
+                TextSelection::selected_text(window, cx),
+                "start\nsecond\nthird\nend"
+            );
         });
     }
 

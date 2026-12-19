@@ -5,6 +5,7 @@
 //! `cargo run -p speech` opens the app; `cargo run -p speech -- --check`
 //! prints the same checks to the terminal and exits.
 
+extern crate gpui_kit as gpui;
 mod demo;
 #[cfg(target_os = "macos")]
 mod responsibility;

@@ -1,3 +1,4 @@
+extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme as _,
     text::{TextView, TextViewState},

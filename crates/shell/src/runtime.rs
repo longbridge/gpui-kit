@@ -225,6 +225,10 @@ impl ApplicationGeneration {
         self.active.get()
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn retire(&self) {
         tracing::trace!(
             application_generation = self.id,
