@@ -1222,6 +1222,27 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
+    /// Start an undo group: edits made until the matching [`end_undo_group`], typing and
+    /// IME commits included, undo and redo as one step.
+    ///
+    /// A group can stay open across key events and cursor moves, which is what a modal
+    /// editing layer needs for an insert session. Calls nest and only the outermost pair
+    /// makes the step. Undo restores the selections from when the group opened and redo
+    /// those from when it closed. Undo and redo close an open group first, and a later
+    /// `end_undo_group` with nothing open does nothing.
+    ///
+    /// [`end_undo_group`]: Self::end_undo_group
+    pub fn begin_undo_group(&mut self) {
+        let selections = self.selections.iter().copied().collect();
+        self.undo_manager.begin_group(selections);
+    }
+
+    /// End the group started by the matching [`begin_undo_group`](Self::begin_undo_group).
+    pub fn end_undo_group(&mut self) {
+        let selections = self.selections.iter().copied().collect();
+        self.undo_manager.end_group(selections);
+    }
+
     /// Set placeholder
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
@@ -9575,6 +9596,174 @@ mod tests {
 
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "");
+            });
+        });
+    }
+
+    /// Replaces "hello" with nothing and types "XY" in its place, the way a modal
+    /// editing layer does for a change command followed by an insert session.
+    fn change_word_and_type(
+        state: &mut InputBaseState<InputMode>,
+        window: &mut Window,
+        cx: &mut Context<InputBaseState<InputMode>>,
+    ) {
+        state.set_value("hello world", window, cx);
+        state.set_selected_range(0..5, cx);
+        state.replace_text_in_range(None, "", window, cx);
+        state.replace_text_in_range(None, "X", window, cx);
+        state.replace_text_in_range(None, "Y", window, cx);
+    }
+
+    #[gpui::test]
+    fn test_undo_without_a_group_keeps_a_replace_and_the_typing_apart(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                change_word_and_type(state, window, cx);
+                assert_eq!(state.value(), "XY world");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), " world");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "hello world");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_group_makes_a_replace_and_typing_one_step(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("hello world", window, cx);
+                state.set_selected_range(0..5, cx);
+                state.begin_undo_group();
+                state.replace_text_in_range(None, "", window, cx);
+                state.replace_text_in_range(None, "X", window, cx);
+                state.replace_text_in_range(None, "Y", window, cx);
+                state.end_undo_group();
+                assert_eq!(state.value(), "XY world");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "hello world");
+                assert_eq!(state.selected_range(), 0..5);
+
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.value(), "XY world");
+                assert_eq!(state.selected_range(), 2..2);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_group_survives_cursor_moves(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("ab", window, cx);
+                state.set_selected_range(2..2, cx);
+                state.begin_undo_group();
+                state.replace_text_in_range(None, "1", window, cx);
+                state.left(&MoveLeft, window, cx);
+                state.replace_text_in_range(None, "2", window, cx);
+                state.end_undo_group();
+                assert_eq!(state.value(), "ab21");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "ab");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_group_holds_ime_composition(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.begin_undo_group();
+                state.replace_text_in_range(None, "a ", window, cx);
+                state.replace_and_mark_text_in_range(None, "n", None, window, cx);
+                state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                state.replace_and_mark_text_in_range(None, "你", None, window, cx);
+                state.unmark_text(window, cx);
+                state.replace_text_in_range(None, " b", window, cx);
+                state.end_undo_group();
+                assert_eq!(state.value(), "a 你 b");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_groups_nest_and_only_the_outermost_makes_the_step(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.begin_undo_group();
+                state.begin_undo_group();
+                state.insert("one", window, cx);
+                state.end_undo_group();
+                state.insert(" two", window, cx);
+                state.end_undo_group();
+                assert_eq!(state.value(), "one two");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_closes_an_open_group_and_a_late_end_does_nothing(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.begin_undo_group();
+                state.insert("a", window, cx);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "");
+
+                state.end_undo_group();
+                state.insert("b", window, cx);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "");
+                assert!(!state.undo_manager.has_open_transaction());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_an_empty_undo_group_leaves_no_step(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|_window, cx| {
+            input.update(cx, |state, _cx| {
+                state.begin_undo_group();
+                state.end_undo_group();
+
+                assert!(!state.undo_manager.has_undos());
             });
         });
     }
