@@ -152,6 +152,12 @@ pub(crate) fn line_range_at(text: &str, offset: usize) -> Range<usize> {
     let end = text[offset..]
         .find('\n')
         .map_or(text.len(), |newline| offset + newline);
+    // A CRLF line ends before its `\r`, as a word selection treats it as a break.
+    let end = if text[start..end].ends_with('\r') {
+        end - 1
+    } else {
+        end
+    };
     start..end
 }
 
@@ -165,7 +171,7 @@ fn clip_offset_left(text: &str, offset: usize) -> usize {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::word_range_at;
+    use super::{line_range_at, word_range_at};
 
     /// The text, where a double-click lands (at the start of the first match, or
     /// at the end of the text for `None`), and the word it selects.
@@ -212,6 +218,22 @@ pub(crate) mod tests {
             let actual = word_range_at(&text, offset).map(|range| &text[range]);
             assert_eq!(actual, Some(expected), "offset {offset}");
         }
+    }
+
+    #[test]
+    fn test_line_range_at_leaves_out_the_carriage_return_of_crlf() {
+        let text = "first\r\nsecond\r\n\r\nthird";
+        for (offset, expected) in [
+            (2, "first"),
+            (5, "first"),
+            (9, "second"),
+            (16, ""),
+            (18, "third"),
+        ] {
+            assert_eq!(&text[line_range_at(text, offset)], expected, "at {offset}");
+        }
+        // A carriage return inside a line is not a line ending.
+        assert_eq!(line_range_at("a\rb\nc", 0), 0..3);
     }
 
     #[test]
