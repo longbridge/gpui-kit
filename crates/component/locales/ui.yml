@@ -933,6 +933,34 @@ Input:
     zh-CN: 隐藏密码
     zh-HK: 隱藏密碼
     zh-TW: 隱藏密碼
+  Fold:
+    en: Fold
+    ar: "طي"
+    da: "Fold sammen"
+    es: "Contraer"
+    fr: "Replier"
+    ja: "折りたたむ"
+    ko: "접기"
+    pt-BR: "Recolher"
+    ru: "Свернуть"
+    uk: "Згорнути"
+    zh-CN: 折叠
+    zh-HK: 摺疊
+    zh-TW: 摺疊
+  Unfold:
+    en: Unfold
+    ar: "توسيع"
+    da: "Fold ud"
+    es: "Expandir"
+    fr: "Déplier"
+    ja: "展開"
+    ko: "펼치기"
+    pt-BR: "Expandir"
+    ru: "Развернуть"
+    uk: "Розгорнути"
+    zh-CN: 展开
+    zh-HK: 展開
+    zh-TW: 展開
 Settings:
   search_placeholder:
     en: Search...
