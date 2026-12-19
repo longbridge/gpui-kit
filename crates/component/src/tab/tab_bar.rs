@@ -62,6 +62,7 @@ pub struct TabBar {
     variant: TabVariant,
     size: Size,
     menu: bool,
+    menu_when_overflowing: bool,
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     context_menu: Option<Rc<TabContextMenu>>,
@@ -87,6 +88,7 @@ impl TabBar {
             on_click: None,
             context_menu: None,
             menu: false,
+            menu_when_overflowing: false,
             max_width: None,
             on_reorder: None,
         }
@@ -131,6 +133,13 @@ impl TabBar {
     /// Set whether to show the menu button when tabs overflow, default is false.
     pub fn menu(mut self, menu: bool) -> Self {
         self.menu = menu;
+        self
+    }
+
+    /// Show the menu button only while the tabs do not fit in the bar. The
+    /// dock uses this so tab groups that fit look as before.
+    pub(crate) fn menu_when_overflowing(mut self) -> Self {
+        self.menu_when_overflowing = true;
         self
     }
 
@@ -504,7 +513,7 @@ impl Sizable for TabBar {
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let default_gap = match self.size {
             Size::Small | Size::XSmall => rems(0.5),
             Size::Large => rems(1.),
@@ -572,7 +581,6 @@ impl RenderOnce for TabBar {
         );
         let num_tabs = self.children.len();
         let rtl = LayoutDirection::global(cx).is_rtl();
-        let has_suffix_or_menu = self.suffix.is_some() || self.menu;
 
         // Bounds tracking for tab indicator animation.
         // Uses Rc<RefCell> to avoid triggering re-renders from prepaint writes.
@@ -625,6 +633,35 @@ impl RenderOnce for TabBar {
                 }
             }
         }
+        // Overflow is read from the last layout. When it changes, render once
+        // more so the button follows; showing it only narrows the strip, so
+        // the state settles instead of flipping back and forth.
+        if self.menu_when_overflowing && !self.menu {
+            let overflowing = scroll_handle.max_offset().x > px(0.);
+            self.menu = overflowing;
+            let shown = window.use_keyed_state(format!("{}-menu-shown", self.id), cx, |_, _| false);
+            let was_shown = *shown.read(cx);
+            shown.update(cx, |shown, _| *shown = overflowing);
+            let old_width = scroll_handle.bounds().size.width;
+            // Right to left the button sits at the start edge, so showing or
+            // hiding it moves the strip's left edge. Keep the tabs where they
+            // were on screen, as a left-to-right bar does without help.
+            let shift = rtl && was_shown != overflowing && old_width > px(0.);
+            let handle = scroll_handle.clone();
+            let view = window.current_view();
+            window.on_next_frame(move |_, cx| {
+                if shift {
+                    let delta = handle.bounds().size.width - old_width;
+                    let offset = handle.offset();
+                    let x = (offset.x + delta).clamp(-handle.max_offset().x, px(0.));
+                    handle.set_offset(point(x, offset.y));
+                    cx.notify(view);
+                } else if (handle.max_offset().x > px(0.)) != overflowing {
+                    cx.notify(view);
+                }
+            });
+        }
+        let has_suffix_or_menu = self.suffix.is_some() || self.menu;
         let reveal = TabReveal {
             spring_id: format!("{}-reveal", self.id).into(),
             target: window.use_keyed_state(format!("{}-reveal", self.id), cx, |_, _| None),
@@ -934,6 +971,7 @@ impl RenderOnce for TabBar {
             .when(self.menu, |this| {
                 this.child(
                     Button::new("more")
+                        .debug_selector(|| "tab-bar-menu".into())
                         .xsmall()
                         .ghost()
                         .dropdown_caret(true)
@@ -1290,6 +1328,49 @@ mod tests {
                     }),
             )
         }
+    }
+
+    struct OverflowHarness {
+        tabs: usize,
+    }
+
+    impl Render for OverflowHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                TabBar::new("overflow-tabs")
+                    .w(px(240.))
+                    .menu_when_overflowing()
+                    .children((0..self.tabs).map(|ix| Tab::new().label(format!("Tab {ix}")))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn overflow_menu_shows_only_when_tabs_do_not_fit(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| OverflowHarness { tabs: 2 });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+        };
+        settle(cx);
+        assert!(cx.debug_bounds("tab-bar-menu").is_none());
+
+        view.update(cx, |view, cx| {
+            view.tabs = 20;
+            cx.notify();
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("tab-bar-menu").is_some());
+
+        view.update(cx, |view, cx| {
+            view.tabs = 2;
+            cx.notify();
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("tab-bar-menu").is_none());
     }
 
     /// Opens the overflow menu and activates its first item.
