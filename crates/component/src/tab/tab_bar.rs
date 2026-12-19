@@ -1351,7 +1351,12 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| OverflowHarness { tabs: 2 });
         let settle = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..3 {
-                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    // Tests have no frame loop: deliver the next-frame check
+                    // that re-renders once the overflow changes.
+                    window.simulate_next_frame(cx);
+                });
                 cx.run_until_parked();
             }
         };
