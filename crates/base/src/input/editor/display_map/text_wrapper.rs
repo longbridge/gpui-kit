@@ -436,8 +436,8 @@ pub(crate) struct LineItem {
     /// Width-only reuse is valid only while every measured fit decision stays unchanged.
     valid_widths: WidthRange,
     /// The wrapper's generation when the line was wrapped. A lower one than the wrapper's
-    /// means the line still waits to be wrapped at the current width, and keeps its old rows
-    /// until then.
+    /// means the line still waits to be wrapped at the current width, and keeps its old rows,
+    /// or rows estimated from its length, until then.
     generation: u32,
 }
 
@@ -1611,6 +1611,10 @@ impl TextWrapper {
     }
 
     /// Splice changed rows into the sole display map, retaining valid rows on full width passes.
+    ///
+    /// Layout passes `reuse_rows` false: width changes go through [`Self::wrap_stale_rows`].
+    /// The tests pass true to check each line's `valid_widths` against wrapping from scratch,
+    /// which `wrap_stale_rows` relies on to keep a line's rows without wrapping it.
     fn update_lines<F>(
         &mut self,
         changed_text: &Rope,
