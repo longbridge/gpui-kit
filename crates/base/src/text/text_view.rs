@@ -2,10 +2,11 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, ContentMask, Element, ElementId, Entity, Global,
-    GlobalElementId, Hitbox, HitboxBehavior, Img, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, ClickEvent, ContentMask, Context, Element,
+    ElementId, Entity, Global, GlobalElementId, Hitbox, HitboxBehavior, Img, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, Refineable as _,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, div, point, px,
 };
 
 use crate::StyledExt;
@@ -108,6 +109,46 @@ pub(crate) type TableActionsFn =
     dyn Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync;
 
 pub(crate) type ImageSourceFn = dyn Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync;
+
+pub(crate) type ImageResolverFn = dyn Fn(&gpui::SharedUri) -> ImageResolution + Send + Sync;
+
+/// What a [`TextView::image_resolver`] decided for one document image.
+///
+/// Returning [`ImageResolution::NotLoaded`] lets an application refuse an
+/// image before GPUI requests it, such as a remote image in untrusted
+/// Markdown. Base still decodes inline `data:` images itself.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum ImageResolution {
+    /// Load and draw the image from this source.
+    Load(gpui::ImageSource),
+    /// Do not load the image. Draw the image placeholder, and use this text
+    /// as its tooltip and accessible description.
+    NotLoaded(SharedString),
+}
+
+impl ImageResolution {
+    /// The source handed to the image element. A declined image gets a source
+    /// that always fails, so the element draws its placeholder instead.
+    pub(crate) fn source(&self) -> gpui::ImageSource {
+        match self {
+            Self::Load(source) => source.clone(),
+            Self::NotLoaded(_) => gpui::ImageSource::from(|_: &mut Window, _: &mut App| {
+                Some(Err(gpui::ImageCacheError::Asset(
+                    "the image resolver declined this image".into(),
+                )))
+            }),
+        }
+    }
+
+    /// The reason a declined image shows, or `None` when it loads.
+    pub(crate) fn not_loaded_reason(&self) -> Option<&SharedString> {
+        match self {
+            Self::Load(_) => None,
+            Self::NotLoaded(reason) => Some(reason),
+        }
+    }
+}
 
 pub(crate) type LinkFn = dyn Fn(&Link, &App) -> Option<Link> + Send + Sync;
 
@@ -251,6 +292,21 @@ pub(super) fn linked_image(
         })
 }
 
+/// The reason a declined image was not loaded, as a native tooltip.
+struct ImageReasonTooltip(SharedString);
+
+impl Render for ImageReasonTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.0.clone())
+    }
+}
+
+pub(super) fn image_reason_tooltip(
+    reason: SharedString,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| ImageReasonTooltip(reason.clone())).into()
+}
+
 pub(crate) fn handle_link_click(
     handler: &Option<Arc<LinkClickHandlerFn>>,
     url: SharedString,
@@ -311,6 +367,7 @@ pub struct TextView {
     link_hover: Option<Arc<LinkHoverFn>>,
     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     image_source: Option<Arc<ImageSourceFn>>,
+    image_resolver: Option<Arc<ImageResolverFn>>,
     reveal_handler: Option<Rc<RevealHandlerFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
     motion: Option<TextViewMotion>,
@@ -366,6 +423,7 @@ impl TextView {
             link_hover: None,
             task_toggle_handler: None,
             image_source: None,
+            image_resolver: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -398,6 +456,7 @@ impl TextView {
             link_hover: None,
             task_toggle_handler: None,
             image_source: None,
+            image_resolver: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -430,6 +489,7 @@ impl TextView {
             link_hover: None,
             task_toggle_handler: None,
             image_source: None,
+            image_resolver: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
             motion: None,
@@ -447,6 +507,22 @@ impl TextView {
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
     {
         self.image_source = Some(Arc::new(resolver));
+        self
+    }
+
+    /// Lets the application decline a document image before it is loaded.
+    ///
+    /// The resolver is consulted for every image whose URL is not an inline
+    /// `data:` URL; Base keeps decoding and caching those itself, so a resolver
+    /// cannot turn them off. Returning [`ImageResolution::NotLoaded`] draws the
+    /// image placeholder with the given reason instead of requesting the image.
+    ///
+    /// [`TextView::image_source`] takes precedence when both are set.
+    pub fn image_resolver<F>(mut self, resolver: F) -> Self
+    where
+        F: Fn(&gpui::SharedUri) -> ImageResolution + Send + Sync + 'static,
+    {
+        self.image_resolver = Some(Arc::new(resolver));
         self
     }
 
@@ -1024,6 +1100,7 @@ impl Element for TextView {
             state.link_hover = self.link_hover.clone();
             state.task_toggle_handler = self.task_toggle_handler.clone();
             state.image_source = self.image_source.clone();
+            state.image_resolver = self.image_resolver.clone();
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
             if let Some(motion) = &self.motion {
                 state.set_motion(motion.clone());
@@ -1330,7 +1407,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::{TaskToggleEvent, TextView, TextViewPlugin};
+    use super::{ImageResolution, TaskToggleEvent, TextView, TextViewPlugin};
     use crate::text::{SelectionFormat, TableData, TextViewState, TextViewStyle};
     use gpui::{
         AppContext as _, Bounds, ClickEvent, Context, CursorStyle, Entity, InteractiveElement as _,
@@ -2217,6 +2294,100 @@ mod tests {
     }
 
     #[gpui::test]
+    fn image_resolver_keeps_data_url_images_decoded(cx: &mut TestAppContext) {
+        use gpui::{Image, ImageFormat, ImageSource};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // A 1x1 red PNG.
+        const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+        cx.update(crate::init);
+        let markdown = format!("Inline ![dot](data:image/png;base64,{PNG_BASE64}) image");
+        let consulted = Arc::new(AtomicUsize::new(0));
+        let seen = consulted.clone();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            ImageResolverTestRoot::new(
+                &markdown,
+                Arc::new(move |_| {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    ImageResolution::NotLoaded("data URLs are not resolved".into())
+                }),
+                cx,
+            )
+        });
+        let cx: &mut VisualTestContext = cx;
+
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            consulted.load(Ordering::Relaxed),
+            0,
+            "Base decodes data URLs itself and must not consult a resolver for them",
+        );
+        let bytes = data_url::DataUrl::process(&format!("data:image/png;base64,{PNG_BASE64}"))
+            .unwrap()
+            .decode_to_vec()
+            .unwrap()
+            .0;
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+        assert!(
+            cx.update(|_, cx| ImageSource::Image(image).is_asset_cached(cx)),
+            "the data URL image must still be handed to GPUI as decoded bytes",
+        );
+    }
+
+    #[gpui::test]
+    fn image_resolver_can_decline_a_remote_image(cx: &mut TestAppContext) {
+        use std::sync::Mutex;
+
+        cx.update(crate::init);
+        let consulted = Arc::new(Mutex::new(Vec::new()));
+        let seen = consulted.clone();
+        let (content, cx) = cx.add_window_view(|_, cx| {
+            ImageResolverTestRoot::new(
+                "Before ![diagram](https://example.com/diagram.png) after",
+                Arc::new(move |uri| {
+                    seen.lock().unwrap().push(uri.as_ref().to_string());
+                    ImageResolution::NotLoaded("Remote images are blocked".into())
+                }),
+                cx,
+            )
+        });
+        let cx: &mut VisualTestContext = cx;
+
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let consulted = consulted.lock().unwrap();
+        assert!(
+            !consulted.is_empty(),
+            "the resolver is consulted for the document image",
+        );
+        assert!(
+            consulted
+                .iter()
+                .all(|url| url == "https://example.com/diagram.png"),
+            "the resolver sees the document URL, not the placeholder source: {consulted:?}",
+        );
+        drop(consulted);
+        let inline_bounds = content.read_with(cx, |content, cx| {
+            content.text_view.read(cx).selection_adapter.text_bounds()
+        });
+        assert_eq!(inline_bounds.len(), 2);
+        assert_eq!(
+            inline_bounds[0].top(),
+            inline_bounds[1].top(),
+            "the placeholder shares the line with the text around it",
+        );
+        let gap = inline_bounds[1].left() - inline_bounds[0].right();
+        assert!(
+            gap > px(30.),
+            "a declined image keeps its alt text placeholder; gap {gap:?}",
+        );
+    }
+
+    #[gpui::test]
     fn unstyled_text_view_uses_base_tokens_for_link_and_input_selection(cx: &mut TestAppContext) {
         cx.update(crate::init);
         cx.update(|cx| {
@@ -2852,6 +3023,35 @@ mod tests {
                 TextView::new(&self.text_view)
                     .selectable(true)
                     .image_source(move |uri| image_source(uri)),
+            )
+        }
+    }
+
+    struct ImageResolverTestRoot {
+        text_view: Entity<TextViewState>,
+        resolver: Arc<dyn Fn(&gpui::SharedUri) -> ImageResolution + Send + Sync>,
+    }
+
+    impl ImageResolverTestRoot {
+        fn new(
+            markdown: &str,
+            resolver: Arc<dyn Fn(&gpui::SharedUri) -> ImageResolution + Send + Sync>,
+            cx: &mut Context<Self>,
+        ) -> Self {
+            Self {
+                text_view: cx.new(|cx| TextViewState::markdown(markdown, cx)),
+                resolver,
+            }
+        }
+    }
+
+    impl Render for ImageResolverTestRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let resolver = self.resolver.clone();
+            div().w(px(420.)).child(
+                TextView::new(&self.text_view)
+                    .selectable(true)
+                    .image_resolver(move |uri| resolver(uri)),
             )
         }
     }

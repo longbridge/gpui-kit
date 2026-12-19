@@ -29,6 +29,7 @@ use crate::{
         inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
         range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
         stream_fade::{StreamFadeFrame, TextLeafKey},
+        text_view::ImageResolution,
     },
     theme::ActiveTheme as _,
 };
@@ -3033,6 +3034,7 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
+    pub(crate) image_resolver: Option<Arc<super::text_view::ImageResolverFn>>,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     /// Replaces each link before it is drawn; links are kept as written when
     /// `None`.
@@ -3084,11 +3086,18 @@ impl NodeContext {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.image_source {
-            Some(resolve) => resolve(&image.url),
-            None => image.source(),
+    fn image_resolution(&self, image: &ImageNode) -> ImageResolution {
+        if let Some(resolve) = &self.image_source {
+            return ImageResolution::Load(resolve(&image.url));
         }
+        // Base decodes inline data images itself; a resolver only governs
+        // images that would otherwise be fetched.
+        if !image.url.as_ref().starts_with("data:") {
+            if let Some(resolve) = &self.image_resolver {
+                return resolve(&image.url);
+            }
+        }
+        ImageResolution::Load(image.source())
     }
 
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
@@ -3428,8 +3437,10 @@ impl Paragraph {
                 });
                 consumed += child.text.len();
             } else if let Some(image) = &child.image {
+                let resolution = node_cx.image_resolution(image);
                 items.push(InlineFlowItem::Image {
-                    source: node_cx.image_source(image),
+                    source: resolution.source(),
+                    not_loaded: resolution.not_loaded_reason().cloned(),
                     link: image.link.as_ref().and_then(|link| node_cx.link(link, cx)),
                     title: image.title(),
                     alt: image.alt.clone().unwrap_or_default(),
@@ -7089,6 +7100,58 @@ mod tests {
             panic!("expected an embedded image");
         };
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn an_image_resolver_governs_fetched_images_but_not_data_urls() {
+        use gpui::{ImageSource, Resource};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut node_cx = NodeContext::default();
+        let consulted = Arc::new(AtomicUsize::new(0));
+        let seen = consulted.clone();
+        node_cx.image_resolver = Some(Arc::new(move |uri: &SharedUri| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            ImageResolution::NotLoaded(format!("blocked {}", uri.as_ref()).into())
+        }));
+
+        let remote = ImageNode {
+            url: "https://example.com/a.png".into(),
+            ..Default::default()
+        };
+        match node_cx.image_resolution(&remote) {
+            ImageResolution::NotLoaded(reason) => {
+                assert_eq!(reason.as_ref(), "blocked https://example.com/a.png")
+            }
+            _ => panic!("expected the resolver to decline the remote image"),
+        }
+        assert_eq!(consulted.load(Ordering::Relaxed), 1);
+
+        // Base decodes inline data images itself, so the resolver never sees
+        // them, even one that would decline every URL.
+        let data = ImageNode {
+            url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            ..Default::default()
+        };
+        match node_cx.image_resolution(&data) {
+            ImageResolution::Load(ImageSource::Image(image)) => {
+                assert_eq!(image.bytes(), b"\x89PNG\r\n\x1a\n")
+            }
+            _ => panic!("expected the decoded data image"),
+        }
+        assert_eq!(consulted.load(Ordering::Relaxed), 1);
+
+        // The full source override keeps its meaning: it governs every image,
+        // data URLs included.
+        node_cx.image_source = Some(Arc::new(|_: &SharedUri| {
+            ImageSource::Resource(Resource::Embedded("override".into()))
+        }));
+        match node_cx.image_resolution(&data) {
+            ImageResolution::Load(ImageSource::Resource(Resource::Embedded(url))) => {
+                assert_eq!(url.as_ref(), "override")
+            }
+            _ => panic!("expected the image source override"),
+        }
     }
 
     /// Images with nothing between them share a line, as a browser draws
