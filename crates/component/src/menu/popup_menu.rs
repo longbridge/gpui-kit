@@ -374,7 +374,8 @@ pub struct PopupMenu {
     scrollable: bool,
     /// Whether a scrollable menu opens scrolled to its checked item, as a
     /// picker opens on its current value. A context menu holds commands, where
-    /// a check shows a toggle's state, so it opens on its first item instead.
+    /// a check shows a toggle's state, so it opens on its first item instead,
+    /// and so do its submenus.
     opens_on_checked_item: bool,
     /// Frames left to scroll the checked item into view on open. Zero once
     /// done, so the user's scrolling is not overridden afterwards.
@@ -1047,7 +1048,8 @@ impl PopupMenu {
 
     /// Set whether a scrollable menu opens on its checked item (the default)
     /// or on its first item. Menus of commands, such as a context menu, pass
-    /// `false`: their checks show toggles rather than a current value.
+    /// `false`: their checks show toggles rather than a current value. Their
+    /// submenus follow when the menu is drawn.
     pub(crate) fn set_opens_on_checked_item(&mut self, opens_on_checked_item: bool) {
         self.opens_on_checked_item = opens_on_checked_item;
     }
@@ -1735,8 +1737,14 @@ impl Render for PopupMenu {
         // `submenu()`-built children.
         let parent = cx.entity().downgrade();
         let parent_priority = self.priority;
+        let opens_on_checked_item = self.opens_on_checked_item;
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
+                // A submenu of a menu that opens on its first item, such as a
+                // context menu's, opens on its first item too.
+                if !opens_on_checked_item && menu.read(cx).opens_on_checked_item {
+                    menu.update(cx, |menu, _| menu.opens_on_checked_item = false);
+                }
                 if menu.read(cx).parent_menu.is_none() {
                     menu.update(cx, |menu, _| {
                         menu.parent_menu = Some(parent.clone());
