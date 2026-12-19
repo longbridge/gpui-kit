@@ -45,7 +45,7 @@ impl Kbd {
         }
     }
 
-    /// The keystroke this tag shows; empty for a [`Kbd::label`].
+    /// The first keystroke this tag shows; empty for a [`Kbd::label`].
     pub(crate) fn keystroke(&self) -> &Keystroke {
         &self.stroke
     }
@@ -111,20 +111,38 @@ impl Kbd {
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        binding
-            .keystrokes()
-            .first()
-            .map(Self::from_keybinding_keystroke)
+        let mut keystrokes = binding.keystrokes().iter();
+        let mut kbd = Self::from_keybinding_keystroke(keystrokes.next()?);
+
+        // A chord is shown in full (`Ctrl+K V`): its first stroke alone only
+        // starts the sequence, so it would name the wrong shortcut.
+        let rest = keystrokes
+            .map(|key| Self::format(&Self::keystroke_of(key)))
+            .collect::<Vec<_>>();
+        if !rest.is_empty() {
+            let mut text = kbd.text().to_string();
+            for stroke in rest {
+                text.push(' ');
+                text.push_str(&stroke);
+            }
+            kbd.label = Some(text.into());
+        }
+
+        Some(kbd)
+    }
+
+    fn keystroke_of(key: &KeybindingKeystroke) -> Keystroke {
+        Keystroke {
+            modifiers: *key.modifiers(),
+            key: key.key().into(),
+            key_char: None,
+        }
     }
 
     /// Show a keystroke as it was bound. On Windows its inner keystroke is
     /// what the keyboard reports instead: `alt-+` for `alt-shift-=`.
     fn from_keybinding_keystroke(key: &KeybindingKeystroke) -> Self {
-        Self::new(Keystroke {
-            modifiers: *key.modifiers(),
-            key: key.key().into(),
-            key_char: None,
-        })
+        Self::new(Self::keystroke_of(key))
     }
 
     /// Return the Platform specific keybinding string by KeyStroke using the
@@ -586,5 +604,25 @@ mod tests {
             Kbd::format(Kbd::from_keybinding_keystroke(&key).keystroke()),
             "Alt+Shift+="
         );
+    }
+
+    #[test]
+    fn binding_shows_every_keystroke_of_a_chord() {
+        use super::Kbd;
+        use gpui::{KeyBinding, Keystroke, NoAction};
+
+        let single = KeyBinding::new("ctrl-a", NoAction, None);
+        assert_eq!(
+            Kbd::from_binding(&single).unwrap().text().as_ref(),
+            Kbd::format(&Keystroke::parse("ctrl-a").unwrap())
+        );
+
+        let chord = KeyBinding::new("ctrl-k v", NoAction, None);
+        let expected = if cfg!(target_os = "macos") {
+            "\u{2303}K V"
+        } else {
+            "Ctrl+K V"
+        };
+        assert_eq!(Kbd::from_binding(&chord).unwrap().text().as_ref(), expected);
     }
 }
