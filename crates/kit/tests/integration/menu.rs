@@ -454,6 +454,57 @@ fn a_scrollable_menu_opens_on_its_checked_item(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// 48 commands behind a context menu that shows about five at a time, with
+/// `checked` as a toggle that is on.
+struct CheckedCommands {
+    checked: usize,
+}
+impl Render for CheckedCommands {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.checked;
+        div()
+            .id("commands")
+            .test_support()
+            .size_full()
+            .context_menu(move |menu, _, _| {
+                (0..48).fold(menu.scrollable(true).max_h(px(160.)), |menu, ix| {
+                    menu.menu_with_check(format!("Command {ix}"), ix == checked, Box::new(Save))
+                })
+            })
+    }
+}
+
+/// A context menu holds commands, and its checks show toggles rather than a
+/// current value, so it opens on its first command however far down a checked
+/// one is.
+#[gpui_kit::test]
+fn a_scrollable_context_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|_| CheckedCommands { checked: 46 })
+    });
+    let handle: AnyWindowHandle = handle.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let top = menu_item_top(window, 0);
+        // A picker scrolls to its checked item by now.
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        assert!(menu.find(0usize).visible(), "{:?}", menu.find(0usize));
+        assert!(!menu.find(46usize).visible());
+        assert_eq!(menu_item_top(window, 0), top);
+    })
+    .unwrap();
+}
+
 struct ContextMenuInputs {
     source: Entity<TextareaState>,
     other: Entity<InputState>,
