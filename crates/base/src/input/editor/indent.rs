@@ -347,7 +347,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut rows: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for sel in self.selections.iter() {
             let start_row = self.text.offset_to_point(sel.start).row;
-            let end_row = self.text.offset_to_point(sel.end).row;
+            let end = self.text.offset_to_point(sel.end);
+            // A selection that ends at the start of a line does not cover that line.
+            let end_row = if end.column == 0 && end.row > start_row {
+                end.row - 1
+            } else {
+                end.row
+            };
             for row in start_row..=end_row {
                 rows.insert(row);
             }
