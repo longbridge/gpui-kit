@@ -349,6 +349,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             let start_row = self.text.offset_to_point(sel.start).row;
             let end_row = self.text.offset_to_point(sel.end).row;
             for row in start_row..=end_row {
+                // Indenting the empty lines inside a selection would only leave
+                // trailing whitespace on them.
+                if direction == IndentDirection::Indent
+                    && start_row != end_row
+                    && self.is_empty_row(row)
+                {
+                    continue;
+                }
                 rows.insert(row);
             }
         }
@@ -404,6 +412,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect();
 
         (edits, new_selections)
+    }
+
+    fn is_empty_row(&self, row: usize) -> bool {
+        let start = self.text.line_start_offset(row);
+        matches!(
+            self.text.slice(start..).chars().next(),
+            None | Some('\n' | '\r')
+        )
     }
 
     /// Build the per-cursor edits and resulting cursors for a collapsed inline

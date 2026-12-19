@@ -688,6 +688,27 @@ fn block_indent_at_a_caret_changes_only_its_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn block_indent_leaves_the_empty_lines_of_a_selection_empty(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "one\n\ntwo\n\r\nthree");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-down", "ctrl-end"), cx);
+        window.press(platform_shortcut("cmd-shift-up", "ctrl-shift-home"), cx);
+        window.press("secondary-]", cx);
+        assert_eq!(state.read(cx).value(), "  one\n\n  two\n\r\n  three");
+        assert_eq!(state.read(cx).selected_range(), 2..22);
+        window.press("secondary-[", cx);
+        assert_eq!(state.read(cx).value(), "one\n\ntwo\n\r\nthree");
+        // A caret on an empty line still indents it.
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("down", cx);
+        window.press("secondary-]", cx);
+        assert_eq!(state.read(cx).value(), "one\n  \ntwo\n\r\nthree");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn word_and_document_movement_select_and_replace_across_lines(cx: &mut TestAppContext) {
     let value = "alpha beta\ngamma delta";
     let (handle, state) = editor(cx, "plaintext", value);
