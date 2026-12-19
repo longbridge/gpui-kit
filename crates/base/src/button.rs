@@ -310,9 +310,11 @@ impl RenderOnce for Button {
             .when_some(
                 (!disabled).then_some(on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| {
-                        on_click(event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_click(event, window, cx);
+                        },
+                    )
                 },
             )
             .when_some(self.hover_style, |this, style| {

@@ -437,8 +437,12 @@ pub fn step_value(
     min: Option<f64>,
     max: Option<f64>,
 ) -> Option<String> {
+    /// The digits after the decimal point; the spaces around a typed value
+    /// are not digits.
     fn fraction_digits(value: &str) -> usize {
-        value.split('.').nth(1).map_or(0, |fraction| fraction.len())
+        value.split('.').nth(1).map_or(0, |fraction| {
+            fraction.chars().take_while(char::is_ascii_digit).count()
+        })
     }
 
     let current = value.trim().parse::<f64>().ok();
@@ -638,6 +642,11 @@ mod tests {
         assert_eq!(
             step_value("5", StepAction::Decrement, 10., Some(0.), None).as_deref(),
             Some("0")
+        );
+        // Spaces around the typed value do not add fraction digits.
+        assert_eq!(
+            step_value(" 1.5 ", StepAction::Increment, 1., None, None).as_deref(),
+            Some("2.5")
         );
     }
 

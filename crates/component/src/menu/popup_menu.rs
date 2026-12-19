@@ -4,6 +4,7 @@ use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
+use crate::styled::concentric_radius;
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -13,7 +14,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder, px, rems,
 };
-use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
 use std::collections::HashSet;
@@ -1378,9 +1379,9 @@ impl PopupMenu {
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
         let clickable = item.is_clickable();
 
-        let (item_height, radius) = match self.size {
-            Size::Small => (rems(1.25), options.radius.half()),
-            _ => (rems(1.625), options.radius),
+        let item_height = match self.size {
+            Size::Small => rems(1.25),
+            _ => rems(1.625),
         };
 
         let this = MenuItemElement::new(ix)
@@ -1388,7 +1389,7 @@ impl PopupMenu {
             .text_sm()
             .py_0()
             .px(INNER_PADDING)
-            .rounded(radius)
+            .rounded(options.radius)
             .items_center()
             .selected(selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
@@ -1633,7 +1634,7 @@ impl PopupMenu {
                 )
                 .when(selected, |this| {
                     let menu = menu.clone();
-                    let priority = self.priority + 1;
+                    let priority = gpui_base::layer_priority(self.priority + 1);
                     let (corner, anchor) = submenu_attachment(LayoutDirection::global(cx).is_rtl());
                     // Built once the item is placed and attached to it, with no
                     // offset: a platform that places popups itself flips it
@@ -1760,7 +1761,8 @@ impl Render for PopupMenu {
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: cx.theme().radius.min(px(8.)),
+            // Rows sit the items list's `p_1` inside the popup's corners.
+            radius: concentric_radius(cx.theme().radius, rems(0.25).to_pixels(window.rem_size())),
         };
 
         v_flex()

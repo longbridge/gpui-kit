@@ -1,6 +1,6 @@
 //! Common actions shared by keyboard-driven GPUI controls.
 
-use gpui::{Action, actions};
+use gpui::{Action, App, KeyDownEvent, Window, actions};
 use serde::Deserialize;
 
 #[derive(Clone, Action, PartialEq, Eq, Deserialize)]
@@ -24,9 +24,26 @@ actions!(
         SelectNextColumn,
         SelectPageUp,
         SelectPageDown,
+        ExtendSelectionUp,
+        ExtendSelectionDown,
+        ExtendSelectionToFirst,
+        ExtendSelectionToLast,
+        ExtendSelectionPageUp,
+        ExtendSelectionPageDown,
         TogglePopup
     ]
 );
+
+/// Key-down listener that keeps an unmodified Enter for the element it is on,
+/// such as a control GPUI clicks when Enter is released.
+///
+/// Preventing the default tells an enclosing host that falls back to its own
+/// Enter action, such as a dialog's confirm, to leave the key alone.
+pub(crate) fn claim_enter(event: &KeyDownEvent, window: &mut Window, _: &mut App) {
+    if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+        window.prevent_default();
+    }
+}
 
 #[cfg(test)]
 mod tests {

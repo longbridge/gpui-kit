@@ -99,7 +99,7 @@ on by default and enabled by the `assets` feature of `gpui-kit`. With
 application registers its own `AssetSource`.
 
 ```toml
-gpui-kit-assets = { version = "0.14", default-features = false, features = ["gpui-pre", "bundled"] }
+gpui-kit-assets = { version = "1", default-features = false, features = ["gpui-pre", "bundled"] }
 ```
 
 ## Updating Lucide

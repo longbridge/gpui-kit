@@ -114,8 +114,17 @@ impl TabVariant {
         }
     }
 
+    /// The text colour of a resting tab, so a control placed inside it can
+    /// match.
+    pub(crate) fn foreground(&self, selected: bool, cx: &App) -> Hsla {
+        match selected {
+            true => self.selected(cx).fg,
+            false => self.normal(cx).fg,
+        }
+    }
+
     /// Default 0.75rem to match a dock tab bar's px_3
-    fn inner_paddings(&self, size: Size) -> Edges<Rems> {
+    pub(crate) fn inner_paddings(&self, size: Size) -> Edges<Rems> {
         let mut padding_x = match size {
             Size::XSmall => rems(0.5),
             Size::Small => rems(0.625),
@@ -722,6 +731,11 @@ impl Tab {
         self
     }
 
+    pub(super) fn set_position(mut self, position: usize, size: usize) -> Self {
+        self.base = self.base.set_position(position, size);
+        self
+    }
+
     /// Set if the tab bar has a prefix.
     pub(crate) fn tab_bar_prefix(mut self, tab_bar_prefix: bool) -> Self {
         self.tab_bar_prefix = Some(tab_bar_prefix);
@@ -1169,6 +1183,23 @@ mod tests {
                     .width
             })
             .collect()
+    }
+
+    /// A control inside a tab takes the tab's own text colour, so it stays
+    /// legible on the filled selected `Pill` tab.
+    #[gpui::test]
+    fn the_tab_foreground_follows_the_selected_state(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            assert_eq!(
+                TabVariant::Pill.foreground(true, cx),
+                cx.theme().primary_foreground
+            );
+            assert_eq!(
+                TabVariant::Pill.foreground(false, cx),
+                cx.theme().foreground
+            );
+        });
     }
 
     #[gpui::test]

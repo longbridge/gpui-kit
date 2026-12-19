@@ -13,6 +13,7 @@ extern crate gpui_fast as gpui;
 #[cfg(all(feature = "gpui-fast", test))]
 extern crate gpui_fast_platform as gpui_platform;
 
+mod a11y_cache;
 mod a11y_disabled;
 mod accordion;
 pub mod actions;
@@ -66,12 +67,14 @@ mod radio;
 mod radio_group;
 mod reduce_motion;
 mod resizable;
+mod reveal_tab_focus;
 mod root;
 mod scroll_bounce;
 mod scrollable_mask;
 mod scrollbar;
 mod select;
 mod selectable_text;
+pub mod selection;
 mod sheet;
 pub mod slider;
 mod state_style;
@@ -125,6 +128,8 @@ pub use element_ext::ElementExt;
 // Shared with `gpui-component`'s rows (menu items, command palette); not a
 // public API.
 #[doc(hidden)]
+pub use a11y_cache::cached_unless_a11y;
+#[doc(hidden)]
 pub use a11y_disabled::A11yDisabledExt;
 #[doc(hidden)]
 pub use beyond_window::popups_beyond_window;
@@ -169,7 +174,7 @@ pub use otp_input::{OtpEvent, OtpInput, OtpState};
 pub use pagination::{Pagination, PaginationItem, PaginationState};
 pub use plot::PlotMotion;
 pub use popover::{Popover, PopoverState};
-pub use popup::{POPUP_PRIORITY, Popup, logical_anchor};
+pub use popup::{POPUP_PRIORITY, Popup, TOP_PRIORITY, layer_priority, logical_anchor};
 pub use positioner::{Align, Positioner, ResolvedPosition};
 pub use progress::{Progress, ProgressIndicator, ProgressTrack};
 pub use radio::{Radio, RadioStyles};
@@ -195,6 +200,9 @@ pub use scrollbar::{
 };
 pub use select::Select;
 pub use selectable_text::SelectableText;
+pub use selection::{SelectionChange, SelectionEvents, SelectionKey};
+#[doc(hidden)]
+pub use selection::{SelectionModel, SelectionSource};
 pub use sheet::Sheet;
 pub use slider::{Slider, SliderIndicator, SliderThumb, SliderTrack};
 pub use state_style::StateStyle;

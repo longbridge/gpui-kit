@@ -384,12 +384,21 @@ impl RenderOnce for AccordionItem {
                         // settled spring returns exactly 0, and `!=` keeps a
                         // bouncy theme spring mounted while it dips below 0.
                         // Reduced motion reopens straight to full progress, which
-                        // needs the reveal's height from a mounted frame.
+                        // needs the reveal's height from a mounted frame. The
+                        // collapsed reveal only measures its content, so the
+                        // closed panel stays out of Tab order (#4847).
                         .keep_mounted(progress != 0. || cx.reduce_motion())
                         .w_full()
                         .child(MotionReveal::new(
                             ("content", self.index),
-                            progress,
+                            // An opening spring starts at exactly 0, where the
+                            // reveal skips painting; keep that frame painted so
+                            // content focused on open stays in the frame.
+                            if self.open {
+                                progress.max(f32::MIN_POSITIVE)
+                            } else {
+                                progress
+                            },
                             div()
                                 .map(|this| match self.size {
                                     Size::XSmall => this.pb_1().px_1p5(),
@@ -512,6 +521,75 @@ mod tests {
         );
     }
 
+    struct Reopen {
+        open: bool,
+        next_y: Rc<RefCell<Vec<gpui::Pixels>>>,
+    }
+
+    impl Render for Reopen {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let next_y = self.next_y.clone();
+            // A plain parent and `h_auto` so the items do not stretch to
+            // fill the window.
+            div().child(
+                Accordion::new("accordion-reopen")
+                    .w(px(240.))
+                    .h_auto()
+                    .item(|item| item.open(self.open).title("Item").child(div().h(px(60.))))
+                    .item(|item| {
+                        // Records where the next header lands on every frame.
+                        item.title(
+                            gpui::canvas(
+                                move |bounds, _, _| next_y.borrow_mut().push(bounds.origin.y),
+                                |_, _, _, _| {},
+                            )
+                            .size(px(10.)),
+                        )
+                    }),
+            )
+        }
+    }
+
+    /// Reopening a panel that unmounted after a settled close starts the
+    /// reveal from 0; no frame lays it out at full height first.
+    #[gpui::test]
+    fn reopening_an_unmounted_panel_starts_collapsed(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init);
+        let next_y = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let next_y = next_y.clone();
+            move |_, _| Reopen { open: true, next_y }
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let open = *next_y.borrow().last().unwrap();
+
+        view.update(cx, |view, cx| {
+            view.open = false;
+            cx.notify();
+        });
+        for _ in 0..100 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+        }
+        let closed = *next_y.borrow().last().unwrap();
+        assert!(open - closed >= px(60.));
+
+        next_y.borrow_mut().clear();
+        view.update(cx, |view, cx| {
+            view.open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let opening = next_y.borrow().clone();
+        assert!(!opening.is_empty());
+        for y in opening {
+            assert!(
+                y - closed < px(1.),
+                "an opening frame jumped to full height: {y:?} (closed {closed:?})"
+            );
+        }
+    }
+
     struct KeyboardHarness {
         disabled: bool,
         toggled: Rc<RefCell<Vec<usize>>>,
@@ -610,6 +688,73 @@ mod tests {
             cx.debug_bounds("focus-ring").is_some(),
             "keyboard focus must be visible"
         );
+    }
+
+    struct ReducedMotionHarness {
+        open: bool,
+        inner: gpui::FocusHandle,
+    }
+
+    impl Render for ReducedMotionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new("accordion-reduced-motion")
+                .w(px(240.))
+                .item(|item| {
+                    item.open(self.open).title("First").child(
+                        div()
+                            .id("inner-button")
+                            .debug_selector(|| "inner-content".into())
+                            .track_focus(&self.inner.clone().tab_stop(true))
+                            .h(px(40.)),
+                    )
+                })
+                .item(|item| item.title("Second"))
+        }
+    }
+
+    /// With reduced motion the closed panel stays mounted to keep its height
+    /// for the instant reopen, but its controls must not be Tab stops (#4847).
+    #[gpui::test]
+    fn a_closed_panel_with_reduced_motion_is_not_in_tab_order(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (view, cx) = cx.add_window_view(|_, cx| ReducedMotionHarness {
+            open: false,
+            inner: cx.focus_handle(),
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+
+        cx.update(|window, cx| window.focus_next(cx));
+        let first = cx.update(|window, cx| window.focused(cx));
+        assert!(first.is_some(), "Tab must reach the first header");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            let second = window.focused(cx);
+            assert!(second.is_some(), "Tab must reach the second header");
+            assert_ne!(second, first);
+            assert_ne!(
+                second.as_ref(),
+                Some(&inner),
+                "Tab entered the closed panel"
+            );
+        });
+        assert!(cx.debug_bounds("inner-content").is_none());
+
+        // Reopening still shows the full content on the first frame.
+        view.update(cx, |view, cx| {
+            view.open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert_eq!(
+            cx.debug_bounds("inner-content").map(|b| b.size.height),
+            Some(px(40.))
+        );
+        cx.update(|window, cx| {
+            window.focus_prev(cx);
+            assert_eq!(window.focused(cx).as_ref(), Some(&inner));
+        });
     }
 
     #[cfg(not(feature = "gpui-fast"))]

@@ -23,7 +23,7 @@ use crate::{
 };
 
 struct MenuDelegate {
-    menu: Entity<CodeActionMenu>,
+    menu: WeakEntity<CodeActionMenu>,
     items: Vec<Rc<CodeActionItem>>,
     selected_ix: usize,
 }
@@ -132,7 +132,7 @@ impl ListDelegate for MenuDelegate {
             return;
         };
 
-        self.menu.update(cx, |this, cx| {
+        let _ = self.menu.update(cx, |this, cx| {
             this.select_item(&item, window, cx);
         });
     }
@@ -158,9 +158,8 @@ impl CodeActionMenu {
         cx: &mut App,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let view = cx.entity();
             let menu = MenuDelegate {
-                menu: view,
+                menu: cx.weak_entity(),
                 items: vec![],
                 selected_ix: 0,
             };
@@ -330,7 +329,7 @@ impl Render for CodeActionMenu {
                     .into_any_element()
             },
         ))
-        .with_priority(gpui_base::POPUP_PRIORITY)
+        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
         .extend_beyond_window(cx)
         .into_any_element()
     }

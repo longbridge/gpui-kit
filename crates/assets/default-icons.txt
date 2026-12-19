@@ -100,6 +100,7 @@ icons/triangle-alert.svg
 icons/undo-2.svg
 icons/undo.svg
 icons/user.svg
+icons/whole-word.svg
 icons/window-close.svg
 icons/window-maximize.svg
 icons/window-minimize.svg

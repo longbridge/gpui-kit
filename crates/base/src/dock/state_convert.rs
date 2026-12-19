@@ -150,14 +150,8 @@ fn build_node(tree: &mut PaneTree, state: &PanelState, builder: &mut dyn PanelBu
             )
         }
         PanelInfo::Tabs { active_index } => {
-            let panels = collect_tab_panels(&state.children, builder);
-            PaneNode::new(
-                id,
-                NodeKind::Tabs {
-                    panels,
-                    active_ix: *active_index,
-                },
-            )
+            let (panels, active_ix) = collect_tab_panels(&state.children, *active_index, builder);
+            PaneNode::new(id, NodeKind::Tabs { panels, active_ix })
         }
         // A container name carrying a leaf info means the writer that produced
         // this file had the empty-container defect.
@@ -190,16 +184,37 @@ fn is_container_name(panel_name: &str) -> bool {
     panel_name == TAB_PANEL_NAME || panel_name == STACK_PANEL_NAME
 }
 
-/// Flatten one level of tab nesting, which the old writer could produce.
-fn collect_tab_panels(children: &[PanelState], builder: &mut dyn PanelBuilder) -> Vec<PanelId> {
-    children
-        .iter()
-        .flat_map(|child| match &child.info {
-            PanelInfo::Tabs { .. } => collect_tab_panels(&child.children, builder),
-            PanelInfo::Panel(_) if is_container_name(&child.panel_name) => Vec::new(),
-            _ => vec![builder.build(child, &child.info)],
-        })
-        .collect()
+/// Flatten the tab nesting the old writer could produce.
+///
+/// `active_index` counts the group's children, so a nested child moves it to
+/// where that child's own active panel lands in the flattened list.
+fn collect_tab_panels(
+    children: &[PanelState],
+    active_index: usize,
+    builder: &mut dyn PanelBuilder,
+) -> (Vec<PanelId>, usize) {
+    let mut panels = Vec::new();
+    let mut active_ix = active_index;
+    for (ix, child) in children.iter().enumerate() {
+        let start = panels.len();
+        let child_active_ix = match &child.info {
+            PanelInfo::Tabs { active_index } => {
+                let (nested, nested_active_ix) =
+                    collect_tab_panels(&child.children, *active_index, builder);
+                panels.extend(nested);
+                nested_active_ix
+            }
+            PanelInfo::Panel(_) if is_container_name(&child.panel_name) => 0,
+            _ => {
+                panels.push(builder.build(child, &child.info));
+                0
+            }
+        };
+        if ix == active_index {
+            active_ix = start + child_active_ix;
+        }
+    }
+    (panels, active_ix)
 }
 
 #[cfg(test)]
@@ -351,6 +366,26 @@ mod tests {
         };
         assert_eq!(panels.len(), 2);
         assert_eq!(active_ix, 1);
+    }
+
+    #[test]
+    fn a_flattened_group_keeps_the_panel_its_active_child_showed() {
+        let state = tabs_state(
+            vec![
+                tabs_state(vec![panel_state("Alpha"), panel_state("Beta")], 0),
+                tabs_state(vec![panel_state("Gamma"), panel_state("Delta")], 1),
+            ],
+            1,
+        );
+
+        let mut builder = RecordingBuilder::default();
+        let tree = PaneTree::from_state(&state, RootKind::Any, &mut builder);
+
+        let PaneRef::Tabs { panels, active_ix } = tree.root().kind() else {
+            panic!()
+        };
+        assert_eq!(panels.len(), 4);
+        assert_eq!(active_ix, 3, "Delta, the panel the active child showed");
     }
 
     #[test]

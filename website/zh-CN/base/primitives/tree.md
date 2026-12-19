@@ -32,6 +32,8 @@ use gpui_kit::base::{Tree, TreeItem, TreeState};
 
 TreeState 保存展开、选择和虚拟滚动状态；稳定节点 ID 用于跨渲染保留身份。
 
+`TreeState::multiple(true)` 允许同时选中多个节点；选择变化时，`selection_events()` 返回的实体会发出 `SelectionChange`。操作方式和 API 见[多选](../../component/tree.md#多选)。
+
 受控状态应保存在父渲染类型或 GPUI entity 中；在回调中更新并调用 `cx.notify()`，不要在每次渲染时重建持久 entity。
 
 ## 完整 Rust 示例

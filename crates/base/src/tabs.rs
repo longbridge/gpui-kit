@@ -78,7 +78,7 @@ impl Tab {
     /// Sets this tab's one-based position and the tab list's total size, so
     /// assistive technology can announce "tab 2 of 5".
     pub fn set_position(mut self, position: usize, size: usize) -> Self {
-        self.position_in_set = Some(position);
+        self.position_in_set = position.checked_sub(1);
         self.size_of_set = Some(size);
         self
     }
@@ -157,7 +157,9 @@ impl RenderOnce for Tab {
         // Join the enclosing tab list, if any. The handle is keyed by the
         // tab's id so focus survives rerenders and controlled selection
         // changes; the list decides which tab is the single tab stop.
-        let focus_handle = TabListScope::current().map(|registry| {
+        let registry = TabListScope::current();
+        let standalone_size = self.size_of_set.filter(|_| registry.is_none());
+        let focus_handle = registry.map(|registry| {
             let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(false)
             });
@@ -167,6 +169,7 @@ impl RenderOnce for Tab {
                 focus_handle: handle.clone(),
                 selected: self.selected,
                 disabled,
+                size_of_set: self.size_of_set,
             });
             handle
         });
@@ -192,7 +195,7 @@ impl RenderOnce for Tab {
             .when_some(self.position_in_set, |this, position| {
                 this.aria_position_in_set(position)
             })
-            .when_some(self.size_of_set, |this, size| this.aria_size_of_set(size))
+            .when_some(standalone_size, |this, size| this.aria_size_of_set(size))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 // Stopping propagation skips Div's automatic focus handler.
                 // A nested control may already have claimed the pointer focus.
@@ -208,7 +211,8 @@ impl RenderOnce for Tab {
             .when_some(
                 (!disabled).then_some(self.on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| on_click(event, window, cx))
+                    this.on_key_down(crate::actions::claim_enter)
+                        .on_click(move |event, window, cx| on_click(event, window, cx))
                 },
             )
             .children(self.children)
@@ -242,6 +246,7 @@ pub struct Tabs {
     base: gpui::Stateful<Div>,
     style: StyleRefinement,
     axis: Axis,
+    synthetic_children: Option<Box<dyn FnOnce(&mut gpui::A11ySubtreeBuilder)>>,
     tab_stop: bool,
     children: SmallVec<[AnyElement; 2]>,
 }
@@ -253,6 +258,7 @@ impl Tabs {
             base: div().id(id.clone()),
             style: StyleRefinement::default(),
             axis: Axis::Horizontal,
+            synthetic_children: None,
             tab_stop: true,
             children: SmallVec::new(),
             id,
@@ -284,6 +290,7 @@ struct TabEntry {
     focus_handle: FocusHandle,
     selected: bool,
     disabled: bool,
+    size_of_set: Option<usize>,
 }
 
 type TabRegistry = Rc<RefCell<Vec<TabEntry>>>;
@@ -488,7 +495,15 @@ impl InteractiveElement for Tabs {
     }
 }
 
-impl StatefulInteractiveElement for Tabs {}
+impl StatefulInteractiveElement for Tabs {
+    fn a11y_synthetic_children(
+        mut self,
+        f: impl FnOnce(&mut gpui::A11ySubtreeBuilder) + 'static,
+    ) -> Self {
+        self.synthetic_children = Some(Box::new(f));
+        self
+    }
+}
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -497,6 +512,7 @@ impl RenderOnce for Tabs {
             base,
             style,
             axis,
+            synthetic_children,
             tab_stop,
             children,
         } = self;
@@ -515,10 +531,21 @@ impl RenderOnce for Tabs {
         };
 
         TabListScope {
-            registry,
+            registry: registry.clone(),
             tab_stop,
             inner: tab_list(base, axis)
                 .on_key_down(key_handler)
+                // The items register during layout. Use their declared total
+                // since the group may render only part of the set.
+                .a11y_synthetic_children(move |builder| {
+                    let entries = registry.borrow();
+                    if let Some(size) = entries.iter().find_map(|entry| entry.size_of_set) {
+                        builder.parent_node().set_size_of_set(size);
+                    }
+                    if let Some(build) = synthetic_children {
+                        build(builder);
+                    }
+                })
                 .children(children)
                 .refine_style(&style)
                 .into_any_element(),
@@ -635,6 +662,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn standalone_tab_keeps_its_set_size(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut node = accesskit::Node::new(Role::Tab);
+            Tab::new("last")
+                .set_position(3, 3)
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+            assert_eq!(node.position_in_set(), Some(2));
+            assert_eq!(node.size_of_set(), Some(3));
+        });
+    }
+
+    #[gpui::test]
     fn exposes_tab_accessibility_state(cx: &mut gpui::TestAppContext) {
         type Captured = Arc<Mutex<Option<(accesskit::Node, accesskit::Node)>>>;
 
@@ -655,6 +696,7 @@ mod tests {
                         let selected = info(
                             Tab::new("selected")
                                 .selected(true)
+                                .set_position(1, 3)
                                 .accessibility_label("Account")
                                 .on_click(|_, _, _| {}),
                         );
@@ -675,6 +717,7 @@ mod tests {
 
         assert_eq!(selected.role(), Role::Tab);
         assert_eq!(selected.label(), Some("Account"));
+        assert_eq!(selected.position_in_set(), Some(0));
         assert_eq!(selected.is_selected(), Some(true));
         assert!(selected.supports_action(accesskit::Action::Click));
         assert!(!disabled.supports_action(accesskit::Action::Click));
@@ -696,6 +739,40 @@ mod tests {
         assert_eq!(tab.resolved_style().opacity, Some(0.5));
         tab.style().background = Some(expected.into());
         assert_eq!(tab.resolved_style().background, Some(expected.into()));
+    }
+
+    #[gpui::test]
+    fn tabs_report_positions_and_list_size(cx: &mut gpui::TestAppContext) {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Tabs::new("group")
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_description("Choices")
+                    })
+                    .child(div().child(Tab::new("last").set_position(3, 3)))
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "TabList")
+            .unwrap();
+        assert_eq!(group["aria"]["description"], "Choices");
+        assert_eq!(group["aria"]["size_of_set"], 3);
+        let item = &nodes[group["children"][0].as_str().unwrap()]["aria"];
+        assert_eq!(item["role"], "Tab");
+        assert_eq!(item["position_in_set"], 2);
+        assert!(item["size_of_set"].is_null());
     }
 
     mod keyboard {

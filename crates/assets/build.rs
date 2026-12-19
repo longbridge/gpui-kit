@@ -92,7 +92,8 @@ fn main() {
         "default component icon list must not be empty"
     );
 
-    // The component compatibility enum keeps exactly the original variants,
+    // The component compatibility enum mirrors the default bundle (and is
+    // `#[non_exhaustive]` there, so growing the bundle stays compatible),
     // while the shared assets enum above exposes the complete catalog.
     // Exported only to cross the assets/component crate boundary, not as a
     // supported extension point for applications or other crates.

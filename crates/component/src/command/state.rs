@@ -25,6 +25,7 @@ use crate::{
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
     scroll::Scrollbar,
+    styled::concentric_radius,
     v_flex, v_virtual_list,
 };
 
@@ -1031,7 +1032,7 @@ impl CommandState {
             (false, Some(radius)) => (radius.to_pixels(rem_size), px(0.)),
             (false, None) => return theme.radius,
         };
-        (outer - rem_size * 0.25 - border).max(px(0.))
+        concentric_radius(outer, rem_size * 0.25 + border)
     }
 
     /// The frame every item row shares, so that the measured height matches the

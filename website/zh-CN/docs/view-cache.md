@@ -57,8 +57,14 @@ impl Render for ResultsPanel {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         println!("workspace render: {}", self.parent_clicks);
+        let panel = self.panel.clone();
+        let panel = if window.is_a11y_active() {
+            panel.into_element()
+        } else {
+            panel.cached(StyleRefinement::default().size_full())
+        };
         div()
             .v_flex()
             .gap_2()
@@ -70,13 +76,7 @@ impl Render for Workspace {
                     cx.notify();
                 }),
             ))
-            .child(
-                div().w_full().h(px(180.)).child(
-                    self.panel
-                        .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                ),
-            )
+            .child(div().w_full().h(px(180.)).child(panel))
     }
 }
 
@@ -95,13 +95,15 @@ fn main() {
 }
 ```
 
-首帧之后连续点击 **Update workspace**。`Workspace` 会重新 render，而 `ResultsPanel` 可以重放，不再打印 `panel render`。缓存区域里的 **Update panel** 仍然可以点击：它改变子 Entity，调用 `cx.notify()`，随后打印新计数的 `panel render`。不同平台和输入过程产生的窗口帧数可能不同；比较两种 render 记录即可，不要假设每次点击恰好绘制一帧。
+辅助技术未启用时，在首帧之后连续点击 **Update workspace**。`Workspace` 会重新 render，而 `ResultsPanel` 可以重放，不再打印 `panel render`。缓存区域里的 **Update panel** 仍然可以点击：它改变子 Entity，调用 `cx.notify()`，随后打印新计数的 `panel render`。不同平台和输入过程产生的窗口帧数可能不同；比较两种 render 记录即可，不要假设每次点击恰好绘制一帧。
+
+启用辅助技术时，示例会跳过缓存。默认的 GPUI 引擎在命中缓存时可以重放绘制记录，却不会重建面板的无障碍节点。因此，即使按钮仍然可见，屏幕阅读器也可能找不到它。[GPUI Kit 的 Dock 面板](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/dock/tab_panel.rs) 也会在这种情况下跳过缓存。
 
 例子在构造 `Workspace` 时用 `cx.new(...)` 创建一次 `panel`，并将它保存在字段中（详见 [Context](./context)）。如果在 `render` 里每次创建新 Entity，它就会获得新身份，状态和热缓存都会丢失。`style` 是缓存 View 的**外层布局约定**。GPUI 要先布局这个盒子，才能决定是否复用内容；它无法向尚未渲染的子树询问固有尺寸。例子中的固定高度父盒子提供确定尺寸，缓存子级填满它。需要由内容决定尺寸时，直接用 `.child(self.panel.clone())` 嵌入，不使用缓存。
 
 父级保存类型擦除的面板时，可用 `AnyView::cached(style)`，GPUI Kit 的 Dock 就采用这种形式。[`RenderOnce`](./render-once) 值和任意 `ViewElement` 不能使用这个公开 API：它们没有 Entity 的通知机制来使冻结的子树失效。
 
-缓存属于**窗口的帧**，不属于 `Entity<T>` 本身。同一个 Entity 出现在两个窗口时，两边各有自己的帧记录。GPUI 使用 View 由 Entity 派生的元素 ID 及其 keyed 祖先路径定位记录，因此把 View 移到另一个路径，不会带走旧路径的缓存子树。保留 Entity 能保留其状态；要复用帧记录，还需要稳定的位置和未失效的缓存条件。[GPUI Kit 的 Dock 面板](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/dock/tab_panel.rs) 在有尺寸约束的标签页区域中用 `cached(StyleRefinement::default().absolute().size_full())` 嵌入 `AnyView`。
+缓存属于**窗口的帧**，不属于 `Entity<T>` 本身。同一个 Entity 出现在两个窗口时，两边各有自己的帧记录。GPUI 使用 View 由 Entity 派生的元素 ID 及其 keyed 祖先路径定位记录，因此把 View 移到另一个路径，不会带走旧路径的缓存子树。保留 Entity 能保留其状态；要复用帧记录，还需要稳定的位置和未失效的缓存条件。
 
 ## GPUI 何时复用？
 
@@ -182,9 +184,10 @@ impl Render for ResultsList {
 
 在针对性测试或性能分析器中统计子 View 的 `render` 调用次数，并在首次绘制后比较以下情况：
 
-1. 在缓存盒子不变时重绘无关的兄弟元素。子 View 不应再次 render，但内部控件仍应响应输入。
+1. 辅助技术未启用时，在缓存盒子不变的情况下重绘无关的兄弟元素。子 View 不应再次 render，但内部控件仍应响应输入。
 2. 修改子 View 展示的状态，调用其 `cx.notify()`，确认子 View 重新 render 且新内容显示出来。
 3. 通过实际的观察关系修改子 View 外部的依赖，例如模型或 Global，确认子 View 重建。如果父级变了、子级却没变，缺少依赖通知就是正确性问题。
 4. 改变边界的尺寸或位置、裁剪区域或继承文本样式，确认发生预期的缓存未命中。移动盒子会改变其 bounds；滚动中的 Plot 即使 **路径几何**缓存仍然有效，View scene 也可能需要重绘。
+5. 启用屏幕阅读器，连续点击几次 **Update workspace**。确认屏幕阅读器仍能找到并激活 **Update panel**。
 
 GPUI Kit 的[缓存文本选区测试](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/text/window_selection.rs)用 render 计数器和重放帧中的选区检查验证行为。性能应在 release/profile 构建中测量：增加缓存边界也有管理成本，每帧都变化的子树未必受益。若输出过期，先检查 Entity 通知和外部依赖；若意外未命中，则检查 Entity 身份、keyed 祖先路径、bounds、content mask 和继承文本样式。

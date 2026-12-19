@@ -46,7 +46,7 @@ div().flex_1().child(webview.clone())
 
 ## GPUI Fast native composition
 
-`gpui-kit` selects the GPUI [backend](./getting-started.md#use-gpui-fast), and `gpui-webview` follows it. To use GPUI Fast, enable the `gpui-fast` feature of both crates:
+`gpui-kit` selects the GPUI [backend](./faq.md#configuring-gpui-fast), and `gpui-webview` follows it. To use GPUI Fast, enable the `gpui-fast` feature of both crates:
 
 ```toml
 [dependencies]

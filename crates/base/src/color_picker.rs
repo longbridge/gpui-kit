@@ -778,7 +778,8 @@ impl RenderOnce for ColorSwatch {
             .when_some(
                 (!disabled).then_some(self.on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| on_click(color, event, window, cx))
+                    this.on_key_down(crate::actions::claim_enter)
+                        .on_click(move |event, window, cx| on_click(color, event, window, cx))
                 },
             )
             .children(self.children)

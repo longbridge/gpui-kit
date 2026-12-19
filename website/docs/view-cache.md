@@ -57,8 +57,14 @@ impl Render for ResultsPanel {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         println!("workspace render: {}", self.parent_clicks);
+        let panel = self.panel.clone();
+        let panel = if window.is_a11y_active() {
+            panel.into_element()
+        } else {
+            panel.cached(StyleRefinement::default().size_full())
+        };
         div()
             .v_flex()
             .gap_2()
@@ -70,13 +76,7 @@ impl Render for Workspace {
                     cx.notify();
                 }),
             ))
-            .child(
-                div().w_full().h(px(180.)).child(
-                    self.panel
-                        .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                ),
-            )
+            .child(div().w_full().h(px(180.)).child(panel))
     }
 }
 
@@ -95,13 +95,15 @@ fn main() {
 }
 ```
 
-After the first frame, click **Update workspace** several times. `Workspace` renders again, while `ResultsPanel` can be replayed without another `panel render` line. **Update panel** still works inside the cached area: it changes the child Entity, calls `cx.notify()`, and produces another `panel render` line with the new count. The exact number of surrounding window frames is platform and input dependent; compare the two render logs rather than expecting one draw per click.
+With no assistive technology connected, wait for the first frame and click **Update workspace** several times. `Workspace` renders again, while `ResultsPanel` can be replayed without another `panel render` line. **Update panel** still works inside the cached area: it changes the child Entity, calls `cx.notify()`, and produces another `panel render` line with the new count. The exact number of surrounding window frames is platform and input dependent; compare the two render logs rather than expecting one draw per click.
+
+When assistive technology is connected, the example skips the cache. On a cache hit, the default GPUI engine can replay the drawing without rebuilding the panel's accessibility nodes. A screen reader can then lose the button even though it remains visible. [GPUI Kit's dock panel](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/dock/tab_panel.rs) uses the same safeguard.
 
 `panel` is created once with `cx.new(...)` and retained by `Workspace` (see [Context](./context)). Creating a fresh entity inside `render` gives it a new identity and loses both its state and its warm cache. The `style` argument is the cached view's **outer layout contract**. GPUI lays out that box before deciding whether to reuse its contents; it cannot ask an unrendered subtree for an intrinsic size. The example's fixed-height parent supplies a definite box, while the cached child fills it. For content-sized views, embed the entity normally with `.child(self.panel.clone())`.
 
 `AnyView::cached(style)` has the same behavior when a parent stores a type-erased panel, as GPUI Kit's dock does. [`RenderOnce`](./render-once) values and arbitrary `ViewElement`s cannot opt into this API: they have no entity notification contract to invalidate a frozen subtree.
 
-The cache belongs to the **window frame**, not to the `Entity<T>` itself. The same entity rendered in two windows has separate frame records. GPUI locates the record by the View's entity-derived element ID within its keyed ancestor path, so moving a View to another path does not carry its old recorded subtree with it. Retaining an Entity preserves its state; retaining its position and a clean cache key makes frame reuse possible. [GPUI Kit's dock panel](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/dock/tab_panel.rs) embeds an `AnyView` with `cached(StyleRefinement::default().absolute().size_full())` in a sized tab area.
+The cache belongs to the **window frame**, not to the `Entity<T>` itself. The same entity rendered in two windows has separate frame records. GPUI locates the record by the View's entity-derived element ID within its keyed ancestor path, so moving a View to another path does not carry its old recorded subtree with it. Retaining an Entity preserves its state; retaining its position and a clean cache key makes frame reuse possible.
 
 ## When does GPUI reuse it?
 
@@ -182,9 +184,10 @@ The [Render](./render) guide explains when a View creates a new tree.
 
 Count calls to the child View's `render` in a focused test or profiler, and compare these cases after the first draw:
 
-1. Redraw an unrelated sibling while the cached box stays fixed. The child should not render again; its controls should still receive input.
+1. With accessibility off, redraw an unrelated sibling while the cached box stays fixed. The child should not render again; its controls should still receive input.
 2. Change the child's displayed state, call its `cx.notify()`, and verify that the child renders again and the new content appears.
 3. Change a dependency outside the child, such as a model or Global, through its real observation path. Verify that the child rebuilds. If the parent changes but the child does not, the missing dependency notification is a correctness bug.
 4. Resize or move the boundary, change its clipping or inherited text style, and check that the expected miss occurs. Moving the box changes its bounds; scrolling a plot may leave its **path geometry** cache warm while the View scene still repaints.
+5. Turn on a screen reader and click **Update workspace** several times. Check that the screen reader can still find and activate **Update panel**.
 
 GPUI Kit's [cached text-selection test](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/text/window_selection.rs) uses a render counter and checks selection during replayed frames. Use a release/profile build for performance measurements: an extra cache boundary has bookkeeping cost, and a subtree that changes every frame may not benefit. For stale output, inspect Entity notifications and external dependencies first; for unexpected misses, inspect entity identity, keyed ancestor path, bounds, content mask, and inherited text style.

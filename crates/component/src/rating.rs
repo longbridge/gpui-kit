@@ -205,6 +205,7 @@ impl RenderOnce for Rating {
                                             }
                                         },
                                     ))
+                                    .on_key_down(crate::actions::claim_enter)
                                     .on_click({
                                         let state = state.clone();
                                         let on_click = on_click.clone();

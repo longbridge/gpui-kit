@@ -13,9 +13,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext, BoxShadow, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, Stateful, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use crate::section;
@@ -157,10 +157,27 @@ impl CollapsibleStory {
         cx.notify();
     }
 
-    /// A row that toggles `key` when clicked anywhere along it.
-    fn trigger_row(&self, key: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A row that toggles `key` on click, Enter or Space.
+    fn trigger_row(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         h_flex()
             .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(self.is_open(key))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), cx.theme().ring)
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
+            })
             .w_full()
             .items_center()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)))
@@ -178,7 +195,7 @@ impl CollapsibleStory {
         let muted_foreground = cx.theme().muted_foreground;
         let radius = cx.theme().radius;
 
-        self.trigger_row(key, cx)
+        self.trigger_row(key, name, cx)
             .h_7()
             .px_2()
             .gap_2()
@@ -252,6 +269,7 @@ impl CollapsibleStory {
     /// The whole row acts as the trigger.
     fn render_row_trigger(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted_foreground = cx.theme().muted_foreground;
+        let question = "How do I reset my password?";
 
         section("Row trigger")
             .description("The whole row is the trigger, as used by FAQ entries.")
@@ -263,10 +281,10 @@ impl CollapsibleStory {
                         .w_full()
                         .open(self.is_open(FAQ))
                         .child(
-                            self.trigger_row(FAQ, cx)
+                            self.trigger_row(FAQ, question, cx)
                                 .justify_between()
                                 .gap_2()
-                                .child(div().text_sm().child("How do I reset my password?"))
+                                .child(div().text_sm().child(question))
                                 .child(chevron(self.is_open(FAQ), cx)),
                         )
                         .content(div().pt_3().text_sm().text_color(muted_foreground).child(
@@ -423,6 +441,7 @@ impl CollapsibleStory {
     fn render_row_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted;
         let radius = cx.theme().radius;
+        let title = "API Keys";
 
         section("Row actions")
             .description("Actions live beside the trigger, in the header and in every row.")
@@ -439,11 +458,11 @@ impl CollapsibleStory {
                                 .w_full()
                                 .gap_2()
                                 .child(
-                                    self.trigger_row(API_KEYS, cx)
+                                    self.trigger_row(API_KEYS, title, cx)
                                         .flex_1()
                                         .gap_2()
                                         .child(chevron(self.is_open(API_KEYS), cx))
-                                        .child(div().text_sm().font_medium().child("API Keys")),
+                                        .child(div().text_sm().font_medium().child(title)),
                                 )
                                 .child(
                                     Button::new("add-key")
@@ -536,6 +555,7 @@ impl CollapsibleStory {
     /// An identity row that stays visible, with the details folded behind it.
     fn render_profile(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted_foreground = cx.theme().muted_foreground;
+        let username = "@huacnlee";
 
         section("Profile")
             .description("Shows who someone is, and their details only on request.")
@@ -548,7 +568,7 @@ impl CollapsibleStory {
                         .gap_3()
                         .open(self.is_open(PROFILE))
                         .child(
-                            self.trigger_row(PROFILE, cx)
+                            self.trigger_row(PROFILE, username, cx)
                                 .justify_between()
                                 .gap_2()
                                 .child(
@@ -556,7 +576,7 @@ impl CollapsibleStory {
                                         .gap_2()
                                         .items_center()
                                         .child(Avatar::new().name("Jason Lee").xsmall())
-                                        .child(div().text_sm().font_medium().child("@huacnlee")),
+                                        .child(div().text_sm().font_medium().child(username)),
                                 )
                                 .child(chevron(self.is_open(PROFILE), cx)),
                         )
@@ -595,5 +615,33 @@ impl Render for CollapsibleStory {
             .child(self.render_row_actions(cx))
             .child(self.render_tree(cx))
             .child(self.render_profile(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, WindowOptions, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    async fn keyboard_toggles_the_faq_row(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, story) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, CollapsibleStory::view)
+            })
+            .await
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // Tab past the order details button to the first whole-row trigger.
+            window.press("tab", cx);
+            window.press("tab", cx);
+            window.press("enter", cx);
+            assert!(story.read(cx).is_open(FAQ));
+            window.press("space", cx);
+            assert!(!story.read(cx).is_open(FAQ));
+        })
+        .unwrap();
     }
 }
