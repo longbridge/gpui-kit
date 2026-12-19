@@ -3357,7 +3357,8 @@ mod tests {
 
     /// One frame's wrapping with the editor's wrap width at `width` and `top_line` at the top
     /// of the viewport, as `TextElement` prepaint does it: a screen of lines at once, then the
-    /// others for the 4 ms of its `WRAP_BUDGET`, a screen below and above first.
+    /// others until the 4 ms of its `WRAP_BUDGET` from the start are spent, a screen below and
+    /// above first.
     #[cfg(target_os = "linux")]
     pub(super) fn wrap_frame(
         wrapper: &mut TextWrapper,
@@ -3366,6 +3367,7 @@ mod tests {
         cx: &mut App,
     ) -> std::time::Duration {
         let start = std::time::Instant::now();
+        let deadline = web_time::Instant::now() + std::time::Duration::from_millis(4);
         wrapper.begin_wrap_width(Some(width), cx);
         if wrapper.has_stale_rows() {
             let line_count = wrapper.lines_count();
@@ -3376,7 +3378,6 @@ mod tests {
                 rows += wrapper.buffer_line_to_wrap_row_range(end).len();
                 end += 1;
             }
-            let deadline = web_time::Instant::now() + std::time::Duration::from_millis(4);
             let margin = (end - top_line).max(1);
             for lines in [
                 end..(end + margin).min(line_count),

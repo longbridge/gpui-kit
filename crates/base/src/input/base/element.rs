@@ -253,7 +253,8 @@ fn compose_decoration_collections<'a>(
     (!styles.is_empty()).then_some(styles)
 }
 
-/// How long a frame may spend wrapping lines off screen after a wrap width change.
+/// How long a frame may spend wrapping after a wrap width change. The lines on screen are
+/// wrapped even past it, and the lines off screen one at least.
 const WRAP_BUDGET: Duration = Duration::from_millis(4);
 
 #[cfg(test)]
@@ -325,7 +326,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Wrap the text at `wrap_width` for this frame. The lines on screen are wrapped at once,
-    /// the others while [`WRAP_BUDGET`] lasts: first a screen below and above, then the rest.
+    /// the others while what they left of [`WRAP_BUDGET`] lasts: first a screen below and
+    /// above, then the rest.
     /// Lines not wrapped yet keep their old rows, and the text at the top of the viewport
     /// stays there while rows above it change.
     ///
@@ -349,6 +351,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // The budget counts the lines on screen too, so that a frame's wrapping stays near it.
+        let deadline = Instant::now() + wrap_budget();
         let anchor = self.scroll_anchor(line_height);
         if width_changed {
             self.display_map.begin_wrap_width(wrap_width, cx);
@@ -371,7 +375,6 @@ impl<M: InputModeKind> InputBaseState<M> {
                 end += 1;
             }
 
-            let deadline = Instant::now() + wrap_budget();
             let margin = (end - first).max(1);
             for lines in [
                 end..(end + margin).min(line_count),
