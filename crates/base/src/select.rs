@@ -412,15 +412,30 @@ impl EditableTrigger {
 }
 
 thread_local! {
-    static TRIGGERS: RefCell<Vec<Rc<EditableTrigger>>> = const { RefCell::new(Vec::new()) };
+    /// `None` marks a popup: editors inside it are not the root's trigger.
+    static TRIGGERS: RefCell<Vec<Option<Rc<EditableTrigger>>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The innermost select root whose children are laid out right now.
 ///
-/// Popups are deferred, so they lay out after the root has left the stack and
-/// a search field inside one never takes the root's semantics.
+/// `deferred` lays its child out in place, so a popup is still inside the
+/// root's children; [`outside_triggers`] hides the root while it lays out, and
+/// a search field inside the popup never takes the root's semantics.
 pub(crate) fn editable_trigger() -> Option<Rc<EditableTrigger>> {
-    TRIGGERS.with(|stack| stack.borrow().last().cloned())
+    TRIGGERS.with(|stack| stack.borrow().last().cloned().flatten())
+}
+
+/// Lays out a popup's content outside any select root's trigger scope.
+pub(crate) fn outside_triggers<R>(f: impl FnOnce() -> R) -> R {
+    TRIGGERS.with(|stack| stack.borrow_mut().push(None));
+    let result = f();
+    TRIGGERS.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.last().is_some_and(Option::is_none) {
+            stack.pop();
+        }
+    });
+    result
 }
 
 /// Empty markers around the root's children: the first enters the root's
@@ -453,12 +468,15 @@ impl Element for TriggerScope {
         match self {
             Self::Enter(trigger) => {
                 trigger.claimed.set(false);
-                TRIGGERS.with(|stack| stack.borrow_mut().push(trigger.clone()));
+                TRIGGERS.with(|stack| stack.borrow_mut().push(Some(trigger.clone())));
             }
             Self::Exit(trigger, claimed) => {
                 TRIGGERS.with(|stack| {
                     let mut stack = stack.borrow_mut();
-                    if stack.last().is_some_and(|top| Rc::ptr_eq(top, trigger)) {
+                    if stack
+                        .last()
+                        .is_some_and(|top| top.as_ref().is_some_and(|top| Rc::ptr_eq(top, trigger)))
+                    {
                         stack.pop();
                     }
                 });

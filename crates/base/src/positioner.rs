@@ -430,11 +430,14 @@ impl Element for Positioner {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let child_layout_ids = self
-            .children
-            .iter_mut()
-            .map(|child| child.request_layout(window, cx))
-            .collect::<Vec<_>>();
+        // A popup is never its select root's trigger, even though `deferred`
+        // lays it out inside the root.
+        let child_layout_ids = crate::select::outside_triggers(|| {
+            self.children
+                .iter_mut()
+                .map(|child| child.request_layout(window, cx))
+                .collect::<Vec<_>>()
+        });
         let layout_id = window.request_layout(
             Style {
                 position: Position::Absolute,
