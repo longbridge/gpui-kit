@@ -29,12 +29,19 @@ impl From<char> for CharacterKind {
 pub(crate) fn is_word_character(character: char) -> bool {
     character == '_'
         || character.is_ascii_alphanumeric()
-        || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
+        || is_latin_or_cyrillic_word_character(character)
         || is_hebrew_or_arabic_word_character(character)
         || is_greek_word_character(character)
         || is_devanagari_word_character(character)
         // Hangul jamo, compatibility jamo and syllables. Korean separates words with spaces.
         || matches!(character, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}')
+}
+
+/// Letters and combining marks of the Latin and Cyrillic blocks. Their signs,
+/// such as `×`, `÷` and `҂`, still break words.
+fn is_latin_or_cyrillic_word_character(character: char) -> bool {
+    matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
+        && (character.is_alphanumeric() || bidi_class(character) == BidiClass::NSM)
 }
 
 /// Letters, digits and combining marks (niqqud, harakat) of the Hebrew and Arabic
@@ -211,6 +218,22 @@ pub(crate) mod tests {
             let offset = text.find(clicked).unwrap();
             let actual = word_range_at(&text, offset).map(|range| &text[range]);
             assert_eq!(actual, Some(expected), "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn test_word_range_at_math_signs() {
+        for (text, clicked, expected) in [
+            ("1920×1080", "1920", "1920"),
+            ("1920×1080", "1080", "1080"),
+            ("6÷3", "6", "6"),
+            // Accented Latin and Cyrillic letters still join their words.
+            ("naïve café", "fé", "café"),
+            ("Ёлка ёж", "лка", "Ёлка"),
+        ] {
+            let offset = text.find(clicked).unwrap();
+            let actual = word_range_at(text, offset).map(|range| &text[range]);
+            assert_eq!(actual, Some(expected), "{text:?} at {offset}");
         }
     }
 
