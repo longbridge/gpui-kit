@@ -689,8 +689,12 @@ impl TextWrapper {
         }
     }
 
-    /// Wrap every line at `wrap_width` now.
+    /// Wrap every line at `wrap_width` now. The same width changes nothing, and leaves the lines
+    /// still waiting to wrap to the frames that wrap them.
     pub(crate) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
+        if wrap_width == self.wrap_width {
+            return;
+        }
         self.begin_wrap_width(wrap_width, cx);
         self.wrap_stale_rows(0..self.lines_count(), None, cx);
     }
@@ -729,6 +733,14 @@ impl TextWrapper {
     /// Whether some line still waits to be wrapped at the current width.
     pub(crate) fn has_stale_rows(&self) -> bool {
         self.lines.summary().min_generation < self.generation
+    }
+
+    /// Whether some line of `rows` still waits to be wrapped at the current width.
+    pub(crate) fn has_stale_rows_in(&self, rows: Range<usize>) -> bool {
+        self.has_stale_rows()
+            && self
+                .next_stale_row(rows.start)
+                .is_some_and(|row| row < rows.end)
     }
 
     /// The first row from `row` on that still waits to be wrapped at the current width.
