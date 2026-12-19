@@ -2356,6 +2356,7 @@ struct TableColumnWidths {
     rem_size: Pixels,
     mono_family: SharedString,
     inline_code: HighlightStyle,
+    strong: HighlightStyle,
     /// Maxima from ordinary text only. Custom cells may shrink after an update.
     widths: Vec<f32>,
     custom_cells: Vec<(usize, usize)>,
@@ -3155,9 +3156,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
-        if let Some(color) = node_cx.style.strong_color() {
-            highlight.color = Some(color);
-        }
+        highlight = highlight.highlight(node_cx.style.strong_highlight());
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3706,6 +3705,7 @@ fn measure_table_columns(
     let rem_size = window.rem_size();
     let mono_family = cx.theme().tokens.typography.mono;
     let inline_code = node_cx.style.inline_code_highlight();
+    let strong = node_cx.style.strong_highlight();
     let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
         cache
             .as_ref()
@@ -3715,6 +3715,7 @@ fn measure_table_columns(
                     && cached.rem_size == rem_size
                     && cached.mono_family == mono_family
                     && cached.inline_code == inline_code
+                    && cached.strong == strong
                     && cached.text_system == text_system_id(window)
             })
             .cloned()
@@ -3728,6 +3729,7 @@ fn measure_table_columns(
             rem_size,
             mono_family,
             inline_code,
+            strong,
             widths,
             custom_cells,
         });
@@ -4946,7 +4948,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strong_color_follows_the_style() {
+    fn strong_highlight_follows_the_style() {
         let mut app = gpui::TestApp::new();
         let mut window = app.open_window(|_, _| gpui::Empty);
         window.update(|_, _, cx| {
@@ -4964,7 +4966,10 @@ mod tests {
                 ..Default::default()
             };
 
-            let style = TextViewStyle::default().with_strong_color(strong);
+            let style = TextViewStyle::default().with_strong(HighlightStyle {
+                color: Some(strong),
+                ..Default::default()
+            });
             let link_color = style.link();
             let styled = NodeContext {
                 style: Arc::new(style),
