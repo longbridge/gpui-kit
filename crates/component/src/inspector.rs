@@ -24,8 +24,13 @@ use crate::{
     h_flex,
     input::{CompletionProvider, Editor, EditorState, InputEvent, RopeExt, TabSize},
     link::Link,
+    tab::{Tab, TabBar},
     v_flex,
 };
+
+mod comments;
+
+pub use comments::CommentOnElement;
 
 actions!(inspector, [ToggleInspector]);
 
@@ -61,6 +66,7 @@ pub(crate) fn init(cx: &mut App) {
     });
 
     cx.set_inspector_renderer(Box::new(render_inspector));
+    comments::init(cx);
 }
 
 struct InspectorEditor {
@@ -626,6 +632,12 @@ fn render_inspector(
     let source_location =
         inspector_element_id.map(|id| SharedString::new(format!("{}", id.path.source_location)));
     let element_global_id = inspector_element_id.map(|id| format!("{}", id.path.global_id));
+    let comments = comments::comments_for(window, cx);
+    comments::update_comments(&comments, inspector, window, cx);
+    let comments_open = comments.read(cx).is_open();
+    let comment_list = comments_open.then(|| comments::render_comment_list(&comments, window, cx));
+    let comment_draft = comments::render_comment_draft(&comments, cx);
+    let redraw_after_pick = comments::render_redraw_after_pick(&comments, cx);
 
     let panel = v_flex().id("inspector");
     // GPUI renders the inspector outside Base's Root key context. Let Tab
@@ -673,12 +685,32 @@ fn render_inspector(
                                 .toggled(inspector.is_picking())
                                 .small()
                                 .ghost()
-                                .on_click(cx.listener(|this, _, window, _| {
-                                    this.start_picking();
-                                    window.refresh();
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if comments_open {
+                                        window.dispatch_action(Box::new(CommentOnElement), cx);
+                                    } else {
+                                        this.start_picking();
+                                        window.refresh();
+                                    }
                                 })),
                         )
-                        .child("Inspector"),
+                        .child(
+                            TabBar::new("inspector-tabs")
+                                .segmented()
+                                .small()
+                                .selected_index(if comments_open { 1 } else { 0 })
+                                .on_click({
+                                    let comments = comments.clone();
+                                    move |index: &usize, window, cx| {
+                                        comments.update(cx, |comments, _| {
+                                            comments.set_open(*index == 1)
+                                        });
+                                        window.refresh();
+                                    }
+                                })
+                                .child(Tab::new().label("Inspector"))
+                                .child(Tab::new().label("Comments")),
+                        ),
                 )
                 .child(
                     Button::new("close")
@@ -690,8 +722,12 @@ fn render_inspector(
                         }),
                 ),
         )
+        .children(redraw_after_pick)
+        .children(comment_list)
+        .children(comment_draft)
         .child(
             v_flex()
+                .when(comments_open, |this| this.hidden())
                 .flex_1()
                 .p_3()
                 .gap_y_3()
