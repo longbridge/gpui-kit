@@ -5721,7 +5721,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let had_marked_range = self.ime_marked_range.take().is_some();
-        self.undo_manager.commit_transaction();
+        // Only a composition has a transaction to close. Platforms also send this
+        // without one, and committing then would close a group the host opened.
+        if had_marked_range {
+            self.undo_manager.commit_transaction();
+        }
         // Unmarking keeps the preedit as committed text, which marked edits
         // never reported. Android keyboards compose every word and often end
         // with only this call (hiding the keyboard, moving the caret).
@@ -9701,6 +9705,28 @@ mod tests {
                 state.replace_text_in_range(None, " b", window, cx);
                 state.end_undo_group();
                 assert_eq!(state.value(), "a 你 b");
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_undo_group_survives_an_unmark_without_a_composition(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.begin_undo_group();
+                state.replace_text_in_range(None, "a", window, cx);
+                // platforms send this on focus changes and input source switches
+                state.unmark_text(window, cx);
+                state.replace_text_in_range(None, "b", window, cx);
+                state.end_undo_group();
+                assert_eq!(state.value(), "ab");
 
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "");
