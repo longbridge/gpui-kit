@@ -1181,7 +1181,8 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
         selection_rows: None,
         cleanup_senders: Vec::new(),
         hovered_link: None,
-        ..Default::default()
+        selection: None,
+        link_focus: Vec::new(),
     }));
 }
 
