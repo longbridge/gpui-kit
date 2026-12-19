@@ -821,6 +821,11 @@ impl RenderOnce for Input {
         // is open, as an HTML `<input list>` is.
         let list_expanded = list_popup.as_ref().map(|popup| popup.is_visible());
         let accessibility_role = match (list_expanded, self.role) {
+            // The editor is the control for an editable field with a list, so
+            // assistive technology reaches its text and popup on one node.
+            (Some(_), RoleOverride::Implicit) if presentation.is_editable() => {
+                Some(Role::EditableComboBox)
+            }
             (Some(_), RoleOverride::Implicit) => Some(Role::ComboBox),
             _ => accessibility_role(
                 is_multi_line,

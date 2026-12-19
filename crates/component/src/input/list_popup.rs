@@ -746,13 +746,13 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[gpui::test]
-    fn the_input_is_a_combo_box_that_reports_the_open_popup(cx: &mut TestAppContext) {
+    fn the_input_is_an_editable_combo_box_that_reports_the_open_popup(cx: &mut TestAppContext) {
         let mut f = mount(cx, Mode::default());
         let expanded = |f: &mut Fixture| {
             f.cx.update(|window, _| {
                 let combo_boxes = gpui_base::test_support::snapshots(window)
                     .into_iter()
-                    .filter(|node| node.role() == Some(gpui::Role::ComboBox))
+                    .filter(|node| node.role() == Some(gpui::Role::EditableComboBox))
                     .collect::<Vec<_>>();
                 assert_eq!(combo_boxes.len(), 1, "{combo_boxes:?}");
                 combo_boxes[0].expanded()

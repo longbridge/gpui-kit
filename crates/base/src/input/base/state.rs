@@ -6279,6 +6279,24 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
+        // A single-line editor inside a select root is that root's control:
+        // it takes the combo box role, expanded state and activation. An
+        // editor with a list of its own already is a combo box and keeps it.
+        let trigger = crate::select::editable_trigger()
+            .filter(|trigger| {
+                !trigger.disabled()
+                    && self.is_editable()
+                    && self.accessibility.as_ref().is_some_and(|accessibility| {
+                        accessibility.expanded.is_none()
+                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
+                    })
+            })
+            .filter(|trigger| trigger.claim());
+        let has_label = self
+            .accessibility
+            .as_ref()
+            .is_some_and(|accessibility| accessibility.label.is_some());
+
         let element = div()
             .id(EDITOR_ELEMENT_ID)
             .key_context(CONTEXT)
@@ -6318,6 +6336,44 @@ impl<M: InputModeKind> InputBaseState<M> {
                             }
                         })
                     })
+            })
+            .when_some(trigger, |this, trigger| {
+                let open = trigger.open();
+                // Windows offers ExpandCollapse instead of Invoke for a combo
+                // box; only the action that changes the state activates it.
+                let (change, unchanged) = if open {
+                    (
+                        gpui::AccessibleAction::Collapse,
+                        gpui::AccessibleAction::Expand,
+                    )
+                } else {
+                    (
+                        gpui::AccessibleAction::Expand,
+                        gpui::AccessibleAction::Collapse,
+                    )
+                };
+                this.role(gpui::Role::EditableComboBox)
+                    .aria_expanded(open)
+                    .when(!has_label, |this| {
+                        this.when_some(trigger.label().cloned(), |this, label| {
+                            this.aria_label(label)
+                        })
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Click, {
+                        let trigger = trigger.clone();
+                        move |_, window, cx| trigger.activate(window, cx)
+                    })
+                    .on_a11y_action(change, {
+                        let mut pending = Some(trigger);
+                        move |_, window, cx| {
+                            // Coalesce duplicate requests until the next frame.
+                            if let Some(trigger) = pending.take() {
+                                trigger.activate(window, cx);
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .on_a11y_action(unchanged, |_, _, _| {})
             })
             .when(self.is_editable(), |this| {
                 this.on_action(window.listener_for(&entity, InputBaseState::backspace))

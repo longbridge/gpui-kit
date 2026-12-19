@@ -1,10 +1,14 @@
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
-    AccessibleAction, AnyElement, App, ElementId, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _,
+    AccessibleAction, AnyElement, App, Element, ElementId, FocusHandle, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding, LayoutId, ParentElement,
+    Position, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Style,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
@@ -51,6 +55,7 @@ type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// `aria_active_descendant()`; this root cannot do it on the caller's behalf.
 #[derive(IntoElement)]
 pub struct Select {
+    id: ElementId,
     base: crate::ObservedElement<gpui::Stateful<gpui::Div>>,
     open: bool,
     disabled: bool,
@@ -68,7 +73,9 @@ pub struct Select {
 
 impl Select {
     pub fn new(id: impl Into<ElementId>) -> Self {
+        let id = id.into();
         Self {
+            id: id.clone(),
             base: div().id(id).test_support(),
             open: false,
             disabled: false,
@@ -172,7 +179,7 @@ impl ParentElement for Select {
 }
 
 impl RenderOnce for Select {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.open;
         let disabled = self.disabled;
         let focus_handle = self.focus_handle;
@@ -207,39 +214,68 @@ impl RenderOnce for Select {
         )]
         let focus_handle = focus_handle.clone().filter(|_| !disabled);
 
+        // Opens the popup, or closes it the way Escape does. The root's
+        // accessible activation and an editable trigger's both run it.
+        let activate: ActionHandler = Rc::new({
+            let on_open_change = on_open_change.clone();
+            let content_focus_handle = content_focus_handle.clone();
+            let close = close.clone();
+            move |window: &mut Window, cx: &mut App| {
+                if open {
+                    close(window, cx);
+                    return;
+                }
+
+                if let Some(handler) = on_open_change.as_ref() {
+                    handler(true, window, cx);
+                }
+                if let Some(handle) = content_focus_handle.as_ref() {
+                    handle.focus(window, cx);
+                }
+            }
+        });
+
+        // An editable trigger (an input inside the root) takes the combo box
+        // role, expanded state and activation, so assistive technology sees
+        // one control instead of an editor nested in a second combo box. The
+        // editor claims them while it renders; the root follows on the frame
+        // after, since it renders before its children.
+        let claimed = window
+            .use_keyed_state(
+                ElementId::NamedChild(Arc::new(self.id.clone()), "editable-trigger".into()),
+                cx,
+                |_, _| Rc::new(Cell::new(false)),
+            )
+            .read(cx)
+            .clone();
+        let editor_owns_semantics = claimed.get();
+        let trigger = Rc::new(EditableTrigger {
+            open,
+            disabled,
+            label: self.accessibility_label.clone(),
+            activate: activate.clone(),
+            claimed: Cell::new(false),
+        });
+
         self.base
-            .role(Role::ComboBox)
-            .aria_expanded(open)
-            .when_some(self.accessibility_label, |this, label| {
-                this.aria_label(label)
-            })
-            .when_some(self.accessibility_value, |this, value| {
-                this.aria_value(value)
+            .when(!editor_owns_semantics, |this| {
+                this.role(Role::ComboBox)
+                    .aria_expanded(open)
+                    .when_some(self.accessibility_label, |this, label| {
+                        this.aria_label(label)
+                    })
+                    .when_some(self.accessibility_value, |this, value| {
+                        this.aria_value(value)
+                    })
             })
             .key_context(self.key_context)
             .when_some(focus_handle, |this, handle| {
                 this.track_focus(&handle.tab_stop(true))
             })
-            .when(!disabled, |this| {
-                let on_open_change = on_open_change.clone();
-                let content_focus_handle = content_focus_handle.clone();
-                let close = close.clone();
-
+            .when(!disabled && !editor_owns_semantics, |this| {
                 // Platform adapters may flatten the trigger child.
                 // Expose activation on the semantic root itself.
-                let activate = move |window: &mut Window, cx: &mut App| {
-                    if open {
-                        close(window, cx);
-                        return;
-                    }
-
-                    if let Some(handler) = on_open_change.as_ref() {
-                        handler(true, window, cx);
-                    }
-                    if let Some(handle) = content_focus_handle.as_ref() {
-                        handle.focus(window, cx);
-                    }
-                };
+                let activate = activate.clone();
 
                 // Windows offers ExpandCollapse instead of Invoke for a combo box.
                 // Only the action that changes the current state should activate it.
@@ -334,9 +370,132 @@ impl RenderOnce for Select {
                 cx.stop_propagation();
                 close(window, cx);
             })
+            .child(TriggerScope::Enter(trigger.clone()))
             .children(self.children)
+            .child(TriggerScope::Exit(trigger, claimed))
             .refine_style(&self.style)
             .a11y_disabled(disabled)
+    }
+}
+
+/// The select root an editor is rendering inside, if any.
+pub(crate) struct EditableTrigger {
+    open: bool,
+    disabled: bool,
+    label: Option<SharedString>,
+    activate: ActionHandler,
+    claimed: Cell<bool>,
+}
+
+impl EditableTrigger {
+    pub(crate) fn open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    pub(crate) fn label(&self) -> Option<&SharedString> {
+        self.label.as_ref()
+    }
+
+    pub(crate) fn activate(&self, window: &mut Window, cx: &mut App) {
+        (self.activate)(window, cx)
+    }
+
+    /// Takes the combo box semantics from the root for this frame. Only the
+    /// first editor gets them, so the root still exposes one control.
+    pub(crate) fn claim(&self) -> bool {
+        !self.claimed.replace(true)
+    }
+}
+
+thread_local! {
+    static TRIGGERS: RefCell<Vec<Rc<EditableTrigger>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The innermost select root whose children are laid out right now.
+///
+/// Popups are deferred, so they lay out after the root has left the stack and
+/// a search field inside one never takes the root's semantics.
+pub(crate) fn editable_trigger() -> Option<Rc<EditableTrigger>> {
+    TRIGGERS.with(|stack| stack.borrow().last().cloned())
+}
+
+/// Empty markers around the root's children: the first enters the root's
+/// scope while the children lay out, the last leaves it and records whether an
+/// editor claimed the semantics.
+enum TriggerScope {
+    Enter(Rc<EditableTrigger>),
+    Exit(Rc<EditableTrigger>, Rc<Cell<bool>>),
+}
+
+impl Element for TriggerScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        match self {
+            Self::Enter(trigger) => {
+                trigger.claimed.set(false);
+                TRIGGERS.with(|stack| stack.borrow_mut().push(trigger.clone()));
+            }
+            Self::Exit(trigger, claimed) => {
+                TRIGGERS.with(|stack| {
+                    let mut stack = stack.borrow_mut();
+                    if stack.last().is_some_and(|top| Rc::ptr_eq(top, trigger)) {
+                        stack.pop();
+                    }
+                });
+                if claimed.replace(trigger.claimed.get()) != trigger.claimed.get() {
+                    window.refresh();
+                }
+            }
+        }
+        // Out of the flow, so the root lays out its children as before.
+        let style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
     }
 }
 
@@ -345,8 +504,8 @@ mod tests {
     use super::*;
     use crate::input::InputState;
     use gpui::{
-        AppContext as _, Context, Element as _, Entity, Focusable, Render, TestAppContext,
-        VisualTestContext, accesskit, px,
+        AppContext as _, Context, Entity, Focusable, Render, TestAppContext, VisualTestContext,
+        accesskit, px,
     };
     use std::sync::{Arc, Mutex};
 
@@ -581,47 +740,65 @@ mod tests {
 
     #[gpui::test]
     fn projects_application_owned_accessible_state(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
-        window.update(|window, cx| {
-            let mut info = |select: Select| {
-                let mut node = accesskit::Node::new(Role::ComboBox);
-                select
-                    .render(window, cx)
-                    .into_element()
-                    .write_a11y_info(&mut node);
-                node
-            };
-            let enabled = info(
-                Select::new("enabled")
-                    .open(true)
-                    .accessibility_label("Programming language")
-                    .accessibility_value("Rust"),
-            );
-            // Open, so the expanded assertion below says something about
-            // `disabled` rather than about the default open state.
-            let disabled = info(Select::new("disabled").open(true).disabled(true));
-
-            assert_eq!(enabled.label(), Some("Programming language"));
-            assert_eq!(enabled.value(), Some("Rust"));
-            assert_eq!(enabled.is_expanded(), Some(true));
-            assert_eq!(
-                disabled.is_expanded(),
-                Some(true),
-                "a disabled control still reports the state it is in"
-            );
-            let closed = info(Select::new("closed"));
-            let disabled_closed = info(Select::new("disabled-closed").disabled(true));
-            for action in [
-                AccessibleAction::Click,
-                AccessibleAction::Expand,
-                AccessibleAction::Collapse,
-            ] {
-                assert!(closed.supports_action(action), "{action:?} when closed");
-                assert!(enabled.supports_action(action), "{action:?} when open");
-                assert!(!disabled_closed.supports_action(action));
-                assert!(!disabled.supports_action(action));
+        // Rendered from a view, as a select always is: the root keeps
+        // per-frame state for an editable trigger.
+        struct Probe(Rc<RefCell<Vec<accesskit::Node>>>);
+        impl Render for Probe {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let selects = [
+                    Select::new("enabled")
+                        .open(true)
+                        .accessibility_label("Programming language")
+                        .accessibility_value("Rust"),
+                    // Open, so the expanded assertion below says something
+                    // about `disabled` rather than about the default open state.
+                    Select::new("disabled").open(true).disabled(true),
+                    Select::new("closed"),
+                    Select::new("disabled-closed").disabled(true),
+                ];
+                let mut nodes = self.0.borrow_mut();
+                nodes.clear();
+                for select in selects {
+                    let mut node = accesskit::Node::new(Role::ComboBox);
+                    select
+                        .render(window, cx)
+                        .into_element()
+                        .write_a11y_info(&mut node);
+                    nodes.push(node);
+                }
+                div()
             }
+        }
+
+        let nodes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let nodes = nodes.clone();
+            |_, _| Probe(nodes)
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let nodes = nodes.borrow();
+        let [enabled, disabled, closed, disabled_closed] = &nodes[..] else {
+            panic!("four nodes");
+        };
+
+        assert_eq!(enabled.label(), Some("Programming language"));
+        assert_eq!(enabled.value(), Some("Rust"));
+        assert_eq!(enabled.is_expanded(), Some(true));
+        assert_eq!(
+            disabled.is_expanded(),
+            Some(true),
+            "a disabled control still reports the state it is in"
+        );
+        for action in [
+            AccessibleAction::Click,
+            AccessibleAction::Expand,
+            AccessibleAction::Collapse,
+        ] {
+            assert!(closed.supports_action(action), "{action:?} when closed");
+            assert!(enabled.supports_action(action), "{action:?} when open");
+            assert!(!disabled_closed.supports_action(action));
+            assert!(!disabled.supports_action(action));
+        }
     }
 
     #[gpui::test]
