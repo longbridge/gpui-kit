@@ -427,6 +427,9 @@ pub(super) struct Inline {
     /// A fragment of an editor leaf laid out by `InlineFlow`: the leaf's key
     /// and the leaf byte offset of this text's index 0.
     editor_piece: Option<(u64, usize)>,
+    /// A focusable stand-in over each link, painted after the text: the
+    /// link's tab stop, accessibility node and keyboard activation.
+    link_targets: Vec<gpui::AnyElement>,
 
     state: Arc<Mutex<InlineState>>,
 }
@@ -448,6 +451,9 @@ pub(crate) struct InlineState {
     /// text view gives hovered links a color of their own. Written where the
     /// pointer is read (paint and mouse moves) and read by the next layout.
     pub(super) hovered_link: Option<(Range<usize>, Hsla)>,
+    /// One focus handle per link, in reading order, so each link is a tab
+    /// stop that keeps its focus across frames.
+    pub(super) link_focus: Vec<gpui::FocusHandle>,
 }
 
 impl PartialEq for InlineState {
@@ -905,6 +911,7 @@ impl Inline {
             retained_key: None,
             handed_over: false,
             editor_piece: None,
+            link_targets: Vec::new(),
             state,
         }
     }
@@ -1007,6 +1014,118 @@ impl Inline {
             line,
             line.top() >= visible.top() && line.bottom() <= visible.bottom(),
         );
+    }
+
+    /// The bounds of the first line `range` is drawn on, where its focus ring
+    /// shows and where a menu opened from the keyboard is placed.
+    fn first_line_bounds(
+        layout: &TextLayout,
+        text: &str,
+        range: &Range<usize>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        let line_height = layout.line_height();
+        let mut start = layout.position_for_index(range.start)?;
+        // At a soft wrap the start index reads as the end of the row above;
+        // the link is drawn from the start of the next row.
+        let second = text
+            .get(range.clone())
+            .and_then(|link| link.chars().next())
+            .map(|first| range.start + first.len_utf8())
+            .filter(|second| *second < range.end)
+            .and_then(|second| layout.position_for_index(second));
+        if let Some(second) = second
+            && second.y > start.y
+        {
+            start = point(bounds.left(), second.y);
+        }
+        let end = layout
+            .position_for_index(range.end)
+            .filter(|end| end.y == start.y && end.x > start.x)
+            .map(|end| end.x)
+            .unwrap_or(bounds.right());
+        (end > start.x).then(|| Bounds::from_corners(start, point(end, start.y + line_height)))
+    }
+
+    /// Lays out a focusable target over each link, so the keyboard reaches
+    /// links in reading order as it reaches a [`crate::Link`]: a tab stop with
+    /// the link role and its text as name, which Enter activates through the
+    /// view's `on_link_click`.
+    fn prepaint_link_targets(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        use gpui::{InteractiveElement, IntoElement, StatefulInteractiveElement, Styled};
+
+        self.link_targets.clear();
+        if self.links.is_empty() {
+            return;
+        }
+        let handles = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state
+                .link_focus
+                .resize_with(self.links.len(), || cx.focus_handle().tab_stop(true));
+            state.link_focus.clone()
+        };
+        let layout = self.styled_text.layout().clone();
+        let ring = crate::theme::ActiveTheme::theme(cx).tokens.colors.ring;
+        let text_view_state = GlobalState::global(cx).text_view_state();
+        for (index, ((range, link), handle)) in self.links.iter().zip(handles).enumerate() {
+            let Some(target) = Self::first_line_bounds(&layout, &self.text, range, bounds) else {
+                continue;
+            };
+            let name: SharedString = self
+                .text
+                .get(range.clone())
+                .unwrap_or_default()
+                .to_string()
+                .into();
+            let url = link.url.clone();
+            let handler = self.link_click_handler.clone();
+            let text_view_state = text_view_state.clone();
+            let mut element = InteractiveElement::id(
+                gpui::div(),
+                ElementId::NamedInteger(
+                    format!("text-link-{}", state_key(&self.state)).into(),
+                    index as u64,
+                ),
+            )
+            .size_full()
+            .role(gpui::Role::Link)
+            .aria_label(name)
+            .track_focus(&handle)
+            .focus_visible(move |style| style.border_1().border_color(ring).rounded(px(2.)))
+            .on_key_down(crate::actions::claim_enter)
+            // A press keeps focus on the text, for selection and copy, as
+            // before links were focusable; only the keyboard focuses a link.
+            .on_mouse_down(gpui::MouseButton::Left, {
+                let text_view_state = text_view_state.clone();
+                move |_, window, cx| {
+                    if let Some(state) = &text_view_state {
+                        let focus = state.read(cx).focus_handle.clone();
+                        window.focus(&focus, cx);
+                        window.prevent_default();
+                    }
+                }
+            })
+            .on_click(move |event, window, cx| {
+                // The pointer opens links from the text itself.
+                if !event.is_keyboard() {
+                    return;
+                }
+                cx.stop_propagation();
+                // A footnote link goes to its target in the view.
+                if let Some(state) = &text_view_state
+                    && state.update(cx, |state, cx| state.reveal_link_target(&url, cx))
+                {
+                    return;
+                }
+                handle_link_click(&handler, url.clone(), event.clone(), window, cx);
+            })
+            .into_any_element();
+            element.prepaint_as_root(target.origin, target.size.into(), window, cx);
+            self.link_targets.push(element);
+        }
     }
 
     /// Get link at given mouse position.
@@ -1421,6 +1540,7 @@ impl Element for Inline {
             Vec::new()
         };
         self.prepaint_link_tooltip(&hitbox, window, cx);
+        self.prepaint_link_targets(bounds, window, cx);
         self.retain_styled_text(cx);
         (hitbox, text_hitboxes)
     }
@@ -1835,6 +1955,9 @@ impl Element for Inline {
         }
 
         drop(state);
+        for target in &mut self.link_targets {
+            target.paint(window, cx);
+        }
         self.retain_styled_text(cx);
     }
 }
