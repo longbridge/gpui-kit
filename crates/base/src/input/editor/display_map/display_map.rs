@@ -99,7 +99,8 @@ impl DisplayMap {
     }
 
     /// A number that changes whenever a buffer line may have taken different
-    /// display rows: an edit, a rewrap, a change of folds or of spacers.
+    /// display rows: an edit, a rewrap, a change of folds or of spacers. A wrap
+    /// width change rewraps over several frames, changing it on each.
     ///
     /// Compare versions for equality on the same map to invalidate cached
     /// queries. The counter can wrap; it is not a document revision or a count
@@ -772,6 +773,9 @@ impl DisplayMap {
     }
 
     /// Get the wrap row count (before folding)
+    ///
+    /// While lines wait to be wrapped after a wrap width change, their rows
+    /// are estimates and the count may change on the next frames.
     #[inline]
     pub fn wrap_row_count(&self) -> usize {
         self.wrap_map.wrap_row_count()

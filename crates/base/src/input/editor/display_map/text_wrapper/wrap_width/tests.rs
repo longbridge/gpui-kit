@@ -3,8 +3,8 @@
 use super::super::char_widths::CharWidths;
 use super::super::monospace::MonospaceWidths;
 use super::super::{
-    GraphemeEnds, TextWrapper, WrapScratch, WrappingIndent, fast_wrap, measured_wrap,
-    measured_wrap_boundaries, monospace_wrap,
+    GraphemeEnds, TextWrapper, WrapDisplayPoint, WrapScratch, WrappingIndent, fast_wrap,
+    measured_wrap, measured_wrap_boundaries, monospace_wrap,
 };
 use super::*;
 use crate::input::RopeExt as _;
@@ -994,13 +994,74 @@ fn turning_wrapping_on_leaves_every_line_to_wrap(cx: &mut TestAppContext) {
         wrapper.prepare_if_need(&text, cx);
         wrapper.begin_wrap_width(Some(px(120.)), cx);
         assert!(wrapper.has_stale_rows());
-        assert_eq!(
-            wrapper.len(),
-            wrapper.lines_count(),
-            "old rows until wrapped"
+
+        // Until wrapped, a line's rows are estimated from its length, cut at characters.
+        let mut line_start = 0;
+        for line in wrapper.iter_lines() {
+            let rows = &line.wrapped_lines;
+            assert_eq!(rows.first().map(|row| row.start), Some(0));
+            assert_eq!(rows.last().map(|row| row.end), Some(line.len()));
+            for pair in rows.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start);
+                assert!(pair[0].start < pair[0].end);
+                assert!(text.is_char_boundary(line_start + pair[0].end));
+            }
+            line_start += line.len() + 1;
+        }
+        let estimated = wrapper.len();
+        let mut wrapped = TextWrapper::new(font("Arial"), px(14.), Some(px(120.)));
+        wrapped.prepare_if_need(&text, cx);
+        assert!(
+            estimated > wrapper.lines_count()
+                && estimated * 2 >= wrapped.len()
+                && estimated <= wrapped.len() * 2,
+            "estimated {estimated} rows for {} wrapped",
+            wrapped.len()
         );
+
         wrap_a_line_per_call(&mut wrapper, cx);
         assert_cold(&wrapper, cx);
+    });
+}
+
+/// The rows estimated for lines not wrapped yet give valid positions: moving through them
+/// and finding offsets in them land on characters of the text.
+#[gpui::test]
+fn positions_in_lines_not_wrapped_yet_are_characters(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), None);
+        wrapper.prepare_if_need(&text, cx);
+        wrapper.begin_wrap_width(Some(px(120.)), cx);
+        // Only the first lines are wrapped, as a first frame does.
+        wrapper.wrap_stale_rows(0..5, None, cx);
+        assert!(wrapper.has_stale_rows());
+
+        // Every row starts and ends on a character, which maps back to that row.
+        for row in 0..wrapper.len() {
+            let line = wrapper.wrap_row_to_buffer_line(row);
+            let local_row = row - wrapper.buffer_line_to_first_wrap_row(line);
+            let range = wrapper.line(line).unwrap().wrapped_lines[local_row].clone();
+            for column in [0, range.len()] {
+                let offset =
+                    wrapper.display_point_to_offset(WrapDisplayPoint::new(row, local_row, column));
+                assert!(text.is_char_boundary(offset), "row {row} column {column}");
+                let back = wrapper.offset_to_display_point(offset).row;
+                // A row's end is also the next row's start.
+                assert!(back == row || back == row + 1, "row {row}: {back}");
+            }
+        }
+        // Every character offset, as a search match would give, maps to a row of its line.
+        for offset in (0..=text.len()).filter(|&offset| text.is_char_boundary(offset)) {
+            let point = wrapper.offset_to_display_point(offset);
+            let line = text.offset_to_point(offset).row;
+            assert!(
+                wrapper
+                    .buffer_line_to_wrap_row_range(line)
+                    .contains(&point.row),
+                "offset {offset}"
+            );
+        }
     });
 }
 

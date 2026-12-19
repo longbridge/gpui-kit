@@ -396,6 +396,29 @@ enum Reuse {
     Measurements,
 }
 
+/// Rows of `bytes_per_row` bytes for the `len` bytes of the line at `line_start`, cut at
+/// character boundaries: an estimate for a line not wrapped yet.
+fn estimated_rows(
+    text: &Rope,
+    line_start: usize,
+    len: usize,
+    bytes_per_row: usize,
+) -> SmallVec<[Range<usize>; 1]> {
+    let mut rows = SmallVec::new();
+    let mut start = 0;
+    while len - start > bytes_per_row {
+        let mut end = text.clip_offset(line_start + start + bytes_per_row, Bias::Left) - line_start;
+        if end <= start {
+            // A character longer than a row.
+            end = text.clip_offset(line_start + start + 1, Bias::Right) - line_start;
+        }
+        rows.push(start..end);
+        start = end;
+    }
+    rows.push(start..len);
+    rows
+}
+
 /// A line with soft wrapped lines info.
 #[derive(Debug, Clone)]
 pub(crate) struct LineItem {
@@ -716,18 +739,44 @@ impl TextWrapper {
             return;
         };
         if !was_wrapped {
-            // An unwrapped line fits every width; it must fit none to be wrapped.
-            self.lines = SumTree::from_iter(
-                self.lines.iter().map(|line| LineItem {
-                    valid_widths: WidthRange::empty(),
-                    ..line.clone()
-                }),
-                &(),
-            );
+            // An unwrapped line fits every width; it must fit none to be wrapped. Until it is,
+            // its rows are estimated from its length, so that the text has about its height.
+            let bytes_per_row = self.estimated_bytes_per_row(width, cx);
+            let mut line_start = 0;
+            let lines = self
+                .lines
+                .iter()
+                .map(|line| {
+                    let wrapped_lines =
+                        estimated_rows(&self.text, line_start, line.len, bytes_per_row);
+                    line_start += line.len + 1;
+                    LineItem {
+                        indent: 0,
+                        wrapped_lines,
+                        valid_widths: WidthRange::empty(),
+                        ..line.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            self.lines = SumTree::from_iter(lines, &());
+            self.version = self.version.wrapping_add(1);
         } else if self.lines.summary().valid_widths.contains(width) {
             return;
         }
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// About how many bytes of text fill a row `width` wide: the width of `0` stands for a
+    /// character's.
+    fn estimated_bytes_per_row(&self, width: Pixels, cx: &App) -> usize {
+        let text_system = cx.text_system();
+        let char_width = text_system
+            .ch_width(text_system.resolve_font(&self.font), self.font_size)
+            .unwrap_or(self.font_size.half());
+        if char_width <= px(0.) {
+            return usize::MAX;
+        }
+        ((width / char_width).floor() as usize).max(1)
     }
 
     /// Whether some line still waits to be wrapped at the current width.
@@ -3298,10 +3347,99 @@ mod tests {
         Rope::from(text)
     }
 
-    /// One frame's wrapping after the editor's wrap width becomes `width`, as `TextElement`
-    /// prepaint does it.
+    /// Rows on screen in the timing tests: a 600 px viewport of 14 px text.
     #[cfg(target_os = "linux")]
-    fn wrap_frame(wrapper: &mut TextWrapper, width: Pixels, cx: &mut App) -> std::time::Duration {
+    const SCREEN_ROWS: usize = 34;
+
+    /// One frame's wrapping with the editor's wrap width at `width` and `top_line` at the top
+    /// of the viewport, as `TextElement` prepaint does it: a screen of lines at once, then the
+    /// others for the 4 ms of its `WRAP_BUDGET`, a screen below and above first.
+    #[cfg(target_os = "linux")]
+    pub(super) fn wrap_frame(
+        wrapper: &mut TextWrapper,
+        width: Pixels,
+        top_line: usize,
+        cx: &mut App,
+    ) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        wrapper.begin_wrap_width(Some(width), cx);
+        if wrapper.has_stale_rows() {
+            let line_count = wrapper.lines_count();
+            let mut rows = 0;
+            let mut end = top_line;
+            while end < line_count && rows < SCREEN_ROWS {
+                wrapper.wrap_stale_rows(end..end + 1, None, cx);
+                rows += wrapper.buffer_line_to_wrap_row_range(end).len();
+                end += 1;
+            }
+            let deadline = web_time::Instant::now() + std::time::Duration::from_millis(4);
+            let margin = (end - top_line).max(1);
+            for lines in [
+                end..(end + margin).min(line_count),
+                top_line.saturating_sub(margin)..top_line,
+                end..line_count,
+                0..top_line,
+            ] {
+                let end = lines.end;
+                if wrapper.wrap_stale_rows(lines, Some(deadline), cx) < end {
+                    break;
+                }
+            }
+        }
+        start.elapsed()
+    }
+
+    /// Frames from a wrap width change until no line waits.
+    #[cfg(target_os = "linux")]
+    pub(super) struct Frames {
+        pub(super) first: std::time::Duration,
+        pub(super) slowest: std::time::Duration,
+        pub(super) total: std::time::Duration,
+        pub(super) count: usize,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl std::fmt::Display for Frames {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.;
+            write!(
+                f,
+                "first frame {:.1} ms, slowest {:.1} ms, wrapped after {} frames, {:.0} ms of wrapping",
+                ms(self.first),
+                ms(self.slowest),
+                self.count,
+                ms(self.total),
+            )
+        }
+    }
+
+    /// [`wrap_frame`] until every line is wrapped at `width`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn wrap_frames(
+        wrapper: &mut TextWrapper,
+        width: Pixels,
+        top_line: usize,
+        cx: &mut App,
+    ) -> Frames {
+        let first = wrap_frame(wrapper, width, top_line, cx);
+        let mut frames = Frames {
+            first,
+            slowest: first,
+            total: first,
+            count: 1,
+        };
+        while wrapper.has_stale_rows() {
+            let frame = wrap_frame(wrapper, width, top_line, cx);
+            frames.slowest = frames.slowest.max(frame);
+            frames.total += frame;
+            frames.count += 1;
+        }
+        frames
+    }
+
+    /// The whole text wrapped at once at `width`, as before #4911.
+    #[cfg(target_os = "linux")]
+    fn full_wrap(wrapper: &mut TextWrapper, width: Pixels, cx: &mut App) -> std::time::Duration {
         let start = std::time::Instant::now();
         wrapper.set_wrap_width(Some(width), cx);
         start.elapsed()
@@ -3337,36 +3475,38 @@ mod tests {
                 wrapper.prepare_if_need(&text, cx);
                 println!("{family}: rows without wrapping: {:.0} ms", ms(start.elapsed()));
 
-                let first = wrap_frame(&mut wrapper, px(919.84), cx);
+                // The first layout shows the top of the text; the width changes, the middle.
+                let frames = wrap_frames(&mut wrapper, px(919.84), 0, cx);
                 println!(
-                    "{family}: first layout None -> 919.84: {:.0} ms, {} rows",
-                    ms(first),
+                    "{family}: first layout None -> 919.84: {frames}, {} rows",
                     wrapper.len()
                 );
+                let middle = wrapper.lines_count() / 2;
                 for (from, to) in [(919.84, 914.24), (914.24, 919.84), (919.84, 769.44)] {
-                    let frame = wrap_frame(&mut wrapper, px(to), cx);
-                    println!(
-                        "{family}: {from} -> {to}: {:.0} ms, {} rows",
-                        ms(frame),
-                        wrapper.len()
-                    );
+                    let frames = wrap_frames(&mut wrapper, px(to), middle, cx);
+                    println!("{family}: {from} -> {to}: {frames}, {} rows", wrapper.len());
                 }
 
                 // A drag: ten width changes in a row, one per frame, from 919.84.
+                wrap_frames(&mut wrapper, px(919.84), middle, cx);
                 let mut width = 919.84_f32;
-                wrap_frame(&mut wrapper, px(width), cx);
                 let mut slowest = Duration::ZERO;
-                let mut total = Duration::ZERO;
                 for _ in 0..10 {
                     width -= 3.;
-                    let frame = wrap_frame(&mut wrapper, px(width), cx);
-                    slowest = slowest.max(frame);
-                    total += frame;
+                    slowest = slowest.max(wrap_frame(&mut wrapper, px(width), middle, cx));
                 }
+                let frames = wrap_frames(&mut wrapper, px(width), middle, cx);
                 println!(
-                    "{family}: drag of 10 width changes from 919.84 by -3 px: slowest frame {:.0} ms, total {:.0} ms, {} rows",
+                    "{family}: drag of 10 width changes from 919.84 by -3 px: slowest frame {:.1} ms; then {frames}, {} rows",
                     ms(slowest),
-                    ms(total),
+                    wrapper.len()
+                );
+
+                // What the callers that still wrap at once (auto grow, `prewrap`) pay.
+                let full = full_wrap(&mut wrapper, px(769.44), cx);
+                println!(
+                    "{family}: whole text at once {width} -> 769.44: {:.0} ms, {} rows",
+                    ms(full),
                     wrapper.len()
                 );
             });
@@ -3458,6 +3598,16 @@ mod large_prose_timing {
                     t.elapsed(),
                     wrapper.len()
                 );
+            }
+            // The same widths a frame at a time, as `TextElement` prepaint wraps them, with the
+            // middle of the text on screen.
+            let mut frames_wrapper = TextWrapper::new(gpui::font(family.clone()), px(14.), None);
+            frames_wrapper.set_default_text(&rope);
+            frames_wrapper.prepare_if_need(&rope, cx);
+            let middle = frames_wrapper.lines_count() / 2;
+            for width in [919.84, 914.24, 919.84, 769.44, 770.44] {
+                let frames = super::tests::wrap_frames(&mut frames_wrapper, px(width), middle, cx);
+                eprintln!("per frame {width}: {frames}, rows {}", frames_wrapper.len());
             }
             eprintln!(
                 "monospace detected: {:?}",
