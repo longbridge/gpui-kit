@@ -317,6 +317,7 @@ Calendar:
   year_first:
     en: "false"
     ja: "true"
+    ko: "true"
     zh-CN: "true"
     zh-HK: "true"
     zh-TW: "true"
