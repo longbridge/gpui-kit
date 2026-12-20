@@ -499,6 +499,8 @@ pub struct TableState<D: TableDelegate> {
     /// The selected row, or with [`Self::multiple`] the lead row the
     /// keyboard moves from, selected or not.
     selected_row: Option<usize>,
+    /// The key of `selected_row` in single selection, to find the row again after the rows change.
+    selected_row_key: Option<SelectionKey>,
     /// The selected rows; used only with [`Self::multiple`].
     selection: SelectionModel,
     /// The row count `selection` last saw, to tell it when rows change.
@@ -563,6 +565,7 @@ where
             vertical_scroll_handle: UniformListScrollHandle::new(),
             selection_mode: SelectionMode::Row,
             selected_row: None,
+            selected_row_key: None,
             selection: SelectionModel::new(),
             selection_rows_count: 0,
             selection_events: cx.new(|_| SelectionEvents::new()),
@@ -798,6 +801,7 @@ where
     /// added or removed.
     fn rows_changed(&mut self, cx: &mut Context<Self>) {
         if !self.is_multiple() {
+            self.follow_selected_row_key(cx);
             return;
         }
         let rows_count = self.delegate.rows_count(cx);
@@ -808,6 +812,23 @@ where
             self.selection_events
                 .update(cx, SelectionEvents::emit_change);
         }
+    }
+
+    /// Silent on purpose: the user's selection did not change; a row that is gone stays hidden until its key returns.
+    fn follow_selected_row_key(&mut self, cx: &App) {
+        let Some(key) = self
+            .selected_row_key
+            .as_ref()
+            .filter(|_| self.selection_mode.is_row())
+        else {
+            return;
+        };
+        let rows = TableRows::new(&self.delegate, cx);
+        let at = |row: usize| rows.row_key(row).as_ref() == Some(key);
+        self.selected_row = self
+            .selected_row
+            .filter(|&row| row < rows.count && at(row))
+            .or_else(|| (0..rows.count).find(|&row| at(row)));
     }
 
     fn selection_changed(&mut self, changed: bool, repaint: bool, cx: &mut Context<Self>) {
@@ -1220,6 +1241,9 @@ where
         self.selection_mode = SelectionMode::Row;
         self.right_clicked_row = None;
         self.selected_row = Some(row_ix);
+        self.selected_row_key = (row_ix < self.delegate.rows_count(cx))
+            .then(|| self.delegate.row_key(row_ix, cx))
+            .flatten();
         if scroll {
             self.scroll_body_to_row(
                 row_ix,
@@ -1414,6 +1438,7 @@ where
         self.clear_rows(cx);
         self.selection_mode = SelectionMode::Row;
         self.selected_row = None;
+        self.selected_row_key = None;
         self.selected_col = None;
         self.selected_cell = None;
         cx.emit(TableEvent::ClearSelection);
@@ -5993,7 +6018,42 @@ mod tests {
         }
 
         #[gpui::test]
-        fn single_selection_reads_no_keys_and_emits_no_selection_events(cx: &mut TestAppContext) {
+        fn single_selection_follows_its_row_by_key_without_events(cx: &mut TestAppContext) {
+            let (table, selection_events, cx) =
+                open_table(cx, SelectDelegate::new(10, true), false);
+            let table_events = Rc::new(Cell::new(0));
+            let _subscription = cx.update(|_, cx| {
+                cx.subscribe(&table, {
+                    let table_events = table_events.clone();
+                    move |_, _: &TableEvent, _| table_events.set(table_events.get() + 1)
+                })
+            });
+            let events = || (table_events.get(), selection_events.get());
+            let reload = |cx: &mut VisualTestContext, ids: Vec<u64>| {
+                act(cx, &table, |table, _, cx| {
+                    table.delegate_mut().ids = ids;
+                    table.refresh(cx);
+                });
+            };
+
+            act(cx, &table, |table, _, cx| table.set_selected_row(3, cx));
+            let emitted = events();
+
+            reload(cx, (0..10).rev().collect());
+            table.read_with(cx, |table, _| assert_eq!(table.selected_row(), Some(6)));
+
+            reload(cx, vec![0, 1, 2, 4]);
+            table.read_with(cx, |table, _| assert_eq!(table.selected_row(), None));
+
+            reload(cx, vec![4, 3, 2]);
+            table.read_with(cx, |table, _| assert_eq!(table.selected_row(), Some(1)));
+            assert_eq!(events(), emitted, "following a row emits no event");
+        }
+
+        #[gpui::test]
+        fn single_selection_reads_a_key_only_when_selecting_and_emits_no_selection_events(
+            cx: &mut TestAppContext,
+        ) {
             let delegate = SelectDelegate::new(10, true);
             let key_calls = delegate.key_calls.clone();
             let (table, events, cx) = open_table(cx, delegate, false);
@@ -6018,8 +6078,8 @@ mod tests {
             });
             assert_eq!(
                 key_calls.get(),
-                0,
-                "a single selection never reads row keys"
+                2,
+                "a single selection reads one key per selection, none while painting"
             );
             assert_eq!(events.get(), 0);
 
