@@ -54,6 +54,8 @@ struct ActiveRecording {
 struct Runtime {
     transport: Transport,
     session: RefCell<Session>,
+    /// Windows opened while `session` was borrowed (a click that opens a window synchronously).
+    pending_windows: RefCell<Vec<AnyWindowHandle>>,
     recording: RefCell<Option<ActiveRecording>>,
     failed: Cell<bool>,
 }
@@ -90,7 +92,10 @@ pub(crate) fn is_running() -> bool {
 pub(crate) fn add_window(window: AnyWindowHandle) {
     RUNTIME.with(|runtime| {
         if let Some(runtime) = runtime.borrow().as_ref() {
-            runtime.session.borrow_mut().add_window(window);
+            match runtime.session.try_borrow_mut() {
+                Ok(mut session) => session.add_window(window),
+                Err(_) => runtime.pending_windows.borrow_mut().push(window),
+            }
         }
     });
 }
@@ -117,6 +122,7 @@ fn start(transport: Transport, cx: &mut App) -> Result<(), String> {
     let runtime = Rc::new(Runtime {
         transport,
         session: RefCell::new(Session::new()),
+        pending_windows: RefCell::default(),
         recording: RefCell::new(None),
         failed: Cell::new(false),
     });
@@ -221,11 +227,19 @@ fn spawn_socket(_: &std::path::Path, _: Sender<Request>) -> Result<(), String> {
 }
 
 impl Runtime {
+    fn session_mut(&self) -> std::cell::RefMut<'_, Session> {
+        let mut session = self.session.borrow_mut();
+        for window in self.pending_windows.borrow_mut().drain(..) {
+            session.add_window(window);
+        }
+        session
+    }
+
     async fn serve(self: Rc<Self>, incoming: Receiver<Request>, cx: &mut AsyncApp) {
         // The first window opens asynchronously after the driver starts.
         let started = Instant::now();
         while started.elapsed() < FIRST_WINDOW_TIMEOUT
-            && cx.update(|cx| self.session.borrow_mut().target_window(cx).is_err())
+            && cx.update(|cx| self.session_mut().target_window(cx).is_err())
         {
             cx.background_executor().timer(PUMP_INTERVAL).await;
         }
@@ -253,7 +267,7 @@ impl Runtime {
             Some(Err(error)) => return (error_line(&error), false),
             Some(Ok(command)) => command,
         };
-        let (reply, after) = match cx.update(|cx| self.session.borrow_mut().run(command, cx)) {
+        let (reply, after) = match cx.update(|cx| self.session_mut().run(command, cx)) {
             Ok(result) => result,
             Err(error) => return (error_line(&error), false),
         };
@@ -293,7 +307,7 @@ impl Runtime {
                     if let Some(remaining) = due.checked_sub(started.elapsed()) {
                         self.wait(window, remaining, cx).await;
                     }
-                    match cx.update(|cx| self.session.borrow_mut().run(step, cx)) {
+                    match cx.update(|cx| self.session_mut().run(step, cx)) {
                         Ok((_, After::Settle(window))) if ix + 1 == count => {
                             self.settle(window, cx).await
                         }
