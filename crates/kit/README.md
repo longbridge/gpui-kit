@@ -76,4 +76,19 @@ available without the feature: `.test_support()` keeps production render chains
 intact and returns the original element in normal builds. Snapshots read native
 accessibility properties without hand-supplied state. See [UI integration testing](TESTING.md) for usage.
 The independent `profiler` feature enables GPUI frame-event instrumentation and is off by default.
+
+The optional `hot-reload` feature lets you edit a view's `render` method
+without losing window state in a debug build of GPUI or GPUI Fast.
+Forward it in your application's `Cargo.toml`.
+
+```toml
+[features]
+hot-reload = ["gpui-kit/hot-reload"]
+```
+
+Install the [Dioxus CLI](https://github.com/DioxusLabs/dioxus/releases/tag/v0.7.10) and run
+`dx serve --desktop --hot-patch --addr 127.0.0.1 --features hot-reload`.
+The app runs code from the development server, so only use one you trust.
+Restart the app after changing a type's layout or startup code.
+
 See <https://gpui-kit.com> for the guides.
