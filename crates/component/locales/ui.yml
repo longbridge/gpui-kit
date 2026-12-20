@@ -775,6 +775,7 @@ Input:
     zh-TW: 全部取代
   Whole Word:
     en: Whole Word
+    fr: "Mot entier"
     ko: "단어 단위로 일치"
     pt-BR: "Palavra inteira"
     zh-CN: 全字匹配
@@ -1184,6 +1185,7 @@ Table:
     es: "Ordenar por %{column}, prioridad %{priority}"
     fr: "Trier par %{column}, priorité %{priority}"
     ko: "%{column} 기준으로 정렬, 우선순위 %{priority}"
+    pt-BR: "Ordenar por %{column}, prioridade %{priority}"
     uk: "Сортувати за: %{column}, пріоритет %{priority}"
     zh-CN: "按 %{column} 排序，优先级 %{priority}"
     zh-HK: "按 %{column} 排序，優先級 %{priority}"
