@@ -706,6 +706,25 @@ fn outdent_removes_a_partial_indent_or_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn block_indent_skips_the_line_a_selection_ends_at_the_start_of(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "one\ntwo\nthree");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("shift-down", cx);
+        window.press("shift-down", cx);
+        assert_eq!(state.read(cx).selected_range(), 0..8);
+        window.press("secondary-]", cx);
+        assert_eq!(state.read(cx).value(), "  one\n  two\nthree");
+        assert_eq!(state.read(cx).selected_range(), 2..12);
+        window.press("secondary-[", cx);
+        assert_eq!(state.read(cx).value(), "one\ntwo\nthree");
+        assert_eq!(state.read(cx).selected_range(), 0..8);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn word_and_document_movement_select_and_replace_across_lines(cx: &mut TestAppContext) {
     let value = "alpha beta\ngamma delta";
     let (handle, state) = editor(cx, "plaintext", value);

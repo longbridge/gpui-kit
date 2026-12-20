@@ -107,6 +107,14 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
         )
     }
 
+    /// Mirrors the row's own disabled state, so the list ignores clicks on a
+    /// disabled option and the arrow keys pass over it.
+    fn is_item_disabled(&self, ix: IndexPath, cx: &App) -> bool {
+        self.delegate
+            .item(ix)
+            .is_some_and(|item| !self.delegate.is_item_enabled(ix, item, cx))
+    }
+
     fn render_item(
         &mut self,
         ix: IndexPath,

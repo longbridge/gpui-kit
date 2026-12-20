@@ -1,16 +1,17 @@
 use crate::common;
 use gpui_kit::component::{
+    GlobalState,
     button::Button,
     input::{Copy, Input, InputState, SelectAll, Textarea, TextareaState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{AppMenuBar, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     text::{TextView, TextViewState},
 };
 use gpui_kit::test::{ClickOptions, TestAppContextExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, TouchPhase, Window,
-    WindowHandle, actions, base::Root, div, point, prelude::*, px, size,
+    InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Menu, MenuItem, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext,
+    TouchPhase, Window, WindowHandle, actions, base::Root, div, point, prelude::*, px, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -450,6 +451,166 @@ fn a_scrollable_menu_opens_on_its_checked_item(cx: &mut TestAppContext) {
         );
         window.render_frame(cx);
         assert_eq!(menu_item_top(window, 30), first_item_top + px(60.));
+    })
+    .unwrap();
+}
+
+/// 48 commands behind a context menu that shows about five at a time, with
+/// `checked` as a toggle that is on.
+struct CheckedCommands {
+    checked: usize,
+}
+impl Render for CheckedCommands {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.checked;
+        div()
+            .id("commands")
+            .test_support()
+            .size_full()
+            .context_menu(move |menu, _, _| {
+                (0..48).fold(menu.scrollable(true).max_h(px(160.)), |menu, ix| {
+                    menu.menu_with_check(format!("Command {ix}"), ix == checked, Box::new(Save))
+                })
+            })
+    }
+}
+
+/// A context menu holds commands, and its checks show toggles rather than a
+/// current value, so it opens on its first command however far down a checked
+/// one is.
+#[gpui_kit::test]
+fn a_scrollable_context_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|_| CheckedCommands { checked: 46 })
+    });
+    let handle: AnyWindowHandle = handle.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let top = menu_item_top(window, 0);
+        // A picker scrolls to its checked item by now.
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        assert!(menu.find(0usize).visible(), "{:?}", menu.find(0usize));
+        assert!(!menu.find(46usize).visible());
+        assert_eq!(menu_item_top(window, 0), top);
+    })
+    .unwrap();
+}
+
+/// A context menu whose first command opens a submenu of 48 commands that
+/// shows about five at a time, with `checked` as a toggle that is on.
+struct CheckedSubmenuCommands {
+    checked: usize,
+}
+impl Render for CheckedSubmenuCommands {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.checked;
+        div()
+            .id("commands")
+            .test_support()
+            .size_full()
+            .context_menu(move |menu, window, cx| {
+                menu.submenu("More", window, cx, move |menu, _, _| {
+                    (0..48).fold(menu.scrollable(true).max_h(px(160.)), |menu, ix| {
+                        menu.menu_with_check(format!("Command {ix}"), ix == checked, Box::new(Save))
+                    })
+                })
+            })
+    }
+}
+
+/// A submenu of a context menu holds commands too, so it opens on its first
+/// command rather than jumping to a checked one.
+#[gpui_kit::test]
+async fn a_scrollable_context_submenu_opens_on_its_first_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|_| CheckedSubmenuCommands { checked: 46 })
+    });
+    let handle: AnyWindowHandle = handle.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("popup-menu").hover(0usize, cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(1), |window, _| {
+        window.try_find("submenu").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        // A picker scrolls to its checked item by now.
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let submenu = window.within("submenu");
+        assert!(submenu.find(0usize).visible(), "{:?}", submenu.find(0usize));
+        assert!(!submenu.find(46usize).visible());
+    })
+    .unwrap();
+}
+
+/// A menu bar whose only menu has 48 commands, with `checked` as a toggle
+/// that is on. The menu grows past the item count that makes a menu scroll.
+struct CheckedMenuBar {
+    menu_bar: Entity<AppMenuBar>,
+}
+impl Render for CheckedMenuBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.menu_bar.clone())
+    }
+}
+
+/// A menu bar menu holds commands, and its checks show toggles, so it opens
+/// on its first command, as native menu bar menus do.
+#[gpui_kit::test]
+fn a_long_menu_bar_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let items: Vec<_> = (0..48)
+            .map(|ix| MenuItem::action(format!("Command {ix}"), Save).checked(ix == 46))
+            .collect();
+        let menu = Menu::new("View").items(items);
+        GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+    });
+
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|cx| CheckedMenuBar {
+            menu_bar: AppMenuBar::new(cx),
+        })
+    });
+    let handle: AnyWindowHandle = handle.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let top = menu_item_top(window, 0);
+        // A picker scrolls to its checked item by now.
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        assert!(menu.find(0usize).visible(), "{:?}", menu.find(0usize));
+        assert!(!menu.find(46usize).visible());
+        assert_eq!(menu_item_top(window, 0), top);
     })
     .unwrap();
 }

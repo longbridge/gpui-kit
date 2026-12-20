@@ -31,6 +31,21 @@ pub(crate) fn init(cx: &mut App) {
 /// Where a trigger is, as last painted, for the keyboard to open its menu.
 pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
 
+/// Open the menu of `trigger` from the keyboard at `at`, a window position inside it, as a right click there would.
+/// Whether it had been painted, and so could be opened.
+pub(crate) fn open_at_position(
+    trigger: &KeyboardTrigger,
+    at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(trigger) = trigger.borrow().clone() else {
+        return false;
+    };
+    open_menu(&trigger, at, window, cx);
+    true
+}
+
 /// Open the menu of `trigger` from the keyboard, at its bottom start corner
 /// (a pixel up, inside it: the trigger that holds the position draws the
 /// menu). Whether it had been painted, and so could be opened.
@@ -617,6 +632,9 @@ fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window
             }
             let trigger_focus_handle = shared_state.borrow().trigger_focus_handle.clone();
             menu.update(cx, |menu, cx| {
+                // Its checks are toggles, not a value to open on: keep the
+                // first command in view.
+                menu.set_opens_on_checked_item(false);
                 menu.set_trigger_focus(trigger_focus_handle, cx);
                 menu.set_previous_focus(previous_focus_handle, cx);
             });

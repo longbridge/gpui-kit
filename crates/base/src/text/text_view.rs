@@ -5018,6 +5018,135 @@ mod tests {
     }
 
     #[gpui::test]
+    fn links_are_tab_stops_activated_by_enter(cx: &mut TestAppContext) {
+        use std::sync::{Arc, Mutex};
+
+        struct LinkRoot {
+            text_view: Entity<TextViewState>,
+            clicks: Arc<Mutex<Vec<(SharedString, bool)>>>,
+        }
+
+        impl Render for LinkRoot {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div()
+                    .w(px(400.))
+                    .child(
+                        TextView::new(&self.text_view).on_link_click(move |url, event, _, _| {
+                            clicks
+                                .lock()
+                                .unwrap()
+                                .push((url.clone(), event.is_keyboard()));
+                        }),
+                    )
+            }
+        }
+
+        fn press_enter(cx: &mut VisualTestContext) {
+            let keystroke = cx.update(|_, cx| {
+                gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap()
+            });
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+
+        cx.update(crate::init);
+        let clicks = Arc::new(Mutex::new(Vec::new()));
+        let captured = clicks.clone();
+        let (root, cx) = cx.add_window_view(move |_, cx| LinkRoot {
+            text_view: cx.new(|cx| {
+                TextViewState::markdown(
+                    "See [first](https://a.example) and [second](https://b.example).\n\nThen [third](https://c.example).",
+                    cx,
+                )
+            }),
+            clicks,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+
+        for expected in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            press_enter(cx);
+            cx.run_until_parked();
+            assert_eq!(
+                captured.lock().unwrap().pop(),
+                Some((SharedString::from(expected), true))
+            );
+        }
+
+        // Shift-Tab walks back in reading order.
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        press_enter(cx);
+        assert_eq!(
+            captured.lock().unwrap().pop(),
+            Some((SharedString::from("https://b.example"), true))
+        );
+        // A mouse click on a link still opens it once.
+        captured.lock().unwrap().clear();
+        cx.simulate_click(point(px(40.), px(10.)), Modifiers::default());
+        assert_eq!(
+            captured.lock().unwrap().as_slice(),
+            &[(SharedString::from("https://a.example"), false)]
+        );
+        // The press keeps focus on the text, for selection and copy.
+        cx.update(|window, cx| {
+            let text_view = root.read(cx).text_view.read(cx).focus_handle.clone();
+            assert!(text_view.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn link_starting_a_wrapped_row_is_a_tab_stop(cx: &mut TestAppContext) {
+        struct Root(Entity<TextViewState>, Pixels);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(self.1).child(TextView::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        // One of these widths wraps the text right before a link.
+        for width in (30..160).step_by(3) {
+            let (_, cx) = cx.add_window_view(move |_, cx| {
+                Root(
+                    cx.new(|cx| {
+                        TextViewState::markdown(
+                            "aa bbb [one](https://a.example) cc [two](https://b.example) d [three](https://c.example)",
+                            cx,
+                        )
+                    }),
+                    px(width as f32),
+                )
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            let mut focused = Vec::new();
+            for _ in 0..3 {
+                cx.update(|window, cx| window.focus_next(cx));
+                focused.push(cx.update(|window, cx| window.focused(cx)));
+            }
+            focused.dedup();
+            assert_eq!(focused.len(), 3, "a link is missing at width {width}");
+            assert!(focused.iter().all(Option::is_some), "at width {width}");
+        }
+    }
+
+    #[gpui::test]
     fn link_handler_receives_button_and_modifiers(cx: &mut TestAppContext) {
         use std::sync::{Arc, Mutex};
 

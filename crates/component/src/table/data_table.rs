@@ -279,6 +279,7 @@ where
             .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            .on_action(window.listener_for(&self.state, TableState::action_show_context_menu))
             // Registered only for a multiple selection, so these keys keep
             // propagating from a single-selection table.
             .when(multiple, |this| {

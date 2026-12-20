@@ -121,6 +121,22 @@ pub use gpui_macros::{
 #[doc(hidden)]
 pub use crate as gpui;
 
+/// GPUI's prelude, with its derive macros resolved through the Kit.
+///
+/// GPUI's own prelude re-exports the derives from the GPUI crate, whose
+/// expansion names `::gpui`; a crate that depends only on the Kit has no such
+/// crate. The explicit re-exports below take precedence over the glob, so
+/// `#[derive(IntoElement)]` after `use gpui_kit::prelude::*;` uses the Kit's
+/// facade-aware macro while the traits stay GPUI's.
+pub mod prelude {
+    #[cfg(not(feature = "gpui-fast"))]
+    pub use ::gpui::prelude::*;
+    #[cfg(feature = "gpui-fast")]
+    pub use ::gpui_fast::prelude::*;
+
+    pub use crate::{IntoElement, Render, VisualContext};
+}
+
 /// Whether this build selected GPUI Fast. Crates layered on the Kit that keep
 /// a backend feature of their own check it at compile time to stay in step.
 #[doc(hidden)]

@@ -99,7 +99,8 @@ impl DisplayMap {
     }
 
     /// A number that changes whenever a buffer line may have taken different
-    /// display rows: an edit, a rewrap, a change of folds or of spacers.
+    /// display rows: an edit, a rewrap, a change of folds or of spacers. A wrap
+    /// width change rewraps over several frames, changing it on each.
     ///
     /// Compare versions for equality on the same map to invalidate cached
     /// queries. The counter can wrap; it is not a document revision or a count
@@ -553,6 +554,43 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Take `wrap_width` as the width to wrap at, leaving the buffer lines whose breaks may
+    /// change to [`Self::wrap_stale_lines`]. Until then they keep their rows, as estimates.
+    pub(crate) fn begin_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
+        self.wrap_map.begin_wrap_width(wrap_width, cx);
+        self.rebuild_fold_projection();
+    }
+
+    /// Whether some buffer line still waits to be wrapped at the current width.
+    pub(crate) fn has_stale_lines(&self) -> bool {
+        self.wrap_map.wrapper().has_stale_rows()
+    }
+
+    /// Whether some buffer line of `lines` still waits to be wrapped at the current width.
+    pub(crate) fn has_stale_lines_in(&self, lines: Range<usize>) -> bool {
+        self.wrap_map.wrapper().has_stale_rows_in(lines)
+    }
+
+    /// Wrap at the current width the buffer lines of `lines` that wait for it, in order, until
+    /// `deadline` passes, one line at least. Returns the line to continue from: `lines.end`
+    /// once none of `lines` waits.
+    pub(crate) fn wrap_stale_lines(
+        &mut self,
+        lines: Range<usize>,
+        deadline: Option<web_time::Instant>,
+        cx: &mut App,
+    ) -> usize {
+        let version = self.wrap_map.wrapper().version();
+        let next = self.wrap_map.wrap_stale_rows(lines, deadline, cx);
+        if self.wrap_map.wrapper().version() != version {
+            // Rows moved in place: the total alone may not show it.
+            self.fold_map
+                .mark_dirty_with_wrap_count(self.wrap_map.wrap_row_count());
+            self.rebuild_fold_projection();
+        }
+        next
+    }
+
     /// Set the wrapping indent for continuation lines.
     pub fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
         self.wrap_map.set_wrapping_indent(wrapping_indent, cx);
@@ -735,6 +773,9 @@ impl DisplayMap {
     }
 
     /// Get the wrap row count (before folding)
+    ///
+    /// While lines wait to be wrapped after a wrap width change, their rows
+    /// are estimates and the count may change on the next frames.
     #[inline]
     pub fn wrap_row_count(&self) -> usize {
         self.wrap_map.wrap_row_count()
