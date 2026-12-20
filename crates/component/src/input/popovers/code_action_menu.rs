@@ -6,8 +6,8 @@ use gpui::{
     Styled, StyledText, Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder,
     px, relative,
 };
-use gpui_base::TestSupportExt as _;
 pub(crate) use gpui_base::input::CodeActionItem;
+use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
 
 const MAX_MENU_WIDTH: Pixels = px(320.);
 const MAX_MENU_HEIGHT: Pixels = px(480.);
@@ -34,8 +34,19 @@ impl MenuDelegate {
         self.selected_ix = 0;
     }
 
+    /// The selected action, unless it is disabled: a disabled action is never
+    /// performed.
     fn selected_item(&self) -> Option<&Rc<CodeActionItem>> {
-        self.items.get(self.selected_ix)
+        self.items
+            .get(self.selected_ix)
+            .filter(|item| item.action.disabled.is_none())
+    }
+
+    /// The first action that can be performed.
+    fn first_enabled(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| item.action.disabled.is_none())
     }
 }
 
@@ -76,6 +87,14 @@ impl ParentElement for MenuItem {
 impl RenderOnce for MenuItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
+        // LSP keeps an action that cannot be performed now in the list, with
+        // the reason, so the user sees why it is not available.
+        let disabled_reason = item
+            .action
+            .disabled
+            .as_ref()
+            .map(|disabled| disabled.reason.clone());
+        let disabled = disabled_reason.is_some();
 
         let highlights = vec![];
 
@@ -86,15 +105,28 @@ impl RenderOnce for MenuItem {
             .text_xs()
             .line_height(relative(1.))
             .rounded(cx.theme().radius.half())
-            .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
-            .when(self.selected, |this| {
+            .hover(|this| {
+                if disabled {
+                    this
+                } else {
+                    this.bg(cx.theme().accent.opacity(0.8))
+                }
+            })
+            .when(disabled, |this| {
+                this.text_color(cx.theme().muted_foreground)
+            })
+            .when(self.selected && !disabled, |this| {
                 this.bg(cx.theme().tokens.accent)
                     .text_color(cx.theme().accent_foreground)
             })
             .child(
                 div().child(StyledText::new(item.action.title.clone()).with_highlights(highlights)),
             )
+            .when_some(disabled_reason, |this, reason| {
+                this.child(div().italic().child(reason))
+            })
             .children(self.children)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -105,6 +137,12 @@ impl ListDelegate for MenuDelegate {
 
     fn items_count(&self, _: usize, _: &gpui::App) -> usize {
         self.items.len()
+    }
+
+    fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
+        self.items
+            .get(ix.row)
+            .is_some_and(|item| item.action.disabled.is_some())
     }
 
     fn render_item(
@@ -277,7 +315,8 @@ impl CodeActionMenu {
         self.open = true;
         self.list.update(cx, |this, cx| {
             this.delegate_mut().set_items(items);
-            this.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            let first = this.delegate().first_enabled().map(IndexPath::new);
+            this.set_selected_index(first, window, cx);
         });
 
         cx.notify();

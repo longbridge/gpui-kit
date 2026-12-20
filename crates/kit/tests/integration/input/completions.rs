@@ -22,8 +22,8 @@ use gpui_kit::{
     test::{TestEventExt, TestWindowExt},
 };
 use lsp_types::{
-    CodeAction, CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit,
-    CompletionTriggerKind, Position, Range, TextEdit,
+    CodeAction, CodeActionDisabled, CompletionContext, CompletionItem, CompletionResponse,
+    CompletionTextEdit, CompletionTriggerKind, Position, Range, TextEdit,
 };
 
 use crate::common;
@@ -1462,6 +1462,112 @@ fn requesting_code_actions_again_replaces_the_open_menu(cx: &mut TestAppContext)
     fixture.press(CODE_ACTIONS, cx);
     fixture.press("enter", cx);
     assert_eq!(*provider.performed.borrow(), vec!["3..5".to_string()]);
+}
+
+/// Offers the titled actions; a title with a reason is disabled, as a server
+/// marks an action that cannot be applied now.
+struct DisabledActions {
+    actions: Vec<(&'static str, Option<&'static str>)>,
+    performed: RefCell<Vec<String>>,
+}
+
+impl DisabledActions {
+    fn new(actions: Vec<(&'static str, Option<&'static str>)>) -> Rc<Self> {
+        Rc::new(Self {
+            actions,
+            performed: RefCell::new(Vec::new()),
+        })
+    }
+}
+
+impl CodeActionProvider for DisabledActions {
+    fn id(&self) -> SharedString {
+        "disabled".into()
+    }
+
+    fn code_actions(
+        &self,
+        _: Entity<EditorState>,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<CodeAction>>> {
+        Task::ready(Ok(self
+            .actions
+            .iter()
+            .map(|(title, reason)| CodeAction {
+                title: (*title).into(),
+                disabled: reason.map(|reason| CodeActionDisabled {
+                    reason: reason.into(),
+                }),
+                ..Default::default()
+            })
+            .collect()))
+    }
+
+    fn perform_code_action(
+        &self,
+        _: Entity<EditorState>,
+        action: CodeAction,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<()>> {
+        self.performed.borrow_mut().push(action.title);
+        Task::ready(Ok(()))
+    }
+}
+
+fn disabled_action_fixture(cx: &mut TestAppContext, provider: Rc<DisabledActions>) -> Fixture {
+    let fixture = Fixture::new(cx);
+    fixture.state.update(cx, |state, _| {
+        state.lsp_mut().completion_provider = None;
+        state.lsp_mut().code_action_providers = vec![provider];
+    });
+    fixture.input("value", cx);
+    fixture
+}
+
+#[gpui_kit::test]
+fn disabled_code_actions_are_passed_over_and_never_performed(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Rename", None),
+        ("Inline variable", Some("No variable at the cursor")),
+        ("Organize imports", None),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    // The menu opens on the first action that can be performed.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("enter", cx);
+    assert_eq!(*provider.performed.borrow(), vec!["Rename".to_string()]);
+
+    // Down passes over the disabled action below it.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert_eq!(
+        *provider.performed.borrow(),
+        vec!["Rename".to_string(), "Organize imports".to_string()]
+    );
+    fixture.assert_editor("value", cx);
+}
+
+#[gpui_kit::test]
+fn enter_performs_nothing_when_every_code_action_is_disabled(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Inline variable", Some("No variable at the cursor")),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert!(provider.performed.borrow().is_empty());
+    fixture.press("escape", cx);
+    fixture.assert_editor("value", cx);
 }
 
 #[gpui_kit::test]
