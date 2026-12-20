@@ -29,6 +29,7 @@ pub struct Switch {
     children: SmallVec<[AnyElement; 2]>,
     on_change: Option<ChangeHandler>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     tab_index: isize,
     tab_stop: bool,
     provided_focus_handle: Option<FocusHandle>,
@@ -253,6 +254,7 @@ impl Switch {
             children: SmallVec::new(),
             on_change: None,
             accessibility_label: None,
+            accessibility_id: None,
             tab_index: 0,
             tab_stop: true,
             provided_focus_handle: None,
@@ -304,6 +306,13 @@ impl Switch {
     /// whenever it is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients
+    /// (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -372,6 +381,9 @@ impl RenderOnce for Switch {
             })
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
+            })
+            .when_some(self.accessibility_id, |this, id| {
+                this.accessibility_id(id)
             })
             // Keep the current focus in the dispatch tree when activation
             // disables this control, so Tab can still leave in either direction.
@@ -743,5 +755,49 @@ mod tests {
         assert!(!disabled.supports_action(accesskit::Action::Click));
         assert!(!enabled.is_disabled());
         assert!(disabled.is_disabled());
+    }
+
+    #[gpui::test]
+    fn accessibility_exposes_the_author_provided_id(cx: &mut TestAppContext) {
+        type Captured = Arc<Mutex<Option<(accesskit::Node, accesskit::Node)>>>;
+
+        struct IdProbe {
+            captured: Captured,
+        }
+
+        impl Render for IdProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let captured = self.captured.clone();
+                canvas(
+                    move |_, window, cx| {
+                        let mut info = |switch: Switch| {
+                            let mut node = accesskit::Node::new(Role::Switch);
+                            switch
+                                .render(window, cx)
+                                .into_element()
+                                .write_a11y_info(&mut node);
+                            node
+                        };
+                        let with_id = info(
+                            Switch::new("with-id")
+                                .accessibility_id("airplane-mode")
+                                .accessibility_label("Airplane mode"),
+                        );
+                        let without_id = info(Switch::new("without-id"));
+                        *captured.lock().unwrap() = Some((with_id, without_id));
+                    },
+                    |_, _, _, _| {},
+                )
+            }
+        }
+
+        let captured: Captured = Arc::new(Mutex::new(None));
+        let result = captured.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| IdProbe { captured });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (with_id, without_id) = result.lock().unwrap().take().unwrap();
+
+        assert_eq!(with_id.author_id(), Some("airplane-mode"));
+        assert_eq!(without_id.author_id(), None);
     }
 }

@@ -22,6 +22,7 @@ pub struct Switch {
     label: Option<Text>,
     /// The announced name, when the visible label is not it.
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     label_side: Side,
     on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     size: Size,
@@ -43,6 +44,7 @@ impl Switch {
             disabled: false,
             label: None,
             accessibility_label: None,
+            accessibility_id: None,
             on_click: None,
             label_side: Side::Right,
             size: Size::Medium,
@@ -85,6 +87,12 @@ impl Switch {
     /// whenever the switch is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients.
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -252,6 +260,9 @@ impl RenderOnce for Switch {
                 })
                 .when_some(accessibility_label, |this, label| {
                     this.accessibility_label(label)
+                })
+                .when_some(self.accessibility_id, |this, id| {
+                    this.accessibility_id(id)
                 })
                 .when_some(on_click, |this, on_click| {
                     this.on_change(move |next, _, window, cx| on_click(&next, window, cx))
