@@ -338,6 +338,7 @@ impl TabBar {
     fn render_indicator(
         &self,
         bounds_rc: &Option<Rc<RefCell<TabIndicatorBounds>>>,
+        corners: &StyleRefinement,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<(AnyElement, u64)> {
@@ -413,13 +414,15 @@ impl TabBar {
                         .h(inner_height)
                         .bg(cx.theme().tokens.background)
                         .rounded(inner_radius)
+                        .refine_style(corners)
                         .shadow(raised_shadow()),
                 ),
                 TabVariant::Pill => el.flex().items_center().child(
                     div()
                         .size_full()
                         .bg(cx.theme().tokens.primary)
-                        .rounded(cx.theme().radius_full()),
+                        .rounded(cx.theme().radius_full())
+                        .refine_style(corners),
                 ),
                 TabVariant::Underline => el.child(
                     div()
@@ -679,7 +682,13 @@ impl RenderOnce for TabBar {
         reveal.advance(window, cx);
 
         let padding_x = paddings.left;
-        let indicator = self.render_indicator(&bounds_rc, window, cx);
+        // The indicator takes the corners the caller set on the selected tab.
+        let selected_corners = self
+            .selected_index
+            .and_then(|ix| self.children.get_mut(ix))
+            .map(Tab::caller_corners)
+            .unwrap_or_default();
+        let indicator = self.render_indicator(&bounds_rc, &selected_corners, window, cx);
         let indicator_epoch = indicator.as_ref().map(|(_, epoch)| *epoch).unwrap_or(0);
         let mut indicator_element = indicator.map(|(el, _)| el);
         let indicator_ready = indicator_element.is_some();
