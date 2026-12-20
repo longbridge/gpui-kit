@@ -1344,6 +1344,32 @@ mod tests {
         );
     }
 
+    /// Every quad the frame drawn last painted.
+    ///
+    /// GPUI Fast paints the content of a rounded clip, such as the Segmented
+    /// bar, into a clip group of its own, whose quads
+    /// `Window::painted_quads` does not list.
+    fn painted_quads(window: &Window) -> Vec<gpui::Quad> {
+        #[cfg(feature = "gpui-fast")]
+        {
+            fn collect(scene: &gpui::Scene, quads: &mut Vec<gpui::Quad>) {
+                quads.extend_from_slice(&scene.quads);
+                // Clip groups have no tiles; tiled frames are scroll layers,
+                // painted in their own content space.
+                for frame in scene.layers.frames.iter().filter(|f| f.tile_size == 0) {
+                    if let Some(scene) = frame.content.scene() {
+                        collect(scene, quads);
+                    }
+                }
+            }
+            let mut quads = Vec::new();
+            collect(window.painted_scene(), &mut quads);
+            quads
+        }
+        #[cfg(not(feature = "gpui-fast"))]
+        window.painted_quads()
+    }
+
     /// The corners `.rounded(..)` sets on a selected tab reach the box that
     /// marks it selected, whether the tab paints it or the bar's sliding
     /// indicator does, and nothing in the tab keeps the variant's radius.
@@ -1354,7 +1380,7 @@ mod tests {
             let cx = show(cx, variant, None, build);
             let tab = cx.debug_bounds("tab").expect("tab not rendered");
             let (scale, quads) =
-                cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+                cx.update(|window, _| (window.scale_factor(), painted_quads(window)));
             let tab = tab.scale(scale);
             let slack = ScaledPixels(1.);
             let rounded: Vec<_> = quads
