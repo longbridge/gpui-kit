@@ -33,6 +33,10 @@ component = ["dep:gpui-component"]
 assets = ["dep:gpui-kit-assets"]
 # GPUI's test harness, native-platform rendering, and Kit UI test helpers.
 test-support = ["gpui?/test-support", "gpui_platform?/test-support", "gpui-base/test-support", "gpui-component?/test-support", "gpui-fast?/test-support", "gpui-fast-platform?/test-support"]
+# `gpui_kit::driver`: drive the application's real windows in-process from a
+# script or a local socket (input, screenshots, recordings) for verification.
+# It starts only in debug builds and only when `GPUI_KIT_DRIVER` is set.
+driver = ["test-support", "dep:anyhow", "dep:image", "dep:serde_json", "dep:smol", "dep:objc2", "dep:objc2-app-kit"]
 # Frame-event instrumentation remains opt-in for performance builds.
 profiler = ["gpui?/profiler", "gpui-fast?/profiler"]
 inspector = ["gpui?/inspector", "gpui-base/inspector", "gpui-component?/inspector", "gpui-fast?/inspector"]
@@ -90,6 +94,14 @@ gpui-fast = { workspace = true, optional = true }
 gpui-base.workspace = true
 gpui-component = { workspace = true, optional = true }
 gpui-kit-assets = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+serde_json = { workspace = true, optional = true }
+smol = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 gpui_platform = { workspace = true, optional = true }
@@ -105,6 +117,14 @@ gpui-fast = { workspace = true, features = ["test-support"] }
 jiff = "1.0"
 lsp-types.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
+
+[[example]]
+name = "driver_smoke"
+required-features = ["driver"]
 
 [[example]]
 name = "data_table_workflows"
@@ -127,3 +147,18 @@ name = "native_shutdown"
 # Run explicitly with `cargo test -p gpui-kit --test native_shutdown`.
 test = false
 harness = false
+
+[[test]]
+name = "driver_rendering"
+# Requires Metal (macOS) or WGPU (Linux); select explicitly with --test driver_rendering.
+test = false
+harness = false
+required-features = ["driver", "component", "assets"]
+
+[[test]]
+name = "driver_native"
+# Drives a real application in a child process; requires a macOS desktop session.
+# Run explicitly with `cargo test -p gpui-kit --features driver --test driver_native`.
+test = false
+harness = false
+required-features = ["driver", "component", "assets"]
