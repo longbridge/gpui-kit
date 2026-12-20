@@ -1449,13 +1449,19 @@ impl PopupMenu {
             );
 
         match item {
+            // A 2px row drawing a 1px line along its bottom. Square, so the
+            // line does not depend on the menu radius: a border as tall as its
+            // row is drawn whole without rounded corners, and only its lower
+            // half with them. A scroll container shrinks rows that allow it.
             PopupMenuItem::Separator => this
                 .presentational()
-                .h_auto()
+                .h(px(2.))
+                .flex_shrink_0()
                 .p_0()
                 .my_0p5()
                 .mx_neg_1()
-                .border_b(px(2.))
+                .rounded_none()
+                .border_b_1()
                 .border_color(cx.theme().border)
                 .disabled(true),
             PopupMenuItem::Label(label) => {
