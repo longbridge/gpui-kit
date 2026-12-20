@@ -11,7 +11,7 @@ use crate::{
     },
     h_flex,
     input::SelectAll,
-    menu::{ContextMenuExt, PopupMenu},
+    menu::{ContextMenuExt, KeyboardTrigger, PopupMenu, ShowContextMenu, open_at_position},
     scroll::{ScrollableMask, Scrollbar},
     v_flex,
 };
@@ -26,7 +26,11 @@ use gpui::{
 use rust_i18n::t;
 use smallvec::SmallVec;
 
+use super::stripe_fill::StripeFill;
 use super::*;
+
+/// How far in from the body's start edge the row menu of [`ShowContextMenu`] opens.
+const ROW_MENU_INSET: Pixels = px(32.);
 
 /// Grab room on each side of a resize handle's hairline, so the divider can be
 /// caught without pixel-hunting. Both halves of the band are this wide, so
@@ -502,6 +506,10 @@ pub struct TableState<D: TableDelegate> {
     selection_events: Entity<SelectionEvents>,
     selection_mode: SelectionMode,
     right_clicked_row: Option<usize>,
+    /// Where the row menu was painted last frame, for [`ShowContextMenu`] to open it at a row.
+    row_menu: KeyboardTrigger,
+    /// The row [`ShowContextMenu`] asked for; `right_clicked_row` would leave its highlight behind a keyboard menu.
+    row_menu_row: Option<usize>,
     right_clicked_cell: Option<(usize, usize)>,
     selected_col: Option<usize>,
     selected_cell: Option<(usize, usize)>,
@@ -559,6 +567,8 @@ where
             selection_rows_count: 0,
             selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_row: None,
+            row_menu: KeyboardTrigger::default(),
+            row_menu_row: None,
             right_clicked_cell: None,
             selected_col: None,
             selected_cell: None,
@@ -1236,6 +1246,69 @@ where
         self.right_clicked_cell
     }
 
+    /// Opens the selected row's menu at that row, scrolling it into view; without a selected row the action propagates.
+    pub(super) fn action_show_context_menu(
+        &mut self,
+        _: &ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self
+            .selected_row()
+            .filter(|row_ix| *row_ix < self.delegate.rows_count(cx))
+            .and_then(|row_ix| Some((row_ix, self.reveal_row(row_ix, cx)?)))
+            .is_some_and(|(row_ix, at)| {
+                self.row_menu_row = Some(row_ix);
+                open_at_position(&self.row_menu, at, window, cx)
+            });
+        if opened {
+            cx.notify();
+        } else {
+            self.row_menu_row = None;
+            cx.propagate();
+        }
+    }
+
+    /// Window position of the row near the body's start edge, after scrolling it into view at once: a deferred scroll
+    /// lands a frame too late to place the menu. `None` before the body is laid out.
+    fn reveal_row(&self, row_ix: usize, cx: &App) -> Option<Point<Pixels>> {
+        let handle = self.vertical_scroll_handle.0.borrow().base_handle.clone();
+        let body = handle.bounds();
+        if body.size.height <= px(0.) {
+            return None;
+        }
+        let row_height = self.options.size.table_row_height();
+        let frozen = self.frozen_row_count(cx);
+        let center = if let Some(list_ix) = row_ix.checked_sub(frozen) {
+            let (top, bottom) = (
+                row_height * list_ix as f32,
+                row_height * (list_ix + 1) as f32,
+            );
+            let offset = handle.offset();
+            let scrolled = -offset.y;
+            let y = if top < scrolled {
+                -top
+            } else if bottom > scrolled + body.size.height {
+                body.size.height - bottom
+            } else {
+                offset.y
+            }
+            .clamp(-handle.max_offset().y, px(0.));
+            handle.set_offset(point(offset.x, y));
+            body.top() + y + top + row_height / 2.
+        } else {
+            // A frozen row stays where it is, above the list.
+            body.top() - row_height * (frozen - row_ix) as f32 + row_height / 2.
+        };
+        let inset = ROW_MENU_INSET.min(body.size.width / 2.);
+        let x = if gpui_base::LayoutDirection::global(cx).is_rtl() {
+            body.right() - inset
+        } else {
+            body.left() + inset
+        };
+        Some(point(x, center))
+    }
+
     /// Set or clear the right-clicked row state.
     ///
     /// Pass `None` to clear — useful when opening a header context menu
@@ -1563,6 +1636,7 @@ where
     ) {
         self.right_clicked_row = row_ix;
         self.right_clicked_cell = None;
+        self.row_menu_row = None;
         cx.emit(TableEvent::RightClickedRow(row_ix));
     }
 
@@ -2343,10 +2417,9 @@ where
             return;
         }
 
-        // Stripe filler rows are rendered past the last row; never report them.
         let end = visible_range.end.clamp(items.start, items.end);
         let visible_range = visible_range.start.clamp(items.start, end)..end;
-        // A range wholly past the last item is stale; the list scrolls back next frame.
+        // A range wholly past the last item is stale; the uniform list clamps its own scroll offset in prepaint.
         if visible_range.is_empty() && !items.is_empty() {
             return;
         }
@@ -3444,13 +3517,11 @@ where
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_table_row(
         &mut self,
         row_ix: usize,
         rows_count: usize,
         scrollable_cols: Range<usize>,
-        columns_count: usize,
         is_filled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3467,168 +3538,135 @@ where
             is_selected
         };
         let row_height = self.options.size.table_row_height();
+        let is_last_row = row_ix + 1 == rows_count;
+        // A striped table's stripe fill draws the rule under an unfilled last row.
+        let need_render_border =
+            is_selected || !is_last_row || (!self.options.stripe && !is_filled);
 
-        if row_ix < rows_count {
-            let is_last_row = row_ix + 1 == rows_count;
-            let need_render_border = is_selected || !is_last_row || !is_filled;
-
-            let mut tr = self.delegate.render_tr(row_ix, window, cx);
-            let style = tr.style().clone();
-            // As with cell labels, only build the name when it can be read.
-            let label = if window.is_a11y_active() || cfg!(feature = "test-support") {
-                self.delegate.row_label(row_ix, cx)
-            } else {
-                None
-            };
-
-            tr.test_support()
-                .role(gpui::Role::Row)
-                // Row 0 is the header row.
-                .aria_row_index(row_ix + 1)
-                .when_some(label, |this, label| this.aria_label(label))
-                .aria_selected(is_selected)
-                // While the table has focus, the selected row (the lead of a
-                // multiple selection) is the focused node for assistive
-                // technology.
-                .when(is_lead && self.focus_handle.is_focused(window), |this| {
-                    this.aria_active_descendant()
-                })
-                .h_flex()
-                .w_full()
-                .h(row_height)
-                .when(need_render_border, |this| {
-                    this.border_b_1().border_color(cx.theme().table_row_border)
-                })
-                .when(is_stripe_row, |this| this.bg(cx.theme().tokens.table_even))
-                .refine_style(&style)
-                .hover(|this| {
-                    if is_selected || self.right_clicked_row == Some(row_ix) {
-                        this
-                    } else {
-                        this.bg(cx.theme().tokens.table_hover)
-                    }
-                })
-                .when(self.cell_selectable && self.row_header, |this| {
-                    this.child(self.render_row_header_cell(row_ix, false, cx))
-                })
-                .when(scrollable_cols.start > 0, |this| {
-                    this.child(self.render_fixed_cells(
-                        row_ix,
-                        0..scrollable_cols.start,
-                        ColumnFixed::Left,
-                        window,
-                        cx,
-                    ))
-                })
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .h_full()
-                        .overflow_hidden()
-                        .relative()
-                        .child(TableRowCells {
-                            view: cx.entity(),
-                            row_ix,
-                            scrollable_cols: scrollable_cols.clone(),
-                        })
-                        .child(self.delegate.render_last_empty_col(window, cx)),
-                )
-                .when(scrollable_cols.end < self.col_groups.len(), |this| {
-                    this.child(self.render_fixed_cells(
-                        row_ix,
-                        scrollable_cols.end..self.col_groups.len(),
-                        ColumnFixed::Right,
-                        window,
-                        cx,
-                    ))
-                })
-                // Row selected style
-                .when(is_selected, |this| {
-                    let bg = if cx.theme().list.active_highlight {
-                        cx.theme().tokens.table_active
-                    } else {
-                        cx.theme().tokens.accent
-                    };
-                    this.bg(bg)
-                })
-                // The lead of a multiple selection, outlined while the table
-                // has focus unless it is the only selected row.
-                .when(
-                    self.is_multiple()
-                        && is_lead
-                        && self.right_clicked_row != Some(row_ix)
-                        && !(is_selected
-                            && self
-                                .selection
-                                .selected_count(&TableRows::new(&self.delegate, cx))
-                                == 1)
-                        && self.focus_handle.is_focused(window),
-                    |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_1()
-                                .border_color(cx.theme().ring),
-                        )
-                    },
-                )
-                // Row right click row style
-                .when(self.right_clicked_row == Some(row_ix), |this| {
-                    this.border_color(gpui::transparent_white()).child(
-                        div()
-                            .top(if row_ix == 0 { px(0.) } else { px(-1.) })
-                            .left(px(0.))
-                            .right(px(0.))
-                            .bottom(px(-1.))
-                            .absolute()
-                            .border_1()
-                            .border_color(cx.theme().selection),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e, window, cx| {
-                        this.on_row_right_click(e, Some(row_ix), window, cx);
-                    }),
-                )
-                .on_click(cx.listener(move |this, e, window, cx| {
-                    this.on_row_left_click(e, row_ix, window, cx);
-                }))
-                .into_any_element()
+        let mut tr = self.delegate.render_tr(row_ix, window, cx);
+        let style = tr.style().clone();
+        // As with cell labels, only build the name when it can be read.
+        let label = if window.is_a11y_active() || cfg!(feature = "test-support") {
+            self.delegate.row_label(row_ix, cx)
         } else {
-            let cols_width = self
-                .col_origins
-                .get(columns_count.min(self.col_groups.len()))
-                .copied()
-                .unwrap_or(px(0.));
+            None
+        };
 
-            // Render fake rows to fill the rest table space
-            self.delegate
-                .render_tr(row_ix, window, cx)
-                .h_flex()
-                .w_full()
-                .h(row_height)
-                .border_b_1()
-                .border_color(cx.theme().table_row_border)
-                .when(is_stripe_row, |this| this.bg(cx.theme().tokens.table_even))
-                .when(self.cell_selectable && self.row_header, |this| {
-                    // Render empty row header cell for fake rows
+        tr.test_support()
+            .role(gpui::Role::Row)
+            // Row 0 is the header row.
+            .aria_row_index(row_ix + 1)
+            .when_some(label, |this, label| this.aria_label(label))
+            .aria_selected(is_selected)
+            // While the table has focus, the selected row (the lead of a
+            // multiple selection) is the focused node for assistive
+            // technology.
+            .when(is_lead && self.focus_handle.is_focused(window), |this| {
+                this.aria_active_descendant()
+            })
+            .h_flex()
+            .w_full()
+            .h(row_height)
+            .when(need_render_border, |this| {
+                this.border_b_1().border_color(cx.theme().table_row_border)
+            })
+            .when(is_stripe_row, |this| this.bg(cx.theme().tokens.table_even))
+            .refine_style(&style)
+            .hover(|this| {
+                if is_selected || self.right_clicked_row == Some(row_ix) {
+                    this
+                } else {
+                    this.bg(cx.theme().tokens.table_hover)
+                }
+            })
+            .when(self.cell_selectable && self.row_header, |this| {
+                this.child(self.render_row_header_cell(row_ix, false, cx))
+            })
+            .when(scrollable_cols.start > 0, |this| {
+                this.child(self.render_fixed_cells(
+                    row_ix,
+                    0..scrollable_cols.start,
+                    ColumnFixed::Left,
+                    window,
+                    cx,
+                ))
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .h_full()
+                    .overflow_hidden()
+                    .relative()
+                    .child(TableRowCells {
+                        view: cx.entity(),
+                        row_ix,
+                        scrollable_cols: scrollable_cols.clone(),
+                    })
+                    .child(self.delegate.render_last_empty_col(window, cx)),
+            )
+            .when(scrollable_cols.end < self.col_groups.len(), |this| {
+                this.child(self.render_fixed_cells(
+                    row_ix,
+                    scrollable_cols.end..self.col_groups.len(),
+                    ColumnFixed::Right,
+                    window,
+                    cx,
+                ))
+            })
+            // Row selected style
+            .when(is_selected, |this| {
+                let bg = if cx.theme().list.active_highlight {
+                    cx.theme().tokens.table_active
+                } else {
+                    cx.theme().tokens.accent
+                };
+                this.bg(bg)
+            })
+            // The lead of a multiple selection, outlined while the table
+            // has focus unless it is the only selected row.
+            .when(
+                self.is_multiple()
+                    && is_lead
+                    && self.right_clicked_row != Some(row_ix)
+                    && !(is_selected
+                        && self
+                            .selection
+                            .selected_count(&TableRows::new(&self.delegate, cx))
+                            == 1)
+                    && self.focus_handle.is_focused(window),
+                |this| {
                     this.child(
                         div()
-                            .w(px(40.))
-                            .h_full()
-                            .flex_shrink_0()
-                            .table_cell_size(self.options.size),
+                            .absolute()
+                            .inset_0()
+                            .border_1()
+                            .border_color(cx.theme().ring),
                     )
-                })
-                // The fake cells paint nothing, so a single spacer as wide as all
-                // the columns keeps the last empty column in place without laying
-                // out one element per column.
-                .child(div().flex_shrink_0().h_full().w(cols_width))
-                .child(self.delegate.render_last_empty_col(window, cx))
-                .into_any_element()
-        }
+                },
+            )
+            // Row right click row style
+            .when(self.right_clicked_row == Some(row_ix), |this| {
+                this.border_color(gpui::transparent_white()).child(
+                    div()
+                        .top(if row_ix == 0 { px(0.) } else { px(-1.) })
+                        .left(px(0.))
+                        .right(px(0.))
+                        .bottom(px(-1.))
+                        .absolute()
+                        .border_1()
+                        .border_color(cx.theme().selection),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e, window, cx| {
+                    this.on_row_right_click(e, Some(row_ix), window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, e, window, cx| {
+                this.on_row_left_click(e, row_ix, window, cx);
+            }))
+            .into_any_element()
     }
 
     /// Render the body cells of the fixed columns `cols` pinned to `side`.
@@ -3698,23 +3736,6 @@ where
             .flex_shrink_0()
             .children(items)
             .children(self.render_fixed_cols_border(side, cx))
-    }
-
-    /// Calculate the extra rows needed to fill the table empty space when `stripe` is true.
-    fn calculate_extra_rows_needed(
-        &self,
-        total_height: Pixels,
-        actual_height: Pixels,
-        row_height: Pixels,
-    ) -> usize {
-        let mut extra_rows_needed = 0;
-
-        let remaining_height = total_height - actual_height;
-        if remaining_height > px(0.) {
-            extra_rows_needed = (remaining_height / row_height).floor() as usize;
-        }
-
-        extra_rows_needed
     }
 
     #[inline]
@@ -3813,7 +3834,6 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.measure(window, cx);
 
-        let columns_count = self.delegate.columns_count(cx);
         let scrollable_cols = self.scrollable_cols();
         let rows_count = self.delegate.rows_count(cx);
         let loading = self.delegate.loading(cx);
@@ -3844,15 +3864,18 @@ where
         let frozen_height = row_height * frozen_rows as f32;
         let scrollable_rows = rows_count - frozen_rows;
         let actual_height = row_height * scrollable_rows as f32;
-        let extra_rows_count =
-            self.calculate_extra_rows_needed(total_height, actual_height, row_height);
-        let render_rows_count = if self.options.stripe {
-            scrollable_rows + extra_rows_count
-        } else {
-            scrollable_rows
-        };
         let has_right_click = self.right_clicked_row.is_some() || self.right_clicked_cell.is_some();
         let is_filled = total_height > Pixels::ZERO && total_height <= actual_height;
+        let stripe_fill = (self.options.stripe && scrollable_rows > 0).then(|| {
+            let last_ix = rows_count - 1;
+            StripeFill {
+                stripe: cx.theme().tokens.table_even,
+                rule: cx.theme().table_row_border,
+                first_row: frozen_rows,
+                last_row_has_rule: self.is_row_selected(last_ix, cx)
+                    || self.right_clicked_row == Some(last_ix),
+            }
+        });
 
         let loading_view = if loading {
             Some(
@@ -3912,7 +3935,6 @@ where
                                 row,
                                 rows_count,
                                 scrollable_cols.clone(),
-                                columns_count,
                                 is_filled,
                                 window,
                                 cx,
@@ -3941,7 +3963,11 @@ where
             .context_menu({
                 let view = cx.entity();
                 move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
-                    if let Some(row_ix) = view.read(cx).right_clicked_row {
+                    // The keyboard's request is for the menu being built now, and wins over an older right click.
+                    let row_ix = view.update(cx, |table, _| {
+                        table.row_menu_row.take().or(table.right_clicked_row)
+                    });
+                    if let Some(row_ix) = row_ix {
                         view.update(cx, |menu, cx| {
                             menu.delegate_mut().context_menu(row_ix, this, window, cx)
                         })
@@ -3951,9 +3977,10 @@ where
                 }
             })
             .map(|this| {
+                self.row_menu = this.keyboard_trigger();
                 if rows_count == 0 {
                     this.children(empty_view)
-                } else if render_rows_count > 0 {
+                } else if scrollable_rows > 0 {
                     this.child(
                         h_flex()
                             .id("table-body")
@@ -3963,7 +3990,7 @@ where
                             .child(
                                 uniform_list(
                                     "table-uniform-list",
-                                    render_rows_count,
+                                    scrollable_rows,
                                     cx.processor(
                                         move |table, visible_range: Range<usize>, window, cx| {
                                             if frozen_rows == 0 {
@@ -3985,29 +4012,17 @@ where
                                                 cx,
                                             );
 
-                                            if scrollable_rows > 0
-                                                && visible_range.start >= rows_count
-                                            {
-                                                table.scroll_to_row(
-                                                    rows_count.saturating_sub(1),
-                                                    cx,
-                                                );
-                                            }
-
                                             let mut items = Vec::with_capacity(
                                                 visible_range
                                                     .end
                                                     .saturating_sub(visible_range.start),
                                             );
 
-                                            // Render fake rows to fill the table
                                             visible_range.for_each(|row_ix| {
-                                                // Render real rows for available data
                                                 items.push(table.render_table_row(
                                                     row_ix,
                                                     rows_count,
                                                     scrollable_cols.clone(),
-                                                    columns_count,
                                                     is_filled,
                                                     window,
                                                     cx,
@@ -4022,6 +4037,10 @@ where
                                 .size_full()
                                 .with_sizing_behavior(ListSizingBehavior::Auto)
                                 .track_scroll(&self.vertical_scroll_handle)
+                                .map(|rows| match stripe_fill {
+                                    Some(fill) => rows.with_decoration(fill),
+                                    None => rows,
+                                })
                                 .map(|rows| {
                                     gpui_base::ScrollBounce::new(
                                         "table-scroll-bounce",
@@ -4299,6 +4318,95 @@ mod tests {
         });
     }
 
+    gpui::actions!(table_test, [Noop]);
+
+    /// Remembers the row its context menu was last built for.
+    #[derive(Default)]
+    struct RowMenuDelegate {
+        last_row: Option<usize>,
+    }
+
+    impl TableDelegate for RowMenuDelegate {
+        fn columns_count(&self, _: &App) -> usize {
+            2
+        }
+
+        fn rows_count(&self, _: &App) -> usize {
+            40
+        }
+
+        fn column(&self, col_ix: usize, _: &App) -> Column {
+            Column::new(format!("c{col_ix}"), format!("Column {col_ix}")).width(px(100.))
+        }
+
+        fn context_menu(
+            &mut self,
+            row_ix: usize,
+            menu: PopupMenu,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> PopupMenu {
+            self.last_row = Some(row_ix);
+            menu.menu("Open", Box::new(Noop))
+        }
+
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct RowMenuTable(Entity<TableState<RowMenuDelegate>>);
+
+    impl Render for RowMenuTable {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).h(px(200.)).child(DataTable::new(&self.0))
+        }
+    }
+
+    /// Selects `selected`, with `frozen` leading rows frozen, and presses Shift+F10 in the table.
+    #[cfg(feature = "test-support")]
+    fn keyboard_menu_row(selected: usize, frozen: usize, cx: &mut TestAppContext) -> Option<usize> {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            RowMenuTable(cx.new(|cx| {
+                TableState::new(RowMenuDelegate::default(), window, cx).frozen_rows(frozen)
+            }))
+        });
+        let state = view.read_with(cx, |view, _| view.0.clone());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_row(selected, cx);
+                state.focus_handle(cx).focus(window, cx);
+            })
+        });
+        draw(cx);
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        draw(cx);
+        state.read_with(cx, |state, _| state.delegate.last_row)
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn shift_f10_opens_the_menu_of_the_selected_row(cx: &mut TestAppContext) {
+        assert_eq!(keyboard_menu_row(1, 0, cx), Some(1));
+        // A row out of view scrolls in first.
+        assert_eq!(keyboard_menu_row(30, 0, cx), Some(30));
+        // A frozen row sits above the list, and the rows below it keep their table index.
+        assert_eq!(keyboard_menu_row(0, 1, cx), Some(0));
+        assert_eq!(keyboard_menu_row(2, 1, cx), Some(2));
+    }
+
     struct WidthsDelegate;
 
     struct BounceDelegate;
@@ -4573,6 +4681,87 @@ mod tests {
         draw(cx);
         draw(cx);
         assert_eq!(panel.read_with(cx, |panel, _| panel.renders), renders);
+    }
+
+    struct StripedTable(Entity<TableState<ThreeRowsDelegate>>, Pixels);
+
+    impl Render for StripedTable {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(240.))
+                .h(self.1)
+                .child(DataTable::new(&self.0).stripe(true))
+        }
+    }
+
+    /// Growing a striped table fills the new height down to its bottom edge, with a cut-off last stripe.
+    #[gpui::test]
+    fn a_striped_table_is_filled_to_its_bottom_after_growing(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StripedTable(
+                cx.new(|cx| TableState::new(ThreeRowsDelegate, window, cx)),
+                px(200.),
+            )
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        // The first frame learns the table's height, the second fills it.
+        draw(cx);
+        draw(cx);
+        view.update(cx, |view, cx| {
+            view.1 = px(400.);
+            cx.notify();
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            let even = cx.theme().tokens.table_even.background;
+            let scale = window.scale_factor();
+            let bottom = window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == even)
+                .map(|quad| quad.bounds.bottom().0 / scale)
+                .fold(0., f32::max);
+            assert!(bottom >= 400., "the stripes end at {bottom}");
+        });
+    }
+
+    /// Frozen rows sit above the list, but they are rows of the table: the
+    /// stripes below the last row go on with the rows above them.
+    #[gpui::test]
+    fn the_stripes_below_the_rows_count_the_frozen_rows(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            StripedTable(
+                cx.new(|cx| TableState::new(ThreeRowsDelegate, window, cx).frozen_rows(1)),
+                px(400.),
+            )
+        });
+        // The first frame learns the table's height, the second fills it.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        // The list holds rows 1 and 2, so its fillers are rows 3, 4 and on.
+        let fillers: Vec<_> = (2..8)
+            .map(|ix| {
+                let selector: &'static str = Box::leak(format!("table-filler:{ix}").into());
+                (ix, cx.debug_bounds(selector).expect("a filler row"))
+            })
+            .collect();
+        cx.update(|window, cx| {
+            let even = cx.theme().tokens.table_even.background;
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            for (ix, bounds) in fillers {
+                let drawn = bounds.scale(scale);
+                let striped = quads
+                    .iter()
+                    .any(|quad| quad.bounds == drawn && quad.background == even);
+                assert_eq!(striped, (1 + ix) % 2 != 0, "filler {ix}");
+            }
+        });
     }
 
     impl TableDelegate for WidthsDelegate {

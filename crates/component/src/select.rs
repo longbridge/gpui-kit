@@ -1590,6 +1590,59 @@ mod tests {
         }
     }
 
+    struct DisabledOptionProbe {
+        state: gpui::Entity<SelectState<Vec<RemoteChoice>>>,
+    }
+
+    impl gpui::Render for DisabledOptionProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div().child(Select::new(&self.state).w(gpui::px(200.)))
+        }
+    }
+
+    /// A disabled option is disabled for the list too: a click on it is
+    /// ignored and the arrow keys pass over it, so the highlight never lands
+    /// on an option that cannot be chosen.
+    #[gpui::test]
+    fn the_list_passes_over_a_disabled_option(cx: &mut TestAppContext) {
+        use crate::{actions::SelectDown, list::ListDelegate as _};
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let choice = |value, unavailable| RemoteChoice {
+                value,
+                title: value,
+                unavailable,
+            };
+            let choices = vec![choice("a", false), choice("b", true), choice("c", false)];
+            DisabledOptionProbe {
+                state: cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(0)), window, cx)),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                let disabled: Vec<_> = (0..3)
+                    .map(|row| list.delegate().is_item_disabled(IndexPath::new(row), cx))
+                    .collect();
+                assert_eq!(disabled, [false, true, false]);
+
+                list.on_action_select_next(&SelectDown, window, cx);
+                assert_eq!(list.selected_index(), Some(IndexPath::new(2)));
+            })
+        });
+    }
+
     /// A page holding a select under retained views.
     #[cfg(feature = "gpui-fast")]
     mod retained {

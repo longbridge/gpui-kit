@@ -191,6 +191,26 @@ impl UndoManager {
         }
     }
 
+    /// Open an undo group for a caller that spans several events. The cursors are
+    /// recorded here because edits made inside an open bracket don't record their own,
+    /// so undo can only restore the cursors from the moment the group opened.
+    pub(super) fn begin_group(&mut self, selections: Vec<CursorSelection>) {
+        let outermost = self.transaction_depth == 0;
+        self.begin_transaction();
+        if outermost {
+            self.record_selections_before(selections);
+        }
+    }
+
+    /// Close the innermost group. Without an open one this does nothing, which is also
+    /// the case after `undo` or `redo` closed it.
+    pub(super) fn end_group(&mut self, selections: Vec<CursorSelection>) {
+        if self.transaction_depth == 1 {
+            self.record_selections_after(selections);
+        }
+        self.commit_transaction();
+    }
+
     /// Push one logical edit, which is one or more changes in application
     /// order, onto the undo stack.
     fn push_batch(&mut self, changes: Vec<Change>, intent: EditIntent) {

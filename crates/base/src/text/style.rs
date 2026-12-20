@@ -43,6 +43,8 @@ pub struct TextViewStyle {
     /// when `None`.
     table_row_hover: Option<Hsla>,
     is_dark: bool,
+    /// The highlight of strong (`**bold**`) runs, layered over bold weight.
+    strong: HighlightStyle,
 }
 
 impl PartialEq for TextViewStyle {
@@ -69,6 +71,7 @@ impl PartialEq for TextViewStyle {
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
+            && self.strong == other.strong
     }
 }
 
@@ -118,7 +121,23 @@ impl TextViewStyle {
             table_background: None,
             table_row_hover: None,
             is_dark,
+            strong: HighlightStyle::default(),
         }
+    }
+
+    /// Sets the highlight style for strong (`**bold**`) runs, applied over
+    /// the bold weight, e.g. a brighter color over a muted body.
+    ///
+    /// Inline code, highlight marks, and links are applied after it, so
+    /// `**[link](..)**` keeps the link color.
+    pub fn with_strong(mut self, style: HighlightStyle) -> Self {
+        self.strong = style;
+        self
+    }
+
+    /// The highlight style of strong runs.
+    pub(crate) fn strong_highlight(&self) -> HighlightStyle {
+        self.strong
     }
 
     /// Sets the default body-text color.

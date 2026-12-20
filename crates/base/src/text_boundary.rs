@@ -29,12 +29,19 @@ impl From<char> for CharacterKind {
 pub(crate) fn is_word_character(character: char) -> bool {
     character == '_'
         || character.is_ascii_alphanumeric()
-        || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
+        || is_latin_or_cyrillic_word_character(character)
         || is_hebrew_or_arabic_word_character(character)
         || is_greek_word_character(character)
         || is_devanagari_word_character(character)
         // Hangul jamo, compatibility jamo and syllables. Korean separates words with spaces.
         || matches!(character, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}')
+}
+
+/// Letters and combining marks of the Latin and Cyrillic blocks. Their signs,
+/// such as `×`, `÷` and `҂`, still break words.
+fn is_latin_or_cyrillic_word_character(character: char) -> bool {
+    matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
+        && (character.is_alphanumeric() || bidi_class(character) == BidiClass::NSM)
 }
 
 /// Letters, digits and combining marks (niqqud, harakat) of the Hebrew and Arabic
@@ -152,6 +159,12 @@ pub(crate) fn line_range_at(text: &str, offset: usize) -> Range<usize> {
     let end = text[offset..]
         .find('\n')
         .map_or(text.len(), |newline| offset + newline);
+    // A CRLF line ends before its `\r`, as a word selection treats it as a break.
+    let end = if text[start..end].ends_with('\r') {
+        end - 1
+    } else {
+        end
+    };
     start..end
 }
 
@@ -165,7 +178,7 @@ fn clip_offset_left(text: &str, offset: usize) -> usize {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::word_range_at;
+    use super::{line_range_at, word_range_at};
 
     /// The text, where a double-click lands (at the start of the first match, or
     /// at the end of the text for `None`), and the word it selects.
@@ -211,6 +224,38 @@ pub(crate) mod tests {
             let offset = text.find(clicked).unwrap();
             let actual = word_range_at(&text, offset).map(|range| &text[range]);
             assert_eq!(actual, Some(expected), "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn test_line_range_at_leaves_out_the_carriage_return_of_crlf() {
+        let text = "first\r\nsecond\r\n\r\nthird";
+        for (offset, expected) in [
+            (2, "first"),
+            (5, "first"),
+            (9, "second"),
+            (16, ""),
+            (18, "third"),
+        ] {
+            assert_eq!(&text[line_range_at(text, offset)], expected, "at {offset}");
+        }
+        // A carriage return inside a line is not a line ending.
+        assert_eq!(line_range_at("a\rb\nc", 0), 0..3);
+    }
+
+    #[test]
+    fn test_word_range_at_math_signs() {
+        for (text, clicked, expected) in [
+            ("1920×1080", "1920", "1920"),
+            ("1920×1080", "1080", "1080"),
+            ("6÷3", "6", "6"),
+            // Accented Latin and Cyrillic letters still join their words.
+            ("naïve café", "fé", "café"),
+            ("Ёлка ёж", "лка", "Ёлка"),
+        ] {
+            let offset = text.find(clicked).unwrap();
+            let actual = word_range_at(text, offset).map(|range| &text[range]);
+            assert_eq!(actual, Some(expected), "{text:?} at {offset}");
         }
     }
 

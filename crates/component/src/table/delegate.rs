@@ -134,7 +134,9 @@ pub trait TableDelegate: Sized + 'static {
 
     /// Render the row at the given row and column.
     ///
-    /// Not include the table head row.
+    /// Not include the table head row. Only called for rows below `rows_count`:
+    /// a striped table paints the stripes below the last row itself and never
+    /// asks for them.
     fn render_tr(
         &mut self,
         row_ix: usize,
@@ -280,7 +282,7 @@ pub trait TableDelegate: Sized + 'static {
     /// so you must check if there is more data to load or lock the loading state.
     fn load_more(&mut self, window: &mut Window, cx: &mut Context<TableState<Self>>) {}
 
-    /// Render the last empty column, default to empty.
+    /// Render the last empty column, default to empty. Only a row of `rows_count` gets one, never a stripe below them.
     fn render_last_empty_col(
         &mut self,
         window: &mut Window,
