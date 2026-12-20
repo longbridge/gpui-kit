@@ -664,6 +664,7 @@ impl TabGroupSkin {
         TabBar::new("tab-bar")
             .with_variant(variant)
             .track_scroll(&self.scroll_handle)
+            .menu_when_overflowing()
             .when(has_leading, |this| {
                 this.prefix(
                     h_flex()
@@ -2612,9 +2613,11 @@ mod tests {
         let start = first_left(cx);
         // The tab that runs off the 300px window: only its first few pixels
         // show before the bar's toolbar.
+        // The overflow menu button ends the strip.
+        let strip_end = cx.debug_bounds("tab-bar-menu").unwrap().left();
         let clipped = (0..8)
             .map(|ix| tab(cx, ix))
-            .find(|tab| tab.right() > px(300.))
+            .find(|tab| tab.right() > strip_end)
             .unwrap();
 
         cx.simulate_click(
@@ -3328,6 +3331,12 @@ mod tests {
         cx.update(|window, cx| crate::test_redraw(window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
+        // The overflow menu button appears once the strip is measured; the
+        // next frame keeps the tabs in place under the narrower strip.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            crate::test_redraw(window, cx);
+        });
 
         let tab = cx
             .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
@@ -3382,6 +3391,12 @@ mod tests {
         cx.update(|window, cx| crate::test_redraw(window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
+        // The overflow menu button appears once the strip is measured; the
+        // next frame keeps the tabs in place under the narrower strip.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            crate::test_redraw(window, cx);
+        });
 
         let tab = cx
             .debug_bounds(format!("{TAB_SELECTOR}-2").leak())

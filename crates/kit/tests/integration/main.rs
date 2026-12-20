@@ -42,6 +42,8 @@ mod disclosure;
 mod dock;
 #[cfg(all(feature = "driver", feature = "component"))]
 mod driver;
+#[cfg(all(feature = "test-support", feature = "gpui-fast", feature = "component"))]
+mod editor_a11y;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod environment;
 #[cfg(feature = "test-support")]

@@ -328,7 +328,7 @@ fn corner_notch_path(
 ///
 /// Dominance is decided per gesture, not per event: a precise (trackpad) delta
 /// locks onto the axis its gesture started on, so mid-swipe wobble cannot flip
-/// which mask consumes the events. Line deltas keep the per-event comparison.
+/// which mask consumes the events. Discrete deltas keep the per-event comparison.
 ///
 /// At the scroll edge the two axes differ, matching platform scrollers:
 /// a vertical mask hands the event over to the ancestor scroller (CSS
@@ -343,7 +343,7 @@ pub struct ScrollableMask<H: ScrollbarHandle + Clone = ScrollHandle> {
     axis: Axis,
     id: ElementId,
     scroll_handle: H,
-    /// Only turn a plain wheel's vertical lines into horizontal scrolling,
+    /// Only turn a plain wheel's vertical steps into horizontal scrolling,
     /// leaving every other event to the scroller below.
     vertical_wheel: bool,
     debug: Option<Hsla>,
@@ -364,7 +364,7 @@ impl<H: ScrollbarHandle + Clone> ScrollableMask<H> {
 
     /// Create a mask over a native horizontal scroller — one with
     /// `overflow_x_scroll` and a locked scroll axis, such as a strip of tabs —
-    /// that scrolls it sideways with a plain mouse wheel's vertical lines, the
+    /// that scrolls it sideways with a plain mouse wheel's vertical steps, the
     /// only axis such a wheel has.
     ///
     /// Once the scroller cannot move that way, the wheel goes on to the parent,
@@ -506,23 +506,24 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     }
 
                     let mut offset = scroll_handle.offset();
-                    let mut delta = event.delta.pixel_delta(line_height);
+                    let viewport = scroll_handle.viewport_bounds().size;
 
-                    // A plain mouse wheel's vertical lines move the scroller
-                    // sideways; once it is at its edge the parent scrolls
-                    // instead, as for a vertical mask.
+                    // A page moves the strip by its width after the axis is remapped.
+                    // Once it is at its edge the parent scrolls instead.
                     if vertical_wheel {
-                        let ScrollDelta::Lines(lines) = event.delta else {
-                            return;
+                        let (steps, unit) = match event.delta {
+                            ScrollDelta::Lines(lines) => (lines, line_height),
+                            #[cfg(feature = "gpui-fast")]
+                            ScrollDelta::Pages(pages) => (pages, viewport.width),
+                            ScrollDelta::Pixels(_) => return,
                         };
-                        if lines.x != 0. || lines.y == 0. || !lines.y.is_finite() {
+                        if steps.x != 0. || steps.y == 0. || !steps.y.is_finite() {
                             return;
                         }
-                        let axis_max = (scroll_handle.content_size().width
-                            - scroll_handle.viewport_bounds().size.width)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().width - viewport.width).max(px(0.));
                         let current = offset.x.clamp(-axis_max, px(0.));
-                        let new_offset = (current + delta.y).clamp(-axis_max, px(0.));
+                        let new_offset = (current + unit * steps.y).clamp(-axis_max, px(0.));
                         if new_offset == current {
                             return;
                         }
@@ -534,19 +535,20 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                         return;
                     }
 
+                    let mut delta = crate::event::wheel_pixels(event.delta, line_height, viewport);
+
                     // With nothing to scroll sideways, a swipe that moves
                     // vertically at all belongs to the parent scroller.
                     if is_horizontal
                         && !delta.y.is_zero()
-                        && scroll_handle.content_size().width
-                            <= scroll_handle.viewport_bounds().size.width
+                        && scroll_handle.content_size().width <= viewport.width
                     {
                         return;
                     }
 
                     // Lock the gesture to the axis it started on, so a diagonal
                     // trackpad swipe cannot flip which mask consumes it from one
-                    // event to the next. Line deltas carry no touch phase.
+                    // event to the next. Discrete deltas carry no touch phase.
                     if event.delta.precise() {
                         ongoing_scroll
                             .borrow_mut()
@@ -572,9 +574,8 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                         // transient overscroll would read as "room to scroll".
                         // `ScrollbarHandle` has no `max_offset`; recover it from
                         // the definition `content_size = viewport + max_offset`.
-                        let axis_max = (scroll_handle.content_size().height
-                            - scroll_handle.viewport_bounds().size.height)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().height - viewport.height).max(px(0.));
                         let current = offset.y.clamp(-axis_max, px(0.));
                         let new_offset = (current + delta.y).clamp(-axis_max, px(0.));
                         if new_offset == current {
@@ -594,9 +595,8 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     // is clamped for comparison only: the next offset must use
                     // the raw value, which may sit past the edge until prepaint.
                     if !delta.x.is_zero() {
-                        let axis_max = (scroll_handle.content_size().width
-                            - scroll_handle.viewport_bounds().size.width)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().width - viewport.width).max(px(0.));
                         let current = offset.x.clamp(-axis_max, px(0.));
                         let moved = (offset.x + delta.x).clamp(-axis_max, px(0.)) - current;
                         if moved.abs() >= CLAIM_EPSILON {
@@ -1439,6 +1439,23 @@ mod tests {
         // A delta that is no number does not move the strip.
         wheel(cx, ScrollDelta::Lines(point(0., f32::NAN)));
         assert_eq!(strip.offset().x, px(-200.));
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn page_wheel_uses_the_strip_width_before_chaining_to_the_parent(cx: &mut TestAppContext) {
+        let (cx, strip, page) = vertical_wheel_test(cx);
+        let down = ScrollDelta::Pages(point(0., -1.));
+
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-100.));
+        assert_eq!(page.offset().y, px(0.));
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-200.));
+        assert_eq!(page.offset().y, px(0.));
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-200.));
+        assert_eq!(page.offset().y, px(-60.));
     }
 
     #[gpui::test]
