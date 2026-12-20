@@ -31,6 +31,21 @@ pub(crate) fn init(cx: &mut App) {
 /// Where a trigger is, as last painted, for the keyboard to open its menu.
 pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
 
+/// Open the menu of `trigger` from the keyboard at `at`, a window position inside it, as a right click there would.
+/// Whether it had been painted, and so could be opened.
+pub(crate) fn open_at_position(
+    trigger: &KeyboardTrigger,
+    at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(trigger) = trigger.borrow().clone() else {
+        return false;
+    };
+    open_menu(&trigger, at, window, cx);
+    true
+}
+
 /// Open the menu of `trigger` from the keyboard, at its bottom start corner
 /// (a pixel up, inside it: the trigger that holds the position draws the
 /// menu). Whether it had been painted, and so could be opened.
