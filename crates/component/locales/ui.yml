@@ -1917,45 +1917,67 @@ TitleBar:
 Inspector:
   styles:
     en: Styles
+    fr: "Styles"
+    pt-BR: "Estilos"
     zh-CN: 样式
     zh-HK: 樣式
   accessibility:
     en: Accessibility
+    fr: "Accessibilité"
+    pt-BR: "Acessibilidade"
     zh-CN: 无障碍
     zh-HK: 無障礙
   role:
     en: Role
+    fr: "Rôle"
+    pt-BR: "Função"
     zh-CN: 角色
     zh-HK: 角色
   name:
     en: Name
+    fr: "Nom"
+    pt-BR: "Nome"
     zh-CN: 名称
     zh-HK: 名稱
   unlabeled:
     en: No explicit label
+    fr: "Aucun libellé explicite"
+    pt-BR: "Sem rótulo explícito"
     zh-CN: 未设置标签
     zh-HK: 未設定標籤
   focusable:
     en: Focusable
+    fr: "Peut recevoir le focus"
+    pt-BR: "Pode receber foco"
     zh-CN: 可获取焦点
     zh-HK: 可取得焦點
   focused:
     en: Focused
+    fr: "A le focus"
+    pt-BR: "Com foco"
     zh-CN: 已聚焦
     zh-HK: 已聚焦
   "yes":
     en: "Yes"
+    fr: "Oui"
+    pt-BR: "Sim"
     zh-CN: 是
     zh-HK: 是
   "no":
     en: "No"
+    fr: "Non"
+    pt-BR: "Não"
     zh-CN: 否
     zh-HK: 否
   inactive:
     en: Connect assistive technology to inspect the accessibility tree.
+    fr: "Activez une technologie d’assistance pour inspecter l’arbre d’accessibilité."
+    pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade."
     zh-CN: 请连接辅助技术以检查无障碍树。
     zh-HK: 請連接輔助技術以檢查無障礙樹。
   unmatched:
     en: No accessibility node matches this element.
+    fr: "Aucun nœud de l’arbre d’accessibilité ne correspond à cet élément."
+    pt-BR: "Nenhum nó da árvore de acessibilidade corresponde a este elemento."
     zh-CN: 无法找到与此元素匹配的无障碍节点。
     zh-HK: 無法找到與此元素相符的無障礙節點。
