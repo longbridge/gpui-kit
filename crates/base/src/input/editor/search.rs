@@ -13,6 +13,9 @@ use super::{
 pub struct SearchMatcher {
     text: Rope,
     pub query: Option<AhoCorasick>,
+    /// The query for a case-insensitive search that is not ASCII, which
+    /// `query` folds only for ASCII letters.
+    unicode_query: Option<regex::Regex>,
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
@@ -368,6 +371,7 @@ impl SearchMatcher {
         Self {
             text: "".into(),
             query: None,
+            unicode_query: None,
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
@@ -390,6 +394,12 @@ impl SearchMatcher {
             AhoCorasick::builder()
                 .ascii_case_insensitive(case_insensitive)
                 .build([query])
+                .expect("failed to build input search query")
+        });
+        self.unicode_query = (case_insensitive && !query.is_ascii()).then(|| {
+            regex::RegexBuilder::new(&regex::escape(query))
+                .case_insensitive(true)
+                .build()
                 .expect("failed to build input search query")
         });
         self.update_matches();
@@ -484,7 +494,22 @@ impl SearchMatcher {
 
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
-        if let Some(query) = &self.query {
+        if let Some(query) = &self.unicode_query {
+            let text = self.text.to_string();
+            let mut start = 0;
+            while let Some(found) = query.find_at(&text, start) {
+                let range = found.range();
+                if self.whole_word && !has_whole_word_boundaries(&text, &range) {
+                    // Look again from the next character, so this match does
+                    // not hide a later one that overlaps it.
+                    start =
+                        range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                start = range.end.max(range.start + 1);
+                ranges.push(range);
+            }
+        } else if let Some(query) = &self.query {
             let text = self.text.to_string();
             if self.whole_word {
                 // Filter overlapping matches before enforcing non-overlap, so an
@@ -677,6 +702,26 @@ mod tests {
 
         // The same boundaries hold when the query itself is non-ASCII.
         assert_eq!(whole_word_ranges("猫 猫猫 猫", "猫"), vec![0..3, 11..14]);
+    }
+
+    #[test]
+    fn case_insensitive_search_folds_non_ascii_letters() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("Привет привет ÄPFEL äpfel"));
+        matcher.update_query("ПРИВЕТ", true);
+        assert_eq!(matcher.len(), 2);
+        matcher.update_query("äpfel", true);
+        assert_eq!(matcher.len(), 2);
+
+        // A case-sensitive search still tells the cases apart.
+        matcher.update_query("привет", false);
+        assert_eq!(matcher.len(), 1);
+
+        // Whole-word search applies to these matches too.
+        matcher.update(&Rope::from("Été été étés"));
+        matcher.update_query("été", true);
+        matcher.set_whole_word(true);
+        assert_eq!(matcher.matched_ranges().as_ref(), &vec![0..5, 6..11]);
     }
 
     #[test]
