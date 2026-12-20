@@ -415,7 +415,7 @@ process.env.EDITOR; // 默认可读；其他变量要在 manifest 里列出
 
 ## 网络与安全标准 API
 
-全局 `fetch(url, options?)` 返回 promise，结果提供 `{ status, ok, url, text(), json(), arrayBuffer(), bytes() }`；响应体在被要求转成文本之前一直是字节，所以二进制下载经过 `arrayBuffer()` 不会走样。脚本没有自己设置 `User-Agent` 时，请求会带上 `User-Agent: gpui-shell/<version>`，因为有些 API 会拒绝没有它的请求。它的授权比原始网络更窄：每次请求与 redirect 都必须匹配声明的 HTTP host、method，以及精确 path 或 path prefix；HTTPS 永不降级到 HTTP，authorization 与调用方 header 也不会跨 origin。
+全局 `fetch(url, options?)` 返回 promise，结果提供 `{ status, ok, url, text(), json(), arrayBuffer(), bytes() }`；响应体在被要求转成文本之前一直是字节，所以二进制下载经过 `arrayBuffer()` 不会走样。脚本没有自己设置 `User-Agent` 时，请求会带上 `User-Agent: gpui-shell/<version>`，因为有些 API 会拒绝没有它的请求。它的授权比原始网络更窄：每次请求与 redirect 都必须匹配声明的 HTTP host、method，以及精确 path 或 path prefix，并按发出时的原样比较，所以含反斜杠或编码后的 `/`、`\`、`.`、`%`（`%2f`、`%5c`、`%2e`、`%25`）的路径不匹配任何授权；HTTPS 永不降级到 HTTP，authorization 与调用方 header 也不会跨 origin。
 
 `net.connect(host, port)` 与 `websocket` 模块具名导出的 `WebSocket.connect(url, { headers? })` 使用 `capabilities.network.hosts`。`WebSocket` 不会安装成浏览器全局，也不是构造器。Raw TCP 的 `read()` 返回 `Uint8Array`，到达 EOF 时返回 `null`，因此传输分块不会经过有损文本解码。WebSocket 支持文本与 `Uint8Array` 消息，并通过单一 actor 串行化写入；它不会跟随 redirect。Connect、handshake 与 write 操作都有 30 秒 timeout。每个 socket 同一时间只允许一个 outstanding `read()`；第二个会立即 reject，而不是与第一个争抢下一条消息。凭证 header 与握手控制 header 会被拒绝。Raw TCP 与 WebSocket 权限有意比 HTTP request grant 更宽。
 
