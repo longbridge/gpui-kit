@@ -12,6 +12,7 @@ extend-ignore-re = [
     'pt-BR: "Alteração atual"',
     'pt-BR: "Aceitar a atual"',
     'pt-BR: "Atual aceita"',
+    'pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade\."',
     # Valid Spanish translation of "Conflicts".
     'es: "Conflictos"',
     # Valid Danish translations.
@@ -24,6 +25,7 @@ extend-ignore-re = [
     'da: "Nulstil alle"',
     'da: "Giv %\{value\} ud af %\{max\}"',
     # Valid French translations.
+    'fr: "Aucun libellé explicite"',
     'fr: "Aucun paramètre correspondant"',
     'fr: "Noter %\{value\} sur %\{max\}"',
     'fr: "Diapositive %\{current\} sur %\{total\}"',
