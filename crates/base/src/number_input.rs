@@ -288,7 +288,8 @@ impl RenderOnce for NumberInput {
                 _ => None,
             };
             (
-                state.value().parse::<f64>().ok(),
+                // Read past a thousands-separator mask, as stepping does.
+                state.unmask_value().trim().parse::<f64>().ok(),
                 state.number_min,
                 state.number_max,
                 step,
@@ -618,6 +619,18 @@ mod tests {
             });
             let node = render_node(&state, window, cx);
             assert_eq!(node.numeric_value_step(), Some(0.5));
+
+            // A thousands-separator mask still reports the number it shows.
+            let state = cx.new(|cx| {
+                InputState::new(window, cx).mask_pattern(crate::input::MaskPattern::Number {
+                    separator: Some(','),
+                    fraction: Some(2),
+                })
+            });
+            state.update(cx, |state, cx| state.set_value("1234.56", window, cx));
+            assert_eq!(state.read(cx).value(), "1,234.56");
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value(), Some(1234.56));
         });
     }
 
