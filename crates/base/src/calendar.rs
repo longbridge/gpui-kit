@@ -1,7 +1,7 @@
 use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
-use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
+use crate::{LayoutDirection, LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
 use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
@@ -474,8 +474,12 @@ impl CalendarState {
         }
         let day = self.keyboard_day();
         let months = |n: i32| jiff::Span::new().months(n);
+        // The week rows run right to left in RTL, so the next day is on the left.
+        let rtl = LayoutDirection::global(cx).is_rtl();
         let target = match key {
+            "left" if rtl => day.tomorrow().ok(),
             "left" => day.yesterday().ok(),
+            "right" if rtl => day.yesterday().ok(),
             "right" => day.tomorrow().ok(),
             "up" => day.checked_sub(jiff::Span::new().days(7)).ok(),
             "down" => day.checked_add(jiff::Span::new().days(7)).ok(),
@@ -1063,6 +1067,29 @@ mod tests {
                 assert!(!s.handle_key("a", false, first, cx));
                 s.set_view(CalendarView::Month);
                 assert!(!s.handle_key("right", false, first, cx));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn calendar_arrow_keys_follow_the_mirrored_week_in_rtl(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            LayoutDirection::Rtl.set_global(cx);
+            state.update(cx, |s, cx| {
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                let first = Weekday::Sunday;
+                // The week runs right to left, so the next day is on the left.
+                assert!(s.handle_key("left", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+                assert!(s.handle_key("right", false, first, cx));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 14));
+                // Home and End still go to the week's first and last day.
+                assert!(s.handle_key("home", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Sunday);
+                assert!(s.handle_key("end", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Saturday);
             })
         });
     }
