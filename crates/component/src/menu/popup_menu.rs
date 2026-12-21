@@ -381,6 +381,9 @@ pub struct PopupMenu {
     /// Frames left to scroll the checked item into view on open. Zero once
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
+    /// True until the first draw.
+    /// On the first draw, a menu that opens on its checked item highlights it.
+    highlights_checked_item: bool,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     /// The side of its parent menu this submenu is on, as last drawn.
@@ -433,6 +436,7 @@ impl PopupMenu {
             scrollable: false,
             opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
+            highlights_checked_item: true,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
@@ -874,6 +878,7 @@ impl PopupMenu {
         // The measurements went with the items: let a checked item in the new
         // content be scrolled to, even if the old content spent the frames.
         menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
+        menu.highlights_checked_item = true;
         *self = f(menu, window, cx);
         cx.notify();
     }
@@ -1101,6 +1106,18 @@ impl PopupMenu {
                 self.scroll_to_checked_frames -= 1;
                 cx.notify();
             }
+        }
+    }
+
+    /// Highlight the checked item as the menu opens,
+    /// so the arrow keys move from the current value.
+    fn highlight_checked_item(&mut self) {
+        if !std::mem::take(&mut self.highlights_checked_item) || !self.opens_on_checked_item {
+            return;
+        }
+
+        if self.selected_index.is_none() {
+            self.selected_index = self.menu_items.iter().position(|item| item.is_checked());
         }
     }
 
@@ -1770,6 +1787,7 @@ impl Render for PopupMenu {
             }
         }
 
+        self.highlight_checked_item();
         self.scroll_to_checked_item(cx);
 
         let view = cx.entity();
@@ -2563,5 +2581,52 @@ mod tests {
                 menu.scroll_handle.offset()
             );
         });
+    }
+
+    fn fruit_menu(cx: &mut Context<PopupMenu>) -> PopupMenu {
+        PopupMenu::new(cx)
+            .menu_with_check("Apple", false, Box::new(CheckItem))
+            .menu_with_check("Banana", false, Box::new(CheckItem))
+            .menu_with_check("Cherry", true, Box::new(CheckItem))
+            .menu_with_check("Blueberry", false, Box::new(CheckItem))
+    }
+
+    fn selected_label(
+        menu: &Entity<PopupMenu>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<String> {
+        menu.read_with(cx, |menu, _| {
+            let ix = menu.selected_index?;
+            match &menu.menu_items[ix] {
+                PopupMenuItem::Item { label, .. } => Some(label.to_string()),
+                _ => None,
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn a_menu_that_opens_on_its_checked_item_highlights_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Cherry"));
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+    }
+
+    #[gpui::test]
+    fn a_menu_of_commands_opens_with_nothing_highlighted(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            let mut menu = fruit_menu(cx);
+            menu.set_opens_on_checked_item(false);
+            menu
+        });
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected_label(&menu, cx), None);
     }
 }
