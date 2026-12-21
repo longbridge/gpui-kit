@@ -387,8 +387,8 @@ impl Fixture {
 fn typing_opens_completion_and_enter_accepts_without_a_newline(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     fixture.start_completion(cx);
-    // Enter is the production menu-acceptance key. Tab is used for indentation
-    // and inline completion, so it is deliberately not treated as an alias.
+    // Enter accepts the open menu; Tab does too (see
+    // `tab_accepts_the_visible_completion`).
     fixture.press("enter", cx);
     fixture.assert_editor("print", cx);
     assert_eq!(fixture.provider.requests.borrow().len(), 1);
@@ -1194,13 +1194,13 @@ fn tab_indents_instead_of_accepting_popup_and_invalidates_its_response(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn tab_dismisses_visible_completion_without_accepting_it(cx: &mut TestAppContext) {
+fn tab_accepts_the_visible_completion(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     fixture.start_completion(cx);
     fixture.press("tab", cx);
-    fixture.assert_editor("p  ", cx);
+    fixture.assert_editor("print", cx);
     fixture.press("enter", cx);
-    fixture.assert_editor("p  \n", cx);
+    fixture.assert_editor("print\n", cx);
 }
 
 fn protection_invalidates_completion(cx: &mut TestAppContext, disabled: bool) {
