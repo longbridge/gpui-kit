@@ -294,12 +294,13 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 | Shift-click, `Shift` + `↑/↓` | Selects the range from the anchor, across sections |
 | ⌘-Shift-click | Adds the range to the selection |
 | ⌘A / Ctrl+A | Selects every item, including items added later |
+| `Home` / `End` | Selects only the first or last item, across sections |
 | `Escape` | Clears the selection |
 
-A disabled item is never selected. Clicks on it do nothing, the arrow keys
-pass over it, and Select All or a Shift range that spans it leaves it out, as
-in a macOS table view. Tell the list which items are disabled with
-`ListDelegate::is_item_disabled`, returning the same value you pass to
+A disabled item is never selected. Clicks on it do nothing, the arrow keys,
+`Home` and `End` pass over it, and Select All or a Shift range that spans it
+leaves it out, as in a macOS table view. Tell the list which items are disabled
+with `ListDelegate::is_item_disabled`, returning the same value you pass to
 `ListItem::disabled`. It runs once per visible item while painting, so keep it
 O(1):
 
