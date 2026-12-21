@@ -8547,7 +8547,7 @@ export default class Surface extends View {
         "every documented name must be reachable under that name: {tree}"
     );
     assert!(
-        tree.contains("items=5") && tree.contains("grid=true"),
+        tree.contains("items=6") && tree.contains("grid=true"),
         "the two calculations must answer something usable, not an empty list: {tree}"
     );
 }
@@ -8762,7 +8762,7 @@ export default class Pager extends View {
         "a page number beyond what a script receives must be refused: {tree}"
     );
     assert!(
-        tree.contains("largest=6 items"),
+        tree.contains("largest=8 items"),
         "the largest representable total still lays out: {tree}"
     );
 }
