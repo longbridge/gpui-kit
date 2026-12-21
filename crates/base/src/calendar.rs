@@ -452,10 +452,12 @@ impl CalendarState {
                 - self.current_month as i32;
             n >= 0 && (n as usize) < self.number_of_months.max(1)
         };
+        // Each candidate has to be on the visible page, so a moved-to day the
+        // view has since paged away from gives way to the selected day.
         self.focused_day
-            .or(self.date.start())
-            .or_else(|| Some(self.today()))
             .filter(visible)
+            .or_else(|| self.date.start().filter(visible))
+            .or_else(|| Some(self.today()).filter(visible))
             .unwrap_or(first)
     }
 
@@ -1077,6 +1079,28 @@ mod tests {
                 assert!(!s.handle_key("a", false, first, cx));
                 s.set_view(CalendarView::Month);
                 assert!(!s.handle_key("right", false, first, cx));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn calendar_keyboard_starts_from_the_selected_day_after_the_view_moves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                let first = Weekday::Sunday;
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+
+                // The app selects a day in another month: the view follows it,
+                // and the keyboard starts from it, not from the 1st.
+                s.apply_date(Date::Single(Some(civil::date(2026, 3, 10))));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 10));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 11));
             })
         });
     }
