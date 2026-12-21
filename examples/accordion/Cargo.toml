@@ -1,7 +1,7 @@
 [package]
 name = "accordion"
 description = "An Accordion with animated, keyboard accessible sections."
-version = "1.0.0"
+version = "1.1.0"
 publish = false
 edition.workspace = true
 
