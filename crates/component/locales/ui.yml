@@ -2032,3 +2032,98 @@ Inspector:
     zh-CN: 无法找到与此元素匹配的无障碍节点。
     zh-HK: 無法找到與此元素相符的無障礙節點。
     zh-TW: 沒有與此元素相符的無障礙節點。
+  tree:
+    en: Tree
+    zh-CN: 节点树
+    zh-HK: 節點樹
+    zh-TW: 節點樹
+  focus_order:
+    en: Focus order
+    zh-CN: 焦点顺序
+    zh-HK: 焦點順序
+    zh-TW: 焦點順序
+  active_descendant:
+    en: Active descendant
+    zh-CN: 活动后代
+    zh-HK: 活動後代
+    zh-TW: 作用中後代
+  active:
+    en: Active
+    zh-CN: 活动
+    zh-HK: 活動
+    zh-TW: 作用中
+  picked:
+    en: Picked
+    zh-CN: 已选取
+    zh-HK: 已選取
+    zh-TW: 已選取
+  empty_selection:
+    en: Pick an element or select a node below.
+    zh-CN: 请选取一个元素或在下方选择一个节点。
+    zh-HK: 請選取一個元素或在下方選擇一個節點。
+    zh-TW: 請選取一個元素或在下方選擇一個節點。
+  no_nodes:
+    en: No accessibility nodes in this window.
+    zh-CN: 此窗口中没有无障碍节点。
+    zh-HK: 此視窗中沒有無障礙節點。
+    zh-TW: 此視窗中沒有無障礙節點。
+  no_focusable_nodes:
+    en: No focusable nodes in this window.
+    zh-CN: 此窗口中没有可获取焦点的节点。
+    zh-HK: 此視窗中沒有可取得焦點的節點。
+    zh-TW: 此視窗中沒有可取得焦點的節點。
+  nodes_summary:
+    en: "%{count} nodes · %{focusable} focusable"
+    zh-CN: "%{count} 个节点 · %{focusable} 个可聚焦"
+    zh-HK: "%{count} 個節點 · %{focusable} 個可聚焦"
+    zh-TW: "%{count} 個節點 · %{focusable} 個可聚焦"
+  unlabeled_count:
+    en: "%{count} unlabeled"
+    zh-CN: "%{count} 个未标注"
+    zh-HK: "%{count} 個未標註"
+    zh-TW: "%{count} 個未標註"
+  value:
+    en: Value
+    zh-CN: 值
+    zh-HK: 值
+    zh-TW: 值
+  description:
+    en: Description
+    zh-CN: 描述
+    zh-HK: 描述
+    zh-TW: 描述
+  placeholder:
+    en: Placeholder
+    zh-CN: 占位符
+    zh-HK: 佔位符
+    zh-TW: 預留位置
+  shortcut:
+    en: Shortcut
+    zh-CN: 快捷键
+    zh-HK: 快速鍵
+    zh-TW: 快速鍵
+  expanded:
+    en: Expanded
+    zh-CN: 已展开
+    zh-HK: 已展開
+    zh-TW: 已展開
+  selected:
+    en: Selected
+    zh-CN: 已选中
+    zh-HK: 已選取
+    zh-TW: 已選取
+  toggled:
+    en: Toggled
+    zh-CN: 切换状态
+    zh-HK: 切換狀態
+    zh-TW: 切換狀態
+  actions:
+    en: Actions
+    zh-CN: 操作
+    zh-HK: 操作
+    zh-TW: 操作
+  element_id:
+    en: Element ID
+    zh-CN: 元素 ID
+    zh-HK: 元素 ID
+    zh-TW: 元素 ID
