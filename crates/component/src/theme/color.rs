@@ -682,6 +682,13 @@ color_methods!(fuchsia);
 color_methods!(pink);
 color_methods!(rose);
 
+/// The scale of a Tailwind color expression such as the `500` in `red-500`.
+fn parse_scale(scale: &str) -> Result<usize> {
+    scale
+        .parse::<usize>()
+        .map_err(|_| anyhow!("Invalid color scale"))
+}
+
 /// Try to parse the color, HEX or [Tailwind Color](https://tailwindcss.com/docs/colors) expression.
 ///
 /// # Parameter `color` should be one string value listed below:
@@ -719,7 +726,7 @@ pub fn try_parse_color(color: &str) -> Result<Hsla> {
                 if state == 0 {
                     name = std::mem::take(&mut part);
                 } else if state == 1 {
-                    scale = part.parse::<usize>().ok();
+                    scale = Some(parse_scale(&part)?);
                     part.clear();
                 }
                 state = 2;
@@ -730,8 +737,13 @@ pub fn try_parse_color(color: &str) -> Result<Hsla> {
 
     match state {
         0 => name = part,
-        1 => scale = part.parse::<usize>().ok(),
-        2 => opacity = part.parse::<f32>().ok(),
+        1 => scale = Some(parse_scale(&part)?),
+        2 => {
+            opacity = Some(
+                part.parse::<f32>()
+                    .map_err(|_| anyhow!("Invalid color opacity"))?,
+            )
+        }
         _ => {}
     }
 
@@ -753,7 +765,7 @@ pub fn try_parse_color(color: &str) -> Result<Hsla> {
     }?;
 
     if let Some(opacity) = opacity {
-        if opacity > 100. {
+        if !(0. ..=100.).contains(&opacity) {
             return Err(anyhow!("Invalid color opacity"));
         }
         hsla = hsla.opacity(opacity / 100.);
@@ -1160,6 +1172,25 @@ mod tests {
             try_parse_color("orange-300/66").ok(),
             Some(crate::orange_300().opacity(0.66))
         );
+    }
+
+    #[test]
+    fn try_parse_color_rejects_a_scale_or_opacity_that_is_not_a_number() {
+        // A typo must not turn into an opaque 500 shade.
+        assert!(try_parse_color("red/abc").is_err());
+        assert!(try_parse_color("red-500/5O").is_err());
+        assert!(try_parse_color("red-5OO").is_err());
+        assert!(try_parse_color("red-5OO/50").is_err());
+        assert!(try_parse_color("red-").is_err());
+        assert!(try_parse_color("red/").is_err());
+        // Opacity runs from 0 to 100.
+        assert!(try_parse_color("red/-10").is_err());
+        assert!(try_parse_color("red/101").is_err());
+        assert_eq!(
+            try_parse_color("red/0").ok(),
+            Some(crate::red_500().opacity(0.))
+        );
+        assert_eq!(try_parse_color("red/100").ok(), Some(crate::red_500()));
     }
 
     #[test]
