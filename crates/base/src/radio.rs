@@ -30,6 +30,7 @@ pub struct Radio {
     children: SmallVec<[AnyElement; 2]>,
     on_change: Option<ChangeHandler>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     tab_index: isize,
     tab_stop: bool,
     provided_focus_handle: Option<FocusHandle>,
@@ -71,6 +72,7 @@ impl Radio {
             children: SmallVec::new(),
             on_change: None,
             accessibility_label: None,
+            accessibility_id: None,
             tab_index: 0,
             tab_stop: true,
             provided_focus_handle: None,
@@ -120,6 +122,13 @@ impl Radio {
 
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients
+    /// (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -235,6 +244,7 @@ impl RenderOnce for Radio {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.position_in_set, |this, position| {
                 this.aria_position_in_set(position)
             })
@@ -435,6 +445,7 @@ mod tests {
                             .checked(true)
                             .set_position(1, 3)
                             .accessibility_label("Choice")
+                            .accessibility_id("mode.choice")
                             .render(window, cx)
                             .into_element()
                             .write_a11y_info(&mut node);
@@ -451,6 +462,7 @@ mod tests {
         let node = result.lock().unwrap().take().unwrap();
         assert_eq!(node.role(), Role::RadioButton);
         assert_eq!(node.label(), Some("Choice"));
+        assert_eq!(node.author_id(), Some("mode.choice"));
         assert_eq!(node.position_in_set(), Some(0));
         assert_eq!(node.toggled(), Some(Toggled::True));
         assert!(!node.supports_action(accesskit::Action::Click));
