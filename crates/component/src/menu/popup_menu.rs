@@ -1,10 +1,11 @@
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
-use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::beyond_window::{ExtendBeyondWindow as _, extends_beyond_window};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::styled::concentric_radius;
+use crate::window_border::popup_must_avoid_shadow;
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -15,7 +16,9 @@ use gpui::{
     prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
-use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
+use gpui_base::{
+    Align, LayoutDirection, LogicalStyledExt as _, Placement, Positioner, TestSupportExt as _,
+};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -1794,22 +1797,34 @@ impl PopupMenu {
                     this.child(
                         canvas(
                             move |item, window, cx| {
-                                let mut submenu = deferred(
+                                let target = submenu_target(item, window.rem_size());
+                                let menu = div().id("submenu").test_support().occlude().child(menu);
+                                let avoid_shadow =
+                                    popup_must_avoid_shadow(extends_beyond_window(cx), window);
+                                let submenu = if avoid_shadow {
+                                    let placement = if LayoutDirection::global(cx).is_rtl() {
+                                        Placement::Left
+                                    } else {
+                                        Placement::Right
+                                    };
+                                    Positioner::side(target)
+                                        .placement(placement)
+                                        .align(Align::Start)
+                                        .margin(EDGE_PADDING)
+                                        .child(menu)
+                                        .into_any_element()
+                                } else {
                                     anchored()
-                                        .attach(submenu_target(item, window.rem_size()), corner)
+                                        .attach(target, corner)
                                         .anchor(anchor)
                                         .snap_to_window_with_margin(Edges::all(EDGE_PADDING))
-                                        .child(
-                                            div()
-                                                .id("submenu")
-                                                .test_support()
-                                                .occlude()
-                                                .child(menu),
-                                        ),
-                                )
-                                .with_priority(priority)
-                                .extend_beyond_window(cx)
-                                .into_any_element();
+                                        .child(menu)
+                                        .into_any_element()
+                                };
+                                let mut submenu = deferred(submenu)
+                                    .with_priority(priority)
+                                    .extend_beyond_window(cx)
+                                    .into_any_element();
                                 submenu.prepaint_as_root(
                                     item.origin,
                                     AvailableSpace::min_size(),

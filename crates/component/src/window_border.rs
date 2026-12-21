@@ -114,6 +114,30 @@ pub fn window_paddings(window: &Window) -> Edges<Pixels> {
     }
 }
 
+/// The visible frame, in window coordinates: the window without its shadow,
+/// which takes no pointer input, so nothing interactive may be placed there.
+pub(crate) fn window_frame_bounds(window: &Window) -> Bounds<Pixels> {
+    let paddings = window_paddings(window);
+    let viewport = window.viewport_size();
+    Bounds::from_corners(
+        point(paddings.left, paddings.top),
+        point(
+            viewport.width - paddings.right,
+            viewport.height - paddings.bottom,
+        ),
+    )
+}
+
+/// Whether a popup drawn in the window has to be kept off the window's shadow.
+///
+/// GPUI's `anchored` only moves a popup that crosses the window's outer edge.
+/// Where this is true, place it with [`gpui_base::Positioner`] instead. A layer
+/// that extends beyond the window has a surface of its own and stays `anchored`,
+/// which lets the platform place it.
+pub(crate) fn popup_must_avoid_shadow(extends_beyond_window: bool, window: &Window) -> bool {
+    !extends_beyond_window && window_paddings(window) != Edges::all(px(0.0))
+}
+
 /// Per-side inset from the window bounds to the visible frame's content area.
 ///
 /// This is [`window_paddings`] plus the frame's own border, which the window

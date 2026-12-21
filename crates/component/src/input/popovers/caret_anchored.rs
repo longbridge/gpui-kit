@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::beyond_window::beyond_window_area;
 use crate::input::{EditorState, PrepaintCaretGeometry};
+use crate::window_border::window_frame_bounds;
 
 const CARET_GAP: Pixels = px(4.);
 
@@ -157,8 +158,7 @@ impl Element for CaretAnchoredPopup {
         let anchor = caret_popup_anchor(geometry);
         let mut content = (self.build)(anchor, window, cx);
         // Shown beyond the window, the popup fits the area around it instead.
-        let room = beyond_window_area(window)
-            .unwrap_or_else(|| Bounds::new(Point::default(), window.viewport_size()));
+        let room = beyond_window_area(window).unwrap_or_else(|| window_frame_bounds(window));
         let size = content.layout_as_root(
             Size {
                 width: AvailableSpace::Definite(room.size.width),
