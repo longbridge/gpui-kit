@@ -317,6 +317,7 @@ impl ColorPicker {
                             .child(self.render_slider_track(hue_colors, cx))
                             .child(
                                 Slider::new(sliders.hue())
+                                    .accessibility_label(t!("ColorPicker.Hue"))
                                     .flex_1()
                                     .bg(cx.theme().transparent),
                             ),
@@ -355,6 +356,7 @@ impl ColorPicker {
                             ))
                             .child(
                                 Slider::new(sliders.saturation())
+                                    .accessibility_label(t!("ColorPicker.Saturation"))
                                     .flex_1()
                                     .bg(cx.theme().transparent),
                             ),
@@ -389,6 +391,7 @@ impl ColorPicker {
                             .child(self.render_slider_track(lightness_colors, cx))
                             .child(
                                 Slider::new(sliders.lightness())
+                                    .accessibility_label(t!("ColorPicker.Lightness"))
                                     .flex_1()
                                     .bg(cx.theme().transparent),
                             ),
@@ -423,6 +426,7 @@ impl ColorPicker {
                             .child(self.render_slider_track_gradient(alpha_start, alpha_end, cx))
                             .child(
                                 Slider::new(sliders.alpha())
+                                    .accessibility_label(t!("ColorPicker.Alpha"))
                                     .flex_1()
                                     .bg(cx.theme().transparent),
                             ),
@@ -718,6 +722,48 @@ mod tests {
             gpui::size(px(20.), px(20.)),
             "a featured swatch must keep its 20x20 square, got {last:?}"
         );
+    }
+
+    /// The labels beside the sliders are plain text, so each slider carries
+    /// its own name for assistive technology.
+    #[gpui::test]
+    fn every_slider_is_named(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state =
+                cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla(0., 1., 0.5, 1.)));
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            OpenPickerHarness { state }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_active_tab(1, cx)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let mut sliders = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Slider")
+            .map(|aria| aria["label"].as_str().map(str::to_string))
+            .collect::<Vec<_>>();
+        sliders.sort();
+        let mut expected = [
+            t!("ColorPicker.Hue"),
+            t!("ColorPicker.Saturation"),
+            t!("ColorPicker.Lightness"),
+            t!("ColorPicker.Alpha"),
+        ]
+        .map(|label| Some(label.to_string()))
+        .to_vec();
+        expected.sort();
+        assert_eq!(sliders, expected);
     }
 
     #[gpui::test]
