@@ -1131,7 +1131,6 @@ mod tests {
         );
     }
 
-    /// The text of the one paragraph `html` parses to.
     /// The text of every cell, row by row, of the table `html` parses to.
     fn table_cells(html: &str) -> Vec<Vec<String>> {
         let mut cx = NodeContext::default();
@@ -1165,6 +1164,7 @@ mod tests {
         );
     }
 
+    /// The text of the one paragraph `html` parses to.
     fn paragraph_text(html: &str) -> String {
         let mut cx = NodeContext::default();
         let document = super::parse(html, &mut cx).unwrap();
