@@ -233,6 +233,8 @@ Input::new(&input).context_menu(|menu, window, cx| {
 })
 ```
 
+Shift+F10 opens the same menu from the keyboard, below the caret, and keeps the selection. To open it from a command of your own, call `show_context_menu(window, cx)` on the state.
+
 A right-click outside the selection moves the cursor to the click. A right-click inside the selection keeps the selection and the cursor, so read `context_menu_offset()` to act on the text under the pointer, as a spelling menu does:
 
 ```rust
