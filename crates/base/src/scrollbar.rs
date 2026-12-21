@@ -37,6 +37,12 @@ const THUMB_ACTIVE_INSET: Pixels = px(4.);
 /// could never reveal the scrollbar.
 const DEFAULT_IDLE: Duration = Duration::from_secs(2);
 
+/// The shortest time between two frames of the scrollbar's fade and width
+/// animations: 30 per second. Each frame renders the view holding the
+/// scrollbar again, and a thin thumb changing its opacity or width looks the
+/// same at this rate as at a 60 or 120 Hz refresh.
+const MOTION_FRAME_INTERVAL: Duration = Duration::from_micros(33_334);
+
 fn clamp_thumb_radius(radius: Pixels, bounds: Bounds<Pixels>) -> Pixels {
     radius
         .min(bounds.size.width / 2.)
@@ -162,6 +168,8 @@ struct ScrollbarStateInner {
     drag_update_scheduled: bool,
     drag_update_generation: u64,
     idle_timer_scheduled: bool,
+    /// The next frame of a running fade or width animation is scheduled.
+    motion_frame_scheduled: bool,
     visibility: VisibilityAnimation,
     vertical_width: WidthAnimation,
     horizontal_width: WidthAnimation,
@@ -181,6 +189,7 @@ impl Default for ScrollbarState {
             drag_update_scheduled: false,
             drag_update_generation: 0,
             idle_timer_scheduled: false,
+            motion_frame_scheduled: false,
             visibility: VisibilityAnimation::hidden(now),
             vertical_width: WidthAnimation::new(now),
             horizontal_width: WidthAnimation::new(now),
@@ -525,6 +534,32 @@ impl Deref for ScrollbarState {
 }
 
 impl ScrollbarState {
+    /// Asks for the next frame of a running fade or width animation, at most
+    /// once per [`MOTION_FRAME_INTERVAL`], by notifying the view being drawn.
+    ///
+    /// `inner` is the copy of the state the caller writes back, so the
+    /// scheduled flag survives that write.
+    fn request_motion_frame(
+        &self,
+        inner: &mut ScrollbarStateInner,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if inner.motion_frame_scheduled {
+            return;
+        }
+        inner.motion_frame_scheduled = true;
+        let state = self.clone();
+        let view = window.current_view();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(MOTION_FRAME_INTERVAL).await;
+                state.set(state.get().with_motion_frame_scheduled(false));
+                cx.update(|_, cx| cx.notify(view)).ok();
+            })
+            .detach();
+    }
+
     fn notify_drag(
         &self,
         now: Instant,
@@ -628,6 +663,12 @@ impl ScrollbarStateInner {
     fn with_idle_timer_scheduled(&self, scheduled: bool) -> Self {
         let mut state = *self;
         state.idle_timer_scheduled = scheduled;
+        state
+    }
+
+    fn with_motion_frame_scheduled(&self, scheduled: bool) -> Self {
+        let mut state = *self;
+        state.motion_frame_scheduled = scheduled;
         state
     }
 
@@ -1424,7 +1465,7 @@ impl Element for Scrollbar {
         );
         let visibility = inner.visibility.sample(now);
         if visibility.running {
-            window.request_animation_frame();
+            state.request_motion_frame(&mut inner, window, cx);
         }
 
         if !is_hovered && !is_dragging {
@@ -1567,11 +1608,11 @@ impl Element for Scrollbar {
             } else {
                 updated.horizontal_width = width_animation;
             }
+            if running {
+                state.request_motion_frame(&mut updated, window, cx);
+            }
             state.set(updated);
             thumb_width = animated_width;
-            if running {
-                window.request_animation_frame();
-            }
 
             let origin = if is_vertical {
                 bounds.origin.y
@@ -2975,6 +3016,60 @@ mod tests {
         // Uncovered, but the bar never showed, so it takes no press.
         cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
         assert_eq!(handle.offset(), Point::default());
+    }
+
+    #[gpui::test]
+    fn a_fade_asks_for_frames_at_most_thirty_times_a_second(cx: &mut TestAppContext) {
+        const FADE: Duration = Duration::from_millis(200);
+        const STEP: Duration = Duration::from_millis(16);
+        cx.update(|cx| {
+            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new()
+                .with_mode(ScrollbarMode::Hover)
+                .with_motion(ScrollbarMotion::default().with_enter(FADE));
+        });
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        let (view, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| ScrollbarHarness {
+                handle,
+                axis: ScrollbarAxis::Vertical,
+                placement: ScrollbarPlacement::default(),
+                mode: ScrollbarMode::Hover,
+                scroll_viewport_size: None,
+            }
+        });
+        let frames = Rc::new(Cell::new(0_usize));
+        let _counting = cx.update(|_, cx| {
+            let frames = frames.clone();
+            cx.observe(&view, move |_, _| frames.set(frames.get() + 1))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Pointing at the track fades the scrollbar in. The fade reads the
+        // wall clock and its frames come from the executor's timer or the
+        // next display frame, so both move on by a 60 Hz frame per step.
+        cx.simulate_mouse_move(point(px(95.), px(50.)), None, Modifiers::default());
+        frames.set(0);
+        let fade_started = Instant::now();
+        while fade_started.elapsed() < FADE + STEP * 2 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.executor().advance_clock(STEP);
+            cx.run_until_parked();
+            std::thread::sleep(STEP);
+        }
+
+        // About 6 frames at 30 Hz, against one per step (about 14) before.
+        let frames = frames.get();
+        assert!(
+            (2..=9).contains(&frames),
+            "{frames} frames for a 200 ms fade"
+        );
+        // The fade still finishes: the track takes a press.
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert!(handle.offset().y < px(0.));
     }
 
     #[gpui::test]
