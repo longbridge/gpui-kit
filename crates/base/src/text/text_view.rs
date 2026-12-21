@@ -1768,8 +1768,7 @@ mod tests {
                         let value = prepared_size.as_ref()?.load(Ordering::Relaxed) as f32;
                         let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg,
                             b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><path d=\"M0 0L40 40\" stroke=\"black\"/></svg>".to_vec()));
-                        let unit =
-                            context.text_style().font_size.to_pixels(context.rem_size()) / 16.;
+                        let unit = context.font_size() / 16.;
                         Some(crate::text::InlineElement::new(gpui::img(image).w(unit * value).h(unit * value)).with_baseline(unit * value * 0.75))
                     })))
         }
