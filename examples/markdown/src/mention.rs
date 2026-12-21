@@ -65,6 +65,9 @@ impl MarkdownPlugin for MentionPlugin {
         prefix.color = cx.theme().muted_foreground;
         let label = StyledText::new(format!("@{}", member.handle))
             .with_runs(vec![prefix, style.to_run(member.handle.len())]);
+        let text_style = context.text_style();
+        let font_size = text_style.font_size.to_pixels(context.rem_size());
+        let line_height = text_style.line_height_in_pixels(context.rem_size());
         Some(InlineElement::new(
             HoverCard::new("mention-profile")
                 .anchor(Anchor::TopCenter)
@@ -72,8 +75,8 @@ impl MarkdownPlugin for MentionPlugin {
                     div()
                         .id("mention")
                         .cursor_default()
-                        .text_size(context.font_size())
-                        .line_height(context.line_height())
+                        .text_size(font_size)
+                        .line_height(line_height)
                         .whitespace_nowrap()
                         .child(label),
                 )

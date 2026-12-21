@@ -310,7 +310,7 @@ impl MarkdownPlugin for InlineMathPlugin {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let source = node.data::<MathNode>()?.source.clone();
-        let font_size = f32::from(context.font_size());
+        let font_size = f32::from(context.text_style().font_size.to_pixels(context.rem_size()));
         let foreground = context.text_style().color;
         let background = cx.theme().background;
         let key = format!("{source}\0{font_size:?}\0{foreground:?}\0{background:?}");

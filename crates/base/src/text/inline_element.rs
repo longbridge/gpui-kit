@@ -50,25 +50,19 @@ impl InlineElement {
 /// Inherited typography for a format-independent inline renderer.
 ///
 /// TextView builds this while laying a line out; renderers only read it.
+/// Resolve the surrounding text's font size with
+/// `text_style().font_size.to_pixels(rem_size())` and its line height with
+/// `text_style().line_height_in_pixels(rem_size())`.
 #[derive(Clone)]
 pub struct InlineRenderContext {
     text_style: TextStyle,
-    font_size: Pixels,
-    line_height: Pixels,
     rem_size: Pixels,
 }
 
 impl InlineRenderContext {
-    pub(crate) fn new(
-        text_style: TextStyle,
-        font_size: Pixels,
-        line_height: Pixels,
-        rem_size: Pixels,
-    ) -> Self {
+    pub(crate) fn new(text_style: TextStyle, rem_size: Pixels) -> Self {
         Self {
             text_style,
-            font_size,
-            line_height,
             rem_size,
         }
     }
@@ -78,17 +72,8 @@ impl InlineRenderContext {
         &self.text_style
     }
 
-    /// Font size of the surrounding text, in logical pixels.
-    pub fn font_size(&self) -> Pixels {
-        self.font_size
-    }
-
-    /// Line height of the surrounding text, in logical pixels.
-    pub fn line_height(&self) -> Pixels {
-        self.line_height
-    }
-
-    /// Root font size, for resolving rem-relative lengths.
+    /// Root font size, for resolving rem-relative lengths (and the surrounding
+    /// text's font size and line height, via the text style).
     pub fn rem_size(&self) -> Pixels {
         self.rem_size
     }

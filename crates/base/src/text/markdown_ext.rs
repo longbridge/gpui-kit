@@ -113,25 +113,20 @@ pub struct MarkdownParseContext<'a> {
 /// It is built only while a view measures its layout synchronously, and holds
 /// no window, so a plugin can read the typography it renders under and the
 /// application's theme without registering element state or starting work.
+/// Resolve the surrounding text's font size with
+/// `text_style().font_size.to_pixels(rem_size())` and its line height with
+/// `text_style().line_height_in_pixels(rem_size())`.
 pub struct BlockMeasureContext<'a> {
     text_style: TextStyle,
-    font_size: Pixels,
-    line_height: Pixels,
     rem_size: Pixels,
     app: &'a App,
 }
 
 impl<'a> BlockMeasureContext<'a> {
     pub(crate) fn new(window: &Window, app: &'a App) -> Self {
-        let text_style = window.text_style();
-        let rem_size = window.rem_size();
-        let font_size = text_style.font_size.to_pixels(rem_size);
-        let line_height = text_style.line_height_in_pixels(rem_size);
         Self {
-            text_style,
-            font_size,
-            line_height,
-            rem_size,
+            text_style: window.text_style(),
+            rem_size: window.rem_size(),
             app,
         }
     }
@@ -141,17 +136,8 @@ impl<'a> BlockMeasureContext<'a> {
         &self.text_style
     }
 
-    /// Font size of the surrounding body text, in logical pixels.
-    pub fn font_size(&self) -> Pixels {
-        self.font_size
-    }
-
-    /// Line height of the surrounding body text, in logical pixels.
-    pub fn line_height(&self) -> Pixels {
-        self.line_height
-    }
-
-    /// Root font size, for resolving rem-relative lengths.
+    /// Root font size, for resolving rem-relative lengths (and the surrounding
+    /// text's font size and line height, via the text style).
     pub fn rem_size(&self) -> Pixels {
         self.rem_size
     }

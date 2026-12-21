@@ -95,7 +95,9 @@ static NEXT_PREPARED_IDENTITY: AtomicU64 = AtomicU64::new(1);
 /// leaves the rendered view untouched. Calling [`Self::measure`] lays out the
 /// same block tree and inline elements the view renders, but skips selection,
 /// focus, hit testing, scrolling, clipping and painting. It does not create or
-/// update a [`TextViewState`](super::TextViewState).
+/// update a [`TextViewState`](super::TextViewState). Use
+/// [`Self::with_extensions`] to replace the Markdown extensions between
+/// measurements.
 ///
 /// Code block actions are not run: a code block keeps the corner choice (and so
 /// the same top padding) without running `code_block_actions`, whose element
@@ -119,11 +121,13 @@ static NEXT_PREPARED_IDENTITY: AtomicU64 = AtomicU64::new(1);
 /// that frame, which can differ once it loads. A source that fails to parse is
 /// reported as `Err`; the rendered error box is not measured.
 ///
-/// A handle snapshots the view's source, format, resolved style, layout style
-/// and Markdown extensions. Its measure calls read the window's inherited text
-/// style, rem size (use `Window::with_rem_size` for a rem override) and theme
-/// tokens live, so create a new handle after the source, style, theme or layout
-/// style changes.
+/// A handle snapshots the view's source, format, resolved style (including
+/// theme-derived colors and default code-block highlighting) and layout style;
+/// [`Self::with_extensions`] replaces its Markdown extensions. Its measure
+/// calls read the window's inherited text style and rem size live (use
+/// `Window::with_rem_size` for a rem override), while render hooks read the
+/// current theme through the app passed to them. Create a new handle after the
+/// source, resolved style, layout style or theme changes.
 ///
 /// Measurement must run during render/prepaint, where GPUI permits root
 /// layout. It parses synchronously without the state parser's size limit when
@@ -197,9 +201,9 @@ impl TextViewMeasurement {
     /// `image_source`, code block highlighters — run for rendered views and for
     /// measurement alike, and their arguments do not tell the two apart. Read
     /// this to skip work only a rendered frame needs, such as starting a load
-    /// or registering state. It is `true` inside [`Self::measure`],
-    /// [`Self::measure_height`] and their extensions variants, including a
-    /// measurement started from inside another one.
+    /// or registering state. It is `true` inside [`Self::measure`] and
+    /// [`Self::measure_height`], including a measurement started from inside
+    /// another one.
     ///
     /// The flag covers the whole app, so anything else that runs while a
     /// measurement is in progress — including a view rendered as a side effect
@@ -269,47 +273,41 @@ impl TextViewMeasurement {
             .height
     }
 
-    /// Measures only the view height with `extensions` for this width. See
-    /// [`Self::measure_with_extensions`].
-    pub fn measure_height_with_extensions(
-        &mut self,
-        width: Pixels,
-        extensions: Arc<MarkdownExtensions>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Pixels, SharedString> {
-        self.prepare_extensions(&extensions)?;
-        let size = self.fixed_layout(width, extensions, window, cx);
-        Ok(size.height)
-    }
-
-    /// Measures using `extensions` for this width, reusing the parsed document
-    /// while their parser configuration is unchanged.
+    /// Returns this handle with `extensions` used for the following
+    /// measurements, reusing the parsed document while their parser
+    /// configuration is unchanged.
     ///
     /// A width-dependent renderer, such as an inline formula capped to the
-    /// available line width, must use the same extension handle here as the
-    /// final `TextView`. A changed parser configuration parses the source again
-    /// and, on success, the handle keeps the new configuration. Parser captures
-    /// are only visible through [`MarkdownExtensions::parser_revision`]: give
-    /// each distinct parser configuration a distinct revision, or its parsed
-    /// document may be reused as if it were unchanged. A failed parse leaves the
-    /// handle and its document unchanged.
-    pub fn measure_with_extensions(
-        &mut self,
-        width: Pixels,
+    /// available line width, must use the same extension configuration here as
+    /// the final `TextView`. A changed parser configuration parses the source
+    /// again and, on success, the returned handle uses the new configuration.
+    /// Parser captures are only visible through
+    /// [`MarkdownExtensions::parser_revision`]: give each distinct parser
+    /// configuration a distinct revision, or its parsed document may be reused
+    /// as if it were unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the parse error when the changed configuration cannot parse the
+    /// source. The consumed handle is dropped on error; create a new one from
+    /// the view.
+    pub fn with_extensions(
+        mut self,
         extensions: Arc<MarkdownExtensions>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<TextViewMetrics, SharedString> {
-        self.prepare_extensions(&extensions)?;
-        Ok(self.metrics(width, extensions, window, cx))
+    ) -> Result<Self, SharedString> {
+        if !self.extensions.has_same_parser_configuration(&extensions) {
+            self.parsed =
+                Self::parse_document(self.format, self.source.as_str(), extensions.clone())?;
+        }
+        self.extensions = extensions;
+        Ok(self)
     }
 
     /// Consumes the handle and returns the document parsed for the current
     /// source and parser configuration.
     ///
     /// Its custom-block emptiness flags are those of the last layout the
-    /// handle ran: the fixed-width layout of the measure methods, or the width
+    /// handle ran: the fixed-width layout of [`Self::measure`], or the width
     /// last measured with [`Self::measure_height`]. A view rendering the
     /// document corrects a wrong gap on its next frame.
     pub fn into_prepared(self) -> PreparedText {
@@ -320,18 +318,6 @@ impl TextViewMeasurement {
             parsed: self.parsed,
             identity: NEXT_PREPARED_IDENTITY.fetch_add(1, Ordering::Relaxed),
         }
-    }
-
-    fn prepare_extensions(
-        &mut self,
-        extensions: &Arc<MarkdownExtensions>,
-    ) -> Result<(), SharedString> {
-        if !self.extensions.has_same_parser_configuration(extensions) {
-            self.parsed =
-                Self::parse_document(self.format, self.source.as_str(), extensions.clone())?;
-        }
-        self.extensions = extensions.clone();
-        Ok(())
     }
 
     fn metrics(

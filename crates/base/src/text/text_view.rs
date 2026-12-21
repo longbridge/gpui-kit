@@ -14,9 +14,7 @@ use crate::input::a11y_text::A11yTextRuns;
 use crate::text::TextViewFormat;
 use crate::text::hit_test::PaintedMarker;
 use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
-use crate::text::measurement::{
-    PreparedText, TextViewMeasurement, TextViewMeasurementConfig, TextViewMetrics,
-};
+use crate::text::measurement::{PreparedText, TextViewMeasurement, TextViewMeasurementConfig};
 use crate::text::node::{CodeBlock, DocumentRenderConfig, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
 use crate::text::selection_adapter::PaintedHitTest;
@@ -443,18 +441,20 @@ impl TextView {
     /// waiting for a [`TextViewState`]'s background parser. Call
     /// [`TextViewMeasurement::measure`] during render/prepaint.
     ///
-    /// The handle snapshots the view's source, resolved style, layout style and
-    /// Markdown extensions; create a new one after any of them changes. A
-    /// state-backed view reuses its committed parse while its source and parser
-    /// configuration match, and a view built with [`Self::prepared`] reuses its
-    /// prepared parse the same way — each as a copy of the blocks it owns, so
-    /// measuring leaves the view's selection, layout, retained text and render
-    /// caches alone. Copying the blocks costs time in the size of the document,
-    /// so create one handle per view and measure several widths from it. Parser
-    /// configuration includes the extensions'
-    /// [`MarkdownExtensions::parser_revision`]; distinct parser captures need
-    /// distinct revisions to avoid reusing a stale parse. See
-    /// [`TextViewMeasurement`] for what measurement runs and what it skips.
+    /// The handle snapshots the view's source, resolved style and layout style;
+    /// create a new one after any of them changes. Its Markdown extensions can
+    /// be replaced with [`TextViewMeasurement::with_extensions`], which reparses
+    /// when the parser configuration changes. A state-backed view reuses its
+    /// committed parse while its source and parser configuration match, and a
+    /// view built with [`Self::prepared`] reuses its prepared parse the same
+    /// way — each as a copy of the blocks it owns, so measuring leaves the
+    /// view's selection, layout, retained text and render caches alone.
+    /// Copying the blocks costs time in the size of the document, so create one
+    /// handle per view and measure several widths from it. Parser configuration
+    /// includes the extensions' [`MarkdownExtensions::parser_revision`];
+    /// distinct parser captures need distinct revisions to avoid reusing a stale
+    /// parse. See [`TextViewMeasurement`] for what measurement runs and what it
+    /// skips.
     pub fn measurement(
         &self,
         window: &Window,
@@ -512,24 +512,6 @@ impl TextView {
             Some(parsed) => Ok(TextViewMeasurement::from_parsed(config, parsed)),
             None => TextViewMeasurement::new(config),
         }
-    }
-
-    /// Parses and measures this view at `width` without rendering it or
-    /// creating a [`TextViewState`].
-    ///
-    /// Call this during render/prepaint. This lays the document out twice (at
-    /// `width` and at its natural width), running render hooks for both; use
-    /// [`TextViewMeasurement::measure_height`] for a single layout. For several
-    /// widths, create one [`TextViewMeasurement`] and reuse it so the document
-    /// is not parsed or copied again. Parse-error boxes are not measured; see
-    /// [`TextViewMeasurement`].
-    pub fn measure(
-        &self,
-        width: Pixels,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<TextViewMetrics, SharedString> {
-        Ok(self.measurement(window, cx)?.measure(width, window, cx))
     }
 
     /// Create new TextView with managed state.
@@ -1786,7 +1768,8 @@ mod tests {
                         let value = prepared_size.as_ref()?.load(Ordering::Relaxed) as f32;
                         let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg,
                             b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><path d=\"M0 0L40 40\" stroke=\"black\"/></svg>".to_vec()));
-                        let unit = context.font_size() / 16.;
+                        let unit =
+                            context.text_style().font_size.to_pixels(context.rem_size()) / 16.;
                         Some(crate::text::InlineElement::new(gpui::img(image).w(unit * value).h(unit * value)).with_baseline(unit * value * 0.75))
                     })))
         }

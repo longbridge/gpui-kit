@@ -31,7 +31,8 @@ impl Render for VirtualInlineRoot {
                     let markdown::mdast::Node::InlineMath(math) = node else { return None };
                     Some(MarkdownNode::new("math", ()).text(format!("{}²", math.value)))
                 }).render_with(move |_, context, _, _| {
-                    let extent = context.font_size() * (prepared.load(Ordering::Relaxed) as f32 / 16.);
+                    let font_size = context.text_style().font_size.to_pixels(context.rem_size());
+                    let extent = font_size * (prepared.load(Ordering::Relaxed) as f32 / 16.);
                     let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg,
                         b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><path d=\"M0 0L40 40\" stroke=\"black\"/></svg>".to_vec()));
                     Some(InlineElement::new(gpui::img(image).w(extent).h(extent)).with_baseline(extent * 0.75))
