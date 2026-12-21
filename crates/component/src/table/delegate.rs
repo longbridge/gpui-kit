@@ -197,8 +197,8 @@ pub trait TableDelegate: Sized + 'static {
     }
 
     /// Return a stable identity for the row at the given index, such as a
-    /// database id, so a [multiple selection](TableState::multiple) follows
-    /// its rows through sorting, filtering and inserted rows.
+    /// database id, so a selection follows its rows through sorting,
+    /// filtering and inserted rows.
     ///
     /// Rows filtered out keep their selection and show it again when the
     /// filter is cleared. Call [`TableState::refresh`] after the rows change.
@@ -206,6 +206,9 @@ pub trait TableDelegate: Sized + 'static {
     /// Return a key for every row or for none: whether the first row has one
     /// decides how the whole table is stored. Prefer `u64` ids; a key built
     /// from a position can match another row's position.
+    ///
+    /// A single selection reads the key of its row once, when it selects it, and
+    /// scans the rows for that key after [`TableState::refresh`].
     ///
     /// Called once per visible row while painting a multiple selection, so it
     /// must be O(1) and must not allocate: never `format!` a key here.

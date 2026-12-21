@@ -358,6 +358,12 @@ impl SidebarToggleButton {
         self
     }
 
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.btn = self.btn.accessibility_id(id);
+        self
+    }
+
     /// Add a click handler to the toggle button.
     pub fn on_click(
         mut self,

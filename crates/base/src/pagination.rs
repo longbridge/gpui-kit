@@ -270,12 +270,14 @@ mod tests {
             let mut node = accesskit::Node::new(Role::Navigation);
             Pagination::new("pagination", PaginationState::new(1, 5))
                 .accessibility_label("Search results pages")
+                .accessibility_id("search.pages")
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut node);
 
             assert_eq!(node.role(), Role::Navigation);
             assert_eq!(node.label(), Some("Search results pages"));
+            assert_eq!(node.author_id(), Some("search.pages"));
         });
     }
 }

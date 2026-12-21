@@ -40,7 +40,9 @@ SliderState 持久保存值和范围，拖动及键盘操作更新它。
 
 ## 可访问性
 
-Slider 暴露当前值、范围、步长和方向，并处理无障碍 Increment、Decrement 操作。用 `.accessibility_label(...)` 设置名称；这不会添加可见标签。
+Slider 暴露当前值、范围、步长和方向，并处理无障碍 Increment、Decrement 和 SetValue 操作。SetValue 把对外报告的滑块（范围模式下是终点滑块）移到请求的值，并遵守步长和范围限制。用 `.accessibility_label(...)` 设置名称；这不会添加可见标签。
+
+用 `.track_focus(...)` 给它一个焦点句柄后，就可以用键盘调节：方向键让终点滑块移动一步，Page Up 和 Page Down 移动十步，Home 和 End 移到滑块两端。每一步都会先发出 `Change`，再发出 `Release`。
 
 ```rust
 Slider::new(&slider_state)

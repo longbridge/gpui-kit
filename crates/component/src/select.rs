@@ -87,6 +87,7 @@ struct SelectOptions {
     cleanable: bool,
     placeholder: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     title_prefix: Option<SharedString>,
     search_placeholder: Option<SharedString>,
     highlight_matches: bool,
@@ -107,6 +108,7 @@ impl Default for SelectOptions {
             cleanable: false,
             placeholder: None,
             accessibility_label: None,
+            accessibility_id: None,
             title_prefix: None,
             menu_width: Length::Auto,
             menu_max_h: rems(20.).into(),
@@ -719,6 +721,12 @@ where
         self
     }
 
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.options.accessibility_id = Some(id.into());
+        self
+    }
+
     /// Override the trailing icon, replacing the default chevron.
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.options.icon = Some(icon.into());
@@ -858,6 +866,7 @@ where
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.options.disabled;
         let accessibility_label = self.options.accessibility_label.clone();
+        let accessibility_id = self.options.accessibility_id.clone();
         let focus_handle = self.state.read(cx).state.focus_handle.clone();
         let empty = self.empty;
         let opts = self.options;
@@ -894,6 +903,7 @@ where
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(accessibility_id, |this, id| this.accessibility_id(id))
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
             .accessibility_value(accessibility_value)

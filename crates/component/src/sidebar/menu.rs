@@ -456,6 +456,7 @@ pub struct SidebarMenuItem {
     icon: Option<Icon>,
     label: SharedString,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     label_style: StyleRefinement,
     style: StyleRefinement,
     handler: ItemClick,
@@ -479,6 +480,7 @@ impl SidebarMenuItem {
             icon: None,
             label: label.into(),
             accessibility_label: None,
+            accessibility_id: None,
             label_style: StyleRefinement::default(),
             style: StyleRefinement::default(),
             handler: Rc::new(|_, _, _| {}),
@@ -523,6 +525,12 @@ impl SidebarMenuItem {
     /// Defaults to the visible label text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -794,6 +802,9 @@ impl PreparedItem {
                     .test_support()
                     .role(Role::TreeItem)
                     .aria_label(accessibility_label.unwrap_or_else(|| label_text.clone()))
+                    .when_some(item.accessibility_id.clone(), |this, id| {
+                        this.accessibility_id(id)
+                    })
                     .aria_selected(is_active)
                     .when(is_focused, |this| this.aria_active_descendant())
                     .when(is_submenu && !is_collapsed, |this| {

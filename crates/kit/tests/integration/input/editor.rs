@@ -688,6 +688,24 @@ fn block_indent_at_a_caret_changes_only_its_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn outdent_removes_a_partial_indent_or_a_tab(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "one\n two\n\tthree\n   four");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-down", "ctrl-end"), cx);
+        window.press(platform_shortcut("cmd-shift-up", "ctrl-shift-home"), cx);
+        window.press("secondary-[", cx);
+        assert_eq!(state.read(cx).value(), "one\ntwo\nthree\n four");
+        assert_eq!(state.read(cx).selected_range(), 0..19);
+        window.press("right", cx);
+        window.press("shift-tab", cx);
+        assert_eq!(state.read(cx).value(), "one\ntwo\nthree\nfour");
+        assert_eq!(state.read(cx).cursor(), 18);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn block_indent_skips_the_line_a_selection_ends_at_the_start_of(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "one\ntwo\nthree");
     cx.update_window(handle.into(), |_, window, cx| {
@@ -702,6 +720,27 @@ fn block_indent_skips_the_line_a_selection_ends_at_the_start_of(cx: &mut TestApp
         window.press("secondary-[", cx);
         assert_eq!(state.read(cx).value(), "one\ntwo\nthree");
         assert_eq!(state.read(cx).selected_range(), 0..8);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn block_indent_leaves_the_empty_lines_of_a_selection_empty(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "one\n\ntwo\n\r\nthree");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-down", "ctrl-end"), cx);
+        window.press(platform_shortcut("cmd-shift-up", "ctrl-shift-home"), cx);
+        window.press("secondary-]", cx);
+        assert_eq!(state.read(cx).value(), "  one\n\n  two\n\r\n  three");
+        assert_eq!(state.read(cx).selected_range(), 2..22);
+        window.press("secondary-[", cx);
+        assert_eq!(state.read(cx).value(), "one\n\ntwo\n\r\nthree");
+        // A caret on an empty line still indents it.
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("down", cx);
+        window.press("secondary-]", cx);
+        assert_eq!(state.read(cx).value(), "one\n  \ntwo\n\r\nthree");
     })
     .unwrap();
 }

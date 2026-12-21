@@ -436,6 +436,7 @@ mod tests {
                             Link::new("enabled")
                                 .href("app://settings")
                                 .accessibility_label("Settings")
+                                .accessibility_id("nav.settings")
                                 .open_with(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -459,6 +460,7 @@ mod tests {
 
         assert_eq!(enabled.role(), Role::Link);
         assert_eq!(enabled.label(), Some("Settings"));
+        assert_eq!(enabled.author_id(), Some("nav.settings"));
         assert!(enabled.supports_action(accesskit::Action::Click));
         assert_eq!(enabled.url(), None);
 

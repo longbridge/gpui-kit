@@ -57,20 +57,16 @@ impl Rating {
     }
 
     /// Set initial value (0..=max).
+    ///
+    /// A value above `max` shows as `max`, whichever of the two is set first.
     pub fn value(mut self, value: usize) -> Self {
         self.value = value;
-        if self.value > self.max {
-            self.value = self.max;
-        }
         self
     }
 
     /// Set maximum number of stars.
     pub fn max(mut self, max: usize) -> Self {
         self.max = max;
-        if self.value > self.max {
-            self.value = self.max;
-        }
         self
     }
 
@@ -118,7 +114,9 @@ impl RenderOnce for Rating {
         let size = self.size;
         let disabled = self.disabled;
         let max = self.max;
-        let default_value = self.value;
+        // Clamp here rather than in the builders, so `.value(7).max(10)`
+        // keeps 7 instead of clamping to the default `max` of 5 first.
+        let default_value = self.value.min(max);
         let active_color = self.color.unwrap_or(cx.theme().yellow);
         let on_click = self.on_click.clone();
 
@@ -437,5 +435,49 @@ mod tests {
         });
         press(cx, "enter");
         assert!(picks.borrow().is_empty());
+    }
+
+    /// The rating shows the same value whichever of `value` and `max` is set
+    /// first, and a value above `max` shows as `max`.
+    #[gpui::test]
+    fn value_and_max_apply_in_either_order(cx: &mut TestAppContext) {
+        struct Ratings;
+
+        impl Render for Ratings {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(Rating::new("value-first").value(7).max(10))
+                    .child(Rating::new("max-first").max(10).value(7))
+                    .child(Rating::new("above-max").value(7).max(3))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Ratings);
+        cx.simulate_resize(size(px(800.), px(200.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let filled = |max: usize| {
+            tree["nodes"]
+                .as_object()
+                .expect("nodes")
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Button" && aria["toggled"] == "True")
+                .filter(|aria| {
+                    (1..=max).any(|ix| {
+                        aria["label"] == t!("Rating.Star", value = ix, max = max).to_string()
+                    })
+                })
+                .count()
+        };
+
+        assert_eq!(filled(10), 14, "7 stars of 10 in each order");
+        assert_eq!(filled(3), 3, "a value above max shows as max");
     }
 }

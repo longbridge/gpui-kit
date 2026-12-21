@@ -60,6 +60,7 @@ pub struct ColorPicker {
     label: Option<SharedString>,
     /// The announced name, when the visible label is not it.
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     icon: Option<Icon>,
     size: Size,
     anchor: Anchor,
@@ -79,6 +80,7 @@ impl ColorPicker {
             size: Size::Medium,
             label: None,
             accessibility_label: None,
+            accessibility_id: None,
             icon: None,
             anchor: Anchor::TopLeft,
             field: false,
@@ -120,6 +122,12 @@ impl ColorPicker {
     /// label.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -506,6 +514,9 @@ impl RenderOnce for ColorPicker {
                     .or_else(|| self.label.clone()),
                 |this, label| this.accessibility_label(label),
             )
+            .when_some(self.accessibility_id.clone(), |this, id| {
+                this.accessibility_id(id)
+            })
             .on_open_change(move |open, _, cx| {
                 open_state.update(cx, |state, cx| state.set_open(open, cx));
             })
@@ -580,6 +591,12 @@ impl ColorSelect {
     /// Set the name a screen reader announces.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.picker = self.picker.accessibility_label(label);
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.picker = self.picker.accessibility_id(id);
         self
     }
 }

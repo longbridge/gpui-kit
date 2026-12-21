@@ -778,6 +778,7 @@ mod tests {
                         let enabled = info(
                             Button::new("enabled")
                                 .accessibility_label("Save")
+                                .accessibility_id("doc.save")
                                 .on_click(|_, _, _| {}),
                         );
                         let disabled = info(
@@ -802,6 +803,7 @@ mod tests {
         let (enabled, disabled) = result.lock().unwrap().take().unwrap();
         assert_eq!(enabled.role(), Role::Button);
         assert_eq!(enabled.label(), Some("Save"));
+        assert_eq!(enabled.author_id(), Some("doc.save"));
         assert!(enabled.supports_action(accesskit::Action::Click));
 
         assert_eq!(disabled.role(), Role::Button);
