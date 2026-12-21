@@ -14,6 +14,7 @@ mod inlay_hints;
 mod overlay;
 mod pointer_modifiers;
 mod semantic_tokens;
+mod signature_help;
 
 pub use code_actions::*;
 pub use completions::*;
@@ -26,6 +27,7 @@ pub(crate) use pointer_modifiers::pointer_modifiers;
 #[cfg(test)]
 pub(crate) use pointer_modifiers::set_test_current_modifiers;
 pub use semantic_tokens::*;
+pub use signature_help::*;
 
 /// Host hook to show a document when following an LSP location
 /// (Go to Definition), modeled after the `window/showDocument` request.
@@ -58,6 +60,8 @@ pub struct Lsp {
     pub semantic_tokens_provider: Option<Rc<dyn DocumentRangeSemanticTokensProvider>>,
     /// The inlay hint provider.
     pub inlay_hint_provider: Option<Rc<dyn InlayHintProvider>>,
+    /// The signature help provider.
+    pub signature_help_provider: Option<Rc<dyn SignatureHelpProvider>>,
     /// Optional host hook to show documents for Go to Definition locations,
     /// following the `window/showDocument` request (see [`ShowDocumentHandler`]).
     ///
@@ -100,6 +104,7 @@ impl Default for Lsp {
             completion_highlighter: Rc::new(highlight_prefix),
             semantic_tokens_provider: None,
             inlay_hint_provider: None,
+            signature_help_provider: None,
             show_document: None,
             document_colors: vec![],
             semantic_tokens: vec![],

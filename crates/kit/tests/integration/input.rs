@@ -17,6 +17,8 @@ mod hover;
 mod inlay_hints;
 #[path = "input/lifecycle.rs"]
 mod lifecycle;
+#[path = "input/signature_help.rs"]
+mod signature_help;
 #[path = "input/textarea.rs"]
 mod textarea;
 use gpui_component::input::{Input, InputState};

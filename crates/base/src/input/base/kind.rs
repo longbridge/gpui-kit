@@ -28,7 +28,9 @@ use ropey::Rope;
 
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
-use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
+use super::lsp::{
+    ContextMenuContent, HoverDefinition, Inlay, InlineCompletion, SignatureHelpSession,
+};
 use super::spacers::SpacerProvider;
 use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
@@ -519,6 +521,7 @@ pub struct EditorExtras {
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
+    pub(crate) signature_help: SignatureHelpSession,
     pub(crate) hover_definition: HoverDefinition,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
@@ -537,6 +540,7 @@ impl Default for EditorExtras {
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
+            signature_help: SignatureHelpSession::default(),
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
         }
