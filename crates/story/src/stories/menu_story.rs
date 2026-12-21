@@ -14,6 +14,21 @@ use crate::section;
 #[action(namespace = menu_story, no_json)]
 struct Info(usize);
 
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = menu_story, no_json)]
+struct PickFruit(usize);
+
+const FRUITS: [&str; 8] = [
+    "Apple",
+    "Apricot",
+    "Banana",
+    "Blackberry",
+    "Blueberry",
+    "Cherry",
+    "Grape",
+    "Mango",
+];
+
 actions!(menu_story, [Copy, Paste, Cut, SearchAll, ToggleCheck]);
 
 const CONTEXT: &str = "menu_story";
@@ -41,6 +56,7 @@ pub fn init(cx: &mut App) {
 
 pub struct MenuStory {
     check_side: Option<Side>,
+    picked_fruit: usize,
     message: String,
 }
 
@@ -66,6 +82,7 @@ impl MenuStory {
     fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
             check_side: None,
+            picked_fruit: 5,
             message: "".to_string(),
         }
     }
@@ -95,6 +112,11 @@ impl MenuStory {
         cx.notify()
     }
 
+    fn on_pick_fruit(&mut self, pick: &PickFruit, _: &mut Window, cx: &mut Context<Self>) {
+        self.picked_fruit = pick.0;
+        cx.notify()
+    }
+
     fn on_action_toggle_check(&mut self, _: &ToggleCheck, _: &mut Window, cx: &mut Context<Self>) {
         self.check_side = if self.check_side == Some(Side::Left) {
             Some(Side::Right)
@@ -112,6 +134,7 @@ impl MenuStory {
 impl Render for MenuStory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let check_side = self.check_side;
+        let picked_fruit = self.picked_fruit;
         let view = cx.entity();
         let danger_view = view.clone();
 
@@ -123,6 +146,7 @@ impl Render for MenuStory {
             .on_action(cx.listener(Self::on_search_all))
             .on_action(cx.listener(Self::on_action_info))
             .on_action(cx.listener(Self::on_action_toggle_check))
+            .on_action(cx.listener(Self::on_pick_fruit))
             .size_full()
             .min_h(px(400.))
             .items_center()
@@ -290,6 +314,30 @@ impl Render for MenuStory {
                             }),
                     )
                     .child(self.message.clone()),
+            )
+            .child(
+                section("Picker")
+                    .description(
+                        "A menu that picks one value opens on the checked item. \
+                         Open it and use the arrow keys or type a letter.",
+                    )
+                    .max_w(px(640.))
+                    .child(
+                        Button::new("popup-menu-picker")
+                            .outline()
+                            .label(FRUITS[picked_fruit])
+                            .dropdown_menu(move |mut this, _, _| {
+                                this = this.min_w(160.);
+                                for (ix, fruit) in FRUITS.into_iter().enumerate() {
+                                    this = this.menu_with_check(
+                                        fruit,
+                                        ix == picked_fruit,
+                                        Box::new(PickFruit(ix)),
+                                    );
+                                }
+                                this
+                            }),
+                    ),
             )
             .child(
                 section("Context Menu")
