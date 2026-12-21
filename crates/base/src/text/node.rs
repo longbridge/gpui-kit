@@ -1886,7 +1886,7 @@ impl RenderStyle {
         let theme = cx.theme();
         Self {
             style: node_cx.style.clone(),
-            mono_font: theme.tokens.typography.mono,
+            mono_font: theme.tokens.typography.mono.clone(),
             background: theme.tokens.colors.background,
         }
     }
@@ -2881,7 +2881,7 @@ impl CodeBlock {
                     .absolute()
                     .top(px(7.))
                     .right_3()
-                    .font_family(cx.theme().tokens.typography.sans)
+                    .font_family(cx.theme().tokens.typography.sans.clone())
                     .text_size(cx.theme().tokens.typography.xs.size)
                     .line_height(px(16.))
                     .text_color(style.muted_foreground())
@@ -2926,7 +2926,7 @@ impl CodeBlock {
             .bg(style.code_background())
             .border_1()
             .border_color(style.border())
-            .font_family(cx.theme().tokens.typography.mono)
+            .font_family(cx.theme().tokens.typography.mono.clone())
             .text_size(cx.theme().tokens.typography.mono_md.size)
             .line_height(relative(1.6))
             .relative()
@@ -3190,7 +3190,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
                 .text
                 .font_family
                 .clone()
-                .unwrap_or_else(|| cx.theme().tokens.typography.mono),
+                .unwrap_or_else(|| cx.theme().tokens.typography.mono.clone()),
         );
     }
     if let Some(color) = mark.highlight {
@@ -3703,7 +3703,7 @@ fn measure_table_columns(
 ) -> Vec<f32> {
     let text_styles = TableTextStyles::new(&node_cx.style, window);
     let rem_size = window.rem_size();
-    let mono_family = cx.theme().tokens.typography.mono;
+    let mono_family = cx.theme().tokens.typography.mono.clone();
     let inline_code = node_cx.style.inline_code_highlight();
     let strong = node_cx.style.strong_highlight();
     let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
