@@ -205,11 +205,13 @@ mod tests {
             let mut node = accesskit::Node::new(Role::ProgressIndicator);
             Progress::new("download")
                 .accessibility_label("Downloading release")
+                .accessibility_id("release.download")
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut node);
 
             assert_eq!(node.label(), Some("Downloading release"));
+            assert_eq!(node.author_id(), Some("release.download"));
         });
     }
 }

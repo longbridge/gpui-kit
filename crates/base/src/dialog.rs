@@ -157,6 +157,7 @@ pub struct Dialog {
     focus: FocusHandle,
     role: Role,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     accessibility_description: Option<SharedString>,
     layer_id: usize,
     layer: usize,
@@ -461,6 +462,7 @@ impl Dialog {
             focus: cx.focus_handle(),
             role: Role::Dialog,
             accessibility_label: None,
+            accessibility_id: None,
             accessibility_description: None,
             layer_id: 0,
             layer: 0,
@@ -521,6 +523,12 @@ impl Dialog {
             *handle.on_open_change.borrow_mut() = Some(handler.clone());
         }
         self.on_open_change = Some(handler);
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -641,6 +649,9 @@ impl RenderOnce for Dialog {
                         .role(self.role)
                         .when_some(self.accessibility_label.clone(), |this, label| {
                             this.aria_label(label)
+                        })
+                        .when_some(self.accessibility_id.clone(), |this, id| {
+                            this.accessibility_id(id)
                         })
                         .when_some(self.accessibility_description.clone(), |this, text| {
                             this.aria_description(text)
@@ -879,6 +890,7 @@ mod tests {
                 div().child(
                     Dialog::new(cx)
                         .accessibility_label("Discard draft?")
+                        .accessibility_id("draft.discard")
                         .popup(div().size(px(10.))),
                 )
             }
@@ -893,6 +905,7 @@ mod tests {
                 .expect("a dialog node")
         });
         assert_eq!(dialog.label(), Some("Discard draft?"));
+        assert_eq!(dialog.author_id(), Some("draft.discard"));
     }
 
     #[gpui::test]

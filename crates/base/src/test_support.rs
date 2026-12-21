@@ -39,6 +39,7 @@ pub struct ElementSnapshot {
     label: Option<SharedString>,
     description: Option<SharedString>,
     placeholder: Option<SharedString>,
+    author_id: Option<SharedString>,
 }
 impl fmt::Debug for ElementSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,6 +71,7 @@ impl fmt::Debug for ElementSnapshot {
             .field("label", &self.label)
             .field("description", &self.description)
             .field("placeholder", &self.placeholder)
+            .field("author_id", &self.author_id)
             .finish()
     }
 }
@@ -136,6 +138,10 @@ impl ElementSnapshot {
     /// The accessibility label; it can intentionally differ from visible text.
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+    /// The author-provided accessibility identifier, such as AXIdentifier on macOS.
+    pub fn author_id(&self) -> Option<&str> {
+        self.author_id.as_deref()
     }
     /// The accessibility description, read after the label; it does not replace it.
     pub fn description(&self) -> Option<&str> {
@@ -242,6 +248,7 @@ impl Registration {
             label: semantics.label.clone(),
             description: semantics.description.clone(),
             placeholder: semantics.placeholder.clone(),
+            author_id: semantics.author_id.clone(),
         })
     }
 }
@@ -535,6 +542,7 @@ impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element fo
             label: node.label().map(|label| label.to_owned().into()),
             description: node.description().map(|text| text.to_owned().into()),
             placeholder: node.placeholder().map(|text| text.to_owned().into()),
+            author_id: node.author_id().map(|id| id.to_owned().into()),
         };
         let registration =
             window.with_element_state(global_id, |state: Option<Rc<Registration>>, window| {

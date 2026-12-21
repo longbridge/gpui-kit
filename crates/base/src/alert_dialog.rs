@@ -328,6 +328,11 @@ impl AlertDialog {
         self
     }
     #[doc(hidden)]
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.0 = self.0.accessibility_id(id);
+        self
+    }
+    #[doc(hidden)]
     pub fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
         self.0 = self.0.accessibility_description(description);
         self

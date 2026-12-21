@@ -675,6 +675,7 @@ mod tests {
                             info(
                                 Checkbox::new("unchecked")
                                     .accessibility_label("Remember me")
+                                    .accessibility_id("login.remember")
                                     .on_change(|_, _, _, _| {}),
                             ),
                             info(
@@ -707,6 +708,8 @@ mod tests {
 
         assert_eq!(unchecked.role(), Role::CheckBox);
         assert_eq!(unchecked.label(), Some("Remember me"));
+        assert_eq!(unchecked.author_id(), Some("login.remember"));
+        assert_eq!(checked.author_id(), None);
         assert_eq!(unchecked.toggled(), Some(Toggled::False));
         assert_eq!(checked.toggled(), Some(Toggled::True));
         assert_eq!(mixed.toggled(), Some(Toggled::Mixed));

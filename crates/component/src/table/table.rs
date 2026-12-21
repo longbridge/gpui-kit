@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StyleRefinement, Styled, TextAlign, Window, div,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TextAlign, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::LogicalStyledExt as _;
@@ -46,6 +46,7 @@ pub struct Table {
     children: Vec<AnyChildElement>,
     size: Size,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 }
 
 impl Table {
@@ -57,6 +58,7 @@ impl Table {
             children: Vec::new(),
             size: Size::default(),
             accessibility_label: None,
+            accessibility_id: None,
         }
     }
 
@@ -75,6 +77,12 @@ impl Table {
     /// automatically as the table's accessible name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -120,6 +128,7 @@ impl RenderOnce for Table {
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .w_full()
             .text_sm()
             .overflow_hidden()
