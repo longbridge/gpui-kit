@@ -1324,6 +1324,9 @@ impl Render for CommandState {
                                 .when_some(self.options.aria_label.clone(), |this, label| {
                                     this.aria_label(label)
                                 })
+                                .when_some(self.options.accessibility_id.clone(), |this, id| {
+                                    this.accessibility_id(id)
+                                })
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .text_color(cx.theme().muted_foreground),

@@ -120,6 +120,7 @@ pub struct DataTable<D: TableDelegate> {
     options: TableOptions,
     focus_ring_enabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 }
 
 impl<D> DataTable<D>
@@ -133,12 +134,19 @@ where
             options: TableOptions::default(),
             focus_ring_enabled: true,
             accessibility_label: None,
+            accessibility_id: None,
         }
     }
 
     /// Sets the label exposed to accessibility clients, the table's name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -264,6 +272,7 @@ where
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // The counts cover every row, not just the rendered ones, plus
             // the header row.
             .aria_row_count(rows_count + 1)

@@ -62,6 +62,7 @@ pub struct Select {
     focus_handle: Option<FocusHandle>,
     content_focus_handle: Option<FocusHandle>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     accessibility_value: Option<SharedString>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -82,6 +83,7 @@ impl Select {
             focus_handle: None,
             content_focus_handle: None,
             accessibility_label: None,
+            accessibility_id: None,
             accessibility_value: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
@@ -113,6 +115,12 @@ impl Select {
     /// Supplies the focus handle that receives keyboard navigation while open.
     pub fn content_focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
         self.content_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -253,6 +261,7 @@ impl RenderOnce for Select {
             open,
             disabled,
             label: self.accessibility_label.clone(),
+            accessibility_id: self.accessibility_id.clone(),
             activate: activate.clone(),
             claimed: Cell::new(false),
         });
@@ -264,6 +273,7 @@ impl RenderOnce for Select {
                     .when_some(self.accessibility_label, |this, label| {
                         this.aria_label(label)
                     })
+                    .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
                     .when_some(self.accessibility_value, |this, value| {
                         this.aria_value(value)
                     })
@@ -383,6 +393,7 @@ pub(crate) struct EditableTrigger {
     open: bool,
     disabled: bool,
     label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     activate: ActionHandler,
     claimed: Cell<bool>,
 }
@@ -398,6 +409,10 @@ impl EditableTrigger {
 
     pub(crate) fn label(&self) -> Option<&SharedString> {
         self.label.as_ref()
+    }
+
+    pub(crate) fn accessibility_id(&self) -> Option<&SharedString> {
+        self.accessibility_id.as_ref()
     }
 
     pub(crate) fn activate(&self, window: &mut Window, cx: &mut App) {
@@ -767,6 +782,7 @@ mod tests {
                     Select::new("enabled")
                         .open(true)
                         .accessibility_label("Programming language")
+                        .accessibility_id("prefs.language")
                         .accessibility_value("Rust"),
                     // Open, so the expanded assertion below says something
                     // about `disabled` rather than about the default open state.
@@ -800,6 +816,7 @@ mod tests {
         };
 
         assert_eq!(enabled.label(), Some("Programming language"));
+        assert_eq!(enabled.author_id(), Some("prefs.language"));
         assert_eq!(enabled.value(), Some("Rust"));
         assert_eq!(enabled.is_expanded(), Some(true));
         assert_eq!(

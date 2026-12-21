@@ -6327,6 +6327,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             .accessibility
             .as_ref()
             .is_some_and(|accessibility| accessibility.label.is_some());
+        let has_accessibility_id = self
+            .accessibility
+            .as_ref()
+            .is_some_and(|accessibility| accessibility.accessibility_id.is_some());
 
         let element = div()
             .id(EDITOR_ELEMENT_ID)
@@ -6388,6 +6392,11 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .when(!has_label, |this| {
                         this.when_some(trigger.label().cloned(), |this, label| {
                             this.aria_label(label)
+                        })
+                    })
+                    .when(!has_accessibility_id, |this| {
+                        this.when_some(trigger.accessibility_id().cloned(), |this, id| {
+                            this.accessibility_id(id)
                         })
                     })
                     .on_a11y_action(gpui::AccessibleAction::Click, {

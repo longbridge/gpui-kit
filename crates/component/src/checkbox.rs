@@ -28,7 +28,6 @@ pub struct Checkbox {
     // the Base Checkbox child seam together with application children.
     label: Option<Text>,
     accessibility_label: Option<SharedString>,
-    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
     checked: bool,
     indeterminate: bool,
@@ -52,7 +51,6 @@ impl Checkbox {
             style: StyleRefinement::default(),
             label: None,
             accessibility_label: None,
-            accessibility_id: None,
             children: Vec::new(),
             checked: false,
             indeterminate: false,
@@ -99,12 +97,6 @@ impl Checkbox {
     /// whenever the checkbox is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
-        self
-    }
-
-    /// Sets the author-provided identifier exposed to accessibility clients.
-    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
-        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -333,7 +325,6 @@ impl RenderOnce for Checkbox {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
-            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(on_click, |this, on_click| {
                 this.on_change(move |next, _, window, cx| {
                     window.prevent_default();

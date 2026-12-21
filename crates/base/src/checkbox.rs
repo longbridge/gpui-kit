@@ -56,7 +56,6 @@ pub struct Checkbox {
     children: SmallVec<[AnyElement; 2]>,
     on_change: Option<ChangeHandler>,
     accessibility_label: Option<SharedString>,
-    accessibility_id: Option<SharedString>,
     tab_index: isize,
     tab_stop: bool,
     provided_focus_handle: Option<FocusHandle>,
@@ -77,7 +76,6 @@ impl Checkbox {
             children: SmallVec::new(),
             on_change: None,
             accessibility_label: None,
-            accessibility_id: None,
             tab_index: 0,
             tab_stop: true,
             provided_focus_handle: None,
@@ -136,13 +134,6 @@ impl Checkbox {
     /// whenever it is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
-        self
-    }
-
-    /// Sets the author-provided identifier exposed to accessibility clients
-    /// (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
-    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
-        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -393,7 +384,6 @@ impl RenderOnce for Checkbox {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
-            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // Keep the current focus in the dispatch tree when activation
             // disables this control, so Tab can still leave in either direction.
             .when(!disabled || focus_handle.is_focused(window), |this| {
