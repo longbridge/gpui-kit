@@ -264,7 +264,7 @@ let birthday_picker = cx.new(|cx| {
     let current_year = i32::from(jiff::ZonedDateTime::now().year());
     let mut picker = DatePickerState::new(window, cx)
         .date_format("%Y-%m-%d");
-    picker.set_year_range((1900, current_year + 1), window, cx);
+    picker.set_year_range((1900, current_year + 1), cx);
     picker
 });
 
