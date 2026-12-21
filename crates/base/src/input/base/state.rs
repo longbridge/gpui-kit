@@ -13503,6 +13503,31 @@ mod tests {
         assert_eq!(cursor(&mut cx), past_the_edge(8, 7));
     }
 
+    /// Up from a selection moves from its start, and Down from its end, to
+    /// the same column of the row above or below, as text views do.
+    #[gpui::test]
+    fn test_up_and_down_leave_a_selection_from_its_start_and_end(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abcd\nabcd\nabcd", window, cx);
+                state.focus(window, cx);
+            });
+        });
+        let press = |cx: &mut VisualTestContext, selected: Range<usize>, key: &str| {
+            view.input
+                .update(cx, |state, cx| state.set_selected_range(selected, cx));
+            cx.simulate_keystrokes(key);
+            view.input.read_with(cx, |state, _| state.selected_range())
+        };
+
+        // The selection starts at the start of the last line.
+        assert_eq!(press(&mut cx, 10..12, "up"), 5..5);
+        assert_eq!(press(&mut cx, 12..14, "up"), 7..7);
+        assert_eq!(press(&mut cx, 1..3, "down"), 8..8);
+    }
+
     #[gpui::test]
     fn test_up_and_down_past_the_first_and_last_wrapped_row(cx: &mut TestAppContext) {
         struct Panel(Entity<crate::input::TextareaState>);
