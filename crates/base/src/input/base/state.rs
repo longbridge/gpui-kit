@@ -10351,6 +10351,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_triple_click_on_a_crlf_line_keeps_its_newline(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("first\r\nsecond", window, cx);
+                state.select_line(2, window, cx);
+                assert_eq!(state.selected_range(), 0..5);
+
+                // Typing over the line leaves its CRLF whole.
+                state.replace_text_in_range(None, "one", window, cx);
+                assert_eq!(state.value(), "one\r\nsecond");
+
+                // Dragging up from the last line still stops before the CRLF above.
+                state.select_line(7, window, cx);
+                assert_eq!(state.selected_range(), 5..11);
+                state.select_to(1, cx);
+                assert_eq!(state.selected_range(), 0..11);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_dragging_after_double_click_extends_by_words(cx: &mut TestAppContext) {
         let input_view = InputView::build_textarea(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
