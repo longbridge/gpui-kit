@@ -190,6 +190,22 @@ impl RenderOnce for WindowBorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let decorations = window.window_decorations();
         let children = self.children;
+        // The shadow is part of the window's surface. Without an input region the
+        // whole surface takes the pointer, so a click on the shadow would focus this
+        // window instead of reaching the one below it.
+        let region = match decorations {
+            Decorations::Client { tiling } => input_region(
+                window.window_bounds().get_bounds().size,
+                client_frame_insets(self.shadow_size, &tiling),
+                if window.is_resizable() {
+                    self.resize_hit_size
+                } else {
+                    px(0.0)
+                },
+            ),
+            Decorations::Server => None,
+        };
+        sync_input_region(region, window, cx);
         if !uses_client_border(decorations) {
             // Keep the same `window-backdrop` id as the client-decorated frame below. The
             // decorations can change at runtime (an app switching to server-side decorations,
@@ -300,6 +316,45 @@ impl RenderOnce for WindowBorder {
             })
             .into_any_element()
     }
+}
+
+/// The part of the window that takes pointer input: the visible frame, which
+/// sits `insets` in from the window's edges, grown by `hit_size` on each side
+/// that has a shadow so the resize band outside the frame still works. `None`,
+/// the whole window, when no side has a shadow.
+fn input_region(
+    window_size: Size<Pixels>,
+    insets: Edges<Pixels>,
+    hit_size: Pixels,
+) -> Option<Bounds<Pixels>> {
+    if insets == Edges::all(px(0.0)) {
+        return None;
+    }
+    let outer = |inset: Pixels| (inset - hit_size).max(px(0.0));
+    Some(Bounds::from_corners(
+        point(outer(insets.left), outer(insets.top)),
+        point(
+            window_size.width - outer(insets.right),
+            window_size.height - outer(insets.bottom),
+        ),
+    ))
+}
+
+/// Gives the platform the window's input `region` when it differs from the one
+/// last given. A window starts out taking input everywhere, so one that never
+/// has a shadow leaves the region to the application.
+fn sync_input_region(region: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
+    let applied = window.use_keyed_state("window-input-region", cx, |_, _| None::<Bounds<Pixels>>);
+    if *applied.read(cx) == region {
+        return;
+    }
+    applied.update(cx, |applied, _| *applied = region);
+    // On Wayland this commits the surface, and with it a pending resize. Deferred
+    // effects run once the frame being drawn is presented, so the resize is
+    // committed with its own frame and not with the previous one.
+    window.defer(cx, move |window, _| {
+        window.set_input_region(region.as_ref().map(std::slice::from_ref));
+    });
 }
 
 /// The frame's drop shadow, cast only around the frame.
@@ -513,6 +568,35 @@ mod tests {
         assert!(inside.iter().all(|region| {
             region.size == Size::new(radius, radius) && frame.intersect(region) == **region
         }));
+    }
+
+    #[test]
+    fn input_region_leaves_out_the_shadow_but_not_the_resize_band() {
+        let window = Size::new(px(300.), px(200.));
+
+        let region = input_region(window, Edges::all(px(20.)), px(4.));
+        assert_eq!(
+            region,
+            Some(Bounds::from_corners(
+                point(px(16.), px(16.)),
+                point(px(284.), px(184.))
+            ))
+        );
+
+        // A side tiled against the screen has no shadow, so input reaches its edge.
+        let top_tiled = Edges {
+            top: px(0.),
+            ..Edges::all(px(20.))
+        };
+        let region = input_region(window, top_tiled, px(4.)).unwrap();
+        assert_eq!(region.origin, point(px(16.), px(0.)));
+
+        // A window that can't be resized takes input on the frame alone.
+        let region = input_region(window, Edges::all(px(20.)), px(0.)).unwrap();
+        assert_eq!(region.origin, point(px(20.), px(20.)));
+
+        // Without a shadow on any side the whole window takes input.
+        assert_eq!(input_region(window, Edges::all(px(0.)), px(4.)), None);
     }
 
     #[test]
