@@ -9,11 +9,10 @@ pub use compat::{
 };
 pub use frontmatter::FrontmatterPlugin;
 pub use gpui_base::text::{
-    BlockMeasureContext, CaretAffinity, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
+    CaretAffinity, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
     MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
-    PreparedText, RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, SourceHit,
-    TableData, TaskToggleEvent, TextViewMeasurement, TextViewMetrics, TextViewMotion,
-    TextViewState, markdown_ast,
+    RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, SourceHit, TableData,
+    TaskToggleEvent, TextViewMotion, TextViewState, markdown_ast,
 };
 pub use style::TextViewStyle;
 

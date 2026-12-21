@@ -1,4 +1,4 @@
-use gpui::{AnyElement, IntoElement, Pixels, Size, TextStyle};
+use gpui::{AnyElement, IntoElement, Pixels, TextStyle};
 
 /// A GPUI element participating as one atomic object in a text line.
 ///
@@ -8,8 +8,6 @@ use gpui::{AnyElement, IntoElement, Pixels, Size, TextStyle};
 pub struct InlineElement {
     pub(crate) element: AnyElement,
     pub(crate) baseline: Option<Pixels>,
-    /// Intrinsic size the renderer already knows; see [`Self::with_size`].
-    pub(crate) size: Option<Size<Pixels>>,
 }
 
 impl InlineElement {
@@ -17,7 +15,6 @@ impl InlineElement {
         Self {
             element: element.into_any_element(),
             baseline: None,
-            size: None,
         }
     }
 
@@ -27,22 +24,6 @@ impl InlineElement {
     /// plain-text fallback.
     pub fn with_baseline(mut self, baseline: Pixels) -> Self {
         self.baseline = Some(baseline);
-        self
-    }
-
-    /// The element's intrinsic size, when the renderer knows it without laying
-    /// the element out.
-    ///
-    /// TextView reserves this size in the line instead of measuring the
-    /// element, which otherwise lays out the element's whole tree at its
-    /// max-content size. The element is still laid out in that box when the
-    /// line is painted, so the size must be the one the element lays out to.
-    /// A size with a non-positive or non-finite side is ignored and the element
-    /// is measured instead. A [`Self::with_baseline`] that is non-finite,
-    /// negative or below the box draws only the line's plain-text fallback,
-    /// whether the size was given or measured.
-    pub fn with_size(mut self, size: Size<Pixels>) -> Self {
-        self.size = Some(size);
         self
     }
 }

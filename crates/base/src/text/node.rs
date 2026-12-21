@@ -34,7 +34,7 @@ use crate::{
 };
 
 use super::{
-    BlockMeasureContext, ImageSourceFn, SelectionFormat, TextViewStyle,
+    ImageSourceFn, SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -151,14 +151,6 @@ impl BlockState {
     /// Records whether the block drew nothing; returns `true` when that changed.
     fn set_empty(&self, empty: bool) -> bool {
         self.empty.swap(empty, std::sync::atomic::Ordering::Relaxed) != empty
-    }
-
-    /// A copy with fresh selection state, keeping the measured emptiness.
-    fn detached(&self) -> Self {
-        Self {
-            selection: Arc::default(),
-            empty: Arc::new(std::sync::atomic::AtomicBool::new(self.is_empty())),
-        }
     }
 
     fn selection(&self) -> Option<BlockSelection> {
@@ -488,27 +480,6 @@ enum BlockTextKind {
     SelectedSource,
 }
 
-/// A copy of `state` with its text and leaf identity, and no runtime state.
-///
-/// `fallback_text` supplies the text when the state's lock is poisoned, so a
-/// copy still lays out the words the original renders; a code block keeps its
-/// code only in the state, so it yields an empty copy, as [`CodeBlock::code`]
-/// does.
-fn detached_state(
-    state: &Arc<Mutex<InlineState>>,
-    fallback_text: impl FnOnce() -> SharedString,
-) -> Arc<Mutex<InlineState>> {
-    let detached = match state.lock() {
-        Ok(state) => state.detached(),
-        Err(_) => {
-            let mut detached = InlineState::default();
-            detached.text = fallback_text();
-            detached
-        }
-    };
-    Arc::new(Mutex::new(detached))
-}
-
 struct MeasuredBlock {
     layout_id: LayoutId,
     state: BlockState,
@@ -560,43 +531,6 @@ impl BlockNode {
                     && inline.text().trim().is_empty()
             }),
             _ => false,
-        }
-    }
-
-    /// A copy of this subtree with fresh runtime state (selection, hovered
-    /// links, custom selections). Derived render caches and measured custom
-    /// block emptiness are kept. Cloning shares those `Arc`s, which two views
-    /// drawing one document must not do.
-    pub(crate) fn detached(&self) -> Self {
-        let mut node = self.clone();
-        node.detach_state();
-        node
-    }
-
-    fn detach_state(&mut self) {
-        match self {
-            Self::Paragraph(paragraph) => paragraph.detach_state(),
-            Self::Heading { children, .. } => children.detach_state(),
-            Self::CodeBlock(code_block) => code_block.detach_state(),
-            Self::Custom { state, .. } => *state = state.detached(),
-            Self::Table(table) => {
-                for cell in table.children.iter_mut().flat_map(|row| &mut row.children) {
-                    cell.children.detach_state();
-                }
-            }
-            Self::Root { children, .. }
-            | Self::Blockquote { children, .. }
-            | Self::Surface { children, .. }
-            | Self::List { children, .. }
-            | Self::ListItem { children, .. } => {
-                for child in children {
-                    child.detach_state();
-                }
-            }
-            Self::Break { .. }
-            | Self::HorizontalRule { .. }
-            | Self::Definition { .. }
-            | Self::Unknown => {}
         }
     }
 
@@ -1277,14 +1211,15 @@ impl PartialEq for InlineNode {
 }
 
 fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
-    // Rekeying creates a new rendered identity. Do not mutate the state of
-    // another AST clone (or carry its transient selection into this instance).
-    let mut detached = state
+    let text = state
         .lock()
-        .map(|state| state.detached())
+        .map(|state| state.text.clone())
         .unwrap_or_default();
-    detached.editor_key = Some(key);
-    *state = Arc::new(Mutex::new(detached));
+    // Rekeying gives this clone a fresh identity without mutating other clones.
+    let mut fresh = InlineState::default();
+    fresh.text = text;
+    fresh.editor_key = Some(key);
+    *state = Arc::new(Mutex::new(fresh));
 }
 
 /// Wrap `text` with the Markdown syntax implied by `mark`.
@@ -2746,22 +2681,6 @@ impl Paragraph {
         self.children.extend(other.children);
         self.invalidate_render_cache();
     }
-
-    /// Gives this paragraph and its runs fresh selection state; see
-    /// [`BlockNode::detached`].
-    fn detach_state(&mut self) {
-        self.state = detached_state(&self.state, || {
-            self.children
-                .iter()
-                .map(|child| child.text.as_ref())
-                .collect::<String>()
-                .into()
-        });
-        for child in &mut self.children {
-            child.custom_selection = Arc::default();
-            child.state = detached_state(&child.state, || child.text.clone());
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -2778,7 +2697,6 @@ pub struct CodeBlock {
 
 /// Cached highlight styles for a code block, keyed by the highlighter that
 /// produced them.
-#[derive(Clone)]
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
@@ -2802,18 +2720,6 @@ impl PartialEq for CodeBlock {
 }
 
 impl CodeBlock {
-    /// Gives this block fresh selection state and its own highlight cache; see
-    /// [`BlockNode::detached`].
-    fn detach_state(&mut self) {
-        self.state = detached_state(&self.state, SharedString::default);
-        let cached = self
-            .highlight_cache
-            .lock()
-            .ok()
-            .and_then(|cache| cache.clone());
-        self.highlight_cache = Arc::new(Mutex::new(cached));
-    }
-
     /// Get the language of the code block.
     pub fn lang(&self) -> Option<SharedString> {
         self.lang.clone()
@@ -5052,26 +4958,9 @@ impl BlockNode {
                 .into_any_element(),
             BlockNode::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
             BlockNode::Custom { node, state } => {
-                // A plugin that knows the block's height skips its renderer
-                // while measuring; the placeholder fills the row and takes it.
-                let measured = if node_cx.measure.is_some() {
-                    let context = BlockMeasureContext::new(window, cx);
-                    node_cx
-                        .markdown_extensions
-                        .measure_block(node, &context)
-                        .filter(|height| {
-                            let height = f32::from(*height);
-                            height.is_finite() && height >= 0.
-                        })
-                } else {
-                    None
-                };
-                let inner = match measured {
-                    Some(height) => div().w_full().h(height).into_any_element(),
-                    None => match node_cx.markdown_extensions.render_block(node, window, cx) {
-                        Some(rendered) => rendered,
-                        None => div().child(node.as_text().to_string()).into_any_element(),
-                    },
+                let inner = match node_cx.markdown_extensions.render_block(node, window, cx) {
+                    Some(rendered) => rendered,
+                    None => div().child(node.as_text().to_string()).into_any_element(),
                 };
 
                 let mb = if state.is_empty() { rems(0.) } else { mb };
@@ -7791,115 +7680,5 @@ mod tests {
         let second = CodeBlock::new("let value = 2;".into(), Some("rust".into()), None::<Span>);
 
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn detached_blocks_own_their_runtime_state() {
-        let paragraph = selected_paragraph("shared words");
-        if let Ok(mut child) = paragraph.children[0].state.lock() {
-            child.selection = Some((0..6).into());
-        }
-        let code = selected_code_block("let value = 1;\n", Some("rust"));
-        let table = BlockNode::Table(Table::new(
-            vec![vec![selected_paragraph("cell")]],
-            vec![ColumnumnAlign::None],
-        ));
-        let document = BlockNode::Root {
-            align: None,
-            indent: false,
-            span: None,
-            children: vec![
-                BlockNode::Paragraph(paragraph),
-                code,
-                table,
-                BlockNode::Custom {
-                    node: MarkdownNode::new("probe", ()),
-                    state: BlockState::default(),
-                },
-            ],
-        };
-
-        let detached = document.detached();
-
-        let (
-            BlockNode::Root { children, .. },
-            BlockNode::Root {
-                children: original, ..
-            },
-        ) = (&detached, &document)
-        else {
-            unreachable!()
-        };
-        let (BlockNode::Paragraph(detached_paragraph), BlockNode::Paragraph(original_paragraph)) =
-            (&children[0], &original[0])
-        else {
-            unreachable!()
-        };
-        assert!(!Arc::ptr_eq(
-            &detached_paragraph.state,
-            &original_paragraph.state
-        ));
-        assert!(original_paragraph.state.lock().unwrap().selection.is_some());
-        assert!(detached_paragraph.state.lock().unwrap().selection.is_none());
-        assert!(
-            original_paragraph.children[0]
-                .state
-                .lock()
-                .unwrap()
-                .selection
-                .is_some()
-        );
-        assert!(
-            detached_paragraph.children[0]
-                .state
-                .lock()
-                .unwrap()
-                .selection
-                .is_none()
-        );
-        assert_eq!(detached, document);
-
-        let (BlockNode::CodeBlock(detached_code), BlockNode::CodeBlock(original_code)) =
-            (&children[1], &original[1])
-        else {
-            unreachable!()
-        };
-        assert!(original_code.state.lock().unwrap().selection.is_some());
-        assert!(detached_code.state.lock().unwrap().selection.is_none());
-        assert_eq!(detached_code.code(), original_code.code());
-        assert!(
-            !Arc::ptr_eq(
-                &detached_code.highlight_cache,
-                &original_code.highlight_cache
-            ),
-            "the detached block shares the original's highlight cache"
-        );
-
-        let (BlockNode::Table(detached_table), BlockNode::Table(original_table)) =
-            (&children[2], &original[2])
-        else {
-            unreachable!()
-        };
-        assert!(!Arc::ptr_eq(
-            &detached_table.children[0].children[0].children.state,
-            &original_table.children[0].children[0].children.state
-        ));
-
-        let (
-            BlockNode::Custom {
-                state: detached_state,
-                ..
-            },
-            BlockNode::Custom {
-                state: original_state,
-                ..
-            },
-        ) = (&children[3], &original[3])
-        else {
-            unreachable!()
-        };
-        original_state.set_selection(Some(BlockSelection::Full));
-        assert!(!detached_state.is_selected());
-        assert_ne!(detached_state.key(), original_state.key());
     }
 }

@@ -5,8 +5,8 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, ContentMask, Div, Element, ElementId, Entity,
     Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla, Img, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, Refineable as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    point, px,
+    SharedString, Size, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, point, px,
 };
 
 use crate::StyledExt;
@@ -14,7 +14,7 @@ use crate::input::a11y_text::A11yTextRuns;
 use crate::text::TextViewFormat;
 use crate::text::hit_test::PaintedMarker;
 use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
-use crate::text::measurement::{PreparedText, TextViewMeasurement, TextViewMeasurementConfig};
+use crate::text::measurement::{MeasurementConfig, measure_layout};
 use crate::text::node::{CodeBlock, DocumentRenderConfig, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
 use crate::text::selection_adapter::PaintedHitTest;
@@ -309,7 +309,6 @@ pub struct TextView {
     format: Option<TextViewFormat>,
     text: Option<SharedString>,
     pub(crate) state: Option<Entity<TextViewState>>,
-    prepared_text: Option<PreparedText>,
     text_view_style: Option<TextViewStyle>,
     inline_code_style: Option<StyleRefinement>,
     list_style: Option<StyleRefinement>,
@@ -436,59 +435,35 @@ impl TextView {
         }
     }
 
-    /// Creates a synchronous measurement handle for this view's current source,
-    /// style, image resolver and Markdown extensions, deciding layout without
-    /// waiting for a [`TextViewState`]'s background parser. Call
-    /// [`TextViewMeasurement::measure`] during render/prepaint.
+    /// Lays out this view's document at `width` with unbounded height,
+    /// including the view's own padding and borders, without waiting for a
+    /// [`TextViewState`] parser. Call during render/prepaint where GPUI permits
+    /// root layout; each call parses the source synchronously, so avoid large
+    /// sources on interactive paths.
     ///
-    /// The handle snapshots the view's source, resolved style and layout style;
-    /// create a new one after any of them changes. Its Markdown extensions can
-    /// be replaced with [`TextViewMeasurement::with_extensions`], which reparses
-    /// when the parser configuration changes. A state-backed view reuses its
-    /// committed parse while its source and parser configuration match, and a
-    /// view built with [`Self::prepared`] reuses its prepared parse the same
-    /// way — each as a copy of the blocks it owns, so measuring leaves the
-    /// view's selection, layout, retained text and render caches alone.
-    /// Copying the blocks costs time in the size of the document, so create one
-    /// handle per view and measure several widths from it. Parser configuration
-    /// includes the extensions' [`MarkdownExtensions::parser_revision`];
-    /// distinct parser captures need distinct revisions to avoid reusing a stale
-    /// parse. See [`TextViewMeasurement`] for what measurement runs and what it
-    /// skips.
-    pub fn measurement(
+    /// Render hooks (custom blocks and inlines, table actions, `image_source`,
+    /// highlighters) run and must be pure, as they may run more than once per
+    /// layout. Code block actions are skipped but keep their corner reserved.
+    /// Height is unconstrained, so scrolling and `max_lines` clipping do not
+    /// shorten it. Returns the parse error when the source cannot be parsed.
+    pub fn measure(
         &self,
-        window: &Window,
-        cx: &App,
-    ) -> Result<TextViewMeasurement, SharedString> {
-        let (format, source, state_reused) = match &self.state {
-            Some(state) => state
-                .read(cx)
-                .measurement_document(&self.markdown_extensions),
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Size<Pixels>, SharedString> {
+        let (format, source) = match &self.state {
+            Some(state) => state.read(cx).measurement_source(),
             None => (
                 self.format.unwrap_or(TextViewFormat::Markdown),
                 self.text.clone().unwrap_or_default(),
-                None,
             ),
         };
-        // Laying out writes render caches and laid-out text into the blocks,
-        // so a reused document has to own them.
-        let reused = state_reused.map(Arc::new).or_else(|| {
-            self.prepared_text
-                .as_ref()
-                .filter(|prepared| {
-                    prepared.format == format
-                        && prepared.source == source
-                        && prepared
-                            .extensions
-                            .has_same_parser_configuration(&self.markdown_extensions)
-                })
-                .map(|prepared| Arc::new(prepared.parsed.detached()))
-        });
         let ResolvedTextViewPresentation {
             style,
             code_block_highlighter,
         } = self.resolve_presentation(window, cx);
-        let config = TextViewMeasurementConfig {
+        let config = MeasurementConfig {
             id: self.id.clone(),
             format,
             source,
@@ -496,22 +471,17 @@ impl TextView {
             markdown_extensions: self.markdown_extensions.clone(),
             node_config: DocumentRenderConfig {
                 style: Arc::new(style.into_owned()),
-                // Reserves the corner without running the caller's renderer.
                 code_block_actions: self
                     .code_block_actions
                     .clone()
                     .map(|_| reserved_code_block_actions()),
                 code_block_highlighter,
-                // The action row sits below the table and decides the
-                // height, so measure it as rendering does.
+                // Table actions determine row height, so measure them too.
                 table_actions: self.table_actions.clone(),
                 image_source: self.image_source.clone(),
             },
         };
-        match reused {
-            Some(parsed) => Ok(TextViewMeasurement::from_parsed(config, parsed)),
-            None => TextViewMeasurement::new(config),
-        }
+        measure_layout(config, width, window, cx)
     }
 
     /// Create new TextView with managed state.
@@ -519,7 +489,6 @@ impl TextView {
         Self {
             id: ElementId::Name(state.entity_id().to_string().into()),
             state: Some(state.clone()),
-            prepared_text: None,
             format: None,
             text: None,
             text_view_style: None,
@@ -553,7 +522,6 @@ impl TextView {
             id: id.into(),
             format: Some(TextViewFormat::Markdown),
             text: Some(markdown.into()),
-            prepared_text: None,
             text_view_style: None,
             inline_code_style: None,
             list_style: None,
@@ -586,7 +554,6 @@ impl TextView {
             id: id.into(),
             format: Some(TextViewFormat::Html),
             text: Some(html.into()),
-            prepared_text: None,
             text_view_style: None,
             inline_code_style: None,
             list_style: None,
@@ -611,31 +578,6 @@ impl TextView {
             motion: None,
             selection_change_handler: None,
         }
-    }
-
-    /// Creates a text view from Markdown or HTML parsed synchronously by a
-    /// [`TextViewMeasurement`].
-    ///
-    /// The view's first layout uses the prepared document immediately instead
-    /// of waiting for the background parser: the document is already committed
-    /// and the background parser starts from the same blocks. Rendering this
-    /// view again under the same id with a new prepared document replaces the
-    /// state's document the same way; a document that only equals the state's is
-    /// compared with it block by block, so cache the [`PreparedText`] instead of
-    /// measuring one every frame. The view starts with the prepared
-    /// extensions; overriding them with a different parser configuration
-    /// reparses, and distinct parser captures need distinct
-    /// [`MarkdownExtensions::parser_revision`] values to be recognized.
-    ///
-    /// To update the text through [`TextViewState::set_text`] or
-    /// [`TextViewState::push_str`], seed a state with
-    /// [`TextViewState::from_prepared`] and render it with [`TextView::new`].
-    pub fn prepared(id: impl Into<ElementId>, prepared: PreparedText) -> Self {
-        let mut view = Self::markdown(id, prepared.source.clone());
-        view.format = Some(prepared.format);
-        view.markdown_extensions = prepared.extensions.clone();
-        view.prepared_text = Some(prepared);
-        view
     }
 
     /// Overrides the source of every document image, including embedded data URLs.
@@ -1124,15 +1066,12 @@ impl Element for TextView {
         } else {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
-            let prepared = self.prepared_text.clone();
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
-                    if let Some(prepared) = prepared {
-                        TextViewState::from_prepared(prepared, cx)
-                    } else if default_format == TextViewFormat::Markdown {
+                    if default_format == TextViewFormat::Markdown {
                         TextViewState::markdown(default_text.as_str(), cx)
                     } else {
                         TextViewState::html(default_text.as_str(), cx)
@@ -1142,14 +1081,6 @@ impl Element for TextView {
             self.state = Some(state.clone());
             state
         };
-        if let Some(prepared) = self.prepared_text.as_ref() {
-            let markdown_extensions = self.markdown_extensions.clone();
-            if !state.read_with(cx, |state, _| state.has_prepared_identity(prepared)) {
-                state.update(cx, |state, cx| {
-                    state.adopt_prepared(prepared, &markdown_extensions, cx);
-                });
-            }
-        }
 
         // `max_lines` needs the whole document laid out to snap the clip to a
         // whole line, so it only applies to the fit-content mode.
@@ -6810,6 +6741,78 @@ mod tests {
             "at its end the area around it scrolls: {:?}",
             outer.offset().y
         );
+    }
+
+    #[gpui::test]
+    fn measure_matches_layout_and_includes_padding(cx: &mut TestAppContext) {
+        const SOURCE: &str =
+            "A paragraph with enough words to wrap across several lines at a narrow width.";
+
+        struct Measurements {
+            narrow: gpui::Size<Pixels>,
+            wide: gpui::Size<Pixels>,
+            plain: gpui::Size<Pixels>,
+            padded: gpui::Size<Pixels>,
+        }
+
+        struct Root {
+            state: Entity<TextViewState>,
+            measurements: Arc<std::sync::Mutex<Option<Measurements>>>,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let measure = |id: &'static str,
+                               source: &'static str,
+                               width: Pixels,
+                               window: &mut Window,
+                               cx: &mut gpui::App| {
+                    TextView::markdown(id, source)
+                        .measure(width, window, cx)
+                        .expect("measurement")
+                };
+                let narrow = measure("measure-narrow", SOURCE, px(120.), window, cx);
+                let wide = measure("measure-wide", SOURCE, px(600.), window, cx);
+                let plain = measure("measure-plain", "hello", px(120.), window, cx);
+                let padded = TextView::markdown("measure-padded", "hello")
+                    .p(px(8.))
+                    .border_1()
+                    .measure(px(120.), window, cx)
+                    .expect("padded measurement");
+                *self.measurements.lock().unwrap() = Some(Measurements {
+                    narrow,
+                    wide,
+                    plain,
+                    padded,
+                });
+                div().w(px(120.)).child(TextView::new(&self.state))
+            }
+        }
+
+        cx.update(crate::init);
+        let measurements = Arc::new(std::sync::Mutex::new(None));
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            state: cx.new(|cx| TextViewState::markdown(SOURCE, cx)),
+            measurements: measurements.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let guard = measurements.lock().unwrap();
+        let measurements = guard.as_ref().expect("render measured the views");
+        let rendered_height =
+            root.read_with(cx, |root, cx| root.state.read(cx).bounds().size.height);
+        assert_eq!(measurements.narrow.width, px(120.));
+        assert_eq!(measurements.narrow.height, rendered_height);
+        assert!(measurements.narrow.height > measurements.wide.height);
+        assert_eq!(measurements.plain.width, px(120.));
+        let frame = px(8.) * 2. + px(1.) * 2.;
+        assert_eq!(
+            measurements.padded.height,
+            measurements.plain.height + frame,
+            "padding and borders are included"
+        );
+        assert_eq!(measurements.padded.width, px(120.));
     }
 }
 

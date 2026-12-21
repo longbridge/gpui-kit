@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Element, ElementId, Entity, GlobalElementId,
     HighlightStyle, InspectorElementId, IntoElement, LayoutId, Pixels, Refineable as _, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window,
+    SharedString, Size, StyleRefinement, Styled, Window,
 };
 
 use std::time::Duration;
@@ -69,11 +69,6 @@ impl TextView {
         Self::from_inner(gpui_base::TextView::html(id, text))
     }
 
-    /// Creates a text view from a synchronously parsed document.
-    pub fn prepared(id: impl Into<ElementId>, prepared: gpui_base::text::PreparedText) -> Self {
-        Self::from_inner(gpui_base::TextView::prepared(id, prepared))
-    }
-
     /// Resolves the component style onto the base view shared by rendering
     /// and measurement.
     fn resolved_inner(&self, cx: &App) -> gpui_base::TextView {
@@ -98,23 +93,15 @@ impl TextView {
         inner
     }
 
-    /// Creates a synchronous measurement handle for this view; see
-    /// [`gpui_base::text::TextView::measurement`]. Creating the handle parses
-    /// the source on the calling thread, and changing its extensions with
-    /// [`gpui_base::text::TextViewMeasurement::with_extensions`] may parse it
-    /// again when the parser configuration changes; only its measure calls have
-    /// to run during render/prepaint. Table actions run because their row
-    /// decides the height; code block actions do not. Render hooks may run more
-    /// than once per layout and must be pure. The handle snapshots the source,
-    /// resolved style and layout style, so create a new one after any of them or
-    /// the theme changes. Creating one copies a reused document's blocks, so
-    /// create one per view rather than one per measured width.
-    pub fn measurement(
+    /// Lays out this view's document at `width` with unbounded height; see
+    /// [`gpui_base::TextView::measure`].
+    pub fn measure(
         &self,
-        window: &Window,
-        cx: &App,
-    ) -> Result<gpui_base::text::TextViewMeasurement, SharedString> {
-        self.resolved_inner(cx).measurement(window, cx)
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Size<Pixels>, SharedString> {
+        self.resolved_inner(cx).measure(width, window, cx)
     }
 
     fn from_inner(inner: gpui_base::TextView) -> Self {

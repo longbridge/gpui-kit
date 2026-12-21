@@ -30,7 +30,6 @@ use crate::{
         document::{ParsedDocument, document_column},
         editor_host::CaretAffinity,
         format, hit_test,
-        measurement::PreparedText,
         node::{DocumentRenderConfig, LinkMark, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
@@ -205,9 +204,6 @@ pub struct TextViewState {
     compatible_layout_update: bool,
     layout_text_style: Option<(gpui::TextStyle, Pixels)>,
     parsed_error: Option<SharedString>,
-    /// [`PreparedText::identity`] of the prepared document this state's
-    /// document was seeded from or confirmed equal to.
-    prepared_identity: Option<u64>,
     tx: Sender<UpdateOptions>,
     _parse_task: Task<()>,
     _receive_task: Task<()>,
@@ -224,52 +220,11 @@ impl TextViewState {
         Self::new(TextViewFormat::Html, text, cx)
     }
 
-    /// Creates a state whose first layout renders a synchronously parsed
-    /// document without waiting for the background parser.
-    ///
-    /// The state copies the prepared blocks and the background parser starts
-    /// from them, so the source is not parsed again. It starts with the
-    /// prepared Markdown extensions, which a rendering
-    /// [`TextView`](super::TextView) replaces with its own: give that view the
-    /// same extensions, as [`TextView::prepared`](super::TextView::prepared)
-    /// does, or it parses again. Distinct parser captures must use distinct
-    /// [`MarkdownExtensions::parser_revision`](super::MarkdownExtensions::parser_revision)
-    /// values, or the prepared document may be reused.
-    pub fn from_prepared(prepared: PreparedText, cx: &mut Context<Self>) -> Self {
-        let format = prepared.format;
-        let source = prepared.source.clone();
-        Self::new_with_prepared(format, source.as_str(), Some(prepared), cx)
-    }
-
     /// Create a new TextViewState.
     fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new_with_prepared(format, text, None, cx)
-    }
-
-    fn new_with_prepared(
-        format: TextViewFormat,
-        text: &str,
-        prepared: Option<PreparedText>,
-        cx: &mut Context<Self>,
-    ) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
-
-        let (prepared_extensions, parsed_content, parser_baseline) = match &prepared {
-            Some(prepared) => {
-                // Detach once per state: a `PreparedText` can seed several,
-                // which must not share runtime state. The parser reads these
-                // blocks until an append clones them on its own thread.
-                let baseline = prepared.parsed.detached();
-                (prepared.extensions.clone(), baseline.clone(), baseline)
-            }
-            None => (
-                Arc::default(),
-                ParsedContent::default(),
-                ParsedContent::default(),
-            ),
-        };
-        let (tx, _parse_task, _receive_task) = Self::spawn_parser(format, parser_baseline, cx);
+        let (tx, _parse_task, _receive_task) = Self::spawn_parser(format, cx);
 
         let mut this = Self {
             entity_id: cx.entity_id(),
@@ -310,17 +265,16 @@ impl TextViewState {
             link_hover_watch: None,
             task_toggle_handler: None,
             image_source: None,
-            markdown_extensions: prepared_extensions,
+            markdown_extensions: Arc::default(),
             is_selecting: false,
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),
             selection_adapter,
-            parsed_content,
+            parsed_content: ParsedContent::default(),
             stream_fade: StreamFadeTracker::default(),
             fade_tick: None,
             format,
             parsed_error: None,
-            prepared_identity: None,
             text: text.to_string(),
             element_text: None,
             revision: 0,
@@ -336,26 +290,13 @@ impl TextViewState {
             _parse_task,
             _receive_task,
         };
-        if let Some(prepared) = &prepared {
-            // The prepared document is committed and the background parser
-            // already starts from the same blocks.
-            this.revision = 1;
-            this.full_update_revision = 1;
-            this.committed_revision = 1;
-            this.prepared_identity = Some(prepared.identity);
-        } else {
-            this.increment_update(text, false, cx);
-        }
+        this.increment_update(text, false, cx);
         this
     }
 
     /// Spawns the background parser and the task that commits its results.
-    ///
-    /// `baseline` is the document the parser extends or replaces; it may be
-    /// shared with the state it was seeded from.
     fn spawn_parser(
         format: TextViewFormat,
-        baseline: ParsedContent,
         cx: &mut Context<Self>,
     ) -> (Sender<UpdateOptions>, Task<()>, Task<()>) {
         let (tx, rx) = unbounded::<UpdateOptions>();
@@ -381,104 +322,13 @@ impl TextViewState {
                 }
             }
         });
-        let parse_task = cx.background_spawn(UpdateFuture::new(format, baseline, rx, tx_result));
+        let parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
         (tx, parse_task, receive_task)
     }
 
-    /// The format, source and — when the committed document already matches
-    /// the state's current source and `markdown_extensions` — a copy of it
-    /// that owns its runtime state, for synchronous measurement.
-    pub(super) fn measurement_document(
-        &self,
-        markdown_extensions: &Arc<MarkdownExtensions>,
-    ) -> (TextViewFormat, SharedString, Option<ParsedContent>) {
-        let source = &self.parsed_content.document.source;
-        if self.has_committed_document()
-            && source.as_ref() == self.text.as_str()
-            && self
-                .markdown_extensions
-                .has_same_parser_configuration(markdown_extensions)
-        {
-            return (
-                self.format,
-                source.clone(),
-                Some(self.parsed_content.detached()),
-            );
-        }
-        (self.format, SharedString::from(self.text.as_str()), None)
-    }
-
-    /// Whether the committed document parsed the state's current text, with no
-    /// pending update or parse error.
-    fn has_committed_document(&self) -> bool {
-        self.committed_revision == self.revision && self.parsed_error.is_none()
-    }
-
-    /// Whether this state's document came from, or was confirmed equal to,
-    /// `prepared`, so supplying it again changes nothing.
-    pub(super) fn has_prepared_identity(&self, prepared: &PreparedText) -> bool {
-        self.prepared_identity == Some(prepared.identity)
-    }
-
-    /// Uses `prepared` as this state's document.
-    ///
-    /// A view rendered again under the same id keeps its keyed state, so a new
-    /// prepared document replaces the state's document instead of being
-    /// discarded. A document with a different parser configuration is left to
-    /// the view's reparse, and one whose parsed tree equals the committed tree
-    /// leaves the state alone.
-    pub(super) fn adopt_prepared(
-        &mut self,
-        prepared: &PreparedText,
-        markdown_extensions: &Arc<MarkdownExtensions>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.has_prepared_identity(prepared)
-            || !prepared
-                .extensions
-                .has_same_parser_configuration(markdown_extensions)
-        {
-            return;
-        }
-        let identity = prepared.identity;
-        if self.format == prepared.format
-            && self.has_committed_document()
-            && self.text == prepared.source.as_str()
-            && self
-                .markdown_extensions
-                .has_same_parser_configuration(&prepared.extensions)
-            && self
-                .parsed_content
-                .document
-                .same_as(&prepared.parsed.document)
-        {
-            self.prepared_identity = Some(identity);
-            return;
-        }
-        // The state and the restarted parser share these blocks; see
-        // `new_with_prepared`.
-        let baseline = prepared.parsed.detached();
-
-        self.revision += 1;
-        self.full_update_revision = self.revision;
-        self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.selection_adapter.clear_copy_projections(cx);
-        self.stream_fade.note_replace();
-        self.format = prepared.format;
-        self.text.clear();
-        self.text.push_str(prepared.source.as_str());
-        self.markdown_extensions = prepared.extensions.clone();
-        self.prepared_identity = Some(identity);
-        self.compatible_layout_update = false;
-        self.install_replaced_document(baseline.clone(), cx);
-        let (tx, parse_task, receive_task) = Self::spawn_parser(self.format, baseline, cx);
-        self.tx = tx;
-        self._parse_task = parse_task;
-        self._receive_task = receive_task;
-        // The measured view paints this document in the frame that adopted it,
-        // but anything else reading this state rendered before the swap; the
-        // recorded identity keeps the redraw from adopting it again.
-        cx.notify();
+    /// The current format and source, for synchronous measurement.
+    pub(super) fn measurement_source(&self) -> (TextViewFormat, SharedString) {
+        (self.format, SharedString::from(self.text.as_str()))
     }
 
     /// Installs `content` for a full replacement of the document.
@@ -776,9 +626,6 @@ impl TextViewState {
 
     fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
         self.revision += 1;
-        // The document is about to change, so it no longer is the prepared
-        // document a view last handed over.
-        self.prepared_identity = None;
         if !append {
             self.full_update_revision = self.revision;
             self.selection_revision = self.selection_revision.wrapping_add(1);
@@ -849,9 +696,6 @@ impl TextViewState {
         if !self.commits(&parsed_update) {
             return;
         }
-        // A parse landed, so the document no longer is the prepared one a view
-        // last handed over; a rendered `TextView::prepared` adopts it again.
-        self.prepared_identity = None;
 
         match parsed_update.result {
             Ok(content) => {
@@ -1726,17 +1570,6 @@ pub(crate) struct ParsedContent {
     pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
 }
 
-impl ParsedContent {
-    /// A copy whose blocks own their runtime state; see
-    /// [`ParsedDocument::detached`].
-    pub(crate) fn detached(&self) -> Self {
-        Self {
-            document: self.document.detached(),
-            ..self.clone()
-        }
-    }
-}
-
 struct UpdateFuture {
     format: TextViewFormat,
     content: ParsedContent,
@@ -1747,13 +1580,12 @@ struct UpdateFuture {
 impl UpdateFuture {
     fn new(
         format: TextViewFormat,
-        content: ParsedContent,
         rx: Receiver<UpdateOptions>,
         tx_result: Sender<ParsedUpdate>,
     ) -> Self {
         Self {
             format,
-            content,
+            content: Default::default(),
             rx: Box::pin(rx),
             tx_result,
         }
@@ -2954,12 +2786,7 @@ mod tests {
             .unwrap();
         }
 
-        let mut future = Box::pin(UpdateFuture::new(
-            TextViewFormat::Markdown,
-            ParsedContent::default(),
-            rx,
-            tx_result,
-        ));
+        let mut future = Box::pin(UpdateFuture::new(TextViewFormat::Markdown, rx, tx_result));
         let waker = futures::task::noop_waker();
         let mut task_cx = std::task::Context::from_waker(&waker);
 

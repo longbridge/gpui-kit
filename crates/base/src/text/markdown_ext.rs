@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use gpui::{AnyElement, App, Div, IntoElement, Pixels, SharedString, TextStyle, Window};
+use gpui::{AnyElement, App, Div, IntoElement, SharedString, Window};
 use markdown::{ParseOptions, mdast};
 
 use super::{InlineElement, InlineRenderContext};
@@ -31,11 +31,6 @@ pub type MarkdownBlockParserFn =
 /// Type for a custom Markdown block renderer.
 pub type MarkdownBlockRenderFn =
     dyn Fn(&MarkdownNode, &mut Window, &mut App) -> AnyElement + Send + Sync;
-
-/// Produces the height a custom block lays out to, without rendering it; see
-/// [`MarkdownPlugin::measure_block`].
-type MarkdownBlockMeasureFn =
-    dyn Fn(&MarkdownNode, &BlockMeasureContext<'_>) -> Option<Pixels> + Send + Sync;
 
 /// Builds the container of a [block surface](MarkdownExtensions::block_surface).
 pub type BlockSurfaceRenderFn = dyn Fn(&mut Window, &mut App) -> Div + Send + Sync;
@@ -69,26 +64,6 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
         node.as_text().to_string()
     }
 
-    /// The block's height when the plugin knows it without rendering the block.
-    ///
-    /// Called instead of [`Self::render`] while a view measures its layout
-    /// synchronously (see [`TextViewMeasurement`](super::TextViewMeasurement),
-    /// where [`TextViewMeasurement::is_measuring`](super::TextViewMeasurement::is_measuring)
-    /// answers `true`). Measurement reserves that height for the block, which
-    /// fills the width of its row, so a hint must be the height `render` lays
-    /// out at that width. Return `None` (the default) when the height depends
-    /// on the available width or on something only `render` knows. A zero
-    /// height marks the block empty, which drops the gap below it, as a block
-    /// that renders nothing does. A negative or non-finite height is ignored
-    /// and the block is rendered and measured instead.
-    fn measure_block(
-        &self,
-        _node: &MarkdownNode,
-        _context: &BlockMeasureContext<'_>,
-    ) -> Option<Pixels> {
-        None
-    }
-
     /// Render an inline node using the existing `render` implementation.
     /// Override this only when inherited layout context or an explicit baseline is needed.
     fn render_inline(
@@ -106,46 +81,6 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
 pub struct MarkdownParseContext<'a> {
     source: &'a str,
     offset: usize,
-}
-
-/// Read-only context passed to [`MarkdownPlugin::measure_block`].
-///
-/// It is built only while a view measures its layout synchronously, and holds
-/// no window, so a plugin can read the typography it renders under and the
-/// application's theme without registering element state or starting work.
-/// Resolve the surrounding text's font size with
-/// `text_style().font_size.to_pixels(rem_size())` and its line height with
-/// `text_style().line_height_in_pixels(rem_size())`.
-pub struct BlockMeasureContext<'a> {
-    text_style: TextStyle,
-    rem_size: Pixels,
-    app: &'a App,
-}
-
-impl<'a> BlockMeasureContext<'a> {
-    pub(crate) fn new(window: &Window, app: &'a App) -> Self {
-        Self {
-            text_style: window.text_style(),
-            rem_size: window.rem_size(),
-            app,
-        }
-    }
-
-    /// Inherited text style at the block's position.
-    pub fn text_style(&self) -> &TextStyle {
-        &self.text_style
-    }
-
-    /// Root font size, for resolving rem-relative lengths (and the surrounding
-    /// text's font size and line height, via the text style).
-    pub fn rem_size(&self) -> Pixels {
-        self.rem_size
-    }
-
-    /// The application, for reading theme tokens and other globals.
-    pub fn app(&self) -> &'a App {
-        self.app
-    }
 }
 
 impl<'a> MarkdownParseContext<'a> {
@@ -326,7 +261,6 @@ pub struct MarkdownExtensions {
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
     block_parser_types: Vec<TypeId>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
-    block_measures: HashMap<SharedString, Arc<MarkdownBlockMeasureFn>>,
     inline_parsers: Vec<Arc<MarkdownInlineParserFn>>,
     inline_parser_types: Vec<TypeId>,
     inline_renderers: HashMap<SharedString, Arc<MarkdownInlineRenderFn>>,
@@ -478,20 +412,15 @@ impl MarkdownExtensions {
         let plugin = Arc::new(plugin);
         let name = SharedString::from(plugin.name().to_string());
         let parser = plugin.clone();
-        let measurer = plugin.clone();
         let renderer = plugin;
 
         if parser.is_block() {
             let mut extensions = self;
             extensions
                 .push_block_parser_typed(move |node, cx| parser.parse(node, cx), TypeId::of::<P>());
-            extensions.push_block_renderer(name.clone(), move |node, window, cx| {
+            extensions.push_block_renderer(name, move |node, window, cx| {
                 renderer.render(node, window, cx).into_any_element()
             });
-            extensions.block_measures.insert(
-                name,
-                Arc::new(move |node, context| measurer.measure_block(node, context)),
-            );
             extensions
         } else {
             let mut extensions = self;
@@ -680,18 +609,6 @@ impl MarkdownExtensions {
         self.block_renderers
             .get(node.name())
             .map(|render| render(node, window, cx))
-    }
-
-    /// The block's height when its plugin knows it without rendering; see
-    /// [`MarkdownPlugin::measure_block`].
-    pub(crate) fn measure_block(
-        &self,
-        node: &MarkdownNode,
-        context: &BlockMeasureContext<'_>,
-    ) -> Option<Pixels> {
-        self.block_measures
-            .get(node.name())
-            .and_then(|measure| measure(node, context))
     }
 
     fn bump_revision(&mut self) {
