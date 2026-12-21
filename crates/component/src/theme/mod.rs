@@ -142,14 +142,41 @@ fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
         })
 }
 
-/// Windows reveals auto-hidden scrollbars on hover and otherwise always shows
-/// them; macOS reveals auto-hidden ones only while scrolling.
-fn system_scrollbar_mode(auto_hide: bool, is_windows: bool) -> ScrollbarMode {
-    match (auto_hide, is_windows) {
-        (true, true) => ScrollbarMode::Hover,
-        (true, false) => ScrollbarMode::Scrolling,
-        (false, true) => ScrollbarMode::Always,
-        (false, false) => ScrollbarMode::Hover,
+/// The platform whose scrollbar convention [`Theme::sync_scrollbar_appearance`]
+/// follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollbarConvention {
+    /// Overlay scrollers appear while scrolling; legacy scrollers, chosen by
+    /// "Show scroll bars: Always" or a connected mouse, are always shown.
+    MacOs,
+    /// Auto-hidden scrollbars appear on hover; otherwise they are always shown.
+    Windows,
+    /// Any other platform: auto-hidden scrollbars appear while scrolling,
+    /// others on hover.
+    Other,
+}
+
+impl ScrollbarConvention {
+    fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Maps the system's auto-hide setting to the platform's scrollbar mode.
+fn system_scrollbar_mode(auto_hide: bool, convention: ScrollbarConvention) -> ScrollbarMode {
+    match (convention, auto_hide) {
+        (ScrollbarConvention::MacOs, true) => ScrollbarMode::Scrolling,
+        (ScrollbarConvention::MacOs, false) => ScrollbarMode::Always,
+        (ScrollbarConvention::Windows, true) => ScrollbarMode::Hover,
+        (ScrollbarConvention::Windows, false) => ScrollbarMode::Always,
+        (ScrollbarConvention::Other, true) => ScrollbarMode::Scrolling,
+        (ScrollbarConvention::Other, false) => ScrollbarMode::Hover,
     }
 }
 
@@ -397,7 +424,7 @@ impl Theme {
     pub fn sync_scrollbar_appearance(cx: &mut App) {
         let mode = system_scrollbar_mode(
             cx.should_auto_hide_scrollbars(),
-            cfg!(target_os = "windows"),
+            ScrollbarConvention::current(),
         );
         Self::set_scrollbar_mode(mode, cx);
     }
@@ -707,7 +734,7 @@ impl Theme {
 mod semantic_token_tests {
     use gpui::{Hsla, IsZero as _, px};
 
-    use super::{RADIUS_FULL, ScrollbarMode, Theme, system_scrollbar_mode};
+    use super::{RADIUS_FULL, ScrollbarConvention, ScrollbarMode, Theme, system_scrollbar_mode};
 
     #[test]
     fn semantic_colors_are_a_live_projection_of_legacy_fields() {
@@ -781,10 +808,14 @@ mod semantic_token_tests {
 
     #[test]
     fn system_scrollbar_mode_follows_the_platform_convention() {
-        assert_eq!(system_scrollbar_mode(true, true), ScrollbarMode::Hover);
-        assert_eq!(system_scrollbar_mode(false, true), ScrollbarMode::Always);
-        assert_eq!(system_scrollbar_mode(true, false), ScrollbarMode::Scrolling);
-        assert_eq!(system_scrollbar_mode(false, false), ScrollbarMode::Hover);
+        use ScrollbarConvention::{MacOs, Other, Windows};
+
+        assert_eq!(system_scrollbar_mode(true, MacOs), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, MacOs), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Windows), ScrollbarMode::Hover);
+        assert_eq!(system_scrollbar_mode(false, Windows), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Other), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, Other), ScrollbarMode::Hover);
     }
 
     #[test]
