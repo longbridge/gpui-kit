@@ -296,9 +296,15 @@ impl Attachment {
     ///
     /// While [`AttachmentStatus::Uploading`], the media shows a progress ring
     /// instead of the spinner, a horizontal card draws a thin bar along its
-    /// bottom edge, and a typed description gains the percentage.
+    /// bottom edge, and a typed description gains the percentage. Values
+    /// outside the range are clamped, and `NaN` is treated as `0.0`, as
+    /// [`Progress::value`](crate::progress::Progress::value) does.
     pub fn progress(mut self, percent: f32) -> Self {
-        self.progress = Some(percent.clamp(0., 100.));
+        self.progress = Some(if percent.is_nan() {
+            0.
+        } else {
+            percent.clamp(0., 100.)
+        });
         self
     }
 
@@ -1500,6 +1506,9 @@ mod tests {
         assert!(Attachment::new().tooltip.is_none());
         assert_eq!(Attachment::new().progress(130.).progress, Some(100.));
         assert_eq!(Attachment::new().progress(-5.).progress, Some(0.));
+        // A NaN, say from a zero-byte file's sent / total, reads as no progress
+        // rather than a full bar under a 0% label.
+        assert_eq!(Attachment::new().progress(f32::NAN).progress, Some(0.));
         assert_eq!(
             Attachment::new().tooltip("Network error").tooltip,
             Some("Network error".into())
