@@ -205,7 +205,10 @@ impl Arc {
 
         // Screen angle -> pie angle (0 at 12 o'clock, clockwise), in [0, TAU).
         let angle = (dy.atan2(dx) + HALF_PI).rem_euclid(2. * PI);
-        (arc.start_angle..arc.end_angle).contains(&angle)
+        // A pie can start anywhere, so the slice's angles may lie outside
+        // [0, TAU): measure the cursor from the slice's start instead.
+        let span = arc.end_angle - arc.start_angle;
+        span >= 2. * PI || (angle - arc.start_angle).rem_euclid(2. * PI) < span
     }
 
     /// Paint the Arc, reusing the path tessellated by an earlier paint while its
@@ -321,5 +324,40 @@ mod tests {
         // 12 o'clock is the start of this arc, 6 o'clock the start of the next.
         assert!(arc.contains(&right_half, point(50., 20.), &bounds));
         assert!(!arc.contains(&right_half, point(50., 80.), &bounds));
+    }
+
+    #[test]
+    fn contains_follows_a_slice_whose_angles_leave_zero_to_tau() {
+        use gpui::{point, px, size};
+
+        // A pie started at 9 o'clock: its first slice, the top half, runs
+        // from -PI/2 to PI/2.
+        let arc = Arc::new().inner_radius(10.).outer_radius(40.);
+        let top_half = ArcData {
+            data: &(),
+            index: 0,
+            value: 1.,
+            start_angle: -HALF_PI,
+            end_angle: HALF_PI,
+            pad_angle: 0.,
+        };
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+
+        // About 10:30 and 1:30: both halves of the slice.
+        assert!(arc.contains(&top_half, point(30., 30.), &bounds));
+        assert!(arc.contains(&top_half, point(70., 30.), &bounds));
+        // The bottom half belongs to the next slice.
+        assert!(!arc.contains(&top_half, point(30., 70.), &bounds));
+        assert!(!arc.contains(&top_half, point(70., 70.), &bounds));
+
+        // A slice that ends past a full turn wraps the same way.
+        let wrapped = ArcData {
+            end_angle: PI * 2.5,
+            start_angle: PI * 1.5,
+            ..top_half
+        };
+        assert!(arc.contains(&wrapped, point(30., 30.), &bounds));
+        assert!(arc.contains(&wrapped, point(70., 30.), &bounds));
+        assert!(!arc.contains(&wrapped, point(70., 70.), &bounds));
     }
 }
