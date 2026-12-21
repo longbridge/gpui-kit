@@ -2,7 +2,8 @@ use std::time::Duration;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::actions::{
-    Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectUp,
+    Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectFirst, SelectLast,
+    SelectUp,
 };
 use crate::input::{InputState, SelectAll};
 use crate::list::cache::{MeasuredEntrySize, RowEntry, RowsCache};
@@ -42,6 +43,8 @@ pub(crate) fn init(cx: &mut App) {
         ),
         KeyBinding::new("up", SelectUp, context),
         KeyBinding::new("down", SelectDown, context),
+        KeyBinding::new("home", SelectFirst, context),
+        KeyBinding::new("end", SelectLast, context),
         KeyBinding::new("shift-up", ExtendSelectionUp, context),
         KeyBinding::new("shift-down", ExtendSelectionDown, context),
         KeyBinding::new(
@@ -928,6 +931,46 @@ where
         }
     }
 
+    pub(crate) fn on_action_select_first(
+        &mut self,
+        _: &SelectFirst,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.end_enabled_item(false, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    pub(crate) fn on_action_select_last(
+        &mut self,
+        _: &SelectLast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.end_enabled_item(true, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    /// The first item that is not disabled, or the last one when `last`, or
+    /// `None` when every item is disabled.
+    fn end_enabled_item(&self, last: bool, cx: &App) -> Option<IndexPath> {
+        let mut ix = None;
+        for _ in 0..self.rows_cache.items_count() {
+            let next = if last {
+                self.rows_cache.prev(ix)
+            } else {
+                self.rows_cache.next(ix)
+            };
+            if !self.delegate.is_item_disabled(next, cx) {
+                return Some(next);
+            }
+            ix = Some(next);
+        }
+        None
+    }
+
     /// The next item that is not disabled, wrapping at the ends, or `None`
     /// when every item is disabled.
     fn adjacent_enabled_item(&self, forward: bool, cx: &App) -> Option<IndexPath> {
@@ -1294,6 +1337,8 @@ where
                     .on_action(cx.listener(Self::on_action_confirm))
                     .on_action(cx.listener(Self::on_action_select_next))
                     .on_action(cx.listener(Self::on_action_select_prev))
+                    .on_action(cx.listener(Self::on_action_select_first))
+                    .on_action(cx.listener(Self::on_action_select_last))
                     // Registered only for a multiple selection, so these keys
                     // keep propagating from a single-selection list.
                     .when(multiple, |this| {
@@ -2285,6 +2330,23 @@ mod multiple_selection_tests {
             list.set_selected_indices([item(0, 2)], window, cx)
         });
         assert!(selected(cx, &list).is_empty(), "nor can code select it");
+    }
+
+    /// Home and End go to the first and last items that can be selected,
+    /// across sections, as in a list box.
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_enabled_items(cx: &mut TestAppContext) {
+        // Ids 1 and 2 are in the first section, 3 to 5 in the last.
+        let delegate = SelectDelegate::new(&[2, 0, 3], false).disabled(&[1, 5]);
+        let (list, _, cx) = open_list(cx, delegate, false);
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx, &list), vec![item(0, 1)]);
+        cx.simulate_keystrokes("down end");
+        assert_eq!(selected(cx, &list), vec![item(2, 1)]);
     }
 
     #[gpui::test]
