@@ -1,5 +1,5 @@
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     collections::HashMap,
     fmt,
     ops::Range,
@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use gpui::{AnyElement, App, Div, IntoElement, SharedString, Window};
+use gpui::{AnyElement, App, Div, IntoElement, Pixels, SharedString, TextStyle, Window};
 use markdown::{ParseOptions, mdast};
 
 use super::{InlineElement, InlineRenderContext};
@@ -31,6 +31,11 @@ pub type MarkdownBlockParserFn =
 /// Type for a custom Markdown block renderer.
 pub type MarkdownBlockRenderFn =
     dyn Fn(&MarkdownNode, &mut Window, &mut App) -> AnyElement + Send + Sync;
+
+/// Produces the height a custom block lays out to, without rendering it; see
+/// [`MarkdownPlugin::measure_block`].
+type MarkdownBlockMeasureFn =
+    dyn Fn(&MarkdownNode, &BlockMeasureContext<'_>) -> Option<Pixels> + Send + Sync;
 
 /// Builds the container of a [block surface](MarkdownExtensions::block_surface).
 pub type BlockSurfaceRenderFn = dyn Fn(&mut Window, &mut App) -> Div + Send + Sync;
@@ -64,6 +69,26 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
         node.as_text().to_string()
     }
 
+    /// The block's height when the plugin knows it without rendering the block.
+    ///
+    /// Called instead of [`Self::render`] while a view measures its layout
+    /// synchronously (see [`TextViewMeasurement`](super::TextViewMeasurement),
+    /// where [`TextViewMeasurement::is_measuring`](super::TextViewMeasurement::is_measuring)
+    /// answers `true`). Measurement reserves that height for the block, which
+    /// fills the width of its row, so a hint must be the height `render` lays
+    /// out at that width. Return `None` (the default) when the height depends
+    /// on the available width or on something only `render` knows. A zero
+    /// height marks the block empty, which drops the gap below it, as a block
+    /// that renders nothing does. A negative or non-finite height is ignored
+    /// and the block is rendered and measured instead.
+    fn measure_block(
+        &self,
+        _node: &MarkdownNode,
+        _context: &BlockMeasureContext<'_>,
+    ) -> Option<Pixels> {
+        None
+    }
+
     /// Render an inline node using the existing `render` implementation.
     /// Override this only when inherited layout context or an explicit baseline is needed.
     fn render_inline(
@@ -81,6 +106,60 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
 pub struct MarkdownParseContext<'a> {
     source: &'a str,
     offset: usize,
+}
+
+/// Read-only context passed to [`MarkdownPlugin::measure_block`].
+///
+/// It is built only while a view measures its layout synchronously, and holds
+/// no window, so a plugin can read the typography it renders under and the
+/// application's theme without registering element state or starting work.
+pub struct BlockMeasureContext<'a> {
+    text_style: TextStyle,
+    font_size: Pixels,
+    line_height: Pixels,
+    rem_size: Pixels,
+    app: &'a App,
+}
+
+impl<'a> BlockMeasureContext<'a> {
+    pub(crate) fn new(window: &Window, app: &'a App) -> Self {
+        let text_style = window.text_style();
+        let rem_size = window.rem_size();
+        let font_size = text_style.font_size.to_pixels(rem_size);
+        let line_height = text_style.line_height_in_pixels(rem_size);
+        Self {
+            text_style,
+            font_size,
+            line_height,
+            rem_size,
+            app,
+        }
+    }
+
+    /// Inherited text style at the block's position.
+    pub fn text_style(&self) -> &TextStyle {
+        &self.text_style
+    }
+
+    /// Font size of the surrounding body text, in logical pixels.
+    pub fn font_size(&self) -> Pixels {
+        self.font_size
+    }
+
+    /// Line height of the surrounding body text, in logical pixels.
+    pub fn line_height(&self) -> Pixels {
+        self.line_height
+    }
+
+    /// Root font size, for resolving rem-relative lengths.
+    pub fn rem_size(&self) -> Pixels {
+        self.rem_size
+    }
+
+    /// The application, for reading theme tokens and other globals.
+    pub fn app(&self) -> &'a App {
+        self.app
+    }
 }
 
 impl<'a> MarkdownParseContext<'a> {
@@ -259,18 +338,34 @@ pub struct MarkdownExtensions {
     enable_frontmatter: bool,
     disable_raw_html: bool,
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
+    block_parser_types: Vec<TypeId>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
+    block_measures: HashMap<SharedString, Arc<MarkdownBlockMeasureFn>>,
     inline_parsers: Vec<Arc<MarkdownInlineParserFn>>,
+    inline_parser_types: Vec<TypeId>,
     inline_renderers: HashMap<SharedString, Arc<MarkdownInlineRenderFn>>,
     block_surfaces: HashMap<SharedString, Arc<BlockSurfaceRenderFn>>,
     revision: u64,
     parser_revision: u64,
 }
 
+/// Whether two maps hold the same keys.
+fn same_keys<K: std::hash::Hash + Eq, V, W>(a: &HashMap<K, V>, b: &HashMap<K, W>) -> bool {
+    a.len() == b.len() && a.keys().all(|key| b.contains_key(key))
+}
+
 impl MarkdownExtensions {
-    /// Change this revision when parser captures or plugin configuration change.
-    /// Reusing it allows equivalent registrations rebuilt during rendering to
-    /// retain the parsed document. Renderer-only changes do not need a new value.
+    /// Identifies the parser configuration for document reuse.
+    ///
+    /// Defaults to `0`. Registration shape (feature flags, parser and renderer
+    /// counts, renderer and surface names) and the registered parser types
+    /// (each [`MarkdownPlugin`]'s own type, or a closure's type) are compared
+    /// as well. Captured state cannot be inspected: set this to a distinct
+    /// value whenever the state a parser or plugin captures changes, or
+    /// document reuse can treat the two handles as equivalent and keep the old
+    /// parsed tree. Reuse the same value for equivalent registrations rebuilt
+    /// during rendering so they retain the parsed document. Renderer-only
+    /// changes do not need a new value.
     pub fn parser_revision(mut self, revision: u64) -> Self {
         self.parser_revision = revision;
         self.bump_revision();
@@ -397,26 +492,33 @@ impl MarkdownExtensions {
         let plugin = Arc::new(plugin);
         let name = SharedString::from(plugin.name().to_string());
         let parser = plugin.clone();
+        let measurer = plugin.clone();
         let renderer = plugin;
 
         if parser.is_block() {
-            let mut extensions = self.block_parser(move |node, cx| parser.parse(node, cx));
-            extensions.push_block_renderer(name, move |node, window, cx| {
+            let mut extensions = self;
+            extensions
+                .push_block_parser_typed(move |node, cx| parser.parse(node, cx), TypeId::of::<P>());
+            extensions.push_block_renderer(name.clone(), move |node, window, cx| {
                 renderer.render(node, window, cx).into_any_element()
             });
+            extensions.block_measures.insert(
+                name,
+                Arc::new(move |node, context| measurer.measure_block(node, context)),
+            );
             extensions
         } else {
             let mut extensions = self;
-            extensions
-                .inline_parsers
-                .push(Arc::new(move |node, cx| parser.parse(node, cx)));
+            extensions.push_inline_parser_typed(
+                move |node, cx| parser.parse(node, cx),
+                TypeId::of::<P>(),
+            );
             extensions.inline_renderers.insert(
                 name,
                 Arc::new(move |node, context, window, cx| {
                     renderer.render_inline(node, context, window, cx)
                 }),
             );
-            extensions.bump_revision();
             extensions
         }
     }
@@ -430,28 +532,25 @@ impl MarkdownExtensions {
     /// Render methods commonly rebuild equivalent plugin closures every frame.
     /// Their globally unique revisions differ, but the parser shape remains
     /// stable; render handles may be refreshed without reparsing the document.
+    /// When both handles use the default `parser_revision` (`0`), the type of
+    /// each registered parser — a [`MarkdownPlugin`]'s own type, or a closure's
+    /// type — is compared too, so registering a different parser or plugin type
+    /// reparses. Captured state that changes within the same type or closure
+    /// expression is invisible here and needs a distinct
+    /// [`Self::parser_revision`].
     pub(crate) fn has_same_parser_configuration(&self, other: &Self) -> bool {
         self.parser_revision == other.parser_revision
+            && (self.parser_revision != 0
+                || (self.block_parser_types == other.block_parser_types
+                    && self.inline_parser_types == other.inline_parser_types))
             && self.enable_mdx == other.enable_mdx
             && self.enable_frontmatter == other.enable_frontmatter
             && self.disable_raw_html == other.disable_raw_html
             && self.block_parsers.len() == other.block_parsers.len()
-            && self.block_renderers.len() == other.block_renderers.len()
             && self.inline_parsers.len() == other.inline_parsers.len()
-            && self.inline_renderers.len() == other.inline_renderers.len()
-            && self.block_surfaces.len() == other.block_surfaces.len()
-            && self
-                .block_surfaces
-                .keys()
-                .all(|name| other.block_surfaces.contains_key(name))
-            && self
-                .inline_renderers
-                .keys()
-                .all(|name| other.inline_renderers.contains_key(name))
-            && self
-                .block_renderers
-                .keys()
-                .all(|name| other.block_renderers.contains_key(name))
+            && same_keys(&self.block_renderers, &other.block_renderers)
+            && same_keys(&self.inline_renderers, &other.inline_renderers)
+            && same_keys(&self.block_surfaces, &other.block_surfaces)
     }
 
     pub(crate) fn push_block_parser<F>(&mut self, parser: F)
@@ -461,7 +560,32 @@ impl MarkdownExtensions {
             + Sync
             + 'static,
     {
+        self.push_block_parser_typed(parser, TypeId::of::<F>());
+    }
+
+    /// Registers a block parser under `parser_type`: a closure's own type, or
+    /// the type of the [`MarkdownPlugin`] that wraps it.
+    fn push_block_parser_typed<F>(&mut self, parser: F, parser_type: TypeId)
+    where
+        F: for<'a> Fn(&mdast::Node, &MarkdownParseContext<'a>) -> Option<MarkdownNode>
+            + Send
+            + Sync
+            + 'static,
+    {
         self.block_parsers.push(Arc::new(parser));
+        self.block_parser_types.push(parser_type);
+        self.bump_revision();
+    }
+
+    fn push_inline_parser_typed<F>(&mut self, parser: F, parser_type: TypeId)
+    where
+        F: for<'a> Fn(&mdast::Node, &MarkdownParseContext<'a>) -> Option<MarkdownNode>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.inline_parsers.push(Arc::new(parser));
+        self.inline_parser_types.push(parser_type);
         self.bump_revision();
     }
 
@@ -572,6 +696,18 @@ impl MarkdownExtensions {
             .map(|render| render(node, window, cx))
     }
 
+    /// The block's height when its plugin knows it without rendering; see
+    /// [`MarkdownPlugin::measure_block`].
+    pub(crate) fn measure_block(
+        &self,
+        node: &MarkdownNode,
+        context: &BlockMeasureContext<'_>,
+    ) -> Option<Pixels> {
+        self.block_measures
+            .get(node.name())
+            .and_then(|measure| measure(node, context))
+    }
+
     fn bump_revision(&mut self) {
         self.revision = MARKDOWN_EXTENSIONS_REVISION.fetch_add(1, Ordering::Relaxed);
     }
@@ -638,5 +774,76 @@ impl MarkdownPlugin for TestInlinePlugin {
         self.renderer
             .as_ref()
             .and_then(|render| render(node, context, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FirstPlugin;
+
+    impl MarkdownPlugin for FirstPlugin {
+        fn is_block(&self) -> bool {
+            true
+        }
+
+        fn name(&self) -> &str {
+            "same-name"
+        }
+
+        fn parse(
+            &self,
+            _node: &mdast::Node,
+            _cx: &MarkdownParseContext<'_>,
+        ) -> Option<MarkdownNode> {
+            None
+        }
+    }
+
+    struct SecondPlugin;
+
+    impl MarkdownPlugin for SecondPlugin {
+        fn is_block(&self) -> bool {
+            true
+        }
+
+        fn name(&self) -> &str {
+            "same-name"
+        }
+
+        fn parse(
+            &self,
+            _node: &mdast::Node,
+            _cx: &MarkdownParseContext<'_>,
+        ) -> Option<MarkdownNode> {
+            None
+        }
+    }
+
+    #[test]
+    fn plugin_types_are_part_of_the_parser_configuration() {
+        let first = MarkdownExtensions::default().plugin(FirstPlugin);
+        let second = MarkdownExtensions::default().plugin(SecondPlugin);
+        assert!(!first.has_same_parser_configuration(&second));
+        assert!(first.has_same_parser_configuration(&first.clone()));
+    }
+
+    #[test]
+    fn different_parser_registrations_need_distinct_parser_revisions() {
+        let first = MarkdownExtensions::default().block_parser(|_, _| None);
+        let second = MarkdownExtensions::default().block_parser(|_, _| None);
+        assert!(!first.has_same_parser_configuration(&second));
+
+        let reused = first.clone();
+        assert!(first.has_same_parser_configuration(&reused));
+
+        let pinned_first = MarkdownExtensions::default()
+            .parser_revision(7)
+            .block_parser(|_, _| None);
+        let pinned_second = MarkdownExtensions::default()
+            .parser_revision(7)
+            .block_parser(|_, _| None);
+        assert!(pinned_first.has_same_parser_configuration(&pinned_second));
     }
 }

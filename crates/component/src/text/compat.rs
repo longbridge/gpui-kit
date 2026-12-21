@@ -69,6 +69,67 @@ impl TextView {
         Self::from_inner(gpui_base::TextView::html(id, text))
     }
 
+    /// Creates a text view from a synchronously parsed document.
+    pub fn prepared(id: impl Into<ElementId>, prepared: gpui_base::text::PreparedText) -> Self {
+        Self::from_inner(gpui_base::TextView::prepared(id, prepared))
+    }
+
+    /// Resolves the component style onto the base view shared by rendering
+    /// and measurement.
+    fn resolved_inner(&self, cx: &App) -> gpui_base::TextView {
+        let mut inner = self.inner.clone();
+        if let Some(style) = self.text_style.clone() {
+            // Runs every frame: compare by pointer to detect a replaced theme
+            // without comparing fields.
+            #[cfg(any(feature = "tree-sitter", feature = "syntect"))]
+            if !std::sync::Arc::ptr_eq(
+                &style.highlight_theme,
+                &crate::highlighter::HighlightTheme::default_light(),
+            ) {
+                inner = inner.shared_code_block_highlighter(super::shared_code_block_highlighter(
+                    &style.highlight_theme,
+                ));
+            }
+            inner = inner.style(resolve_component_style(
+                crate::ActiveTheme::theme(cx),
+                style,
+            ));
+        }
+        inner
+    }
+
+    /// Creates a synchronous measurement handle for this view; see
+    /// [`gpui_base::text::TextView::measurement`]. Creating the handle parses
+    /// the source on the calling thread, so only its measure calls have to run
+    /// during render/prepaint. Table actions run because their row decides the
+    /// height; code block actions do not. Render hooks may run more than once
+    /// per layout and must be pure. The handle snapshots the source, resolved
+    /// style and layout style, so create a new one after any of them or the
+    /// theme changes. Creating one copies a reused document's blocks, so
+    /// create one per view rather than one per measured width.
+    pub fn measurement(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Result<gpui_base::text::TextViewMeasurement, SharedString> {
+        self.resolved_inner(cx).measurement(window, cx)
+    }
+
+    /// Measures this view at a fixed width without rendering. Must run during
+    /// render/prepaint. This lays the document out twice (fixed and natural
+    /// width), running render hooks for both; see
+    /// [`gpui_base::text::TextViewMeasurement`], and create one handle with
+    /// [`Self::measurement`] when measuring several widths. Parse errors are
+    /// returned as `Err`.
+    pub fn measure(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<gpui_base::text::TextViewMetrics, SharedString> {
+        self.resolved_inner(cx).measure(width, window, cx)
+    }
+
     fn from_inner(inner: gpui_base::TextView) -> Self {
         Self {
             inner,
@@ -297,26 +358,7 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut inner = self.inner.clone();
-        if let Some(style) = self.text_style.clone() {
-            // `request_layout` runs every frame, so this asks whether the
-            // caller ever replaced the theme -- a pointer comparison against
-            // the shared default -- rather than comparing two whole themes
-            // field by field.
-            #[cfg(any(feature = "tree-sitter", feature = "syntect"))]
-            if !std::sync::Arc::ptr_eq(
-                &style.highlight_theme,
-                &crate::highlighter::HighlightTheme::default_light(),
-            ) {
-                inner = inner.shared_code_block_highlighter(super::shared_code_block_highlighter(
-                    &style.highlight_theme,
-                ));
-            }
-            inner = inner.style(resolve_component_style(
-                crate::ActiveTheme::theme(cx),
-                style,
-            ));
-        }
+        let mut inner = self.resolved_inner(cx);
         let motion = self.motion.clone().or_else(|| {
             self.stream_fade.map(|fade| {
                 if !fade {

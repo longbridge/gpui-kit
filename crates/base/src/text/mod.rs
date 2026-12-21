@@ -13,6 +13,7 @@ mod inline_object;
 #[cfg(test)]
 mod inline_virtual_tests;
 mod markdown_ext;
+mod measurement;
 mod node;
 mod range_highlight;
 pub(crate) mod selection;
@@ -28,6 +29,7 @@ use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use hit_test::SourceHit;
 pub use inline_element::*;
 pub use markdown_ext::*;
+pub use measurement::*;
 pub use node::{CodeBlock, TableData};
 pub use range_highlight::{RangeHighlight, RangeHighlightError, RenderedText};
 pub use state::*;
@@ -37,6 +39,7 @@ pub use text_view::*;
 
 pub(crate) fn init(cx: &mut App) {
     inline::init(cx);
+    measurement::init(cx);
     state::init(cx);
 }
 

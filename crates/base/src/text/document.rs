@@ -1,5 +1,5 @@
 use gpui::{
-    App, IntoElement, ListState, ParentElement as _, SharedString, Styled as _, Window, div,
+    App, Div, IntoElement, ListState, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 
 use std::{
@@ -86,6 +86,23 @@ impl NodeRenderOptions {
 }
 
 impl ParsedDocument {
+    /// A copy of this document whose blocks own their runtime state; see
+    /// [`BlockNode::detached`].
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            blocks: Arc::new(self.blocks.iter().map(BlockNode::detached).collect()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether `other` holds the same document, rejecting a mismatch on the
+    /// cheap fields before the derived `PartialEq` walks the blocks. That
+    /// comparison stays the source of truth, so a field added to the document
+    /// is covered here without another edit.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.source == other.source && self.blocks.len() == other.blocks.len() && self == other
+    }
+
     /// Whether text appended to this document has to be parsed together
     /// with all of it rather than from its last block: its footnotes are
     /// paired with their references and numbered across the whole source.
@@ -324,6 +341,12 @@ impl ParsedDocument {
     }
 }
 
+/// The column a document's blocks are laid out in, shared by rendering and
+/// measurement so a gap or padding added here reaches both.
+pub(super) fn document_column() -> Div {
+    crate::v_flex().w_full()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PrevBlock, flow_position};
@@ -334,6 +357,27 @@ mod tests {
         (0..document.blocks.len())
             .map(|ix| flow_position(&document.blocks, ix))
             .collect()
+    }
+
+    #[test]
+    fn same_as_matches_only_equal_documents() {
+        let parse = |source: &str| markdown::parse(source, &mut NodeContext::default()).unwrap();
+        let first = parse("one\n\ntwo");
+        let equal = parse("one\n\ntwo");
+        assert!(first.same_as(&equal));
+        assert!(first.same_as(&first));
+
+        // Same source and block count, different text.
+        assert!(!first.same_as(&parse("one\n\nthree")));
+        // Same source, different block count.
+        assert!(!first.same_as(&parse("one")));
+        assert!(!first.same_as(&parse("one\n\ntwo\n\nthree")));
+
+        // A footnote document carries spans the others do not.
+        let with_footnote = parse("text[^a]\n\n[^a]: note");
+        let same_footnote = parse("text[^a]\n\n[^a]: note");
+        assert!(with_footnote.same_as(&same_footnote));
+        assert!(!with_footnote.same_as(&parse("text\n\nnote")));
     }
 
     #[test]

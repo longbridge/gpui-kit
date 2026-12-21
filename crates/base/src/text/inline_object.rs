@@ -24,16 +24,17 @@ pub(super) struct InlineMetrics {
 
 impl InlineMetrics {
     fn is_valid(self) -> bool {
-        let width = f32::from(self.size.width);
-        let height = f32::from(self.size.height);
-        let baseline = f32::from(self.baseline);
-        width.is_finite()
-            && height.is_finite()
-            && baseline.is_finite()
-            && width > 0.
-            && height > 0.
-            && baseline >= 0.
-            && baseline <= height
+        Self::is_valid_size(self.size) && {
+            let height = f32::from(self.size.height);
+            let baseline = f32::from(self.baseline);
+            baseline.is_finite() && baseline >= 0. && baseline <= height
+        }
+    }
+
+    fn is_valid_size(size: Size<Pixels>) -> bool {
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        width.is_finite() && height.is_finite() && width > 0. && height > 0.
     }
 }
 
@@ -42,6 +43,9 @@ impl InlineMetrics {
 pub(super) struct MeasuredInlineObject {
     pub metrics: InlineMetrics,
     content: Option<Rc<RefCell<Option<AnyElement>>>>,
+    /// Whether `content` was laid out as a root here and is reused at prepaint,
+    /// rather than laid out in the box the line gives it.
+    content_measured: bool,
     text: SharedString,
     font_size: Pixels,
     text_style: TextStyle,
@@ -75,20 +79,26 @@ impl MeasuredInlineObject {
         let mut result = Self {
             metrics: fallback,
             content: None,
+            content_measured: false,
             text,
             font_size,
             text_style: style.clone(),
         };
         if let Some(presentation) = presentation {
+            let hinted = presentation
+                .size
+                .filter(|size| InlineMetrics::is_valid_size(*size));
             // The wrapper carries inherited marks into both layout and painting.
             let mut wrapper = div().child(presentation.element);
             wrapper.style().text = style.subtract(&Default::default());
             let mut element = wrapper.into_any_element();
-            let measured = element.layout_as_root(
-                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
+            let measured = hinted.unwrap_or_else(|| {
+                element.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+            });
             let metrics = InlineMetrics {
                 size: measured,
                 baseline: presentation.baseline.unwrap_or(
@@ -99,6 +109,9 @@ impl MeasuredInlineObject {
             if metrics.is_valid() {
                 result.metrics = metrics;
                 result.content = Some(Rc::new(RefCell::new(Some(element))));
+                // A hint has no layout of its own to reuse: `InlineObject`
+                // lays the element out in the hinted box at prepaint.
+                result.content_measured = hinted.is_none();
             }
         }
         result
@@ -128,7 +141,7 @@ impl MeasuredInlineObject {
                     .borrow_mut()
                     .take()
                     .expect("inline element painted once per frame"),
-                true,
+                self.content_measured,
             );
         }
         let text = StyledText::new(self.text.clone())
@@ -527,6 +540,86 @@ mod tests {
                 let zero = measured.fit_text(Some(px(0.)));
                 assert_eq!(zero.metrics.size, size(px(0.), px(0.)));
                 assert_eq!(zero.metrics.baseline, px(0.));
+            }
+        });
+    }
+
+    #[test]
+    fn a_size_hint_skips_laying_the_element_out_and_is_kept_for_paint() {
+        let mut app = gpui::TestApp::new();
+        in_prepaint(&mut app, |window, cx| {
+            let hinted = InlineElement::new(div().w(px(40.)).h(px(10.)))
+                .with_size(size(px(30.), px(20.)))
+                .with_baseline(px(15.));
+            let measured = MeasuredInlineObject::measure(
+                "badge",
+                Some(hinted),
+                &TextStyle::default(),
+                window,
+                cx,
+            );
+            assert_eq!(measured.metrics.size, size(px(30.), px(20.)));
+            assert_eq!(measured.metrics.baseline, px(15.));
+            assert!(measured.content.is_some(), "the element is kept for paint");
+            assert!(!measured.content_measured, "the element was laid out");
+            let (_, content_measured) = measured.element();
+            assert!(!content_measured);
+        });
+    }
+
+    #[test]
+    fn an_invalid_size_hint_falls_back_to_measuring_the_element() {
+        let mut app = gpui::TestApp::new();
+        in_prepaint(&mut app, |window, cx| {
+            for hint in [size(px(0.), px(20.)), size(px(20.), px(f32::NAN))] {
+                let hinted = InlineElement::new(div().w(px(40.)).h(px(10.))).with_size(hint);
+                let measured = MeasuredInlineObject::measure(
+                    "badge",
+                    Some(hinted),
+                    &TextStyle::default(),
+                    window,
+                    cx,
+                );
+                assert_eq!(measured.metrics.size, size(px(40.), px(10.)));
+                assert!(measured.content.is_some());
+                assert!(measured.content_measured, "the element was laid out");
+            }
+        });
+    }
+
+    #[test]
+    fn a_size_hint_with_an_unusable_baseline_matches_measuring_the_element() {
+        let mut app = gpui::TestApp::new();
+        in_prepaint(&mut app, |window, cx| {
+            for baseline in [px(25.), px(-1.), px(f32::NAN)] {
+                let hinted = InlineElement::new(div().w(px(40.)).h(px(10.)))
+                    .with_size(size(px(30.), px(20.)))
+                    .with_baseline(baseline);
+                let measured = MeasuredInlineObject::measure(
+                    "badge",
+                    Some(hinted),
+                    &TextStyle::default(),
+                    window,
+                    cx,
+                );
+                let without_hint =
+                    InlineElement::new(div().w(px(40.)).h(px(10.))).with_baseline(baseline);
+                let measured_without_hint = MeasuredInlineObject::measure(
+                    "badge",
+                    Some(without_hint),
+                    &TextStyle::default(),
+                    window,
+                    cx,
+                );
+                assert_eq!(measured.metrics.size, measured_without_hint.metrics.size);
+                assert_eq!(
+                    measured.metrics.baseline,
+                    measured_without_hint.metrics.baseline
+                );
+                assert!(
+                    measured.content.is_none(),
+                    "an unusable baseline draws the text fallback"
+                );
             }
         });
     }

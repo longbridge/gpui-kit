@@ -672,6 +672,21 @@ impl InlineState {
     pub(crate) fn set_text(&mut self, text: SharedString) {
         self.text = text;
     }
+
+    /// A copy with the rendered text and leaf identity, and no runtime state:
+    /// no selection, hovered link, retained layout or cleanup sender. Fields are
+    /// listed explicitly so adding one to the state has to be decided here.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            selection: None,
+            selection_rows: None,
+            editor_key: self.editor_key,
+            cleanup_senders: Vec::new(),
+            hovered_link: None,
+            link_focus: Vec::new(),
+        }
+    }
 }
 
 /// The native lines and placement of a completed paint. `TextLayout::clone`
