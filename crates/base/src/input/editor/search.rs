@@ -396,12 +396,16 @@ impl SearchMatcher {
                 .build([query])
                 .expect("failed to build input search query")
         });
-        self.unicode_query = (case_insensitive && !query.is_ascii()).then(|| {
-            regex::RegexBuilder::new(&regex::escape(query))
-                .case_insensitive(true)
-                .build()
-                .expect("failed to build input search query")
-        });
+        // A query too long to compile within the regex size limit keeps the
+        // ASCII-folding matcher rather than failing the search.
+        self.unicode_query = (case_insensitive && !query.is_ascii())
+            .then(|| {
+                regex::RegexBuilder::new(&regex::escape(query))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .flatten();
         self.update_matches();
     }
 
