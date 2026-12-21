@@ -473,6 +473,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// when it must be asked again.
     pub(super) spacers_asked: Option<usize>,
     pub(super) undo_manager: UndoManager,
+    external_history: bool,
     pub(super) inline_tokens: Option<Box<super::inline_tokens::InlineTokenStore>>,
     pub(super) pending_token: Option<super::InlineToken>,
     pub(super) replaying_history: bool,
@@ -1103,6 +1104,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             cursor_surrounding_lines: None,
             blink_cursor,
             undo_manager,
+            external_history: false,
             inline_tokens: None,
             pending_token: None,
             replaying_history: false,
@@ -1217,6 +1219,35 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn replaceable(mut self, allow: bool) -> Self {
         self.replaceable = allow;
         self
+    }
+
+    /// Delegate undo and redo to an enclosing view instead of recording local steps.
+    ///
+    /// Local history is the default. Changing owners discards local undo and redo
+    /// steps without changing the text, selections, or edit events. The owner
+    /// can subscribe to [`InputEditsEvent`] and handle [`Undo`] and [`Redo`].
+    ///
+    /// Returns false without changing owners during composition or an open
+    /// undo group. Requesting the current owner always succeeds.
+    #[must_use]
+    pub fn set_external_history(&mut self, external: bool) -> bool {
+        if self.external_history == external {
+            return true;
+        }
+        if self.is_composing() || self.undo_manager.has_open_transaction() {
+            return false;
+        }
+        self.external_history = external;
+        self.sync_local_history();
+        true
+    }
+
+    fn sync_local_history(&mut self) {
+        if self.external_history && self.undo_manager.has_open_transaction() {
+            return;
+        }
+        self.undo_manager
+            .set_enabled(self.is_editable() && !self.external_history);
     }
 
     /// Set the maximum pause between compatible edits that can share an undo step.
@@ -1600,7 +1631,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[allow(unused)]
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self.undo_manager.set_enabled(self.is_editable());
+        self.sync_local_history();
         self
     }
 
@@ -1611,7 +1642,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.disabled = disabled;
-        self.undo_manager.set_enabled(self.is_editable());
+        self.sync_local_history();
         if disabled {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
@@ -1629,7 +1660,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[allow(unused)]
     pub(crate) fn readonly(mut self, readonly: bool) -> Self {
         self.readonly = readonly;
-        self.undo_manager.set_enabled(self.is_editable());
+        self.sync_local_history();
         self
     }
 
@@ -1640,7 +1671,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.readonly = readonly;
-        self.undo_manager.set_enabled(self.is_editable());
+        self.sync_local_history();
         if readonly {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
@@ -6995,6 +7026,169 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
         assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
         assert_eq!((undos.get(), redos.get()), (1, 1));
+
+        input.update(cx, |state, _| assert!(state.set_external_history(true)));
+        cx.simulate_input("b");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!((undos.get(), redos.get()), (2, 2));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "ab");
+    }
+
+    #[gpui::test]
+    fn external_history_survives_editability_changes_and_restarts_empty(cx: &mut TestAppContext) {
+        let view = InputView::new(cx);
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.insert("a", window, cx);
+                    state.insert("b", window, cx);
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), "a");
+                    assert!(state.set_external_history(true));
+                    assert!(!state.undo_manager.has_undos());
+                    state.redo(&Redo, window, cx);
+                    assert_eq!(state.value(), "a");
+
+                    state.set_readonly(true, cx);
+                    state.set_readonly(false, cx);
+                    state.insert("c", window, cx);
+                    assert!(!state.undo_manager.has_undos());
+                    state.set_disabled(true, cx);
+                    state.set_disabled(false, cx);
+                    state.insert("d", window, cx);
+                    assert!(!state.undo_manager.has_undos());
+                    assert_eq!(state.value(), "acd");
+
+                    state.set_readonly(true, cx);
+                    assert!(state.set_external_history(false));
+                    state.replace_all("base", window, cx);
+                    assert!(!state.undo_manager.has_undos());
+                    state.set_readonly(false, cx);
+                    state.insert("x", window, cx);
+                    assert!(state.set_external_history(false));
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), "base");
+                    assert!(!state.undo_manager.has_undos());
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn external_history_keeps_committed_ime_and_batch_events(cx: &mut TestAppContext) {
+        let view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let observed = Rc::new(std::cell::RefCell::new(Vec::<InputEditsEvent>::new()));
+        let seen = observed.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &InputEditsEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(state.set_external_history(true));
+                state.set_value("ab", window, cx);
+                state.set_selected_range(1..1, cx);
+                state.replace_and_mark_text_in_range(None, "e", Some(1..1), window, cx);
+                assert!(!state.set_external_history(false));
+                assert!(state.is_composing());
+            });
+        });
+        assert!(observed.borrow().is_empty());
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "é𐐀", window, cx);
+                state.replace_text_in_ranges(&[(0..1, "A".into()), (7..8, "B".into())], window, cx);
+                assert_eq!(state.value(), "Aé𐐀B");
+                assert!(!state.undo_manager.has_undos());
+            });
+        });
+        let events = observed.borrow();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].edits().len(), 2);
+        let mut text = "ab".to_owned();
+        for event in events.iter() {
+            replay_input_edits(&mut text, event);
+        }
+        assert_eq!(text, "Aé𐐀B");
+    }
+
+    #[gpui::test]
+    fn undo_group_opened_readonly_records_edits_after_editing_resumes(cx: &mut TestAppContext) {
+        let view = InputView::new(cx);
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.set_readonly(true, cx);
+                    state.begin_undo_group();
+                    state.set_readonly(false, cx);
+                    state.insert("a", window, cx);
+                    state.set_selected_range(0..0, cx);
+                    state.insert("b", window, cx);
+                    state.end_undo_group();
+                    assert_eq!(state.value(), "ba");
+                    assert_eq!(state.undo_manager.undo_count(), 1);
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), "");
+                    state.redo(&Redo, window, cx);
+                    assert_eq!(state.value(), "ba");
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn external_history_keeps_multi_cursor_typing_out_of_local_history(cx: &mut TestAppContext) {
+        let view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        setup_cursors(&mut cx, &input, "|a|b|");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(state.set_external_history(true));
+                state.replace_text_in_range(None, "é", window, cx);
+                assert!(!state.undo_manager.has_undos());
+            });
+        });
+        assert_cursors(&mut cx, &input, "é|aé|bé|");
+    }
+
+    #[gpui::test]
+    fn external_history_never_splits_an_undo_group(cx: &mut TestAppContext) {
+        let view = InputView::new(cx);
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.begin_undo_group();
+                    state.insert("a", window, cx);
+                    assert!(!state.set_external_history(true));
+                    state.insert("b", window, cx);
+                    state.end_undo_group();
+                    assert_eq!(state.undo_manager.undo_count(), 1);
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), "");
+                    assert!(state.set_external_history(true));
+                    state.begin_undo_group();
+                    state.insert("c", window, cx);
+                    assert!(!state.set_external_history(false));
+                    state.begin_undo_group();
+                    state.set_readonly(true, cx);
+                    state.set_readonly(false, cx);
+                    assert!(!state.set_external_history(false));
+                    state.end_undo_group();
+                    state.set_disabled(true, cx);
+                    state.set_disabled(false, cx);
+                    assert!(!state.set_external_history(false));
+                    state.end_undo_group();
+                    assert!(!state.undo_manager.has_undos());
+                    assert!(state.set_external_history(false));
+                    assert!(state.undo_manager.redo().is_none());
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]
