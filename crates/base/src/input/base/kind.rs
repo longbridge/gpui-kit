@@ -312,6 +312,16 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// Takes the item selected in an open completion menu, when Tab should
+    /// accept it.
+    fn accept_completion_menu(
+        _state: &mut InputBaseState<Self>,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        false
+    }
+
     /// Takes the pending inline completion, when Tab should accept it.
     fn accept_inline_completion(
         _state: &mut InputBaseState<Self>,
