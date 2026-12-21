@@ -4536,6 +4536,53 @@ export default class Surface extends View {
 }
 
 #[gpui::test]
+fn background_opacity_compounds_like_gpui(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    // GPUI's `Background::opacity` scales the alpha it already has, with each
+    // factor clamped to 0..1, so chained calls multiply.
+    let source = r##"
+import { View, div, Background } from "gpui-kit";
+
+const red = Background.solid("#ff0000");
+
+export default class Surface extends View {
+  render() {
+    return div()
+      .child(div().bg(red.opacity(0.5).opacity(0.5)))
+      .child(div().bg(red.opacity(0.5).opacity(4)))
+      .child(div().bg(red.opacity(0.8)));
+  }
+}
+"##;
+
+    let view_type = runtime.load_source("surface", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("render")
+    });
+
+    let opacities = tree
+        .match_indices("opacity: ")
+        .map(|(at, label)| {
+            let rest = &tree[at + label.len()..];
+            rest[..rest.find([',', ' ', '}']).unwrap_or(rest.len())].to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(opacities, ["0.25", "0.5", "0.8"], "{tree}");
+}
+
+#[gpui::test]
 fn structured_paint_arguments_fail_where_they_were_written(cx: &mut TestAppContext) {
     for (body, expected) in [
         (
