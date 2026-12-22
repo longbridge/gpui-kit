@@ -11,14 +11,14 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyboardButton, KeyboardClickEvent, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    percentage, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, KeyboardButton, KeyboardClickEvent, ListState, ParentElement as _,
+    Pixels, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, percentage, prelude::FluentBuilder,
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
 };
@@ -89,6 +89,38 @@ pub(super) struct SidebarKeyboard {
     /// The menus drawn in this frame, and the one that took the Tab stop.
     drawn: RefCell<Vec<(usize, usize)>>,
     tab_stop: Cell<Option<(usize, usize)>>,
+    /// The sidebar items drawn in the last frame, menus or not.
+    drawn_items: RefCell<BTreeSet<usize>>,
+    /// The number of sidebar items and the list they are drawn in.
+    len: Cell<usize>,
+    list: RefCell<Option<ListState>>,
+    /// A keyboard move waiting for an undrawn sidebar item to be drawn.
+    pending: Cell<Option<Goal>>,
+    attempts: Cell<usize>,
+    resolve_scheduled: Cell<bool>,
+}
+
+/// Where a keyboard move goes, through the rows of every menu in the sidebar.
+#[derive(Clone, Copy)]
+enum Goal {
+    /// The first enabled row in this sidebar item or after it.
+    From(usize),
+    /// The last enabled row in this sidebar item or before it.
+    Through(usize),
+    /// The enabled row after (or before) the row at this position of the
+    /// menu at this key.
+    Next((usize, usize), usize),
+    Previous((usize, usize), usize),
+}
+
+/// The outcome of resolving a [`Goal`] against the drawn menus.
+enum Resolution {
+    /// Focus this row of the menu in this sidebar item.
+    Focus(usize, Entity<MenuFocus>, ElementId),
+    /// The undrawn sidebar item to draw first, as it may hold the target,
+    /// and the move that continues from it once drawn.
+    Reveal(usize, Goal),
+    None,
 }
 
 thread_local! {
@@ -98,10 +130,13 @@ thread_local! {
 
 impl SidebarKeyboard {
     /// Start a frame of a sidebar with `len` items.
-    pub(super) fn begin_frame(&self, len: usize) {
+    pub(super) fn begin_frame(&self, len: usize, list: &ListState) {
         self.menus.borrow_mut().retain(|&(ix, _), _| ix < len);
         self.drawn.borrow_mut().clear();
+        self.drawn_items.borrow_mut().clear();
         self.tab_stop.set(None);
+        self.len.set(len);
+        *self.list.borrow_mut() = Some(list.clone());
     }
 
     /// Draw the sidebar item at `ix`, so that the menus in it join the sidebar.
@@ -114,6 +149,7 @@ impl SidebarKeyboard {
     ) -> R {
         self.menus.borrow_mut().retain(|&(item, _), _| item != ix);
         self.drawn.borrow_mut().retain(|&(item, _)| item != ix);
+        self.drawn_items.borrow_mut().insert(ix);
         let outer = DRAWING.replace(Some((self.clone(), ix)));
         let element = draw(window, cx);
         DRAWING.set(outer);
@@ -127,7 +163,142 @@ impl SidebarKeyboard {
         {
             window.on_next_frame(|window, _| window.refresh());
         }
+        // A keyboard move waits for this frame to draw the item it revealed.
+        if self.pending.get().is_some() && !self.resolve_scheduled.replace(true) {
+            let this = self.clone();
+            // Deferred to run once this frame has drawn every item.
+            window.defer(cx, move |window, cx| {
+                this.resolve_scheduled.set(false);
+                if let Some(goal) = this.pending.take() {
+                    this.go(goal, window, cx);
+                }
+            });
+        }
         element
+    }
+
+    /// The menus of the items drawn in the last frame, in order. A menu of an
+    /// item that scrolled out is left out: its rows are not on screen.
+    fn drawn_menus(&self) -> Vec<((usize, usize), Entity<MenuFocus>, Rc<[Rc<MenuRow>]>)> {
+        let drawn = self.drawn_items.borrow();
+        self.menus
+            .borrow()
+            .iter()
+            .filter(|((item, _), _)| drawn.contains(item))
+            .map(|(key, (focus, rows))| (*key, focus.clone(), rows.clone()))
+            .collect()
+    }
+
+    /// Resolve `goal` against the drawn menus. Every sidebar item between the
+    /// start and the target must be drawn, else an undrawn one in between may
+    /// hold the real target and is revealed first.
+    fn resolve(&self, goal: Goal) -> Resolution {
+        let menus = self.drawn_menus();
+        let enabled: Vec<_> = menus
+            .iter()
+            .flat_map(|(key, menu, rows)| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, row)| !row.disabled)
+                    .map(move |(ix, row)| (*key, ix, menu, &row.id))
+            })
+            .collect();
+        let len = self.len.get();
+        if len == 0 {
+            return Resolution::None;
+        }
+        let drawn = self.drawn_items.borrow();
+        let undrawn = |mut range: std::ops::Range<usize>, forward: bool| {
+            if forward {
+                range.find(|ix| !drawn.contains(ix))
+            } else {
+                range.rev().find(|ix| !drawn.contains(ix))
+            }
+        };
+        // The target and the first undrawn item on the way to it. A move
+        // that has to reveal an item continues from that item, so it no
+        // longer needs its start once the reveal scrolls the start out.
+        let (target, gap, rest): (_, _, fn(usize) -> Goal) = match goal {
+            Goal::From(from) => {
+                let target = enabled.iter().find(|t| t.0.0 >= from);
+                let end = target.map_or(len, |t| t.0.0);
+                (target, undrawn(from..end, true), Goal::From)
+            }
+            Goal::Through(through) => {
+                let target = enabled.iter().rev().find(|t| t.0.0 <= through);
+                let start = target.map_or(0, |t| t.0.0 + 1);
+                (
+                    target,
+                    undrawn(start..through.min(len - 1) + 1, false),
+                    Goal::Through,
+                )
+            }
+            Goal::Next(key, row) => {
+                let Some(ix) = enabled.iter().position(|t| t.0 == key && t.1 == row) else {
+                    return Resolution::None;
+                };
+                let target = enabled.get(ix + 1);
+                (
+                    target,
+                    undrawn(key.0 + 1..target.map_or(len, |t| t.0.0), true),
+                    Goal::From,
+                )
+            }
+            Goal::Previous(key, row) => {
+                let Some(ix) = enabled.iter().position(|t| t.0 == key && t.1 == row) else {
+                    return Resolution::None;
+                };
+                let target = ix.checked_sub(1).and_then(|ix| enabled.get(ix));
+                let start = target.map_or(0, |t| t.0.0 + 1);
+                (target, undrawn(start..key.0, false), Goal::Through)
+            }
+        };
+        match (gap, target) {
+            (Some(gap), _) => Resolution::Reveal(gap, rest(gap)),
+            (None, Some((key, _, menu, id))) => {
+                Resolution::Focus(key.0, (*menu).clone(), (*id).clone())
+            }
+            (None, None) => Resolution::None,
+        }
+    }
+
+    /// Move the keyboard focus to `goal`, scrolling an undrawn sidebar item
+    /// into view first when it may hold the target.
+    fn go(self: &Rc<Self>, goal: Goal, window: &mut Window, cx: &mut App) {
+        match self.resolve(goal) {
+            Resolution::Focus(item, menu, id) => {
+                // A menu that was only measured, or scrolled out, has no rows
+                // on screen to take the keyboard: scroll its item in, and the
+                // row reveals itself once painted.
+                if let Some(list) = self.list.borrow().as_ref()
+                    && (list.item_is_above_viewport(item) != Some(false)
+                        || list.item_is_below_viewport(item) != Some(false))
+                {
+                    list.scroll_to_reveal_item(item);
+                    window.refresh();
+                }
+                remember_item(&menu, &id, cx);
+                let handle = menu.read(cx).handle.clone();
+                if !handle.is_focused(window) {
+                    window.focus(&handle, cx);
+                }
+            }
+            Resolution::Reveal(ix, rest) => {
+                // Each reveal draws at least the item it reveals, so a move
+                // takes at most one reveal per item; past that, give up
+                // rather than scroll forever.
+                let attempts = self.attempts.get() + 1;
+                if let Some(list) = self.list.borrow().as_ref()
+                    && attempts <= self.len.get()
+                {
+                    self.attempts.set(attempts);
+                    list.scroll_to_reveal_item(ix);
+                    self.pending.set(Some(rest));
+                    window.refresh();
+                }
+            }
+            Resolution::None => {}
+        }
     }
 
     /// The sidebar the menu being drawn joins, and the key it is ordered by.
@@ -177,7 +348,7 @@ fn navigate_menu(
     focus: &Entity<MenuFocus>,
     rows: &Rc<[Rc<MenuRow>]>,
     current: usize,
-    sidebar: Option<&SidebarKeyboard>,
+    sidebar: Option<&(Rc<SidebarKeyboard>, (usize, usize))>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -199,37 +370,37 @@ fn navigate_menu(
     let key = event.keystroke.key.as_str();
     let target = match key {
         "up" | "down" | "home" | "end" => {
-            // The enabled rows of every menu in the sidebar, or of this menu
-            // alone, in order.
-            let menus: Vec<_> = sidebar
-                .map(|sidebar| sidebar.menus.borrow().values().cloned().collect::<Vec<_>>())
-                .filter(|menus| menus.iter().any(|(menu, _)| menu == focus))
-                .unwrap_or_else(|| vec![(focus.clone(), rows.clone())]);
-            let enabled: Vec<_> = menus
+            window.prevent_default();
+            cx.stop_propagation();
+            // Through the rows of every menu in the sidebar, or of this menu
+            // alone.
+            if let Some((sidebar, menu_key)) = sidebar {
+                let goal = match key {
+                    "up" => Goal::Previous(*menu_key, current),
+                    "down" => Goal::Next(*menu_key, current),
+                    "home" => Goal::From(0),
+                    _ => Goal::Through(usize::MAX),
+                };
+                sidebar.pending.set(None);
+                sidebar.attempts.set(0);
+                sidebar.go(goal, window, cx);
+                return;
+            }
+            let enabled: Vec<_> = rows
                 .iter()
-                .flat_map(|(menu, rows)| {
-                    rows.iter()
-                        .filter(|row| !row.disabled)
-                        .map(move |row| (menu, &row.id))
-                })
+                .enumerate()
+                .filter(|(_, row)| !row.disabled)
+                .map(|(ix, _)| ix)
                 .collect();
-            let ix = enabled
-                .iter()
-                .position(|&(menu, id)| menu == focus && *id == row.id);
+            let ix = enabled.iter().position(|&ix| ix == current);
             let target = match key {
                 "up" => ix.and_then(|ix| ix.checked_sub(1)),
                 "down" => ix.map(|ix| ix + 1),
                 "home" => Some(0),
                 _ => enabled.len().checked_sub(1),
             };
-            window.prevent_default();
-            cx.stop_propagation();
-            if let Some(&(menu, id)) = target.and_then(|ix| enabled.get(ix)) {
-                remember_item(menu, id, cx);
-                if menu != focus {
-                    let handle = menu.read(cx).handle.clone();
-                    window.focus(&handle, cx);
-                }
+            if let Some(&target) = target.and_then(|ix| enabled.get(ix)) {
+                remember_item(focus, &rows[target].id, cx);
             }
             return;
         }
@@ -399,7 +570,6 @@ impl SidebarItem for SidebarMenu {
                 sidebar.take_tab_stop(*key, window, cx)
             });
         let handle = handle.tab_stop(tab_stop);
-        let sidebar = sidebar.map(|(sidebar, _)| sidebar);
         if !focused {
             focus.read(cx).revealed_item.take();
         }
@@ -428,15 +598,7 @@ impl SidebarItem for SidebarMenu {
             })
             .when_some(current, |this, (current, _)| {
                 this.on_key_down(move |event, window, cx| {
-                    navigate_menu(
-                        event,
-                        &focus,
-                        &rows,
-                        current,
-                        sidebar.as_deref(),
-                        window,
-                        cx,
-                    );
+                    navigate_menu(event, &focus, &rows, current, sidebar.as_ref(), window, cx);
                 })
             })
             .children(children)

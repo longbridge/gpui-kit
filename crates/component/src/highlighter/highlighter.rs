@@ -3919,6 +3919,28 @@ mod tests {
         );
     }
 
+    /// Component tags in TSX get the type colour, not the variable colour
+    /// (#5010); lowercase tags stay tags.
+    #[test]
+    #[cfg(feature = "tree-sitter-tsx")]
+    fn test_tsx_component_tags_are_types() {
+        let mut highlighter = SyntaxHighlighter::new("tsx");
+        let code = "const a = <div><Banner x={1} /><Menu.Item>t</Menu.Item></div>;\n";
+        let rope = Rope::from(code);
+        highlighter.update(None, &rope, None);
+        let items = highlighter.match_styles(0..rope.len());
+        let name_at = |needle: &str| {
+            let start = code.find(needle).unwrap();
+            items
+                .iter()
+                .find(|item| item.range.start == start)
+                .map(|item| item.name.to_string())
+        };
+        assert_eq!(name_at("Banner").as_deref(), Some("type"));
+        assert_eq!(name_at("Menu.Item").as_deref(), Some("type"));
+        assert_eq!(name_at("div").as_deref(), Some("tag"));
+    }
+
     #[test]
     fn test_plain_text_never_parses() {
         // "text" has no grammar, the highlighter shouldn't parse.

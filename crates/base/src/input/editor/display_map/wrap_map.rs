@@ -205,7 +205,7 @@ impl WrapMap {
 
     /// Get the line item by buffer row index.
     #[inline]
-    pub(crate) fn line(&self, row: usize) -> Option<&LineItem> {
+    pub(crate) fn line(&self, row: usize) -> Option<std::borrow::Cow<'_, LineItem>> {
         self.wrapper.line(row)
     }
 

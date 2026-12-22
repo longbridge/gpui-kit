@@ -25,15 +25,18 @@ Move out-of-scope details (such as `gpui-fast` backend tuning, `gpui-pre` snapsh
 
 ## 3. Three-Way Output from One Markdown Source
 
-Keep one Markdown source file per page. The export pipeline (`website/src/lib/llms.ts` and `website/src/lib/markdown-endpoint.ts`) routes it to three outputs:
+Keep one Markdown source file per page. The export pipeline (`website/src/lib/llms.ts`, `website/src/lib/llms-format.ts`, and `website/src/lib/markdown-endpoint.ts`) routes it to three outputs:
 
-1. **HTML (humans):** renders full inline SVGs, collapsible `<details>` examples, and interactive `doc-tabs`.
-2. **Compact bundle (`/llms-full.txt`):** converts inline SVGs to text summaries, turns `doc-tabs` into Markdown headings, and replaces `<details data-llms-summary="...">` with a 1-line summary + source link to protect global context budget.
-3. **Complete page export (`/<page>.md`):** strips visual HTML noise (SVG XML, `doc-tabs`, HTML comments) but unwraps `<details>` into plain Markdown so an agent fetching a single page directly still gets complete, self-contained examples without an extra network hop.
+1. **HTML (humans):** renders full inline SVGs, interactive widgets, collapsible `<details>` examples, `doc-tabs`, and expanded `<<<` source snippets.
+2. **Compact bundles (split by language and layer):** `/llms-full.txt` (English), `/zh-CN/llms-full.txt` (Chinese), and per-layer bundles (`/<layer>/llms-full.txt` and `/zh-CN/<layer>/llms-full.txt` for `docs`, `component`, `base`, `shell`), indexed at the top of `/llms.txt` (for sections present in that version) with one license notice in each bundle header. To protect global context budget, bundles replace `<details data-llms-summary="...">` with its 1-line summary (typically pointing to the source file) and embedded `<<<` source snippets (such as `base/primitives` showcases) with a 1-line note naming the repository path and linking the complete single-page `.md` endpoint.
+3. **Complete page export (`/<page>.md`):** expands `<<<` source snippets and unwraps `<details>` into plain Markdown so an agent fetching a single page directly gets complete, self-contained examples without an extra network hop.
+
+Across all LLM outputs, `website/src/lib/llms-format.ts` strips visual and interactive HTML noise: inline SVGs (converted to text summaries), `doc-tabs` (turned into Markdown headings), `<comparison-status>` badges, interactive HTML `<figure>`/`keybinding-demo` widgets, paired light/dark `<img>` diagrams (deduplicated into a single Markdown image preserving `alt` text and URL), raw `<a>` wrappers, and HTML comments.
 
 Authoring rules for this pipeline:
 
-- **Inline SVG diagrams:** use theme-aware tokens (`currentColor`, `var(--border)`, `var(--card)`, `var(--data-2)`). Always provide `aria-label` (or `<title>` + `<desc>`) and `<figcaption>` so `formatMarkdownForLlm` generates a crisp text summary.
+- **Prefer Markdown over raw HTML:** use standard Markdown links and inline code instead of raw `<a>` or `<code>` tags; reserve HTML for custom widgets and `<details>`.
+- **Inline SVG and image diagrams:** use theme-aware tokens (`currentColor`, `var(--border)`, `var(--card)`, `var(--data-2)`). Always provide `aria-label` (or `<title>` + `<desc>`) and `<figcaption>` (or `alt` on `<img>`) so `formatMarkdownForLlm` generates a crisp text summary.
 - **Long folded recipes:** add `data-llms-summary="..."` on `<details>` when a long compiled snippet is already linked to its source file (e.g. `examples/ai_recipes/src/settings.rs`). Normal `<details>` blocks without `data-llms-summary` unwrap cleanly in both Markdown outputs so technical caveats are never dropped.
 - **Explicit scope:** state when a rule applies (e.g., *"Applies only to direct `gpui-pre` dependencies; skip if you use `gpui-kit`"*).
 - **Synced AI recipes:** keep `<!-- recipe:<id>:start/end -->` markers intact and run `script/check-ai-recipes` whenever a recipe page changes.
@@ -49,8 +52,8 @@ Authoring rules for this pipeline:
 
 - [ ] One Diátaxis role per changed page; advanced/direct-GPUI details live in Reference/FAQ with a one-line link.
 - [ ] No duplicated setup blocks or examples across pages; no obsolete content hidden inside `<details>`.
+- [ ] Prefer standard Markdown over raw HTML (`<a>`/`<code>`); inline SVGs and `<img>` diagrams carry accessible labels (`aria-label`/`alt`, `<figcaption>`), and long folded recipes carry `data-llms-summary`.
 - [ ] New or moved `docs/` pages are updated in `DOCS_GROUPS` (`website/src/lib/docs-taxonomy.ts`).
-- [ ] Inline SVGs carry `aria-label` (or `<title>`/`<desc>`) and `<figcaption>`; long folded recipes carry `data-llms-summary`.
 - [ ] Both `en` and `zh-CN` are updated in lockstep, and all checks pass:
   - `bun run test:docs`, `bun run build`, `bun run test:seo`, and `bun run test:links` in `website/`
   - `script/check-ai-recipes` when any recipe page changed

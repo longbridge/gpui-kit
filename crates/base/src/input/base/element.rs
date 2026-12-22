@@ -3814,12 +3814,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let text = &state.text;
         let is_multi_line = state.is_multi_line();
 
-        let (mut highlighter, diagnostics) = match &state.mode {
+        let (highlighter, diagnostics) = match &state.mode {
             LayoutMode::CodeEditor {
                 highlighter,
                 diagnostics,
                 ..
-            } => (highlighter.borrow_mut(), diagnostics),
+            } => (highlighter.borrow(), diagnostics),
             _ => {
                 // The words misspelled, under every decoration the app set.
                 let style = diagnostic_highlight_style(
@@ -3842,19 +3842,51 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .flatten();
             }
         };
-        let Some(highlighter) = highlighter.as_mut() else {
-            return (!state.masked)
-                .then(|| {
-                    compose_decoration_collections(
-                        Vec::new(),
-                        state.extras.decoration_layers().into_iter(),
-                        visible_byte_range,
-                    )
-                })
-                .flatten();
+
+        let diagnostic_styles = diagnostic_highlights(
+            diagnostics.range(visible_byte_range.clone()),
+            state.editor_style.diagnostics,
+        );
+
+        // Range semantic tokens, resolved from the LSP provider's cached
+        // result through the active highlight theme so it shares the same
+        // colour vocabulary as the tree-sitter path. Empty Vec when no
+        // provider is set, so composition leaves the syntax styles unchanged.
+        let custom_styles = state.extras.semantic_token_styles(
+            text,
+            &visible_byte_range,
+            state.editor_style.highlight_styles.as_ref(),
+        );
+
+        // hover definition style
+        let hover_style = M::hover_definition_style(state, cx);
+
+        let decoration_layers = if state.masked {
+            Vec::new()
+        } else {
+            state.extras.decoration_layers()
         };
 
-        let mut styles = Vec::with_capacity(visible_buffer_lines.len());
+        let highlighter = highlighter.as_deref();
+        if highlighter.is_none()
+            && diagnostic_styles.is_empty()
+            && custom_styles.is_empty()
+            && hover_style.is_none()
+            && !decoration_layers.iter().any(|layer| {
+                layer.iter().any(|decoration| {
+                    decoration.range.start.max(visible_byte_range.start)
+                        < decoration.range.end.min(visible_byte_range.end)
+                })
+            })
+        {
+            return None;
+        }
+
+        let mut styles = Vec::with_capacity(if highlighter.is_some() {
+            visible_buffer_lines.len()
+        } else {
+            1
+        });
         // Byte ranges of the flushed line groups; the composed styles are
         // clipped to these at the end so the resulting runs cover exactly the
         // visible (non-folded) lines' bytes.
@@ -3871,17 +3903,19 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 } else {
                     text.line_end_offset(end_line)
                 };
-                let range_styles = if skip {
-                    vec![(byte_start..byte_end, HighlightStyle::default())]
-                } else {
-                    highlighter.styles(
-                        &(byte_start..byte_end),
-                        state.editor_style.highlight_styles.as_ref(),
-                    )
-                };
+                match highlighter {
+                    Some(highlighter) if !skip => {
+                        styles.extend(highlighter.styles(
+                            &(byte_start..byte_end),
+                            state.editor_style.highlight_styles.as_ref(),
+                        ));
+                    }
+                    _ => {
+                        styles.push((byte_start..byte_end, HighlightStyle::default()));
+                    }
+                }
 
                 group_ranges.push(byte_start..byte_end);
-                styles.extend(range_styles);
             };
 
         // Group contiguous visible lines into ranges and call styles() once per range
@@ -3890,8 +3924,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         while let Some(&line) = visible_iter.next() {
             // Check if this line is too long for highlighting
-            let line_len = text.slice_line(line).len();
-            if line_len > MAX_HIGHLIGHT_LINE_LENGTH {
+            if highlighter.is_some() && text.slice_line(line).len() > MAX_HIGHLIGHT_LINE_LENGTH {
                 // Flush any accumulated range first
                 if let Some(start) = range_start.take() {
                     flush_range(start, line - 1, false, &mut styles);
@@ -3917,37 +3950,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             flush_range(start_line, line, false, &mut styles);
         }
 
-        let diagnostic_styles = diagnostic_highlights(
-            diagnostics.range(visible_byte_range.clone()),
-            state.editor_style.diagnostics,
-        );
-
-        // Range semantic tokens, resolved from the LSP provider's cached
-        // result through the active highlight theme so it shares the same
-        // colour vocabulary as the tree-sitter path. Empty Vec when no
-        // provider is set, so composition leaves the syntax styles unchanged.
-        let custom_styles = state.extras.semantic_token_styles(
-            text,
-            &visible_byte_range,
-            state.editor_style.highlight_styles.as_ref(),
-        );
-
         // hover definition style
-        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
+        let has_hover_style = hover_style.is_some();
+        if let Some(hover_style) = hover_style {
             styles.push(hover_style);
         }
 
-        // Compose tree-sitter, semantic, application, then diagnostic styles.
-        styles = combine_highlights(styles, custom_styles);
-        if !state.masked {
-            styles = compose_decoration_collections(
-                styles,
-                state.extras.decoration_layers().into_iter(),
-                visible_byte_range,
-            )
-            .unwrap_or_default();
+        // Compose syntax (or default), semantic, application, then diagnostic styles.
+        if highlighter.is_some() || has_hover_style || !custom_styles.is_empty() {
+            styles = combine_highlights(styles, custom_styles);
         }
-        styles = combine_highlights(styles, diagnostic_styles);
+        if !decoration_layers.is_empty() {
+            styles = compose_decoration_collections(styles, decoration_layers, visible_byte_range)
+                .unwrap_or_default();
+        }
+        if !diagnostic_styles.is_empty() {
+            styles = combine_highlights(styles, diagnostic_styles);
+        }
 
         // Some sources reach outside the flushed groups — a diagnostic
         // straddling the viewport edge, or any range inside a folded region —
@@ -4198,15 +4217,20 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let state = self.state.read(cx);
         let line_height = window.line_height();
+        let measure_wrapped_rows = state.mode.is_auto_grow() && state.soft_wrap;
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         if state.is_multi_line() {
             style.flex_grow = 1.0;
             style.size.height = relative(1.).into();
-            // At least `rows` tall (auto grow: the content's rows, capped at
-            // `max_rows`); a taller parent still fills it.
-            let rows = state.mode.max_rows().min(state.mode.rows());
+            // Wrapped rows still describe the previous width. Only the
+            // configured minimum can constrain the height measured below.
+            let rows = if measure_wrapped_rows {
+                state.mode.min_rows()
+            } else {
+                state.mode.max_rows().min(state.mode.rows())
+            };
             // Round up to a whole device pixel: taffy snaps lengths to the
             // nearest device pixel, which at fractional scales (e.g. 5/3)
             // would make the box shorter than its rows.
@@ -4217,7 +4241,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        if !(state.mode.is_auto_grow() && state.soft_wrap) {
+        if !measure_wrapped_rows {
             return (window.request_layout(style, [], cx), ());
         }
         // Auto grow: the rows are only known once the text is wrapped at the
@@ -5977,16 +6001,44 @@ mod tests {
         assert_eq!((f32::from(h) * 5. / 3.).round(), 34.);
     }
 
-    struct ScaledTextareaHarness(Entity<crate::input::TextareaState>);
+    struct ScaledTextareaHarness(Entity<crate::input::TextareaState>, Pixels);
 
     impl Render for ScaledTextareaHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().child(
-                div()
-                    .w(px(240.))
-                    .child(crate::input::Textarea::new(&self.0)),
-            )
+            div().child(div().w(self.1).child(crate::input::Textarea::new(&self.0)))
         }
+    }
+
+    #[gpui::test]
+    fn auto_grow_textarea_shrinks_in_the_first_wider_frame(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let field = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(2, 5)
+                    .default_value(
+                        "One two three four five six seven eight nine ten eleven twelve.",
+                    )
+            });
+            ScaledTextareaHarness(field, px(96.))
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        draw_frame(cx);
+        assert!(field.read_with(cx, |f, _| f.display_map().wrap_row_count() >= 5));
+
+        // Inspect the very first layout at the new width. A second draw
+        // would already have the new row count and hide the stale minimum.
+        cx.update(|window, cx| {
+            view.update(cx, |view, _| view.1 = px(736.));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let field = field.read(cx);
+            assert!(field.display_map().wrap_row_count() <= 2);
+            assert_eq!(
+                field.text_bounds().unwrap().size.height,
+                field.line_height().unwrap() * 2.
+            );
+        });
     }
 
     fn textarea_layout(
@@ -5999,11 +6051,12 @@ mod tests {
         cx.update(crate::init);
         let text = text.to_string();
         let (view, cx) = cx.add_window_view(move |window, cx| {
-            ScaledTextareaHarness(cx.new(|cx| {
+            let field = cx.new(|cx| {
                 crate::input::TextareaState::new(window, cx)
                     .auto_grow(min_rows, max_rows)
                     .default_value(text)
-            }))
+            });
+            ScaledTextareaHarness(field, px(240.))
         });
         cx.simulate_scale_factor_change(scale);
         let field = view.read_with(cx, |view, _| view.0.clone());

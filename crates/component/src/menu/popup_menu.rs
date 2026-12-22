@@ -1,5 +1,5 @@
 use crate::ThemeStyled as _;
-use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
+use crate::actions::{Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
@@ -14,11 +14,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder, px, rems,
 };
-use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 const CONTEXT: &str = "PopupMenu";
 
@@ -32,12 +33,18 @@ const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 /// menus, so this is the point at which a menu has to become one.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
 
+/// The longest pause between two typed letters that keeps them in one prefix.
+/// After a longer pause, the next letter starts a new prefix.
+const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         KeyBinding::new("up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
+        KeyBinding::new("home", SelectFirst, Some(CONTEXT)),
+        KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
     ]);
@@ -381,6 +388,14 @@ pub struct PopupMenu {
     /// Frames left to scroll the checked item into view on open. Zero once
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
+    /// True until the first draw.
+    /// On the first draw, a menu that opens on its checked item highlights it.
+    highlights_checked_item: bool,
+    /// Letters that the user typed since the last pause.
+    /// The menu highlights the first item that starts with these letters.
+    typed_prefix: String,
+    /// Clears `typed_prefix` after a pause.
+    _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     /// The side of its parent menu this submenu is on, as last drawn.
@@ -433,6 +448,9 @@ impl PopupMenu {
             scrollable: false,
             opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
+            highlights_checked_item: true,
+            typed_prefix: String::new(),
+            _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
@@ -874,6 +892,7 @@ impl PopupMenu {
         // The measurements went with the items: let a checked item in the new
         // content be scrolled to, even if the old content spent the frames.
         menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
+        menu.highlights_checked_item = true;
         *self = f(menu, window, cx);
         cx.notify();
     }
@@ -1104,6 +1123,92 @@ impl PopupMenu {
         }
     }
 
+    /// Highlight the checked item as the menu opens,
+    /// so the arrow keys move from the current value.
+    fn highlight_checked_item(&mut self) {
+        if !std::mem::take(&mut self.highlights_checked_item) || !self.opens_on_checked_item {
+            return;
+        }
+
+        if self.selected_index.is_none() {
+            self.selected_index = self.menu_items.iter().position(|item| item.is_checked());
+        }
+    }
+
+    /// Highlight the first enabled item whose label starts with
+    /// the letters typed since the last pause.
+    /// Typing the same letter again moves to the next item that starts with it.
+    /// A space before any letters activates the highlighted item.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+
+        let Some(text) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+
+        // A space after letters is part of the label, i.e. "New York".
+        if text == " " && self.typed_prefix.is_empty() {
+            if self.selected_index.is_some() {
+                cx.stop_propagation();
+                self.activate(&ClickEvent::default(), window, cx);
+            }
+
+            return;
+        }
+
+        if text.chars().any(char::is_control)
+            || (self.typed_prefix.is_empty() && text.trim().is_empty())
+        {
+            return;
+        }
+
+        self.typed_prefix.push_str(&text.to_lowercase());
+        self._type_select_timeout = Some(cx.spawn(async move |menu, cx| {
+            cx.background_executor().timer(TYPE_SELECT_TIMEOUT).await;
+            menu.update(cx, |menu, _| menu.typed_prefix.clear()).ok();
+        }));
+
+        let mut letters = self.typed_prefix.chars();
+        let first = letters.next();
+        let repeats_one_letter =
+            self.typed_prefix.chars().count() > 1 && letters.all(|c| Some(c) == first);
+        let (prefix, after_selected) = if repeats_one_letter {
+            (first.map(String::from).unwrap_or_default(), true)
+        } else {
+            (self.typed_prefix.clone(), false)
+        };
+
+        let count = self.menu_items.len();
+        let start = match (after_selected, self.selected_index) {
+            (true, Some(ix)) => ix + 1,
+            _ => 0,
+        };
+
+        let found = (0..count)
+            .map(|offset| (start + offset) % count)
+            .find(|&ix| match &self.menu_items[ix] {
+                PopupMenuItem::Item {
+                    label,
+                    disabled: false,
+                    ..
+                }
+                | PopupMenuItem::Submenu {
+                    label,
+                    disabled: false,
+                    ..
+                } => label.trim_start().to_lowercase().starts_with(&prefix),
+                _ => false,
+            });
+
+        if let Some(ix) = found {
+            self.set_selected_index(ix, cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let ix = self.selected_index.unwrap_or(0);
@@ -1147,6 +1252,24 @@ impl PopupMenu {
 
         let first_clickable_ix = self.clickable_menu_items().next().map(|(ix, _)| ix);
         if let Some(ix) = first_clickable_ix {
+            self.set_selected_index(ix, cx);
+        }
+    }
+
+    /// Home: the first item that can be chosen, as in native menus.
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let first = self.clickable_menu_items().next().map(|(ix, _)| ix);
+        if let Some(ix) = first {
+            self.set_selected_index(ix, cx);
+        }
+    }
+
+    /// End: the last item that can be chosen.
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let last = self.clickable_menu_items().last().map(|(ix, _)| ix);
+        if let Some(ix) = last {
             self.set_selected_index(ix, cx);
         }
     }
@@ -1770,6 +1893,7 @@ impl Render for PopupMenu {
             }
         }
 
+        self.highlight_checked_item();
         self.scroll_to_checked_item(cx);
 
         let view = cx.entity();
@@ -1814,10 +1938,13 @@ impl Render for PopupMenu {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
             .text_color(cx.theme().popover_foreground)
@@ -1981,6 +2108,41 @@ mod tests {
             panic!("expected the original mouse click");
         };
         assert_eq!(event.up.click_count, 2);
+    }
+
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_items_that_can_be_chosen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::new(cx)
+                .label("Recent")
+                .item(PopupMenuItem::new("Off").disabled(true))
+                .menu("Open", Box::new(CheckItem))
+                .separator()
+                .menu("Save", Box::new(CheckItem))
+                .menu("Close", Box::new(CheckItem))
+                .item(PopupMenuItem::new("Quit").disabled(true))
+                .separator();
+            menu.focus_handle.focus(window, cx);
+            menu
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let menu = menu.read(cx);
+                menu.selected_index
+                    .and_then(|ix| menu.menu_items[ix].a11y_label())
+            })
+        };
+
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx), Some("Close".into()));
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx), Some("Open".into()));
+        cx.simulate_keystrokes("down end");
+        assert_eq!(selected(cx), Some("Close".into()));
     }
 
     #[gpui::test]
@@ -2563,5 +2725,132 @@ mod tests {
                 menu.scroll_handle.offset()
             );
         });
+    }
+
+    fn fruit_menu(cx: &mut Context<PopupMenu>) -> PopupMenu {
+        PopupMenu::new(cx)
+            .menu_with_check("Apple", false, Box::new(CheckItem))
+            .menu_with_check("Banana", false, Box::new(CheckItem))
+            .menu_with_check_and_disabled("Blackberry", false, Box::new(CheckItem), true)
+            .menu_with_check("Cherry", true, Box::new(CheckItem))
+            .menu_with_check("Blueberry", false, Box::new(CheckItem))
+    }
+
+    fn selected_label(
+        menu: &Entity<PopupMenu>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<String> {
+        menu.read_with(cx, |menu, _| {
+            let ix = menu.selected_index?;
+            match &menu.menu_items[ix] {
+                PopupMenuItem::Item { label, .. } => Some(label.to_string()),
+                _ => None,
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn a_menu_that_opens_on_its_checked_item_highlights_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Cherry"));
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+    }
+
+    #[gpui::test]
+    fn a_menu_of_commands_opens_with_nothing_highlighted(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            let mut menu = fruit_menu(cx);
+            menu.set_opens_on_checked_item(false);
+            menu
+        });
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected_label(&menu, cx), None);
+    }
+
+    #[gpui::test]
+    fn typing_highlights_the_item_that_starts_with_the_letters(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The menu skips the disabled Blackberry.
+        // The same letter again moves to the next item that starts with it.
+        // After the last item, the search continues from the first item.
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Banana"));
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Banana"));
+
+        // After a pause, the letters start a new prefix.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("b l");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("a");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
+
+        // A key pressed with a modifier is a shortcut,
+        // even when it types a letter, as Option does on macOS.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers::alt(),
+                key: "b".into(),
+                key_char: Some("b".into()),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
+    }
+
+    #[gpui::test]
+    fn space_activates_the_highlighted_item_unless_letters_come_before_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+
+        cx.update(crate::init);
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view({
+            let activated = activated.clone();
+            move |_, cx| {
+                let item = |label: &'static str| {
+                    let activated = activated.clone();
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, _, _| activated.borrow_mut().push(label))
+                };
+                PopupMenu::new(cx)
+                    .item(item("Newark"))
+                    .item(item("New York"))
+            }
+        });
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // With nothing highlighted a space does nothing.
+        cx.simulate_keystrokes("space");
+        assert!(activated.borrow().is_empty());
+
+        cx.simulate_keystrokes("n e w space y");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("New York"));
+        assert!(activated.borrow().is_empty());
+
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("space");
+        assert_eq!(*activated.borrow(), ["New York"]);
     }
 }

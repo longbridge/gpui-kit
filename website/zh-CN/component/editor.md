@@ -183,6 +183,44 @@ editor.update(cx, |state, cx| state.show_hover(window, cx));
 
 浮层不等待鼠标悬停的延迟，锚定在光标所在的单词，或 provider 返回的范围上。按 Escape、编辑、移动光标或失去焦点都会关闭它；发生过这些操作后，迟到的结果会被丢弃。禁用、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。
 
+## 参数提示
+
+在 `Lsp::signature_help_provider` 上设置 `SignatureHelpProvider` 后，Editor 会在光标上方显示光标所在调用的签名，并高亮正在输入的参数。它对应 LSP 的 `textDocument/signatureHelp` 请求。
+
+```rust
+use gpui_kit::component::input::SignatureHelpProvider;
+
+struct Signatures;
+
+impl SignatureHelpProvider for Signatures {
+    fn signature_help(
+        &self,
+        text: &Rope,
+        offset: usize,
+        context: lsp_types::SignatureHelpContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::SignatureHelp>>> {
+        // 向语言服务器查询 `offset` 所在的调用。
+    }
+
+    // 选择在输入时自动打开，传入服务器的触发字符和重新触发字符。
+    fn is_signature_help_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        new_text == "(" || new_text == ","
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().signature_help_provider = Some(Rc::new(Signatures));
+});
+```
+
+只有 `is_signature_help_trigger` 返回 true 时，输入才会打开参数提示，默认实现返回 false。也可以用 `ShowSignatureHelp` 或 `show_signature_help` 从键盘打开；和 `ShowHover` 一样，它**没有默认快捷键**。
+
+参数提示打开期间，每次编辑和移动光标都会再次询问 provider，并设置 `is_retrigger`、把当前显示的结果放在 `active_signature_help` 里。结果为 `None` 或没有任何签名时，参数提示关闭，因此由 provider 判断光标是否已经离开调用。按 Escape 或失去焦点也会关闭它；补全菜单打开时，Escape 先关闭菜单。禁用、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。
+
+浮层显示结果中的当前签名，无论参数标签是字符串还是偏移量，都会高亮当前参数；参数和签名的文档按 Markdown 绘制，与悬停提示相同。当前参数序号超出参数个数时不高亮任何参数。当结果包含多个签名时，参数提示打开期间按 ↑ / ↓ 可在签名之间切换，也可以使用 Alt+↑ / Alt+↓ 或浮层箭头触发的 `SignatureHelpPrevious` / `SignatureHelpNext` action。切换只在本地更新显示，不会重新请求 provider。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。

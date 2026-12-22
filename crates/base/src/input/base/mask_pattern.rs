@@ -364,6 +364,22 @@ impl MaskPattern {
                     return (final_str.into(), cursor);
                 }
 
+                // Without a separator nothing is regrouped, but the fraction
+                // limit still applies.
+                if let Some(limit) = *fraction
+                    && let Some(dot) = text.find('.')
+                {
+                    let end = if limit == 0 {
+                        dot
+                    } else {
+                        text[dot + 1..]
+                            .char_indices()
+                            .nth(limit)
+                            .map_or(text.len(), |(ix, _)| dot + 1 + ix)
+                    };
+                    return (text[..end].to_owned().into(), cursor.min(end));
+                }
+
                 (text.to_owned().into(), cursor)
             }
             Self::Pattern { tokens, .. } => {
@@ -743,6 +759,30 @@ mod tests {
         };
 
         assert_eq!(mask.mask("1234567.1234567"), "1,234,567");
+    }
+
+    #[test]
+    fn test_number_fraction_digits_without_separator() {
+        let mask = MaskPattern::Number {
+            separator: None,
+            fraction: Some(2),
+        };
+        assert_eq!(mask.mask("1234.5"), "1234.5");
+        assert_eq!(mask.mask("1234.5678"), "1234.56");
+        assert_eq!(mask.mask_with_cursor("1.2345", 6), ("1.23".into(), 4));
+        assert_eq!(mask.mask_with_cursor("1.2345", 1), ("1.23".into(), 1));
+
+        let mask = MaskPattern::Number {
+            separator: None,
+            fraction: Some(0),
+        };
+        assert_eq!(mask.mask("1234.5"), "1234");
+
+        let mask = MaskPattern::Number {
+            separator: None,
+            fraction: None,
+        };
+        assert_eq!(mask.mask("1234.5678"), "1234.5678");
     }
 
     #[test]

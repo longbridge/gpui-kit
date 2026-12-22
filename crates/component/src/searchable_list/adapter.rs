@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
-    div,
+    div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -30,6 +30,9 @@ pub(crate) struct SearchableListAdapter<D: SearchableListDelegate + 'static> {
     query: SharedString,
     /// Render rows with [`SearchableListItem::render_highlighted`].
     pub(crate) highlight_matches: bool,
+    /// Rows are as tall as their content, so their text wraps instead of being
+    /// truncated.
+    pub(crate) variable_item_height: bool,
     /// Called when the user confirms an item (click or Enter).
     on_confirm:
         Box<dyn Fn(Option<IndexPath>, bool, &mut Window, &mut Context<ListState<Self>>) + 'static>,
@@ -56,6 +59,7 @@ impl<D: SearchableListDelegate + 'static> SearchableListAdapter<D> {
             selection_snapshot: Vec::new(),
             query: SharedString::default(),
             highlight_matches: false,
+            variable_item_height: false,
             on_confirm: Box::new(on_confirm),
             on_cancel: Box::new(on_cancel),
             on_render_empty: Box::new(on_render_empty),
@@ -137,6 +141,8 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 SearchableListItemElement::new(ix.row)
                     .disabled(disabled)
                     .with_size(size)
+                    // The menu inherits the text style around its trigger.
+                    .when(self.variable_item_height, |this| this.whitespace_normal())
                     .child(el),
             );
         }
@@ -146,12 +152,15 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
             .clone()
             .unwrap_or_else(|| Icon::new(IconName::Check));
 
-        let content = div().min_w_0().truncate().child(if self.highlight_matches {
-            item.render_highlighted(self.query.trim(), window, cx)
-                .into_any_element()
-        } else {
-            item.render(window, cx).into_any_element()
-        });
+        let content = div()
+            .min_w_0()
+            .when(!self.variable_item_height, |this| this.truncate())
+            .child(if self.highlight_matches {
+                item.render_highlighted(self.query.trim(), window, cx)
+                    .into_any_element()
+            } else {
+                item.render(window, cx).into_any_element()
+            });
 
         Some(
             SearchableListItemElement::new(ix.row)
@@ -159,6 +168,7 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 .check_icon(check_icon)
                 .disabled(disabled)
                 .with_size(size)
+                .when(self.variable_item_height, |this| this.whitespace_normal())
                 .child(content.into_any_element()),
         )
     }

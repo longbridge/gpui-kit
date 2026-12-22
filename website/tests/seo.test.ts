@@ -161,19 +161,29 @@ test('shared guides remain under docs and sidebars keep the sections separate', 
 test('component links and discovery use canonical routes', () => {
   const sitemap = read('sitemap.xml');
   const index = read('llms.txt');
-  const full = read('llms-full.txt');
   for (const locale of ['', 'zh-CN/']) {
+    const full = read(`${locale}llms-full.txt`);
+    const componentBundle = read(`${locale}component/llms-full.txt`);
     assert.ok(sitemap.includes(`https://gpui-kit.com/${locale}component/button`));
+    assert.ok(index.includes(`/${locale}llms-full.txt`));
+    assert.ok(index.includes(`/${locale}component/llms-full.txt`));
     assert.ok(index.includes(`/${locale}component.md`));
     assert.ok(index.includes(`/${locale}component/button.md`));
     assert.ok(full.includes(`Source: /${locale}component/button`));
+    assert.ok(componentBundle.includes(`Source: /${locale}component/button`));
+    assert.ok(!full.includes('/docs/components'));
     assert.ok(read(`${locale}base/primitives/input/index.html`).includes(`href="/${locale}component/input"`));
     assert.ok(read(`${locale}component/icon/index.html`).includes(`href="/${locale}docs/assets"`));
     assert.ok(read(`${locale}component/index.html`).includes(`href="/${locale}component/button"`));
+    assert.ok(read(`${locale}index.html`).includes(`href="/${locale}llms-full.txt"`));
+    for (const section of ['docs', 'component', 'base', 'shell']) {
+      assert.ok(existsSync(new URL(`${locale}${section}/llms-full.txt`, dist)), `missing ${locale}${section}/llms-full.txt`);
+    }
   }
+  assert.ok(!read('llms-full.txt').includes('Source: /zh-CN/'));
+  assert.ok(!read('zh-CN/llms-full.txt').includes('Source: /component/'));
   assert.ok(!sitemap.includes('/docs/components'));
   assert.ok(!index.includes('/docs/components'));
-  assert.ok(!full.includes('/docs/components'));
 });
 
 test('LLM discovery identifies tested consumer recipes', () => {

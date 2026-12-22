@@ -108,7 +108,8 @@ fn line_bounds(start: Point<Pixels>, end: Point<Pixels>) -> Bounds<Pixels> {
 /// Splits the line `start`–`end` into the dashes of `dash_array`, walked from
 /// `start` with the SVG `stroke-dasharray` rules `PathBuilder` follows: values
 /// alternate dash and gap, and an odd-length array repeats to an even one.
-/// Without a dash array the whole line is one segment.
+/// Without a dash array the whole line is one segment, and so it is with an
+/// invalid one: a negative or non-finite value, or no length at all.
 fn dash_segments(
     start: Point<Pixels>,
     end: Point<Pixels>,
@@ -118,7 +119,11 @@ fn dash_segments(
         return vec![(start, end)];
     };
     let length = ((end.x - start.x).as_f32().powi(2) + (end.y - start.y).as_f32().powi(2)).sqrt();
-    if length <= 0. || dash_array.iter().all(|dash| dash.as_f32() <= 0.) {
+    let invalid = dash_array
+        .iter()
+        .any(|dash| !dash.as_f32().is_finite() || dash.as_f32() < 0.);
+    let pattern_sum = dash_array.iter().map(|dash| dash.as_f32()).sum::<f32>();
+    if length <= 0. || invalid || pattern_sum <= 0. || !pattern_sum.is_finite() {
         return vec![(start, end)];
     }
     let at = |distance: f32| {
@@ -190,6 +195,24 @@ mod tests {
             .map(|(start, end)| (start.y.as_f32(), end.y.as_f32()))
             .collect();
         assert_eq!(ys, vec![(0., 5.), (8., 10.), (15., 18.)]);
+    }
+
+    #[test]
+    fn an_invalid_dash_array_draws_a_solid_line() {
+        // As `PathBuilder` strokes it: a negative or non-finite value makes the
+        // whole array invalid, and the line is drawn undashed.
+        let line = |dashes: &[Pixels]| {
+            xs(&dash_segments(
+                point(px(0.), px(5.)),
+                point(px(10.), px(5.)),
+                Some(dashes),
+            ))
+        };
+        assert_eq!(line(&[px(-1.), px(2.)]), vec![(0., 10.)]);
+        assert_eq!(line(&[px(0.), px(0.)]), vec![(0., 10.)]);
+        assert_eq!(line(&[px(f32::INFINITY), px(2.)]), vec![(0., 10.)]);
+        assert_eq!(line(&[px(f32::NAN)]), vec![(0., 10.)]);
+        assert_eq!(line(&[px(2.), px(f32::NAN)]), vec![(0., 10.)]);
     }
 
     #[test]

@@ -16,9 +16,13 @@ impl<T: PlotValue> ScaleLinear<T> {
     /// Map the extent of `domain` onto `range`: the smallest domain value to
     /// `range[0]` and the largest to `range[1]`, so a reversed range such as
     /// `[height, 0.]` puts larger values higher.
+    ///
+    /// NaN and infinite values are left out of the extent, since they have no
+    /// place on the axis.
     pub fn new(domain: impl IntoIterator<Item = T>, range: [f32; 2]) -> Self {
         let (domain_start, domain_end) = domain
             .into_iter()
+            .filter(|v| v.to_f64().is_some_and(f64::is_finite))
             .minmax_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
             .into_option()
             .unwrap_or((T::zero(), T::zero()));
@@ -73,6 +77,18 @@ mod tests {
         let scale = ScaleLinear::new([0f32, 4.], [0., 100.]);
         assert_eq!(scale.tick(&1f32), Some(25.));
         assert_eq!(scale.tick(&4f32), Some(100.));
+    }
+
+    #[test]
+    fn test_scale_linear_skips_non_finite_values() {
+        for domain in [
+            vec![f64::NAN, 0., 10.],
+            vec![0., 10., f64::NAN],
+            vec![0., f64::INFINITY, 10., f64::NEG_INFINITY],
+        ] {
+            let scale = ScaleLinear::new(domain, [0., 100.]);
+            assert_eq!(scale.tick(&5.), Some(50.));
+        }
     }
 
     #[test]

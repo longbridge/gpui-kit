@@ -220,6 +220,7 @@ core-text = "=21.0.0"
 raw-window-handle = { workspace = true }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
     "NSMenu",
     "NSMenuItem",
     "NSView",

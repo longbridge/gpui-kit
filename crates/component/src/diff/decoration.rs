@@ -44,7 +44,12 @@ impl DiffDecoration {
     fn contains(&self, side: DiffSide, line: usize) -> bool {
         let range = &self.range;
         if range.is_single_side() {
-            side == range.side() && (range.start()..=range.end()).contains(&line)
+            // A same-side range covers its lines in either order.
+            let (first, last) = (
+                range.start().min(range.end()),
+                range.start().max(range.end()),
+            );
+            side == range.side() && (first..=last).contains(&line)
         } else if side == range.side() {
             line >= range.start()
         } else {

@@ -2,6 +2,7 @@ use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{
+    collections::HashMap,
     ops::{Range, RangeInclusive},
     pin::Pin,
     rc::Rc,
@@ -26,15 +27,16 @@ use crate::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, LinkFn, MarkdownExtensions,
         RangeHighlight, RangeHighlightError, RenderedText, SourceHit, TableActionsFn,
         TaskToggleHandlerFn, TextViewStyle,
-        document::ParsedDocument,
+        document::{ParsedDocument, document_column},
         editor_host::CaretAffinity,
         format, hit_test,
-        node::{self, NodeContext},
+        node::{DocumentRenderConfig, LinkMark, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
         },
         selection_adapter::TextViewSelectionAdapter,
         stream_fade::{StreamFadeTracker, TextViewMotion},
+        text_view::ImageSourceFn,
     },
     touch_selection::caret_line_box,
     v_flex,
@@ -137,7 +139,7 @@ pub struct TextViewState {
     pub(super) code_block_actions: Option<std::sync::Arc<CodeBlockActionsFn>>,
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
-    pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
+    pub(super) image_source: Option<std::sync::Arc<ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     // Only views with a selection handler build reports.
     reports_selection: bool,
@@ -222,32 +224,7 @@ impl TextViewState {
     fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
-
-        let (tx, rx) = unbounded::<UpdateOptions>();
-        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
-        let _receive_task = cx.spawn({
-            async move |weak_self, cx| {
-                while let Ok(parsed_update) = rx_result.recv().await {
-                    // A result that commits nothing — the background parser
-                    // acknowledging a synchronous parse — leaves the state
-                    // alone: updating it would tell GPUI Fast's retained
-                    // views that read it that it changed.
-                    let Ok(commits) =
-                        weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
-                    else {
-                        break;
-                    };
-                    if !commits {
-                        continue;
-                    }
-                    _ = weak_self.update(cx, |state, cx| {
-                        state.commit_parsed_update(parsed_update, cx);
-                    });
-                }
-            }
-        });
-
-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        let (tx, _parse_task, _receive_task) = Self::spawn_parser(format, cx);
 
         let mut this = Self {
             entity_id: cx.entity_id(),
@@ -293,7 +270,7 @@ impl TextViewState {
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),
             selection_adapter,
-            parsed_content: Default::default(),
+            parsed_content: ParsedContent::default(),
             stream_fade: StreamFadeTracker::default(),
             fade_tick: None,
             format,
@@ -313,8 +290,63 @@ impl TextViewState {
             _parse_task,
             _receive_task,
         };
-        this.increment_update(&text, false, cx);
+        this.increment_update(text, false, cx);
         this
+    }
+
+    /// Spawns the background parser and the task that commits its results.
+    fn spawn_parser(
+        format: TextViewFormat,
+        cx: &mut Context<Self>,
+    ) -> (Sender<UpdateOptions>, Task<()>, Task<()>) {
+        let (tx, rx) = unbounded::<UpdateOptions>();
+        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
+        let receive_task = cx.spawn({
+            async move |weak_self, cx| {
+                while let Ok(parsed_update) = rx_result.recv().await {
+                    // A result that commits nothing — the background parser
+                    // acknowledging a synchronous parse — leaves the state
+                    // alone: updating it would tell GPUI Fast's retained
+                    // views that read it that it changed.
+                    let Ok(commits) =
+                        weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
+                    else {
+                        break;
+                    };
+                    if !commits {
+                        continue;
+                    }
+                    _ = weak_self.update(cx, |state, cx| {
+                        state.commit_parsed_update(parsed_update, cx);
+                    });
+                }
+            }
+        });
+        let parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        (tx, parse_task, receive_task)
+    }
+
+    /// The current format and source, for synchronous measurement.
+    pub(super) fn measurement_source(&self) -> (TextViewFormat, SharedString) {
+        (self.format, SharedString::from(self.text.as_str()))
+    }
+
+    /// Installs `content` for a full replacement of the document.
+    fn install_replaced_document(&mut self, content: ParsedContent, cx: &mut Context<Self>) {
+        // Old blocks may still be shared with retained text or parser state.
+        self.parsed_content.document.clear_selection();
+        self.reconcile_range_highlights(&content.document, self.revision, false);
+        self.stream_fade.record(
+            &self.parsed_content.document,
+            &content.document,
+            Instant::now(),
+        );
+        self.parsed_content = content;
+        self.parsed_error = None;
+        self.invalidate_measured_heights();
+        if !self.is_selecting {
+            self.reset_selection_and_adapter(cx);
+        }
     }
 
     /// Get the text content.
@@ -622,20 +654,7 @@ impl TextViewState {
         // background parser, bounding synchronous parser input on the UI thread.
         if parse_synchronously {
             match parse_content(self.format, ParsedContent::default(), &update_options) {
-                Ok(content) => {
-                    self.reconcile_range_highlights(&content.document, self.revision, false);
-                    self.stream_fade.record(
-                        &self.parsed_content.document,
-                        &content.document,
-                        Instant::now(),
-                    );
-                    self.parsed_content = content;
-                    self.parsed_error = None;
-                    self.invalidate_measured_heights();
-                    if !self.is_selecting {
-                        self.reset_selection_and_adapter(cx);
-                    }
-                }
+                Ok(content) => self.install_replaced_document(content, cx),
                 Err(err) => {
                     self.stream_fade.discard_pending();
                     self.parsed_error = Some(err);
@@ -1448,28 +1467,24 @@ impl Render for TextViewState {
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
         // Built every frame, so everything in it is shared, not copied.
-        let node_cx = NodeContext {
-            offset: self.parsed_content.node_cx.offset,
-            link_refs: self.parsed_content.node_cx.link_refs.clone(),
-            footnotes: Default::default(),
+        let mut node_cx = DocumentRenderConfig {
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
             table_actions: self.table_actions.clone(),
-            link_click_handler: self.link_click_handler.clone(),
-            link_hook: self.link_hook.clone(),
-            task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
-            markdown_extensions: self.markdown_extensions.clone(),
-            stream_fade,
-            range_highlights: self.range_highlights.clone(),
-            foregrounds: Default::default(),
-            reveal,
-            body_font_size,
-        };
+        }
+        .to_node_context(self.markdown_extensions.clone());
+        node_cx.link_refs = self.parsed_content.link_refs.clone();
+        node_cx.link_click_handler = self.link_click_handler.clone();
+        node_cx.link_hook = self.link_hook.clone();
+        node_cx.task_toggle_handler = self.task_toggle_handler.clone();
+        node_cx.stream_fade = stream_fade;
+        node_cx.range_highlights = self.range_highlights.clone();
+        node_cx.reveal = reveal;
+        node_cx.body_font_size = body_font_size;
 
-        let content = v_flex()
-            .w_full()
+        let content = document_column()
             // Clamped content must keep its natural height: stretching it to
             // the capped box would hide the overflow the clamp has to measure.
             .when(self.max_lines.is_none(), |this| this.h_full())
@@ -1550,7 +1565,9 @@ impl Render for TextViewState {
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct ParsedContent {
     pub(crate) document: ParsedDocument,
-    pub(crate) node_cx: node::NodeContext,
+    /// The document's link definitions by identifier, which its reference
+    /// links resolve through; `None` when it defines none.
+    pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
 }
 
 struct UpdateFuture {
@@ -1679,6 +1696,28 @@ fn merge_pending_options(options: &mut UpdateOptions, rx: &Receiver<UpdateOption
     true
 }
 
+/// Parses a document on the calling thread for layout measurement.
+///
+/// The returned content keeps link definitions, footnotes and custom node
+/// payloads, unlike the public block-only `parse_markdown` helper.
+pub(super) fn parse_content_synchronously(
+    format: TextViewFormat,
+    source: &str,
+    markdown_extensions: Arc<MarkdownExtensions>,
+) -> Result<ParsedContent, SharedString> {
+    parse_content(
+        format,
+        ParsedContent::default(),
+        &UpdateOptions {
+            revision: 0,
+            pending_text: source.to_string(),
+            append: false,
+            mode: ParseMode::Replace,
+            markdown_extensions,
+        },
+    )
+}
+
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -1739,8 +1778,18 @@ fn parse_content(
         blocks.extend(Arc::unwrap_or_clone(new_document.blocks));
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
+        // Definitions in the appended text join the document's; the first
+        // definition of an identifier wins, as CommonMark specifies. Appended
+        // text that defines none leaves the map alone.
+        if let Some(appended) = node_cx.link_refs {
+            let refs = Arc::make_mut(content.link_refs.get_or_insert_default());
+            for (identifier, link) in Arc::unwrap_or_clone(appended) {
+                refs.entry(identifier).or_insert(link);
+            }
+        }
     } else {
         content.document = new_document;
+        content.link_refs = node_cx.link_refs;
     }
 
     Ok(content)
@@ -1772,6 +1821,8 @@ fn parse_whole_append(
         }
     }
     content.document = document;
+    // The whole source was parsed, so these are all the document's definitions.
+    content.link_refs = node_cx.link_refs;
     Ok(content)
 }
 
@@ -1779,7 +1830,7 @@ fn parse_whole_append(
 mod tests {
     use super::*;
     use crate::text::{
-        MarkdownNode,
+        MarkdownNode, node,
         node::{BlockNode, Span},
     };
     use gpui::{Entity, TestAppContext};
@@ -2970,6 +3021,68 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// Link definitions travel with the parsed content so the render context
+    /// resolves reference links, and appends keep the ones already parsed.
+    #[gpui::test]
+    fn parsed_content_keeps_link_definitions(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("see [a][first]", cx)));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert!(
+                state.parsed_content.link_refs.is_none(),
+                "no definition was written yet"
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[first]: https://first.example", cx)
+        });
+        cx.run_until_parked();
+        let url = |state: &TextViewState, identifier: &str| {
+            state
+                .parsed_content
+                .link_refs
+                .as_ref()?
+                .get(identifier)
+                .map(|link| link.url.to_string())
+        };
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string())
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[second]: https://second.example", cx)
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string()),
+                "an append kept the definitions parsed before it"
+            );
+            assert_eq!(
+                url(state, "second"),
+                Some("https://second.example".to_string())
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[first]: https://redefined.example", cx)
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string()),
+                "a later definition did not replace the first"
+            );
+        });
     }
 
     #[gpui::test]

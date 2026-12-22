@@ -10,6 +10,7 @@ use gpui::{
 use crate::button::{Button, ButtonRounded, ButtonVariants as _};
 use crate::input::clear_button;
 use crate::list::{ListDelegate, ListState};
+use crate::menu::ShowContextMenu;
 use crate::native_menu::NativeMenu;
 use crate::spinner::Spinner;
 use crate::touch_selection::{EditMenuItem, TouchSelectionOverlay};
@@ -929,6 +930,17 @@ impl RenderOnce for Input {
                     // before an outer ContextMenu resolves the selection owner;
                     // render-time registration still names the previous input.
                     sync_focused_input_registry(&state, window, cx);
+                }
+            })
+            // Shift+F10 opens the same menu as a right click, at the caret.
+            // A focused prefix or suffix control leaves the key to its own.
+            .on_action({
+                let state = state.clone();
+                move |_: &ShowContextMenu, window, cx| {
+                    let focused = state.presentation(cx).focus_handle().is_focused(window);
+                    if !focused || !state.show_context_menu(window, cx) {
+                        cx.propagate();
+                    }
                 }
             })
             .when(disabled, |this| {

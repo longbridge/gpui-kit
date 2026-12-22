@@ -87,7 +87,7 @@ test('markdown endpoints and LLM exports use absolute links that reach built fil
   const escaped = new Set<string>();
   const broken = new Set<string>();
 
-  const checkMarkdown = (from: string, source: string, requireMd: boolean) => {
+  const checkMarkdown = (from: string, source: string, mode: 'md' | 'index' | 'bundle') => {
     for (const { url } of markdownLinks(source)) {
       if (!url || /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') || url.startsWith('#')) continue;
       if (SHARED_ROOT.test(url)) continue;
@@ -101,9 +101,11 @@ test('markdown endpoints and LLM exports use absolute links that reach built fil
       }
       const path = url === base.replace(/\/$/, '') ? '/' : `/${url.slice(base.length)}`;
       const clean = decodeURIComponent(path.replace(/[?#].*$/, ''));
-      if (requireMd) {
+      if (mode === 'md' || mode === 'index') {
         const file = join(dist, clean.replace(/^\/+/, ''));
-        if (!clean.endsWith('.md') || !existsSync(file) || !statSync(file).isFile()) {
+        const allowedExt =
+          clean.endsWith('.md') || (mode === 'index' && clean.endsWith('/llms-full.txt'));
+        if (!allowedExt || !existsSync(file) || !statSync(file).isFile()) {
           broken.add(`${from} → ${url}`);
         }
       } else if (!exists(path)) {
@@ -113,12 +115,29 @@ test('markdown endpoints and LLM exports use absolute links that reach built fil
   };
 
   for (const page of markdownPages) {
-    checkMarkdown(page.slice(dist.length - 1), readFileSync(page, 'utf8'), true);
+    checkMarkdown(page.slice(dist.length - 1), readFileSync(page, 'utf8'), 'md');
   }
-  checkMarkdown('/llms.txt', readFileSync(join(dist, 'llms.txt'), 'utf8'), true);
-  for (const section of readFileSync(join(dist, 'llms-full.txt'), 'utf8').split('\n\n---\n\n')) {
-    const source = section.match(/^Source: (\S+)$/m)?.[1] ?? '/llms-full.txt';
-    checkMarkdown(`llms-full.txt (${source})`, section, false);
+  checkMarkdown('/llms.txt', readFileSync(join(dist, 'llms.txt'), 'utf8'), 'index');
+
+  const bundleFiles = [
+    'llms-full.txt',
+    'docs/llms-full.txt',
+    'component/llms-full.txt',
+    'base/llms-full.txt',
+    'shell/llms-full.txt',
+    'zh-CN/llms-full.txt',
+    'zh-CN/docs/llms-full.txt',
+    'zh-CN/component/llms-full.txt',
+    'zh-CN/base/llms-full.txt',
+    'zh-CN/shell/llms-full.txt',
+  ];
+  for (const bundleFile of bundleFiles) {
+    const fullPath = join(dist, bundleFile);
+    assert.ok(existsSync(fullPath) && statSync(fullPath).isFile(), `missing built bundle /${bundleFile}`);
+    for (const section of readFileSync(fullPath, 'utf8').split('\n\n---\n\n')) {
+      const source = section.match(/^Source: (\S+)$/m)?.[1] ?? `/${bundleFile}`;
+      checkMarkdown(`${bundleFile} (${source})`, section, 'bundle');
+    }
   }
 
   assert.deepEqual([...relativeLinks], [], `Relative links left in markdown exports:\n${[...relativeLinks].join('\n')}`);
