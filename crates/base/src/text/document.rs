@@ -1,5 +1,5 @@
 use gpui::{
-    App, IntoElement, ListState, ParentElement as _, SharedString, Styled as _, Window, div,
+    App, Div, IntoElement, ListState, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 
 use std::{
@@ -322,6 +322,12 @@ impl ParsedDocument {
             .size_full(),
         )
     }
+}
+
+/// The column a document's blocks are laid out in, shared by rendering and
+/// measurement so a gap or padding added here reaches both.
+pub(super) fn document_column() -> Div {
+    crate::v_flex().w_full()
 }
 
 #[cfg(test)]
