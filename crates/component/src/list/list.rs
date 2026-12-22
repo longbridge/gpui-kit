@@ -819,9 +819,11 @@ where
             // emptied or refilled the list since the last render. Ask the
             // delegate which row exists now, rather than the cache, so that
             // Enter confirms the first match instead of a row that is gone.
-            let first = (0..self.delegate.sections_count(cx).max(1))
-                .find(|section| self.delegate.items_count(*section, cx) > 0)
-                .map(|section| IndexPath::default().section(section));
+            // Like the arrow keys, this passes over a disabled row.
+            let rows = ListRows::new(&self.delegate, cx);
+            let first = rows
+                .next_enabled(None, true)
+                .and_then(|row| rows.index_path(row));
             self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
@@ -2619,6 +2621,28 @@ mod multiple_selection_tests {
         assert_eq!(selected(cx, &list), vec![item(0, 1)]);
         cx.simulate_keystrokes("down end");
         assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+    }
+
+    #[gpui::test]
+    fn a_search_highlights_the_first_enabled_match(cx: &mut TestAppContext) {
+        // Ids 1 and 2 are in the first section, 3 to 6 in the last.
+        let delegate = SelectDelegate::new(&[2, 4], false).disabled(&[2, 4]);
+        let (list, events, cx) = open_list(cx, delegate, false);
+        let mut search = |query: &str| {
+            cx.update(|window, cx| {
+                list.update(cx, |list, cx| list.set_query(query, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            list.read_with(cx, |list, _| list.selected_index())
+        };
+
+        // Of the matches 2, 4 and 6, the first two are disabled.
+        assert_eq!(search("even"), Some(item(1, 1)));
+
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().confirmed, vec![item(1, 1)]);
     }
 
     #[gpui::test]
