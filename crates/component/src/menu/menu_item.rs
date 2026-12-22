@@ -136,7 +136,8 @@ impl RenderOnce for MenuItemElement {
             .when_some(self.role, |this, role| this.role(role))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.position, |this, (position, size)| {
-                this.aria_position_in_set(position).aria_size_of_set(size)
+                this.aria_position_in_set(position.saturating_sub(1))
+                    .aria_size_of_set(size)
             })
             .aria_selected(self.selected)
             .when_some(self.checked, |this, checked| {

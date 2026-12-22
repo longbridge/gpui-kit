@@ -3995,8 +3995,6 @@ pub(super) struct PrepaintState {
     /// Each is the shaped number and the count of soft wrapped rows it spans.
     line_numbers: Option<Vec<(ShapedLine, usize)>>,
     line_number_baseline_offset: Pixels,
-    /// Size of the scrollable area by entire lines.
-    scroll_size: Size<Pixels>,
     /// Caret bounds for every selection, active flagged.
     cursor_infos: Vec<CursorRenderInfo>,
     #[allow(dead_code)]
@@ -5078,7 +5076,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             hitbox,
             bounds,
             last_layout,
-            scroll_size,
             line_numbers,
             line_number_baseline_offset,
             cursor_infos,
@@ -5210,17 +5207,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
         }
 
-        // Keep scrollbar offset always be positive，Start from the left position
-        let scroll_offset = if text_align == TextAlign::Right {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-        } else if text_align == TextAlign::Center {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width)
-                .half()
-                .max(px(0.))
-        } else {
-            px(0.)
-        };
-
+        // Prepaint has already scrolled the bounds. Each row adds its own alignment.
+        let text_x = origin.x + prepaint.last_layout.text_origin_x;
         let gutter_bounds = editor_gutter_bounds(
             input_bounds,
             prepaint.last_layout.line_number_width,
@@ -5251,10 +5239,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 .iter()
                 .zip(prepaint.last_layout.row_extents())
             {
-                let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + scroll_offset,
-                    origin.y + top,
-                );
+                let p = point(text_x, origin.y + top);
 
                 line.paint_background(
                     p,
@@ -5329,10 +5314,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             {
                 let row = buffer_line;
                 let line_y = origin.y + top;
-                let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + (scroll_offset),
-                    line_y,
-                );
+                let p = point(text_x, line_y);
 
                 // Paint the actual line
                 line.paint(
@@ -5348,11 +5330,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
                 // After the cursor row, paint ghost lines (which shifts subsequent content down)
                 if has_ghost_lines && Some(row) == prepaint.current_row {
-                    let ghost_x = origin.x + prepaint.last_layout.text_origin_x;
                     let mut ghost_y = line_y + height;
 
                     for ghost_line in ghost_lines {
-                        let ghost_p = point(ghost_x, ghost_y);
+                        let ghost_p = point(text_x, ghost_y);
 
                         // Paint semi-transparent background for ghost line
                         let ghost_bounds = Bounds::new(
@@ -9440,6 +9421,38 @@ mod tests {
         (0..map.buffer_line_count())
             .map(|line| map.visible_wrap_row_count_for_buffer_line(line))
             .collect()
+    }
+
+    /// A reveal asked for while lines above the target still wait to be wrapped lands on the
+    /// target once wrapping settles, not short of it (#5052).
+    #[gpui::test]
+    fn revealing_a_far_offset_while_lines_wait_to_wrap_lands_on_it(cx: &mut TestAppContext) {
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        draw_until_wrapped(&editor, &mut cx);
+        // Wider: every line wraps to fewer rows, so stale lines above the target hold too many.
+        cx.simulate_resize(size(px(480.), px(140.)));
+        draw_frame(&mut cx);
+        assert!(
+            cx.update(|_, cx| editor.read(cx).display_map.has_stale_lines_in(0..290)),
+            "lines above the target still wait to be wrapped"
+        );
+        let target = cx.update(|_, cx| {
+            let state = editor.read(cx);
+            state.text.line_start_offset(290)
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_selected_range(target..target, cx);
+            })
+        });
+        draw_until_wrapped(&editor, &mut cx);
+        draw_frame(&mut cx);
+        cx.update(|_, cx| {
+            let state = editor.read(cx);
+            let visible = state.last_layout.as_ref().unwrap().visible_range.clone();
+            assert!(visible.contains(&290), "line 290 in {visible:?}");
+        });
     }
 
     /// After a width change, the lines on screen are wrapped for the new width in the frame

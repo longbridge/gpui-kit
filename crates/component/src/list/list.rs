@@ -1272,7 +1272,7 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
-        let position_in_set = position.unwrap_or(ix.row + 1);
+        let position_in_set = position.map_or(ix.row, |position| position - 1);
         let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
@@ -2054,10 +2054,10 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     list.prepare_items_if_needed(window, cx);
                     for (index, position) in [
-                        (IndexPath::new(0), 1),
-                        (IndexPath::new(1), 2),
-                        (IndexPath::new(0).section(1), 3),
-                        (IndexPath::new(2).section(1), 5),
+                        (IndexPath::new(0), 0),
+                        (IndexPath::new(1), 1),
+                        (IndexPath::new(0).section(1), 2),
+                        (IndexPath::new(2).section(1), 4),
                     ] {
                         let element = list.render_list_item(index, window, cx).into_element();
                         let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
