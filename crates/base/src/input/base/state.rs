@@ -2839,11 +2839,64 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        self.context_menu_offset = Some(offset);
-        self.context_menu_hit = hit;
         if !self.active_selection().contains(offset) {
             self.move_to(offset, None, cx);
         }
+        self.open_context_menu(position, offset, hit, window, cx);
+    }
+
+    /// Opens the context menu at the caret, as a right click there would.
+    ///
+    /// The selection is kept, so the menu's Cut and Copy act on it. The menu
+    /// opens below the caret, inside the input when the caret is scrolled out
+    /// of view. The component layer calls this for `ShowContextMenu`
+    /// (Shift+F10); applications dispatch that action instead.
+    ///
+    /// Returns `false`, opening nothing, while the input is disabled, its
+    /// context menu is off, no menu is set, a popup owns the interaction, or
+    /// before the input is laid out, so the caller can let the key reach an
+    /// enclosing menu.
+    #[doc(hidden)]
+    pub fn show_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.disabled
+            || !self.enable_context_menu
+            || self.context_menu_handler.is_none()
+            || crate::GlobalState::is_in_deferred_context(cx)
+        {
+            return false;
+        }
+        let Some(caret) = self.prepaint_caret_geometry else {
+            return false;
+        };
+        let viewport = caret.input_bounds();
+        let bounds = caret.cursor_bounds();
+        // The caret's bottom edge, as a right click on its line would open
+        // there; its bounds are laid out before the vertical scroll.
+        let position = point(
+            bounds.left().clamp(
+                viewport.left(),
+                (viewport.right() - px(1.)).max(viewport.left()),
+            ),
+            (bounds.top() + caret.scroll_offset().y + caret.line_height()).clamp(
+                viewport.top(),
+                (viewport.bottom() - px(1.)).max(viewport.top()),
+            ),
+        );
+        self.open_context_menu(position, self.cursor(), None, window, cx);
+        true
+    }
+
+    /// Record what the menu was opened over and hand it to the handler.
+    fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        offset: usize,
+        hit: Option<InputHit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_offset = Some(offset);
+        self.context_menu_hit = hit;
 
         if self.is_code_editor() {
             M::on_hover_definition(self, offset, window, cx);
@@ -4256,7 +4309,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Get byte offset of the text under the pointer at the right-click that last opened
-    /// the context menu.
+    /// the context menu, or of the caret when [`Self::show_context_menu`] opened it.
     ///
     /// A right-click inside the selection keeps the selection and the cursor, so a custom
     /// context menu reads this to find the word under the pointer. The offset is the
@@ -4266,7 +4319,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Get what the pointer was over at the right-click that last opened the context
-    /// menu, as [`Self::hit_test`] told it then.
+    /// menu, as [`Self::hit_test`] told it then, or `None` when
+    /// [`Self::show_context_menu`] opened it.
     ///
     /// A custom context menu reads this to tell a right-click on the gutter from one on
     /// the text, and which row it was beside.
@@ -8850,6 +8904,63 @@ mod tests {
             })
         });
         assert_eq!(seen.get(), Some((11, Some(2))));
+    }
+
+    #[gpui::test]
+    fn show_context_menu_opens_below_the_caret_and_keeps_the_selection(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        cx.update(crate::init);
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let opened = Rc::new(Cell::new(None));
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // Nothing to show yet: the key goes on to an enclosing menu.
+                assert!(!state.show_context_menu(window, cx));
+
+                let opened = opened.clone();
+                state.on_context_menu(Rc::new(move |_, capabilities, position, _, _| {
+                    opened.set(Some((position, capabilities.has_selection())));
+                }));
+                state.set_value("one\ntwo three", window, cx);
+                state.focus(window, cx);
+                state.set_selected_range(8..13, cx);
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let caret = cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(state.show_context_menu(window, cx));
+                state.prepaint_caret_geometry().expect("caret laid out")
+            })
+        });
+        cx.run_until_parked();
+
+        let (position, has_selection) = opened.get().expect("the menu handler ran");
+        assert_eq!(position.x, caret.cursor_bounds().left());
+        assert_eq!(
+            position.y,
+            caret.cursor_bounds().top() + caret.scroll_offset().y + caret.line_height()
+        );
+        assert!(has_selection, "the menu must offer Cut and Copy");
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.selected_range(), 8..13);
+            assert_eq!(state.context_menu_offset(), Some(13));
+            assert_eq!(state.context_menu_hit(), None);
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_context_menu_enabled(false);
+                assert!(!state.show_context_menu(window, cx));
+                state.set_context_menu_enabled(true);
+                state.disabled = true;
+                assert!(!state.show_context_menu(window, cx));
+            })
+        });
     }
 
     #[gpui::test]
