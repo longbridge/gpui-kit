@@ -4514,6 +4514,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(0, self.text.len());
+        // The caret is at the end, whichever way the previous selection ran.
+        self.active_selection_mut().reversed = false;
+        self.cursor_line_end_affinity = false;
+        self.update_preferred_column();
         cx.notify();
     }
 
@@ -10150,6 +10154,30 @@ mod tests {
                 assert_eq!(state.value(), "ab");
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "");
+            });
+        });
+    }
+
+    /// Select All puts the caret at the end, whichever way the selection it
+    /// replaces was made.
+    #[gpui::test]
+    fn test_select_all_after_a_reversed_selection(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state.default_value("one\ntwo"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(3..3, cx);
+                state.select_left(&SelectLeft, window, cx);
+                assert!(state.is_selection_reversed());
+
+                state.select_all(window, cx);
+                assert!(!state.is_selection_reversed());
+                assert_eq!(state.cursor(), 7);
+
+                state.select_left(&SelectLeft, window, cx);
+                assert_eq!(state.selected_range(), 0..6);
             });
         });
     }
