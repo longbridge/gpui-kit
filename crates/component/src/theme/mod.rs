@@ -80,12 +80,6 @@ fn plot_appear_easing(t: f32) -> f32 {
 
 /// How long the scrollbar stays visible after the last scroll, drag, or hover.
 const SCROLLBAR_IDLE: Duration = Duration::from_secs(2);
-/// How long the scrollbar takes to appear.
-const SCROLLBAR_ENTER: Duration = Duration::from_millis(300);
-/// How long the scrollbar takes to fade away once the idle hold expires.
-const SCROLLBAR_EXIT: Duration = Duration::from_millis(500);
-/// How long the thumb takes to reach its hovered or resting width.
-const SCROLLBAR_EXPAND: Duration = Duration::from_millis(300);
 
 /// The resting thumb width on iOS and Android, matching the 3pt indicator
 /// those platforms draw. Hover and drag keep Base's desktop widths, so a
@@ -129,12 +123,18 @@ fn plot_motion(motion: &MotionTokens) -> gpui_base::PlotMotion {
 ///
 /// Scrolling and track hover reveal a scrollbar by fading it in place. In hover
 /// mode, pointing at the thumb slides it in from the nearest edge as it fades.
-fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
+///
+/// The timing comes from the motion tokens, so an application that changes
+/// them changes the scrollbar with everything else. It appears on the fast
+/// tier and fades out and widens its thumb on the normal one: macOS shows
+/// overlay scrollers at once and fades them out in about a fifth of a second.
+/// The idle hold before the fade is not motion and stays [`SCROLLBAR_IDLE`].
+fn scrollbar_motion(mode: ScrollbarMode, motion: &MotionTokens) -> gpui_base::ScrollbarMotion {
     gpui_base::ScrollbarMotion::default()
         .with_idle(SCROLLBAR_IDLE)
-        .with_enter(SCROLLBAR_ENTER)
-        .with_exit(SCROLLBAR_EXIT)
-        .with_expand(SCROLLBAR_EXPAND)
+        .with_enter(motion.duration_fast)
+        .with_exit(motion.duration_normal)
+        .with_expand(motion.duration_normal)
         .with_entrance(gpui_base::ScrollbarEntrance::Fade)
         .with_thumb_hover_entrance(match mode {
             ScrollbarMode::Scrolling | ScrollbarMode::Always => gpui_base::ScrollbarEntrance::Fade,
@@ -142,14 +142,41 @@ fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
         })
 }
 
-/// Windows reveals auto-hidden scrollbars on hover and otherwise always shows
-/// them; macOS reveals auto-hidden ones only while scrolling.
-fn system_scrollbar_mode(auto_hide: bool, is_windows: bool) -> ScrollbarMode {
-    match (auto_hide, is_windows) {
-        (true, true) => ScrollbarMode::Hover,
-        (true, false) => ScrollbarMode::Scrolling,
-        (false, true) => ScrollbarMode::Always,
-        (false, false) => ScrollbarMode::Hover,
+/// The platform whose scrollbar convention [`Theme::sync_scrollbar_appearance`]
+/// follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollbarConvention {
+    /// Overlay scrollers appear while scrolling; legacy scrollers, chosen by
+    /// "Show scroll bars: Always" or a connected mouse, are always shown.
+    MacOs,
+    /// Auto-hidden scrollbars appear on hover; otherwise they are always shown.
+    Windows,
+    /// Any other platform: auto-hidden scrollbars appear while scrolling,
+    /// others on hover.
+    Other,
+}
+
+impl ScrollbarConvention {
+    fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Maps the system's auto-hide setting to the platform's scrollbar mode.
+fn system_scrollbar_mode(auto_hide: bool, convention: ScrollbarConvention) -> ScrollbarMode {
+    match (convention, auto_hide) {
+        (ScrollbarConvention::MacOs, true) => ScrollbarMode::Scrolling,
+        (ScrollbarConvention::MacOs, false) => ScrollbarMode::Always,
+        (ScrollbarConvention::Windows, true) => ScrollbarMode::Hover,
+        (ScrollbarConvention::Windows, false) => ScrollbarMode::Always,
+        (ScrollbarConvention::Other, true) => ScrollbarMode::Scrolling,
+        (ScrollbarConvention::Other, false) => ScrollbarMode::Hover,
     }
 }
 
@@ -397,7 +424,7 @@ impl Theme {
     pub fn sync_scrollbar_appearance(cx: &mut App) {
         let mode = system_scrollbar_mode(
             cx.should_auto_hide_scrollbars(),
-            cfg!(target_os = "windows"),
+            ScrollbarConvention::current(),
         );
         Self::set_scrollbar_mode(mode, cx);
     }
@@ -440,7 +467,7 @@ impl Theme {
         theme.tokens = self.semantic_tokens();
         theme.scrollbar = gpui_base::ScrollbarTheme::new()
             .with_mode(self.scrollbar_mode)
-            .with_motion(scrollbar_motion(self.scrollbar_mode))
+            .with_motion(scrollbar_motion(self.scrollbar_mode, &self.motion))
             .with_styles(
                 gpui_base::ScrollbarStyles::default()
                     .track(|style| style.bg(self.scrollbar))
@@ -707,7 +734,7 @@ impl Theme {
 mod semantic_token_tests {
     use gpui::{Hsla, IsZero as _, px};
 
-    use super::{RADIUS_FULL, ScrollbarMode, Theme, system_scrollbar_mode};
+    use super::{RADIUS_FULL, ScrollbarConvention, ScrollbarMode, Theme, system_scrollbar_mode};
 
     #[test]
     fn semantic_colors_are_a_live_projection_of_legacy_fields() {
@@ -781,10 +808,14 @@ mod semantic_token_tests {
 
     #[test]
     fn system_scrollbar_mode_follows_the_platform_convention() {
-        assert_eq!(system_scrollbar_mode(true, true), ScrollbarMode::Hover);
-        assert_eq!(system_scrollbar_mode(false, true), ScrollbarMode::Always);
-        assert_eq!(system_scrollbar_mode(true, false), ScrollbarMode::Scrolling);
-        assert_eq!(system_scrollbar_mode(false, false), ScrollbarMode::Hover);
+        use ScrollbarConvention::{MacOs, Other, Windows};
+
+        assert_eq!(system_scrollbar_mode(true, MacOs), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, MacOs), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Windows), ScrollbarMode::Hover);
+        assert_eq!(system_scrollbar_mode(false, Windows), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Other), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, Other), ScrollbarMode::Hover);
     }
 
     #[test]
@@ -1121,10 +1152,11 @@ mod base_theme_projection_tests {
 
             Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
             let motion = gpui_base::Theme::global(cx).scrollbar.motion();
+            let tokens = MotionTokens::default();
             assert_eq!(motion.idle(), SCROLLBAR_IDLE);
-            assert_eq!(motion.enter(), SCROLLBAR_ENTER);
-            assert_eq!(motion.exit(), SCROLLBAR_EXIT);
-            assert_eq!(motion.expand(), SCROLLBAR_EXPAND);
+            assert_eq!(motion.enter(), tokens.duration_fast);
+            assert_eq!(motion.exit(), tokens.duration_normal);
+            assert_eq!(motion.expand(), tokens.duration_normal);
             assert_eq!(
                 motion.entrance(),
                 gpui_base::ScrollbarEntrance::Fade,
@@ -1138,6 +1170,27 @@ mod base_theme_projection_tests {
                 motion.thumb_hover_entrance(),
                 gpui_base::ScrollbarEntrance::SlideAndFade
             );
+        });
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_follows_the_motion_tokens_an_application_sets(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+
+            Theme::update(cx, |theme| {
+                theme.motion.duration_fast = Duration::ZERO;
+                theme.motion.duration_normal = Duration::from_millis(90);
+            });
+            let motion = gpui_base::Theme::global(cx).scrollbar.motion();
+            assert_eq!(motion.enter(), Duration::ZERO);
+            assert_eq!(motion.exit(), Duration::from_millis(90));
+            assert_eq!(motion.expand(), Duration::from_millis(90));
+
+            // A theme change rebuilds the Base theme; the timing stays.
+            Theme::change(ThemeMode::Dark, None, cx);
+            let motion = gpui_base::Theme::global(cx).scrollbar.motion();
+            assert_eq!(motion.exit(), Duration::from_millis(90));
         });
     }
 
@@ -1162,7 +1215,7 @@ mod base_theme_projection_tests {
         assert_eq!(base.scrollbar.mode(), theme.scrollbar_mode);
         assert_eq!(
             base.scrollbar.motion(),
-            scrollbar_motion(theme.scrollbar_mode)
+            scrollbar_motion(theme.scrollbar_mode, &theme.motion)
         );
         assert_eq!(base.resizable.handle, Some(theme.border));
         assert_eq!(base.resizable.active_handle, Some(theme.drag_border));

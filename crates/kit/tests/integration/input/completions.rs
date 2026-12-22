@@ -22,8 +22,8 @@ use gpui_kit::{
     test::{TestEventExt, TestWindowExt},
 };
 use lsp_types::{
-    CodeAction, CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit,
-    CompletionTriggerKind, Position, Range, TextEdit,
+    CodeAction, CodeActionDisabled, CompletionContext, CompletionItem, CompletionResponse,
+    CompletionTextEdit, CompletionTriggerKind, Position, Range, TextEdit,
 };
 
 use crate::common;
@@ -147,6 +147,7 @@ struct CompletionEditor {
     readonly: bool,
     disabled: bool,
     docked_to_bottom: bool,
+    docked_to_right: bool,
 }
 
 impl Render for CompletionEditor {
@@ -157,6 +158,7 @@ impl Render for CompletionEditor {
             .flex()
             .flex_col()
             .when(self.docked_to_bottom, |this| this.justify_end())
+            .when(self.docked_to_right, |this| this.items_end())
             .child(Input::new(&self.other).id("other"))
             .child(
                 Editor::new(&self.state)
@@ -168,7 +170,8 @@ impl Render for CompletionEditor {
                         } else {
                             this.flex_1()
                         }
-                    }),
+                    })
+                    .when(self.docked_to_right, |this| this.w(px(60.))),
             )
     }
 }
@@ -210,6 +213,7 @@ impl Fixture {
                     readonly: false,
                     disabled: false,
                     docked_to_bottom: false,
+                    docked_to_right: false,
                     other: cx.new(|cx| InputState::new(window, cx)),
                     state: cx.new(|cx| {
                         let mut state = EditorState::new(window, cx).language("plaintext");
@@ -262,6 +266,14 @@ impl Fixture {
     fn dock_to_bottom(&self, cx: &mut TestAppContext) {
         self.view.update(cx, |view, cx| {
             view.docked_to_bottom = true;
+            cx.notify();
+        });
+        self.settle(cx);
+    }
+
+    fn dock_to_right(&self, cx: &mut TestAppContext) {
+        self.view.update(cx, |view, cx| {
+            view.docked_to_right = true;
             cx.notify();
         });
         self.settle(cx);
@@ -375,8 +387,8 @@ impl Fixture {
 fn typing_opens_completion_and_enter_accepts_without_a_newline(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     fixture.start_completion(cx);
-    // Enter is the production menu-acceptance key. Tab is used for indentation
-    // and inline completion, so it is deliberately not treated as an alias.
+    // Enter accepts the open menu; Tab does too (see
+    // `tab_accepts_the_visible_completion`).
     fixture.press("enter", cx);
     fixture.assert_editor("print", cx);
     assert_eq!(fixture.provider.requests.borrow().len(), 1);
@@ -747,6 +759,30 @@ fn completion_popup_opens_above_the_caret_when_it_does_not_fit_below(cx: &mut Te
     assert!(
         (popup.bottom() - (caret_top - px(4.))).abs() < px(2.),
         "popup {popup:?} must sit just above the caret top {caret_top:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn completion_popup_shifts_left_when_it_does_not_fit_right(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.dock_to_right(cx);
+    fixture.start_completion(cx);
+
+    let (popup, _, _) = fixture.completion_and_caret(cx);
+    let viewport = cx
+        .update_window(fixture.handle.into(), |_, window, _| window.viewport_size())
+        .unwrap();
+    assert!(
+        popup.right() <= viewport.width,
+        "popup {popup:?} must stay inside the {viewport:?} viewport"
+    );
+    let caret_x = fixture.state.read_with(cx, |state, _| {
+        let (caret, _) = state.cursor_layout().expect("painted caret");
+        caret.origin.x
+    });
+    assert!(
+        popup.origin.x < caret_x - px(4.),
+        "popup {popup:?} must start left of the caret at {caret_x:?}"
     );
 }
 
@@ -1158,13 +1194,13 @@ fn tab_indents_instead_of_accepting_popup_and_invalidates_its_response(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn tab_dismisses_visible_completion_without_accepting_it(cx: &mut TestAppContext) {
+fn tab_accepts_the_visible_completion(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     fixture.start_completion(cx);
     fixture.press("tab", cx);
-    fixture.assert_editor("p  ", cx);
+    fixture.assert_editor("print", cx);
     fixture.press("enter", cx);
-    fixture.assert_editor("p  \n", cx);
+    fixture.assert_editor("print\n", cx);
 }
 
 fn protection_invalidates_completion(cx: &mut TestAppContext, disabled: bool) {
@@ -1426,6 +1462,112 @@ fn requesting_code_actions_again_replaces_the_open_menu(cx: &mut TestAppContext)
     fixture.press(CODE_ACTIONS, cx);
     fixture.press("enter", cx);
     assert_eq!(*provider.performed.borrow(), vec!["3..5".to_string()]);
+}
+
+/// Offers the titled actions; a title with a reason is disabled, as a server
+/// marks an action that cannot be applied now.
+struct DisabledActions {
+    actions: Vec<(&'static str, Option<&'static str>)>,
+    performed: RefCell<Vec<String>>,
+}
+
+impl DisabledActions {
+    fn new(actions: Vec<(&'static str, Option<&'static str>)>) -> Rc<Self> {
+        Rc::new(Self {
+            actions,
+            performed: RefCell::new(Vec::new()),
+        })
+    }
+}
+
+impl CodeActionProvider for DisabledActions {
+    fn id(&self) -> SharedString {
+        "disabled".into()
+    }
+
+    fn code_actions(
+        &self,
+        _: Entity<EditorState>,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<CodeAction>>> {
+        Task::ready(Ok(self
+            .actions
+            .iter()
+            .map(|(title, reason)| CodeAction {
+                title: (*title).into(),
+                disabled: reason.map(|reason| CodeActionDisabled {
+                    reason: reason.into(),
+                }),
+                ..Default::default()
+            })
+            .collect()))
+    }
+
+    fn perform_code_action(
+        &self,
+        _: Entity<EditorState>,
+        action: CodeAction,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<()>> {
+        self.performed.borrow_mut().push(action.title);
+        Task::ready(Ok(()))
+    }
+}
+
+fn disabled_action_fixture(cx: &mut TestAppContext, provider: Rc<DisabledActions>) -> Fixture {
+    let fixture = Fixture::new(cx);
+    fixture.state.update(cx, |state, _| {
+        state.lsp_mut().completion_provider = None;
+        state.lsp_mut().code_action_providers = vec![provider];
+    });
+    fixture.input("value", cx);
+    fixture
+}
+
+#[gpui_kit::test]
+fn disabled_code_actions_are_passed_over_and_never_performed(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Rename", None),
+        ("Inline variable", Some("No variable at the cursor")),
+        ("Organize imports", None),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    // The menu opens on the first action that can be performed.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("enter", cx);
+    assert_eq!(*provider.performed.borrow(), vec!["Rename".to_string()]);
+
+    // Down passes over the disabled action below it.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert_eq!(
+        *provider.performed.borrow(),
+        vec!["Rename".to_string(), "Organize imports".to_string()]
+    );
+    fixture.assert_editor("value", cx);
+}
+
+#[gpui_kit::test]
+fn enter_performs_nothing_when_every_code_action_is_disabled(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Inline variable", Some("No variable at the cursor")),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert!(provider.performed.borrow().is_empty());
+    fixture.press("escape", cx);
+    fixture.assert_editor("value", cx);
 }
 
 #[gpui_kit::test]

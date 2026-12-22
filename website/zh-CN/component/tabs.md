@@ -287,6 +287,17 @@ TabBar::new("tabs-with-max-width")
 - `medium()`：中尺寸，默认值
 - `large()`：大尺寸
 
+每种样式自带圆角。在 `TabBar` 上调用 `.rounded(..)` 会替换标签栏的圆角；在 `Tab` 上调用会替换该标签的圆角，标记选中状态的高亮（`pill()` 和 `segmented()` 的滑动指示器）也随之使用这个圆角：
+
+```rust
+TabBar::new("tabs")
+    .segmented()
+    .rounded(px(12.))
+    .selected_index(0)
+    .child(Tab::new().label("Video").rounded(px(12.)))
+    .child(Tab::new().label("Music").rounded(px(12.)))
+```
+
 ## 键盘操作
 
 `TabBar` 只占一个 Tab 焦点位置：按 `Tab` 进入时落在当前选中的标签上（没有选中项时落在第一个可用标签上），再按一次 `Tab` 离开。

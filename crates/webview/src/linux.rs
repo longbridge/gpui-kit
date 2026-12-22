@@ -167,6 +167,24 @@ pub(crate) fn forward_mouse_down(
         });
 }
 
+/// GNOME loads libcanberra-gtk-module into GTK processes. When the WebView is dropped, Wry's GTK
+/// window is hidden and the module queues a "window-close" sound for it; by the time the sound is
+/// dispatched the window's X11 window is gone, reading its properties fails, and GDK aborts the
+/// process on the `BadWindow` error. Mark the window as libcanberra's
+/// `ca_gtk_widget_disable_sounds` does, and the module skips its sounds.
+///
+/// Only for a webview built as a child: its toplevel is the GTK window Wry made for it.
+pub(crate) fn disable_feedback_sounds(webview: &wry::WebView) {
+    use gtk::prelude::*;
+    use wry::WebViewExtUnix as _;
+
+    if let Some(toplevel) = webview.webview().toplevel() {
+        // SAFETY: libcanberra-gtk-module only checks whether this object data is non-null and never
+        // dereferences the pointer; nothing reads it as another type.
+        unsafe { toplevel.set_data("gnome_disable_sound_events", true) };
+    }
+}
+
 /// Zoom the page so its CSS pixels match GPUI's scale (GDK only supports integer scales),
 /// times the page zoom the application asked for.
 pub(crate) fn match_scale_factor(webview: &wry::WebView, scale_factor: f32, zoom: f64) {
@@ -277,6 +295,51 @@ impl NativeWebViewSurface {
             })
             .detach();
     }
+}
+
+/// The webviews in GPUI windows, by the window that hosts them.
+#[cfg(feature = "gpui-fast")]
+#[derive(Default)]
+struct HostedWebViews(std::collections::HashMap<gpui::WindowId, Vec<std::rc::Weak<wry::WebView>>>);
+
+#[cfg(feature = "gpui-fast")]
+impl Global for HostedWebViews {}
+
+/// Detach `webview` from `window`'s X11 window tree when the window closes or the app quits.
+///
+/// GPUI destroys a closed window's X11 window, with every window inside it, after the
+/// window-closed observers run but before it releases the window's entities; on quit, after the
+/// quit observers run. The detach in [`NativeWebViewSurface::release`] would then come too late,
+/// so do it from the observers.
+#[cfg(feature = "gpui-fast")]
+pub(crate) fn detach_when_window_closes(webview: &Rc<wry::WebView>, window: &Window, cx: &mut App) {
+    if !cx.has_global::<HostedWebViews>() {
+        cx.set_global(HostedWebViews::default());
+        cx.on_window_closed(|cx, window_id| {
+            let Some(webviews) = cx.global_mut::<HostedWebViews>().0.remove(&window_id) else {
+                return;
+            };
+            for webview in webviews.iter().filter_map(std::rc::Weak::upgrade) {
+                detach_from_surface(&webview);
+            }
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            let hosted = std::mem::take(&mut cx.global_mut::<HostedWebViews>().0);
+            for webview in hosted.values().flatten().filter_map(std::rc::Weak::upgrade) {
+                detach_from_surface(&webview);
+            }
+            async {}
+        })
+        .detach();
+    }
+    let webviews = cx
+        .global_mut::<HostedWebViews>()
+        .0
+        .entry(window.window_handle().window_id())
+        .or_default();
+    webviews.retain(|webview| webview.strong_count() > 0);
+    webviews.push(Rc::downgrade(webview));
 }
 
 /// Move Wry's X11 window out of the composition surface window, unmapped, before the surface

@@ -283,7 +283,7 @@ let birthday_picker = cx.new(|cx| {
     let current_year = i32::from(jiff::ZonedDateTime::now().year());
     let mut picker = DatePickerState::new(window, cx)
         .date_format("%Y-%m-%d");
-    picker.set_year_range((1900, current_year + 1), window, cx);
+    picker.set_year_range((1900, current_year + 1), cx);
     picker
 });
 
@@ -293,6 +293,23 @@ DatePicker::new(&birthday_picker)
 ```
 
 `set_year_range` works for both single-date and range-mode pickers.
+
+## Time Zone of Today
+
+The calendar marks today, and opens on today's month when no date is picked. By default, today is the date in the system's time zone. Use `time_zone` when the dates the picker stands for are in another zone, so that today is the date there — for example, a report whose days are UTC days.
+
+```rust
+use jiff::tz::TimeZone;
+
+let report_days = cx.new(|cx| DatePickerState::range(window, cx).time_zone(TimeZone::UTC));
+```
+
+`set_time_zone` changes it later, for example when the user picks another zone for the report, and `None` goes back to the system's time zone:
+
+```rust
+let paris = TimeZone::get("Europe/Paris")?;
+report_days.update(cx, |state, cx| state.set_time_zone(Some(paris), cx));
+```
 
 ## Preset Ranges
 

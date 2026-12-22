@@ -302,8 +302,14 @@ fn resolve_in(
             align,
             offset,
         } => {
-            let placement =
-                resolve_placement(trigger_bounds, popup_size, viewport_size, margin, placement);
+            let placement = resolve_placement(
+                trigger_bounds,
+                popup_size,
+                offset,
+                viewport_size,
+                margin,
+                placement,
+            );
             let origin = side_origin(
                 trigger_bounds,
                 popup_size,
@@ -320,13 +326,17 @@ fn resolve_in(
     }
 }
 
+/// The side to place the popup on. A side fits when it has room for the
+/// popup and the `offset` gap before it.
 fn resolve_placement(
     trigger_bounds: Bounds<Pixels>,
     popup_size: Size<Pixels>,
+    offset: Pixels,
     viewport_size: Size<Pixels>,
     margin: Edges<Pixels>,
     preferred: Option<Placement>,
 ) -> Placement {
+    let popup_size = Size::new(popup_size.width + offset, popup_size.height + offset);
     let right_limit = (viewport_size.width - margin.right).max(margin.left);
     let bottom_limit = (viewport_size.height - margin.bottom).max(margin.top);
     let available_left = (trigger_bounds.left() - margin.left).max(px(0.));
@@ -430,11 +440,14 @@ impl Element for Positioner {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let child_layout_ids = self
-            .children
-            .iter_mut()
-            .map(|child| child.request_layout(window, cx))
-            .collect::<Vec<_>>();
+        // A popup is never its select root's trigger, even though `deferred`
+        // lays it out inside the root.
+        let child_layout_ids = crate::select::outside_triggers(|| {
+            self.children
+                .iter_mut()
+                .map(|child| child.request_layout(window, cx))
+                .collect::<Vec<_>>()
+        });
         let layout_id = window.request_layout(
             Style {
                 position: Position::Absolute,
@@ -693,6 +706,26 @@ mod tests {
         );
 
         assert_eq!(position.bounds.top(), px(228.));
+    }
+
+    #[test]
+    fn side_flips_when_the_offset_leaves_no_room() {
+        // Below the trigger is 76px, exactly the popup's height, so the 8px
+        // gap does not fit there; above there is plenty of room.
+        let position = resolve(
+            Strategy::Side {
+                trigger_bounds: trigger(200., 300., 40., 20.),
+                placement: Some(Placement::Bottom),
+                align: Align::Center,
+                offset: px(8.),
+            },
+            Size::new(px(40.), px(76.)),
+            viewport(),
+            Edges::all(MARGIN),
+        );
+
+        assert_eq!(position.placement, Some(Placement::Top));
+        assert_eq!(position.bounds.bottom(), px(292.));
     }
 
     #[test]

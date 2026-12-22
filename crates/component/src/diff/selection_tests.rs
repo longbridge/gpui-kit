@@ -236,3 +236,23 @@ fn native_word_selection_matches_base_for_greek_text() {
         );
     }
 }
+
+#[test]
+fn native_word_selection_matches_base_for_math_signs() {
+    // The cases gpui_base::text_boundary pins: `×` and `÷` break words, while
+    // accented Latin and Cyrillic letters join them.
+    for (text, clicked, expected) in [
+        ("1920×1080", "1920", "1920"),
+        ("1920×1080", "1080", "1080"),
+        ("6÷3", "6", "6"),
+        ("naïve café", "fé", "café"),
+        ("Ёлка ёж", "лка", "Ёлка"),
+    ] {
+        let offset = text.find(clicked).unwrap();
+        assert_eq!(
+            word_range(text, offset).map(|range| &text[range]),
+            Some(expected),
+            "{text:?} at {offset}"
+        );
+    }
+}

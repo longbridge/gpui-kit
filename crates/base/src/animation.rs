@@ -429,3 +429,76 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod easing_preset_tests {
+    use super::ease_in_out_cubic;
+
+    #[test]
+    fn ease_in_out_cubic_hits_its_exact_anchor_points() {
+        // These inputs are exact binary fractions, so the cubics stay exact in
+        // f32. The curve passes through the midpoint and the quarter points on
+        // either side of it.
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert_eq!(ease_in_out_cubic(0.25), 0.0625);
+        assert_eq!(ease_in_out_cubic(0.5), 0.5);
+        assert_eq!(ease_in_out_cubic(0.75), 0.9375);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+    }
+
+    #[test]
+    fn ease_in_out_cubic_clamps_input_outside_the_unit_interval() {
+        for (input, expected) in [
+            (-f32::INFINITY, 0.0),
+            (-1.0, 0.0),
+            (-0.001, 0.0),
+            (1.001, 1.0),
+            (2.0, 1.0),
+            (f32::INFINITY, 1.0),
+        ] {
+            assert_eq!(ease_in_out_cubic(input), expected, "{input}");
+        }
+        assert!(ease_in_out_cubic(f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn ease_in_out_cubic_is_symmetric_about_the_midpoint() {
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let eased = ease_in_out_cubic(t);
+            let mirrored = ease_in_out_cubic(1.0 - t);
+            assert!(
+                (eased + mirrored - 1.0).abs() < 1e-6,
+                "{t}: {eased} + {mirrored} != 1"
+            );
+        }
+    }
+
+    #[test]
+    fn ease_in_out_cubic_is_slow_at_the_start_and_the_end() {
+        for step in 1..50 {
+            let t = step as f32 / 100.0;
+            assert!(ease_in_out_cubic(t) < t, "{t} should ease in below linear");
+        }
+        for step in 51..100 {
+            let t = step as f32 / 100.0;
+            assert!(ease_in_out_cubic(t) > t, "{t} should ease out above linear");
+        }
+        assert_eq!(ease_in_out_cubic(0.5), 0.5);
+    }
+
+    #[test]
+    fn ease_in_out_cubic_is_monotonic_and_stays_in_the_unit_interval() {
+        let mut previous = 0.0;
+        for step in 0..=1000 {
+            let t = step as f32 / 1000.0;
+            let current = ease_in_out_cubic(t);
+            assert!(
+                (0.0..=1.0).contains(&current),
+                "{t}: {current} out of range"
+            );
+            assert!(current >= previous, "{t}: {current} < {previous}");
+            previous = current;
+        }
+    }
+}

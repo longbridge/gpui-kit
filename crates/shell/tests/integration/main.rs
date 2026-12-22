@@ -30,6 +30,7 @@ mod data_table_host;
 mod delegate_collections_host;
 mod delegate_combobox_host;
 mod delegate_select_host;
+mod disabled_host;
 mod empty_host;
 mod inline_tokens_host;
 mod input_group_host;

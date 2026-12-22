@@ -114,7 +114,7 @@ Sequence::new(("row", index), px(12.))
 
 ## 测量式展开
 
-`MotionReveal` 按 child 的自然尺寸测量，再根据 progress 裁剪可见高度。`Collapsible::motion_id(...)` 是控件层的便捷入口；没有 motion ID 时仍保持即时挂载/卸载。
+`MotionReveal` 按 child 的自然尺寸测量，再根据 progress 裁剪可见高度。`Collapsible::motion_id(...)` 是控件层的便捷入口；没有 motion ID 时仍保持即时挂载/卸载。progress 为 0 时仍会测量 child，但不做 prepaint 和 paint，收起的内容不在 Tab 顺序、命中测试和无障碍树中；展开动画的第一帧如需绘制，请传入一个很小的正数 progress。
 
 ## Reduced motion 与性能
 

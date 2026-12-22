@@ -3,8 +3,8 @@
 use super::super::char_widths::CharWidths;
 use super::super::monospace::MonospaceWidths;
 use super::super::{
-    GraphemeEnds, TextWrapper, WrapScratch, WrappingIndent, fast_wrap, measured_wrap,
-    measured_wrap_boundaries, monospace_wrap,
+    GraphemeEnds, TextWrapper, WrapDisplayPoint, WrapScratch, WrappingIndent, fast_wrap,
+    measured_wrap, measured_wrap_boundaries, monospace_wrap,
 };
 use super::*;
 use crate::input::RopeExt as _;
@@ -190,10 +190,6 @@ fn a_width_change_rewraps_only_the_lines_it_breaks_differently(cx: &mut TestAppC
         let mut cached = TextWrapper::new(font("Arial"), px(14.), Some(px(1000.)));
         cached.update(&text, &(0..0), &text, cx);
         for width in [300., 120., 119.5, 400., 90., 250.] {
-            assert!(
-                cached.stale_rows(px(width)).is_some(),
-                "width={width} must rewrap stale runs, not every line"
-            );
             MEASURED_LINES.with(|count| count.set(0));
             cached.set_wrap_width(Some(px(width)), cx);
             let measured = MEASURED_LINES.with(|count| count.get());
@@ -868,6 +864,222 @@ fn text_replaced_before_the_first_layout_drops_rows_wrapped_for_the_old_text(
                 line.trim_end_matches('\n').len(),
                 "row {row}"
             );
+        }
+    });
+}
+
+/// Lines of many lengths, with wide characters, ligatures and indentation, and empty lines.
+fn mixed_text() -> Rope {
+    let lines = [
+        "    a much longer line that wraps at narrower widths 中文 and office files",
+        "short",
+        "",
+        "an even longer line, one that keeps going well past the narrowest widths used here, \
+         with a few more words to wrap 😀 and some final words at its end",
+        "\tindented with a tab and long enough to wrap at a narrow width",
+    ];
+    Rope::from(
+        (0..200)
+            .map(|row| lines[row % lines.len()])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Wrap the waiting lines one call at a time with no time left, so each call wraps one line,
+/// starting again from the top once the end is reached. Returns the number of calls.
+fn wrap_a_line_per_call(wrapper: &mut TextWrapper, cx: &mut App) -> usize {
+    let mut calls = 0;
+    let mut row = 0;
+    while wrapper.has_stale_rows() {
+        calls += 1;
+        assert!(
+            calls <= 2 * wrapper.lines_count() + 2,
+            "every call must wrap a line"
+        );
+        let end = wrapper.lines_count();
+        row = wrapper.wrap_stale_rows(row..end, Some(web_time::Instant::now()), cx);
+        if row >= end {
+            row = 0;
+        }
+    }
+    calls
+}
+
+/// A new width leaves the lines to wrap; wrapped a line at a time, they end as a full wrap
+/// at that width does.
+#[gpui::test]
+fn lines_wrapped_a_few_at_a_time_end_as_a_full_wrap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(400.)));
+        wrapper.prepare_if_need(&text, cx);
+        for width in [120., 300., 90.5] {
+            wrapper.begin_wrap_width(Some(px(width)), cx);
+            assert!(wrapper.has_stale_rows(), "width={width}");
+            let calls = wrap_a_line_per_call(&mut wrapper, cx);
+            assert!(
+                calls > 1,
+                "width={width}: the lines were wrapped one per call"
+            );
+            assert_cold(&wrapper, cx);
+        }
+    });
+}
+
+/// Lines wrapped for a range of rows match a full wrap there, while the others still wait
+/// with their old rows.
+#[gpui::test]
+fn the_rows_asked_for_are_wrapped_first(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(400.)));
+        wrapper.prepare_if_need(&text, cx);
+        let before = rows(&wrapper);
+        wrapper.begin_wrap_width(Some(px(120.)), cx);
+        assert_eq!(rows(&wrapper), before, "no line is wrapped until asked for");
+
+        let visible = 40..60;
+        assert_eq!(
+            wrapper.wrap_stale_rows(visible.clone(), None, cx),
+            visible.end
+        );
+        let mut full = TextWrapper::new(font("Arial"), px(14.), Some(px(120.)));
+        full.prepare_if_need(&text, cx);
+        assert_eq!(
+            rows(&wrapper)[visible.clone()],
+            rows(&full)[visible.clone()]
+        );
+        assert!(wrapper.has_stale_rows(), "the other lines still wait");
+        assert_eq!(rows(&wrapper)[..visible.start], before[..visible.start]);
+        assert_eq!(rows(&wrapper)[visible.end..], before[visible.end..]);
+    });
+}
+
+/// A width change or an edit in the middle of a wrap leaves no line wrapped for an older
+/// width or text.
+#[gpui::test]
+fn a_new_width_or_an_edit_midway_still_ends_as_a_full_wrap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(400.)));
+        wrapper.prepare_if_need(&text, cx);
+
+        wrapper.begin_wrap_width(Some(px(120.)), cx);
+        wrapper.wrap_stale_rows(0..30, None, cx);
+        wrapper.begin_wrap_width(Some(px(150.)), cx);
+        wrapper.wrap_stale_rows(100..130, None, cx);
+
+        // An edit that joins two lines and adds one, among lines still waiting.
+        let start = text.line_start_offset(70) + 3;
+        let end = text.line_start_offset(72) + 2;
+        let inserted = Rope::from("joined 中文 text\nand a new line long enough to wrap");
+        let mut edited = text.clone();
+        edited.replace(start..end, &inserted.to_string());
+        wrapper.update(&edited, &(start..end), &inserted, cx);
+        assert!(wrapper.has_stale_rows());
+
+        wrap_a_line_per_call(&mut wrapper, cx);
+        assert_cold(&wrapper, cx);
+    });
+}
+
+/// Turning wrapping on after the first layout wraps every line, with the same result as
+/// wrapping from the start.
+#[gpui::test]
+fn turning_wrapping_on_leaves_every_line_to_wrap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), None);
+        wrapper.prepare_if_need(&text, cx);
+        wrapper.begin_wrap_width(Some(px(120.)), cx);
+        assert!(wrapper.has_stale_rows());
+
+        // Until wrapped, a line's rows are estimated from its length, cut at characters.
+        let mut line_start = 0;
+        for line in wrapper.iter_lines() {
+            let rows = &line.wrapped_lines;
+            assert_eq!(rows.first().map(|row| row.start), Some(0));
+            assert_eq!(rows.last().map(|row| row.end), Some(line.len()));
+            for pair in rows.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start);
+                assert!(pair[0].start < pair[0].end);
+                assert!(text.is_char_boundary(line_start + pair[0].end));
+            }
+            line_start += line.len() + 1;
+        }
+        let estimated = wrapper.len();
+        let mut wrapped = TextWrapper::new(font("Arial"), px(14.), Some(px(120.)));
+        wrapped.prepare_if_need(&text, cx);
+        assert!(
+            estimated > wrapper.lines_count()
+                && estimated * 2 >= wrapped.len()
+                && estimated <= wrapped.len() * 2,
+            "estimated {estimated} rows for {} wrapped",
+            wrapped.len()
+        );
+
+        wrap_a_line_per_call(&mut wrapper, cx);
+        assert_cold(&wrapper, cx);
+    });
+}
+
+/// The rows estimated for lines not wrapped yet give valid positions: moving through them
+/// and finding offsets in them land on characters of the text.
+#[gpui::test]
+fn positions_in_lines_not_wrapped_yet_are_characters(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), None);
+        wrapper.prepare_if_need(&text, cx);
+        wrapper.begin_wrap_width(Some(px(120.)), cx);
+        // Only the first lines are wrapped, as a first frame does.
+        wrapper.wrap_stale_rows(0..5, None, cx);
+        assert!(wrapper.has_stale_rows());
+
+        // Every row starts and ends on a character, which maps back to that row.
+        for row in 0..wrapper.len() {
+            let line = wrapper.wrap_row_to_buffer_line(row);
+            let local_row = row - wrapper.buffer_line_to_first_wrap_row(line);
+            let range = wrapper.line(line).unwrap().wrapped_lines[local_row].clone();
+            for column in [0, range.len()] {
+                let offset =
+                    wrapper.display_point_to_offset(WrapDisplayPoint::new(row, local_row, column));
+                assert!(text.is_char_boundary(offset), "row {row} column {column}");
+                let back = wrapper.offset_to_display_point(offset).row;
+                // A row's end is also the next row's start.
+                assert!(back == row || back == row + 1, "row {row}: {back}");
+            }
+        }
+        // Every character offset, as a search match would give, maps to a row of its line.
+        for offset in (0..=text.len()).filter(|&offset| text.is_char_boundary(offset)) {
+            let point = wrapper.offset_to_display_point(offset);
+            let line = text.offset_to_point(offset).row;
+            assert!(
+                wrapper
+                    .buffer_line_to_wrap_row_range(line)
+                    .contains(&point.row),
+                "offset {offset}"
+            );
+        }
+    });
+}
+
+/// Lines with inline elements never count as keeping their breaks, but once wrapped at the
+/// current width they no longer wait.
+#[gpui::test]
+fn lines_with_inline_elements_stop_waiting_once_wrapped(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(400.)));
+        wrapper.prepare_if_need(&text, cx);
+        let element = text.line_start_offset(3)..text.line_start_offset(3) + 4;
+        wrapper.set_inline_metrics(std::rc::Rc::from([(element, px(60.))]), cx);
+        for width in [120., 121.] {
+            wrapper.begin_wrap_width(Some(px(width)), cx);
+            wrap_a_line_per_call(&mut wrapper, cx);
+            assert!(!wrapper.has_stale_rows());
+            assert_cold(&wrapper, cx);
         }
     });
 }

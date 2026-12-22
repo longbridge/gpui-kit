@@ -1,4 +1,4 @@
-use crate::root::WindowState;
+use crate::root::{TooltipTriggerLifetime, WindowState};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -308,7 +308,7 @@ impl ComponentTooltip {
 
 #[derive(Default)]
 struct TooltipLifetime {
-    keep_alive: Rc<()>,
+    keep_alive: Rc<TooltipTriggerLifetime>,
     /// The trigger's bounds on the last frame it was painted, so a move
     /// under a resting pointer is visible without a hover change.
     last_bounds: Cell<Option<Bounds<Pixels>>>,
@@ -317,7 +317,7 @@ struct TooltipLifetime {
 #[derive(Default)]
 struct TooltipTrigger {
     id: Option<GlobalElementId>,
-    lifetime: Weak<()>,
+    lifetime: Weak<TooltipTriggerLifetime>,
     bounds: Bounds<Pixels>,
 }
 
@@ -353,15 +353,21 @@ pub(crate) trait ManagedTooltipExt:
             let id = window.with_global_id("managed-tooltip-trigger".into(), |id, _| id.clone());
             // GPUI retains keyed element state for cached subtrees too, and
             // drops it after a frame that no longer contains the trigger.
-            let pointer = window.mouse_position();
             let (lifetime, moved) =
-                window.with_element_state(&id, |state: Option<TooltipLifetime>, _| {
+                window.with_element_state(&id, |state: Option<TooltipLifetime>, window| {
                     let state = state.unwrap_or_default();
                     // The tooltip is anchored to the bounds the pointer
                     // entered, so a trigger that moved away from under it
                     // contains the pointer before the move, not after.
+                    // Read the pointer only when the bounds changed: reading
+                    // it makes this frame depend on the mouse position, so
+                    // every mouse move would redraw the window.
                     let moved = state.last_bounds.get().is_some_and(|last| {
-                        last != bounds && (last.contains(&pointer) || bounds.contains(&pointer))
+                        if last == bounds {
+                            return false;
+                        }
+                        let pointer = window.mouse_position();
+                        last.contains(&pointer) || bounds.contains(&pointer)
                     });
                     state.last_bounds.set(Some(bounds));
                     ((Rc::downgrade(&state.keep_alive), moved), state)
@@ -395,7 +401,8 @@ pub(crate) trait ManagedTooltipExt:
                 }
                 if let Some(overlay) = WindowState::tooltip_overlay_for_trigger(
                     id,
-                    trigger.lifetime.clone(),
+                    bounds,
+                    &trigger.lifetime,
                     *hovered,
                     window,
                     cx,
@@ -664,6 +671,30 @@ mod tests {
             wait(&mut cx);
             assert_tooltip_shown(&mut cx, shown);
         }
+    }
+
+    /// Escape dismisses a tooltip shown on hover, which WCAG 1.4.13 asks
+    /// for, and it stays away while the pointer rests on its trigger.
+    #[gpui::test]
+    fn escape_dismisses_the_tooltip_until_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (mut cx, _) = open(cx, false, Rc::new(Cell::new(0)));
+        let on_the_trigger = point(px(50.), px(25.));
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.simulate_keystrokes("escape");
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+        cx.simulate_mouse_move(point(px(60.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        wait(&mut cx);
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
     }
 
     #[gpui::test]

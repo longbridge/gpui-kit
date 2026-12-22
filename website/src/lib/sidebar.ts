@@ -1,5 +1,10 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
+import {
+  DOCS_FALLBACK_GROUP_LABEL,
+  DOCS_GROUPS,
+  type DocsGroupDefinition,
+} from './docs-taxonomy';
 
 export interface SidebarItem {
   text: string;
@@ -13,12 +18,16 @@ export interface SidebarGeneratorConfig {
   contentDir: string;
   /** Absolute URL prefix, e.g. "/gpui-component/docs" */
   baseUrl: string;
-  /** Top-level group label */
+  /** Top-level group label (used when `groups` is not provided) */
   rootGroupText: string;
   /** If set, prepend this as the first item pointing to baseUrl */
   rootLinkText?: string;
   /** Read page labels from the matching files here, keeping content and order local. */
   labelContentDir?: string;
+  /** Optional explicit grouping for top-level pages, preserving all URLs. */
+  groups?: readonly DocsGroupDefinition[];
+  /** Locale used to pick localized group labels when `groups` is set. */
+  locale?: 'en' | 'zh-CN';
 }
 
 function parseFrontmatter(content: string): { title?: string; order?: number } {
@@ -166,8 +175,114 @@ function entriesToSidebarItems(
   return result;
 }
 
+function flattenLinkedItems(items: SidebarItem[]): SidebarItem[] {
+  const flat: SidebarItem[] = [];
+  for (const item of items) {
+    if (item.link) flat.push(item);
+    if (item.items) flat.push(...flattenLinkedItems(item.items));
+  }
+  return flat;
+}
+
+function normalizePath(path: string): string {
+  const cleaned = path.replace(/\/+$/, '');
+  return cleaned || '/';
+}
+
+/**
+ * Returns the previous and next linked pages in sidebar order for the active
+ * route, using the same longest-prefix match that highlights the active item.
+ */
+export function adjacentSidebarItems(
+  items: SidebarItem[],
+  currentPath: string,
+): { prev?: SidebarItem; next?: SidebarItem } {
+  const flat = flattenLinkedItems(items);
+  const current = normalizePath(currentPath);
+
+  let bestIndex = -1;
+  let bestLength = -1;
+  flat.forEach((item, index) => {
+    if (!item.link) return;
+    const link = normalizePath(item.link);
+    const isMatch = current === link || current.startsWith(`${link}/`);
+    if (isMatch && link.length > bestLength) {
+      bestLength = link.length;
+      bestIndex = index;
+    }
+  });
+
+  if (bestIndex === -1) return {};
+  return {
+    prev: bestIndex > 0 ? flat[bestIndex - 1] : undefined,
+    next: bestIndex < flat.length - 1 ? flat[bestIndex + 1] : undefined,
+  };
+}
+
 export function generateSidebar(config: SidebarGeneratorConfig): SidebarItem[] {
   const entries = scanDir(config.contentDir, config.contentDir, config.labelContentDir);
+
+  if (config.groups?.length) {
+    const locale = config.locale ?? 'en';
+    const bySlug = new Map<string, FileEntry>();
+    const dirs: FileEntry[] = [];
+    for (const entry of entries) {
+      if (entry.isDir) {
+        dirs.push(entry);
+      } else {
+        bySlug.set(entry.path.replace(/\.md$/, ''), entry);
+      }
+    }
+
+    const used = new Set<string>();
+    const groups: SidebarItem[] = [];
+
+    for (const group of config.groups) {
+      const groupItems: SidebarItem[] = [];
+      for (const slug of group.slugs) {
+        if (slug === 'index') {
+          if (config.rootLinkText) {
+            groupItems.push({
+              text: config.rootLinkText,
+              link: config.baseUrl,
+              collapsed: false,
+            });
+          }
+          continue;
+        }
+        const entry = bySlug.get(slug);
+        if (!entry) continue;
+        used.add(slug);
+        groupItems.push({
+          text: entry.title,
+          link: `${config.baseUrl}/${slug}`,
+          collapsed: false,
+        });
+      }
+      if (groupItems.length > 0) {
+        groups.push({
+          text: group.label[locale],
+          collapsed: false,
+          items: groupItems,
+        });
+      }
+    }
+
+    const remainingEntries: FileEntry[] = [
+      ...entries.filter((entry) => !entry.isDir && !used.has(entry.path.replace(/\.md$/, ''))),
+      ...dirs,
+    ];
+    if (remainingEntries.length > 0) {
+      groups.push({
+        text: DOCS_FALLBACK_GROUP_LABEL[locale],
+        collapsed: false,
+        items: entriesToSidebarItems(remainingEntries, config.baseUrl),
+      });
+    }
+
+    return groups;
+  }
+
   const items = entriesToSidebarItems(entries, config.baseUrl);
 
   const rootGroup: SidebarItem = {
@@ -193,13 +308,15 @@ export function generateSidebar(config: SidebarGeneratorConfig): SidebarItem[] {
 // directories and every sidebar generated empty. Astro runs from the project
 // root, which is the stable anchor. (`llms.ts` had the same fault.)
 const WEBSITE_ROOT = process.cwd();
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+const BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/$/, '');
 
 export const enDocsSidebar = generateSidebar({
   contentDir: join(WEBSITE_ROOT, 'docs'),
   baseUrl: `${BASE}/docs`,
   rootGroupText: 'GPUI Kit',
-  rootLinkText: 'GPUI Kit',
+  rootLinkText: 'Overview',
+  groups: DOCS_GROUPS,
+  locale: 'en',
 });
 
 export const enShellSidebar = generateSidebar({
@@ -220,7 +337,9 @@ export const zhDocsSidebar = generateSidebar({
   labelContentDir: join(WEBSITE_ROOT, 'docs'),
   baseUrl: `${BASE}/zh-CN/docs`,
   rootGroupText: 'GPUI Kit',
-  rootLinkText: 'GPUI Kit',
+  rootLinkText: '概览',
+  groups: DOCS_GROUPS,
+  locale: 'zh-CN',
 });
 
 export const zhShellSidebar = generateSidebar({

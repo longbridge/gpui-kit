@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn year_first_follows_the_locale() {
-        for locale in ["ja", "zh-CN", "zh-HK", "zh-TW"] {
+        for locale in ["ja", "ko", "zh-CN", "zh-HK", "zh-TW"] {
             assert!(year_first(locale), "{locale} puts the year first");
         }
         for locale in ["en", "fr", "ru"] {

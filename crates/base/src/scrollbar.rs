@@ -155,7 +155,13 @@ struct ScrollbarStateInner {
     hovered_on_thumb: Option<Axis>,
     dragged_axis: Option<Axis>,
     drag_pos: Point<Pixels>,
-    last_scroll_offset: Point<Pixels>,
+    /// The offset seen at the last prepaint; `None` until the first one
+    /// adopts the offset the content opens at.
+    last_scroll_offset: Option<Point<Pixels>>,
+    /// A wheel or touch scroll, or a press on the track, reached the
+    /// scrollbar since the last prepaint, so the next change of the offset
+    /// is the user's.
+    user_scrolled: bool,
     last_scroll_time: Option<Instant>,
     // Last update offset
     last_update: Instant,
@@ -175,7 +181,8 @@ impl Default for ScrollbarState {
             hovered_on_thumb: None,
             dragged_axis: None,
             drag_pos: point(px(0.), px(0.)),
-            last_scroll_offset: point(px(0.), px(0.)),
+            last_scroll_offset: None,
+            user_scrolled: false,
             last_scroll_time: None,
             last_update: now,
             drag_update_scheduled: false,
@@ -614,8 +621,14 @@ impl ScrollbarStateInner {
         last_scroll_time: Option<Instant>,
     ) -> Self {
         let mut state = *self;
-        state.last_scroll_offset = last_scroll_offset;
+        state.last_scroll_offset = Some(last_scroll_offset);
         state.last_scroll_time = last_scroll_time;
+        state
+    }
+
+    fn with_user_scrolled(&self) -> Self {
+        let mut state = *self;
+        state.user_scrolled = true;
         state
     }
 
@@ -1397,11 +1410,23 @@ impl Element for Scrollbar {
             motion.expand()
         };
 
+        // Only a scroll the user makes reveals the scrollbar: a wheel or
+        // touch scroll, a drag, a press on the track. The first frame adopts
+        // the offset the content opens at, and the application's own scrolls
+        // (`scroll_to_item`, following a growing list, rows measured again)
+        // move the thumb without showing it, as AppKit's overlay scrollers do.
         let mut inner = state.get();
         let current_offset = self.scroll_handle.offset();
-        if current_offset != inner.last_scroll_offset {
-            inner = inner.with_last_scroll(current_offset, Some(now));
+        let by_user = inner.user_scrolled || inner.dragged_axis.is_some();
+        if by_user
+            && inner
+                .last_scroll_offset
+                .is_some_and(|last| last != current_offset)
+        {
+            inner.last_scroll_time = Some(now);
         }
+        inner.last_scroll_offset = Some(current_offset);
+        inner.user_scrolled = false;
 
         let is_hovered = inner.hovered_axis.is_some() || inner.hovered_on_thumb.is_some();
         let is_dragging = inner.dragged_axis.is_some();
@@ -1427,7 +1452,8 @@ impl Element for Scrollbar {
             window.request_animation_frame();
         }
 
-        if !is_hovered && !is_dragging {
+        // Only a scrollbar that hides has to draw again when the hold ends.
+        if !mode.is_always() && !is_hovered && !is_dragging {
             if let Some(last_time) = inner.last_scroll_time {
                 let elapsed = now.saturating_duration_since(last_time);
                 if elapsed < motion.idle() && !inner.idle_timer_scheduled {
@@ -1759,7 +1785,11 @@ impl Element for Scrollbar {
 
                         move |event: &ScrollEvent, phase, _, cx| {
                             if phase.bubble() && hitbox_bounds.contains(&event.position) {
-                                if scroll_handle.offset() != state.get().last_scroll_offset {
+                                // This runs before the content's own handler
+                                // has moved the offset, so mark the scroll for
+                                // the next prepaint.
+                                state.set(state.get().with_user_scrolled());
+                                if Some(scroll_handle.offset()) != state.get().last_scroll_offset {
                                     state.set(state.get().with_last_scroll(
                                         scroll_handle.offset(),
                                         Some(Instant::now()),
@@ -1856,6 +1886,7 @@ impl Element for Scrollbar {
                                     } else {
                                         // click on the scrollbar, jump to the position
                                         // Set the thumb bar center to the click position
+                                        state.set(state.get().with_user_scrolled());
                                         let center =
                                             point(geometry.length / 2., geometry.length / 2.);
                                         scroll_handle.set_offset(geometry.drag_offset(
@@ -2977,6 +3008,130 @@ mod tests {
         assert_eq!(handle.offset(), Point::default());
     }
 
+    const SCROLLED: Point<Pixels> = point(px(0.), px(-300.));
+
+    /// Content over a scrolling-mode vertical scrollbar. Like a list, it
+    /// draws again when it moves, and with `moves_on_wheel` a wheel scroll
+    /// moves it to [`SCROLLED`] (after the scrollbar has seen the event, as
+    /// the scrollbar is painted above it).
+    struct ScrollingContent {
+        handle: TestHandle,
+        moves_on_wheel: bool,
+    }
+
+    impl Render for ScrollingContent {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            let handle = self.handle.clone();
+            let moves_on_wheel = self.moves_on_wheel;
+            div()
+                .relative()
+                .size(px(100.))
+                .on_scroll(cx.listener(move |_, _: &ScrollEvent, _, cx| {
+                    if moves_on_wheel {
+                        handle.set_offset(SCROLLED);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Scrollbar::new(&self.handle)
+                        .axis(ScrollbarAxis::Vertical)
+                        .mode(ScrollbarMode::Scrolling),
+                )
+        }
+    }
+
+    fn scrolling_content(
+        cx: &mut TestAppContext,
+        opens_at: Point<Pixels>,
+        moves_on_wheel: bool,
+    ) -> (
+        &mut VisualTestContext,
+        TestHandle,
+        gpui::Entity<ScrollingContent>,
+    ) {
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        handle.set_offset(opens_at);
+        let (view, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| ScrollingContent {
+                handle,
+                moves_on_wheel,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, handle, view)
+    }
+
+    fn wheel(cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(50.)),
+            delta: gpui::ScrollDelta::Pixels(SCROLLED),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The application scrolls the content itself (`scroll_to_item`,
+    /// following a growing list, a row measured again) and draws again.
+    fn application_scrolls(
+        cx: &mut VisualTestContext,
+        handle: &TestHandle,
+        view: &gpui::Entity<ScrollingContent>,
+    ) {
+        handle.set_offset(SCROLLED);
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// Whether the scrollbar takes a press on its track above a thumb at
+    /// [`SCROLLED`]: a hidden one in scrolling mode leaves the press, so the
+    /// offset stays where it was.
+    fn track_takes_a_press(cx: &mut VisualTestContext, handle: &TestHandle) -> bool {
+        let before = handle.offset();
+        cx.simulate_click(point(px(95.), px(20.)), Modifiers::default());
+        handle.offset() != before
+    }
+
+    #[gpui::test]
+    fn content_that_opens_scrolled_keeps_its_scrollbar_hidden(cx: &mut TestAppContext) {
+        let (cx, handle, _) = scrolling_content(cx, SCROLLED, false);
+
+        assert!(!track_takes_a_press(cx, &handle));
+    }
+
+    #[gpui::test]
+    fn a_scroll_the_application_makes_keeps_the_scrollbar_hidden(cx: &mut TestAppContext) {
+        let (cx, handle, view) = scrolling_content(cx, Point::default(), false);
+
+        application_scrolls(cx, &handle, &view);
+
+        assert!(!track_takes_a_press(cx, &handle));
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        let (cx, handle, _) = scrolling_content(cx, Point::default(), true);
+
+        wheel(cx);
+
+        assert!(track_takes_a_press(cx, &handle));
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_that_moves_nothing_leaves_the_next_scroll_to_the_application(
+        cx: &mut TestAppContext,
+    ) {
+        // At its end already, the content takes the wheel without moving.
+        let (cx, handle, view) = scrolling_content(cx, Point::default(), false);
+        wheel(cx);
+
+        application_scrolls(cx, &handle, &view);
+
+        assert!(!track_takes_a_press(cx, &handle));
+    }
+
     #[gpui::test]
     fn hovering_reveals_scrollbar_for_track_interaction(cx: &mut TestAppContext) {
         let (cx, handle) = harness(
@@ -3065,6 +3220,121 @@ mod tests {
             vec![px(-30.), px(-50.)],
             "release must not leave a stale trailing notification"
         );
+    }
+
+    #[gpui::test]
+    fn only_a_scrollbar_that_hides_asks_for_a_redraw_after_the_idle_hold(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum Activity {
+            Scroll,
+            Hover,
+            Drag,
+        }
+
+        for mode in [
+            ScrollbarMode::Always,
+            ScrollbarMode::Hover,
+            ScrollbarMode::Scrolling,
+        ] {
+            for axis in [Axis::Vertical, Axis::Horizontal] {
+                for activity in [Activity::Scroll, Activity::Hover, Activity::Drag] {
+                    // A hidden Scrolling bar ignores hover on purpose.
+                    if mode == ScrollbarMode::Scrolling && matches!(activity, Activity::Hover) {
+                        continue;
+                    }
+                    let handle = TestHandle::new(size(px(500.), px(500.)));
+                    let (view, cx) = cx.add_window_view({
+                        let handle = handle.clone();
+                        move |_, _| ScrollbarHarness {
+                            handle,
+                            axis: axis.into(),
+                            placement: ScrollbarPlacement::default(),
+                            mode,
+                            scroll_viewport_size: None,
+                        }
+                    });
+                    let redraw = |cx: &mut VisualTestContext| {
+                        cx.update(|window, cx| {
+                            view.update(cx, |_, cx| cx.notify());
+                            window.draw(cx).clear(cx);
+                        });
+                    };
+                    let thumb = if axis.is_vertical() {
+                        point(px(95.), px(30.))
+                    } else {
+                        point(px(30.), px(95.))
+                    };
+                    redraw(cx);
+
+                    match activity {
+                        Activity::Scroll => {
+                            cx.simulate_event(ScrollEvent {
+                                position: point(px(50.), px(50.)),
+                                ..Default::default()
+                            });
+                            handle.set_offset(point(px(-40.), px(-40.)));
+                            redraw(cx);
+                        }
+                        Activity::Hover => {
+                            cx.simulate_mouse_move(thumb, None, Modifiers::default());
+                            redraw(cx);
+                            cx.simulate_mouse_move(
+                                point(px(50.), px(50.)),
+                                None,
+                                Modifiers::default(),
+                            );
+                            redraw(cx);
+                        }
+                        Activity::Drag => {
+                            if !mode.is_always() {
+                                cx.simulate_event(ScrollEvent {
+                                    position: point(px(50.), px(50.)),
+                                    ..Default::default()
+                                });
+                                handle.set_offset(point(px(-40.), px(-40.)));
+                                redraw(cx);
+                            }
+                            cx.simulate_click(thumb, Modifiers::default());
+                            assert_eq!(handle.drag_ends.get(), 1, "{mode:?} {axis:?}");
+                            cx.simulate_mouse_move(
+                                point(px(50.), px(50.)),
+                                None,
+                                Modifiers::default(),
+                            );
+                            redraw(cx);
+                        }
+                    }
+
+                    let notified = Rc::new(Cell::new(0));
+                    let _subscription = cx.update(|_, cx| {
+                        let notified = notified.clone();
+                        cx.observe(&view, move |_, _| notified.set(notified.get() + 1))
+                    });
+                    cx.executor().advance_clock(DEFAULT_IDLE);
+                    cx.run_until_parked();
+                    assert_eq!(
+                        notified.get() == 0,
+                        mode.is_always(),
+                        "{mode:?} {axis:?} {activity:?}"
+                    );
+
+                    // One that starts hiding within the hold still waits for its end.
+                    if mode.is_always() {
+                        let next_mode = if axis.is_vertical() {
+                            ScrollbarMode::Scrolling
+                        } else {
+                            ScrollbarMode::Hover
+                        };
+                        view.update(cx, |view, _| view.mode = next_mode);
+                        redraw(cx);
+                        notified.set(0);
+                        cx.executor().advance_clock(DEFAULT_IDLE);
+                        cx.run_until_parked();
+                        assert!(notified.get() > 0, "{axis:?} {activity:?} -> {next_mode:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -53,10 +53,11 @@ const INLINE: [(&str, Option<DiffInlineUnit>); 3] = [
     ("Characters", Some(DiffInlineUnit::Character)),
     ("Whole lines", None),
 ];
-const SEPARATORS: [(&str, DiffHunkSeparator); 3] = [
+const SEPARATORS: [(&str, DiffHunkSeparator); 4] = [
     ("Hunk header", DiffHunkSeparator::Metadata),
     ("Hidden line count", DiffHunkSeparator::LineInfo),
     ("Divider", DiffHunkSeparator::Simple),
+    ("None", DiffHunkSeparator::None),
 ];
 const INDICATORS: [(&str, DiffChangeIndicator); 3] = [
     ("Signs", DiffChangeIndicator::Signs),

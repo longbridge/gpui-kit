@@ -134,6 +134,18 @@ let state = cx.new(|cx| {
 });
 ```
 
+### 今天所用的时区
+
+日历会标出今天；没有设置日期时，它打开今天所在的月份。默认情况下，“今天”取系统时区的日期。用 `time_zone` 改为按另一个时区计算：
+
+```rust
+use jiff::tz::TimeZone;
+
+let state = cx.new(|cx| CalendarState::new(window, cx).time_zone(TimeZone::UTC));
+```
+
+之后可以用 `set_time_zone` 修改，传入 `None` 则恢复为系统时区。
+
 ## 监听选择事件
 
 ```rust

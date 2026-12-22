@@ -160,3 +160,26 @@ fn gutter_markers_activate_without_selecting_lines(cx: &mut TestAppContext) {
     assert_eq!(*clicked.borrow(), [position(DiffSide::Modified, 2)]);
     assert!(cx.update(|_, cx| state.read(cx).selected_lines().is_none()));
 }
+
+#[test]
+fn a_same_side_range_written_backwards_still_decorates_its_lines() {
+    let red = gpui::red();
+    let decorations = Decorations::new([DiffDecoration::new(DiffLineRange::new(
+        "file.txt",
+        DiffSide::Modified,
+        4,
+        2,
+    ))
+    .with_background(red)]);
+    let background = |line| {
+        decorations
+            .at(&position(DiffSide::Modified, line))
+            .map(|decoration| decoration.background())
+    };
+    assert_eq!(background(1), None);
+    assert_eq!(background(2), Some(Some(red)));
+    assert_eq!(background(3), Some(Some(red)));
+    assert_eq!(background(4), Some(Some(red)));
+    assert_eq!(background(5), None);
+    assert!(decorations.at(&position(DiffSide::Original, 3)).is_none());
+}

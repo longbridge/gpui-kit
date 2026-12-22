@@ -152,13 +152,14 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                 ),
                 enum_method(
                     "hunk_separator",
-                    &["metadata", "line_info", "simple"],
+                    &["metadata", "line_info", "simple", "none"],
                     "Marks the start of each hunk.",
                     |value| {
                         Some(Op::HunkSeparator(match value {
                             "metadata" => DiffHunkSeparator::Metadata,
                             "line_info" => DiffHunkSeparator::LineInfo,
                             "simple" => DiffHunkSeparator::Simple,
+                            "none" => DiffHunkSeparator::None,
                             _ => return None,
                         }))
                     },

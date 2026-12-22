@@ -6,8 +6,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Background, ClickEvent, Edges, ElementId, Hsla,
     InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point, Rems, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, relative,
-    rems,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point,
+    px, relative, rems,
 };
 use gpui_base::LogicalStyledExt as _;
 
@@ -114,8 +114,17 @@ impl TabVariant {
         }
     }
 
+    /// The text colour of a resting tab, so a control placed inside it can
+    /// match.
+    pub(crate) fn foreground(&self, selected: bool, cx: &App) -> Hsla {
+        match selected {
+            true => self.selected(cx).fg,
+            false => self.normal(cx).fg,
+        }
+    }
+
     /// Default 0.75rem to match a dock tab bar's px_3
-    fn inner_paddings(&self, size: Size) -> Edges<Rems> {
+    pub(crate) fn inner_paddings(&self, size: Size) -> Edges<Rems> {
         let mut padding_x = match size {
             Size::XSmall => rems(0.5),
             Size::Small => rems(0.625),
@@ -537,6 +546,9 @@ impl Default for TabStyle {
 }
 
 /// A Tab element for the [`super::TabBar`].
+///
+/// Its variant decides the corner radius; a radius set with `.rounded(..)`
+/// takes its place, on the tab and on the highlight that marks it selected.
 #[derive(IntoElement)]
 pub struct Tab {
     ix: usize,
@@ -738,6 +750,13 @@ impl Tab {
         self.max_width = max_width;
         self
     }
+
+    /// The corners the caller set on the tab, to apply over the variant's.
+    pub(super) fn caller_corners(&mut self) -> StyleRefinement {
+        let mut corners = StyleRefinement::default();
+        corners.corner_radii = self.base.style().corner_radii.clone();
+        corners
+    }
 }
 
 impl ParentElement for Tab {
@@ -779,7 +798,15 @@ impl Sizable for Tab {
 }
 
 impl RenderOnce for Tab {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let corners = self.caller_corners();
+        // Segmented marks the selected tab with its inner box, so a caller's
+        // radius rounds that box too.
+        let inner_corners = if self.variant == TabVariant::Segmented {
+            corners.clone()
+        } else {
+            StyleRefinement::default()
+        };
         let mut normal_style = self.variant.normal(cx);
         let mut selected_style = self.variant.selected(cx);
         let mut disabled_style = self.variant.disabled(self.selected, cx);
@@ -924,8 +951,9 @@ impl RenderOnce for Tab {
             })
             .bg(inner_bg)
             .rounded(inner_radius)
+            .refine_style(&inner_corners)
             .when(inner_shadow, |this| this.shadow_xs())
-            .hover(|this| this.bg(hover_inner_bg).rounded(inner_radius));
+            .hover(|this| this.bg(hover_inner_bg));
 
         let inner_element = if animate_fg {
             inner_content
@@ -1001,6 +1029,7 @@ impl RenderOnce for Tab {
                 _ => this.text_sm(),
             })
             .rounded(radius)
+            .refine_style(&corners)
             .when(folder, |this| {
                 this.px(metrics.padding_x).pb(metrics.top_padding)
             })
@@ -1027,7 +1056,6 @@ impl RenderOnce for Tab {
                     .border_t(hover_style.borders.top)
                     .border_b(hover_style.borders.bottom)
                     .border_color(hover_style.border_color)
-                    .rounded(radius)
             })
             .when(folder && self.selected, |this| {
                 this.child(folder_tab_shape(
@@ -1079,6 +1107,7 @@ impl RenderOnce for Tab {
                                 .h(inner_height)
                                 .bg(inline_inner_bg)
                                 .rounded(inner_radius)
+                                .refine_style(&inner_corners)
                                 .when(tab_style.shadow, |this| this.shadow_sm()),
                         ),
                 )
@@ -1110,7 +1139,7 @@ impl RenderOnce for Tab {
 mod tests {
     use super::*;
     use crate::tab::TabBar;
-    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+    use gpui::{Context, Corners, Render, ScaledPixels, TestAppContext, VisualTestContext};
 
     const VARIANTS: [TabVariant; 6] = [
         TabVariant::Tab,
@@ -1174,6 +1203,23 @@ mod tests {
                     .width
             })
             .collect()
+    }
+
+    /// A control inside a tab takes the tab's own text colour, so it stays
+    /// legible on the filled selected `Pill` tab.
+    #[gpui::test]
+    fn the_tab_foreground_follows_the_selected_state(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            assert_eq!(
+                TabVariant::Pill.foreground(true, cx),
+                cx.theme().primary_foreground
+            );
+            assert_eq!(
+                TabVariant::Pill.foreground(false, cx),
+                cx.theme().foreground
+            );
+        });
     }
 
     #[gpui::test]
@@ -1296,6 +1342,71 @@ mod tests {
             uncapped,
             "an icon-only tab must ignore max_width"
         );
+    }
+
+    /// Every quad the frame drawn last painted.
+    ///
+    /// GPUI Fast paints the content of a rounded clip, such as the Segmented
+    /// bar, into a clip group of its own, whose quads
+    /// `Window::painted_quads` does not list.
+    fn painted_quads(window: &Window) -> Vec<gpui::Quad> {
+        #[cfg(feature = "gpui-fast")]
+        {
+            fn collect(scene: &gpui::Scene, quads: &mut Vec<gpui::Quad>) {
+                quads.extend_from_slice(&scene.quads);
+                // Clip groups have no tiles; tiled frames are scroll layers,
+                // painted in their own content space.
+                for frame in scene.layers.frames.iter().filter(|f| f.tile_size == 0) {
+                    if let Some(scene) = frame.content.scene() {
+                        collect(scene, quads);
+                    }
+                }
+            }
+            let mut quads = Vec::new();
+            collect(window.painted_scene(), &mut quads);
+            quads
+        }
+        #[cfg(not(feature = "gpui-fast"))]
+        window.painted_quads()
+    }
+
+    /// The corners `.rounded(..)` sets on a selected tab reach the box that
+    /// marks it selected, whether the tab paints it or the bar's sliding
+    /// indicator does, and nothing in the tab keeps the variant's radius.
+    #[gpui::test]
+    fn a_tab_keeps_the_radius_its_caller_sets(cx: &mut TestAppContext) {
+        let build: fn(Tab) -> Tab = |tab| tab.label("Video").rounded(px(12.));
+        for variant in VARIANTS {
+            let cx = show(cx, variant, None, build);
+            let tab = cx.debug_bounds("tab").expect("tab not rendered");
+            let (scale, quads) =
+                cx.update(|window, _| (window.scale_factor(), painted_quads(window)));
+            let tab = tab.scale(scale);
+            let slack = ScaledPixels(1.);
+            let rounded: Vec<_> = quads
+                .iter()
+                .filter(|quad| {
+                    quad.bounds.left() >= tab.left() - slack
+                        && quad.bounds.right() <= tab.right() + slack
+                        && quad.bounds.top() >= tab.top() - slack
+                        && quad.bounds.bottom() <= tab.bottom() + slack
+                })
+                .map(|quad| quad.corner_radii)
+                .filter(|corners| *corners != Corners::default())
+                .collect();
+
+            let expected = Corners::all(px(12.).scale(scale));
+            for corners in &rounded {
+                assert_eq!(*corners, expected, "{variant:?} painted other corners");
+            }
+            // Underline marks the selection with a line and Folder with a path.
+            if !matches!(variant, TabVariant::Underline | TabVariant::Folder) {
+                assert!(
+                    !rounded.is_empty(),
+                    "{variant:?} painted no rounded box for the selected tab"
+                );
+            }
+        }
     }
 
     /// An icon-only tab keeps the room its content box asks for, so the icon has

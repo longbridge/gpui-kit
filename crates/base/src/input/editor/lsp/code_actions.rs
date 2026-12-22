@@ -87,26 +87,25 @@ impl InputBaseState<EditorMode> {
                 })?;
                 return Ok(());
             }
-            editor
-                .update_in(cx, |editor, window, cx| {
-                    if !editor.focus_handle.is_focused(window) {
-                        return;
-                    }
+            crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
+                if !editor.focus_handle.is_focused(window) {
+                    return;
+                }
 
-                    editor.extras.context_menu_content.code_action.items = code_actions;
-                    editor.extras.context_menu_content.code_action.open = !editor
-                        .extras
-                        .context_menu_content
-                        .code_action
-                        .items
-                        .is_empty();
-                    // The overlay rebuilds on a new revision, so a refresh
-                    // while the menu is already open must bump it too.
-                    editor.extras.context_menu_content.code_action.bump();
+                editor.extras.context_menu_content.code_action.items = code_actions;
+                editor.extras.context_menu_content.code_action.open = !editor
+                    .extras
+                    .context_menu_content
+                    .code_action
+                    .items
+                    .is_empty();
+                // The overlay rebuilds on a new revision, so a refresh
+                // while the menu is already open must bump it too.
+                editor.extras.context_menu_content.code_action.bump();
 
-                    cx.notify();
-                })
-                .ok();
+                cx.notify();
+            })
+            .ok();
 
             Ok(())
         });

@@ -251,9 +251,11 @@ impl RenderOnce for Radio {
             .when_some(
                 (!disabled && !checked).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(!checked, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(!checked, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)
@@ -433,6 +435,7 @@ mod tests {
                             .checked(true)
                             .set_position(1, 3)
                             .accessibility_label("Choice")
+                            .accessibility_id("mode.choice")
                             .render(window, cx)
                             .into_element()
                             .write_a11y_info(&mut node);
@@ -449,6 +452,7 @@ mod tests {
         let node = result.lock().unwrap().take().unwrap();
         assert_eq!(node.role(), Role::RadioButton);
         assert_eq!(node.label(), Some("Choice"));
+        assert_eq!(node.author_id(), Some("mode.choice"));
         assert_eq!(node.position_in_set(), Some(0));
         assert_eq!(node.toggled(), Some(Toggled::True));
         assert!(!node.supports_action(accesskit::Action::Click));

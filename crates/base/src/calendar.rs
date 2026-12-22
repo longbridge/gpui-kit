@@ -1,13 +1,14 @@
 use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
-use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
+use crate::{LayoutDirection, LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
 use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use jiff::civil::{self, Weekday};
+use jiff::{Timestamp, tz::TimeZone};
 
 /// A controlled calendar value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,8 @@ pub struct CalendarState {
     year_page: i32,
     number_of_months: usize,
     disabled_matcher: Option<Rc<Matcher>>,
+    /// The time zone whose date is today, or `None` for the system's.
+    time_zone: Option<TimeZone>,
     /// Day the keyboard cursor sits on (single tab stop, ARIA grid style).
     focused_day: Option<civil::Date>,
 }
@@ -195,6 +198,7 @@ impl CalendarState {
             year_page: 0,
             number_of_months: 1,
             disabled_matcher: None,
+            time_zone: None,
             focused_day: None,
         }
         .year_range((i32::from(today.year()) - 50, i32::from(today.year()) + 50))
@@ -216,6 +220,38 @@ impl CalendarState {
     }
     pub fn disabled_matcher_ref(&self) -> Option<&Matcher> {
         self.disabled_matcher.as_deref()
+    }
+    /// Set the time zone whose date is today: the day marked as today, the
+    /// month a calendar with no date opens on, and the day the keyboard
+    /// starts from. Default is the system's time zone.
+    pub fn time_zone(mut self, time_zone: TimeZone) -> Self {
+        self.apply_time_zone(Some(time_zone));
+        self
+    }
+    /// Set the time zone whose date is today, or `None` for the system's.
+    pub fn set_time_zone(&mut self, time_zone: Option<TimeZone>, cx: &mut Context<Self>) {
+        if self.apply_time_zone(time_zone) {
+            cx.notify();
+        }
+    }
+    fn apply_time_zone(&mut self, time_zone: Option<TimeZone>) -> bool {
+        if self.time_zone == time_zone {
+            return false;
+        }
+        let before = self.today();
+        self.time_zone = time_zone;
+        self.follow_today(before, self.today());
+        true
+    }
+    /// A calendar with no date that still shows the month of `before`, the
+    /// old today, moves to the month of `after`, the new one.
+    fn follow_today(&mut self, before: civil::Date, after: civil::Date) {
+        let shows_before = (self.current_year, self.current_month)
+            == (i32::from(before.year()), before.month() as u8);
+        if self.date.start().is_none() && shows_before {
+            self.current_year = after.year().into();
+            self.current_month = after.month() as u8;
+        }
     }
     pub fn set_date(&mut self, date: impl Into<Date>, _: &mut Window, cx: &mut Context<Self>) {
         if self.apply_date(date.into()) {
@@ -293,11 +329,14 @@ impl CalendarState {
             .chunks(20)
             .map(<[_]>::to_vec)
             .collect();
-        self.year_page = self
-            .years
+        self.year_page = self.current_year_page().unwrap_or(0);
+    }
+    /// The page of `years` that holds the year being shown, if any does.
+    fn current_year_page(&self) -> Option<i32> {
+        self.years
             .iter()
             .position(|v| v.contains(&self.current_year))
-            .unwrap_or(0) as i32;
+            .map(|page| page as i32)
     }
     pub fn offset_year_month(&self, offset: usize) -> (i32, u32) {
         let n = self.current_month as i64 - 1 + offset as i64;
@@ -364,6 +403,13 @@ impl CalendarState {
         self.view
     }
     pub fn set_view(&mut self, view: CalendarView) {
+        // Open the year grid on the page of the year being shown, which may
+        // have moved since the range was set.
+        if view == CalendarView::Year
+            && let Some(page) = self.current_year_page()
+        {
+            self.year_page = page;
+        }
         self.view = view;
     }
     pub fn current_year(&self) -> i32 {
@@ -372,10 +418,13 @@ impl CalendarState {
     pub fn current_month(&self) -> u8 {
         self.current_month
     }
-    /// Today's date on the system clock, read on each call so that a
-    /// state kept open across midnight marks the new day.
+    /// Today's date in the calendar's time zone, read on each call so that
+    /// a state kept open across midnight marks the new day.
     pub fn today(&self) -> civil::Date {
-        jiff::ZonedDateTime::now().date()
+        match &self.time_zone {
+            Some(time_zone) => time_zone.to_datetime(Timestamp::now()).date(),
+            None => jiff::ZonedDateTime::now().date(),
+        }
     }
     pub fn years_on_page(&self) -> &[i32] {
         self.years
@@ -403,10 +452,12 @@ impl CalendarState {
                 - self.current_month as i32;
             n >= 0 && (n as usize) < self.number_of_months.max(1)
         };
+        // Each candidate has to be on the visible page, so a moved-to day the
+        // view has since paged away from gives way to the selected day.
         self.focused_day
-            .or(self.date.start())
-            .or_else(|| Some(self.today()))
             .filter(visible)
+            .or_else(|| self.date.start().filter(visible))
+            .or_else(|| Some(self.today()).filter(visible))
             .unwrap_or(first)
     }
 
@@ -435,8 +486,12 @@ impl CalendarState {
         }
         let day = self.keyboard_day();
         let months = |n: i32| jiff::Span::new().months(n);
+        // The week rows run right to left in RTL, so the next day is on the left.
+        let rtl = LayoutDirection::global(cx).is_rtl();
         let target = match key {
+            "left" if rtl => day.tomorrow().ok(),
             "left" => day.yesterday().ok(),
+            "right" if rtl => day.yesterday().ok(),
             "right" => day.tomorrow().ok(),
             "up" => day.checked_sub(jiff::Span::new().days(7)).ok(),
             "down" => day.checked_add(jiff::Span::new().days(7)).ok(),
@@ -1029,6 +1084,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn calendar_keyboard_starts_from_the_selected_day_after_the_view_moves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                let first = Weekday::Sunday;
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+
+                // The app selects a day in another month: the view follows it,
+                // and the keyboard starts from it, not from the 1st.
+                s.apply_date(Date::Single(Some(civil::date(2026, 3, 10))));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 10));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 11));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn calendar_arrow_keys_follow_the_mirrored_week_in_rtl(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            LayoutDirection::Rtl.set_global(cx);
+            state.update(cx, |s, cx| {
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                let first = Weekday::Sunday;
+                // The week runs right to left, so the next day is on the left.
+                assert!(s.handle_key("left", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+                assert!(s.handle_key("right", false, first, cx));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 14));
+                // Home and End still go to the week's first and last day.
+                assert!(s.handle_key("home", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Sunday);
+                assert!(s.handle_key("end", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Saturday);
+            })
+        });
+    }
+
+    #[gpui::test]
     fn calendar_items_expose_names_in_every_view(cx: &mut gpui::TestAppContext) {
         use gpui::accesskit;
         struct Names {
@@ -1117,6 +1217,60 @@ mod tests {
         let today = state.read_with(cx, |s, _| s.today());
         let after = jiff::ZonedDateTime::now().date();
         assert!(today == before || today == after);
+    }
+
+    #[gpui::test]
+    fn today_follows_the_time_zone(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(CalendarState::new);
+        // Fourteen hours ahead of UTC and twelve behind: 26 hours apart, so
+        // never on the same date, whatever the system's zone.
+        let zones = [
+            TimeZone::fixed(jiff::tz::offset(14)),
+            TimeZone::fixed(jiff::tz::offset(-12)),
+        ];
+        let mut days = Vec::new();
+        for zone in zones {
+            let before = zone.to_datetime(Timestamp::now()).date();
+            let today = state.update(cx, |s, cx| {
+                s.set_time_zone(Some(zone.clone()), cx);
+                s.today()
+            });
+            let after = zone.to_datetime(Timestamp::now()).date();
+            assert!(today == before || today == after, "today in {zone:?}");
+            days.push(today);
+        }
+        assert_ne!(days[0], days[1]);
+
+        state.update(cx, |s, cx| s.set_time_zone(None, cx));
+        let before = jiff::ZonedDateTime::now().date();
+        let today = state.read_with(cx, |s, _| s.today());
+        let after = jiff::ZonedDateTime::now().date();
+        assert!(
+            today == before || today == after,
+            "`None` is the system's zone"
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_today_moves_only_a_calendar_with_no_date(cx: &mut gpui::TestAppContext) {
+        // Today in the old zone, then in the new one.
+        let (before, after) = (civil::date(2026, 12, 31), civil::date(2027, 1, 1));
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            (s.current_year, s.current_month) = (2026, 12);
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2027, 1));
+
+            // A month paged to stays.
+            (s.current_year, s.current_month) = (2026, 6);
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2026, 6));
+
+            // A calendar with a date stays on it.
+            assert!(s.apply_date(Date::Single(Some(civil::date(2026, 12, 10)))));
+            s.follow_today(before, after);
+            assert_eq!((s.current_year(), s.current_month()), (2026, 12));
+        });
     }
 
     #[gpui::test]
@@ -1289,6 +1443,23 @@ mod tests {
         assert_eq!(picker_grid_layout(CalendarView::Month), Some((3, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Year), Some((5, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Day), None);
+    }
+
+    #[gpui::test]
+    fn year_view_opens_on_the_page_of_the_shown_year(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_year_range((1976, 2076));
+            s.apply_date(Date::Single(Some(civil::date(1990, 6, 1))));
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+
+            // Paging the year grid away and reopening it comes back too.
+            s.next_year_page();
+            s.set_view(CalendarView::Day);
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+        });
     }
 
     #[gpui::test]
