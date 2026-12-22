@@ -795,6 +795,7 @@ let state = cx.new(|cx| {
 | Gesture | Result |
 | --- | --- |
 | Shift-click, `Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | Selects the cells from the anchor, the cell last selected without Shift |
+| Drag | Selects the cells it covers, and scrolls at the edges |
 | ⌘A / Ctrl+A | Selects every cell while a cell is selected |
 | Click, or an arrow key | Selects one cell again |
 | `Escape` | Clears the selection |
