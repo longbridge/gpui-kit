@@ -6,7 +6,7 @@ order: -2.61
 
 # Style
 
-GPUI 在构建 [Element](./element) 时设置样式。`Styled` trait 提供布局、间距、颜色、边框和文字的链式方法。许多名称有意对应 <a href="https://tailwindcss.com/docs/styling-with-utility-classes" target="_blank" rel="noopener noreferrer">Tailwind CSS utility</a>：`flex items-center gap-2 px-3` 在 Rust 中写成 `.flex().items_center().gap_2().px_3()`。可以借助这套词汇阅读和编写 GPUI 布局，但传入的是带类型的 Rust 值，而非 CSS class。
+GPUI 在构建 [Element](./element) 时设置样式。`Styled` trait 提供布局、间距、颜色、边框和文字的链式方法。许多名称有意对应 [Tailwind CSS utility](https://tailwindcss.com/docs/styling-with-utility-classes)：`flex items-center gap-2 px-3` 在 Rust 中写成 `.flex().items_center().gap_2().px_3()`。可以借助这套词汇阅读和编写 GPUI 布局，但传入的是带类型的 Rust 值，而非 CSS class。
 
 ```rust
 use gpui_kit::*;
@@ -127,254 +127,254 @@ fn main() {
 
 ## 常用 `Styled` 方法
 
-Tailwind 名称中的连字符在 GPUI 方法中写成下划线。有对应样式概念时，第一列链接到相应的 Tailwind CSS 官方参考页，并在新窗口打开。表中列的是 GPUI 方法名；可在实现 `Styled` 的值上调用，例如 `div().gap_2()`。这些表格覆盖 `Styled` 中各类独立操作，以及宏生成的通用 setter；大量数字变体按下文所述的方法族归纳，不逐个占用数千行。链接说明对应的样式概念，不表示 GPUI 与浏览器的行为完全相同。
+Tailwind 名称中的连字符在 GPUI 方法中写成下划线。有对应样式概念时，第一列链接到相应的 Tailwind CSS 官方参考页。表中列的是 GPUI 方法名；可在实现 `Styled` 的值上调用，例如 `div().gap_2()`。这些表格覆盖 `Styled` 中各类独立操作，以及宏生成的通用 setter；大量数字变体按下文所述的方法族归纳，不逐个占用数千行。链接说明对应的样式概念，不表示 GPUI 与浏览器的行为完全相同。
 
 ### 显示与可见性
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/display" target="_blank" rel="noopener noreferrer"><code>block</code></a> | 使用块布局。 |
-| <a href="https://tailwindcss.com/docs/display" target="_blank" rel="noopener noreferrer"><code>flex</code></a> | 使用 Flexbox 布局。 |
-| <a href="https://tailwindcss.com/docs/display" target="_blank" rel="noopener noreferrer"><code>grid</code></a> | 使用 Grid 布局。 |
-| <a href="https://tailwindcss.com/docs/display" target="_blank" rel="noopener noreferrer"><code>hidden</code></a> | 从布局和绘制中移除元素。 |
-| <a href="https://tailwindcss.com/docs/visibility" target="_blank" rel="noopener noreferrer"><code>invisible</code></a> | 保留布局空间，但不绘制元素。 |
-| <a href="https://tailwindcss.com/docs/visibility" target="_blank" rel="noopener noreferrer"><code>visible</code></a> | 保留布局，并恢复绘制。 |
+| [`block`](https://tailwindcss.com/docs/display) | 使用块布局。 |
+| [`flex`](https://tailwindcss.com/docs/display) | 使用 Flexbox 布局。 |
+| [`grid`](https://tailwindcss.com/docs/display) | 使用 Grid 布局。 |
+| [`hidden`](https://tailwindcss.com/docs/display) | 从布局和绘制中移除元素。 |
+| [`invisible`](https://tailwindcss.com/docs/visibility) | 保留布局空间，但不绘制元素。 |
+| [`visible`](https://tailwindcss.com/docs/visibility) | 保留布局，并恢复绘制。 |
 
 ### Flexbox 与 Grid
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/flex-direction" target="_blank" rel="noopener noreferrer"><code>flex_row</code></a> | 沿横向排列 Flex 子项。 |
-| <a href="https://tailwindcss.com/docs/flex-direction" target="_blank" rel="noopener noreferrer"><code>flex_col</code></a> | 沿纵向排列 Flex 子项。 |
-| <a href="https://tailwindcss.com/docs/flex-wrap" target="_blank" rel="noopener noreferrer"><code>flex_wrap</code></a> | 允许 Flex 子项换行。 |
-| <a href="https://tailwindcss.com/docs/flex-wrap" target="_blank" rel="noopener noreferrer"><code>flex_nowrap</code></a> | 让 Flex 子项保持在同一行。 |
-| <a href="https://tailwindcss.com/docs/align-items" target="_blank" rel="noopener noreferrer"><code>items_start</code></a> | 让子项沿交叉轴向起点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-items" target="_blank" rel="noopener noreferrer"><code>items_center</code></a> | 让子项沿交叉轴居中。 |
-| <a href="https://tailwindcss.com/docs/align-items" target="_blank" rel="noopener noreferrer"><code>items_stretch</code></a> | 让子项沿交叉轴拉伸。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_center</code></a> | 让当前子项沿父容器的交叉轴居中。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_stretch</code></a> | 让当前子项沿父容器的交叉轴拉伸。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_center</code></a> | 让子项沿主轴居中。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_between</code></a> | 把主轴剩余空间分配到子项之间。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_between</code></a> | 沿交叉轴分配换行后的各行。 |
-| <a href="https://tailwindcss.com/docs/flex-basis" target="_blank" rel="noopener noreferrer"><code>flex_basis</code></a> | 设置带类型的主轴初始尺寸。 |
-| <a href="https://tailwindcss.com/docs/flex" target="_blank" rel="noopener noreferrer"><code>flex_1</code></a> | 以零 Flex basis 伸长或收缩。 |
-| <a href="https://tailwindcss.com/docs/flex" target="_blank" rel="noopener noreferrer"><code>flex_auto</code></a> | 以自动 basis 为起点伸长或收缩。 |
-| <a href="https://tailwindcss.com/docs/flex-grow" target="_blank" rel="noopener noreferrer"><code>flex_grow_1</code></a> | 允许 Flex 子项伸长。 |
-| <a href="https://tailwindcss.com/docs/flex-shrink" target="_blank" rel="noopener noreferrer"><code>flex_shrink_0</code></a> | 阻止 Flex 子项收缩。 |
-| <a href="https://tailwindcss.com/docs/grid-template-columns" target="_blank" rel="noopener noreferrer"><code>grid_cols</code></a> | 设置指定列数的 Grid 模板。 |
-| <a href="https://tailwindcss.com/docs/grid-template-rows" target="_blank" rel="noopener noreferrer"><code>grid_rows</code></a> | 设置指定行数的 Grid 模板。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_span</code></a> | 跨越指定数量的 Grid 列。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_span</code></a> | 跨越指定数量的 Grid 行。 |
-| <a href="https://tailwindcss.com/docs/flex-direction" target="_blank" rel="noopener noreferrer"><code>flex_row_reverse</code></a> | 反向排列横向子项。 |
-| <a href="https://tailwindcss.com/docs/flex-direction" target="_blank" rel="noopener noreferrer"><code>flex_col_reverse</code></a> | 反向排列纵向子项。 |
-| <a href="https://tailwindcss.com/docs/flex-wrap" target="_blank" rel="noopener noreferrer"><code>flex_wrap_reverse</code></a> | 反向排列换行后的 Flex 行。 |
-| <a href="https://tailwindcss.com/docs/align-items" target="_blank" rel="noopener noreferrer"><code>items_end</code></a> | 让子项沿交叉轴向终点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-items" target="_blank" rel="noopener noreferrer"><code>items_baseline</code></a> | 按文字基线对齐子项。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_start</code></a> | 让当前子项沿交叉轴向起点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_end</code></a> | 让当前子项沿交叉轴向终点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_flex_start</code></a> | 让当前子项向 Flex 起点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_flex_end</code></a> | 让当前子项向 Flex 终点对齐。 |
-| <a href="https://tailwindcss.com/docs/align-self" target="_blank" rel="noopener noreferrer"><code>self_baseline</code></a> | 按文字基线对齐当前子项。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_start</code></a> | 让子项向主轴起点聚集。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_end</code></a> | 让子项向主轴终点聚集。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_around</code></a> | 在子项周围分配空间。 |
-| <a href="https://tailwindcss.com/docs/justify-content" target="_blank" rel="noopener noreferrer"><code>justify_evenly</code></a> | 沿主轴均匀分配间距。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_normal</code></a> | 使用默认的交叉轴行排列。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_start</code></a> | 让换行后的各行向交叉轴起点聚集。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_center</code></a> | 让换行后的各行沿交叉轴居中。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_end</code></a> | 让换行后的各行向交叉轴终点聚集。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_around</code></a> | 在换行后的各行周围分配空间。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_evenly</code></a> | 在换行后的各行之间均匀分配空间。 |
-| <a href="https://tailwindcss.com/docs/align-content" target="_blank" rel="noopener noreferrer"><code>content_stretch</code></a> | 沿交叉轴拉伸换行后的各行。 |
-| <a href="https://tailwindcss.com/docs/flex" target="_blank" rel="noopener noreferrer"><code>flex_initial</code></a> | 使用自动 basis，可收缩但不伸长。 |
-| <a href="https://tailwindcss.com/docs/flex" target="_blank" rel="noopener noreferrer"><code>flex_none</code></a> | 同时禁止 Flex 伸长与收缩。 |
-| <a href="https://tailwindcss.com/docs/flex-grow" target="_blank" rel="noopener noreferrer"><code>flex_grow</code></a> | 设置数字形式的 Flex 伸长系数。 |
-| <a href="https://tailwindcss.com/docs/flex-grow" target="_blank" rel="noopener noreferrer"><code>flex_grow_0</code></a> | 禁止 Flex 伸长。 |
-| <a href="https://tailwindcss.com/docs/flex-shrink" target="_blank" rel="noopener noreferrer"><code>flex_shrink</code></a> | 设置数字形式的 Flex 收缩系数。 |
-| <a href="https://tailwindcss.com/docs/flex-shrink" target="_blank" rel="noopener noreferrer"><code>flex_shrink_1</code></a> | 允许 Flex 收缩。 |
-| <a href="https://tailwindcss.com/docs/grid-template-columns" target="_blank" rel="noopener noreferrer"><code>grid_cols_min_content</code></a> | 以 min-content 为最小值创建列。 |
-| <a href="https://tailwindcss.com/docs/grid-template-columns" target="_blank" rel="noopener noreferrer"><code>grid_cols_max_content</code></a> | 以 max-content 为约束创建列。 |
-| <a href="https://tailwindcss.com/docs/grid-template-rows" target="_blank" rel="noopener noreferrer"><code>grid_rows_min_content</code></a> | 以 min-content 为最小值创建行。 |
-| <a href="https://tailwindcss.com/docs/grid-template-rows" target="_blank" rel="noopener noreferrer"><code>grid_rows_max_content</code></a> | 以 max-content 为约束创建行。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_start</code></a> | 设置 Grid 列起始线。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_start_auto</code></a> | 自动选择列起始位置。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_end</code></a> | 设置 Grid 列结束线。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_end_auto</code></a> | 自动选择列结束位置。 |
-| <a href="https://tailwindcss.com/docs/grid-column" target="_blank" rel="noopener noreferrer"><code>col_span_full</code></a> | 跨越完整的 Grid 列范围。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_start</code></a> | 设置 Grid 行起始线。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_start_auto</code></a> | 自动选择行起始位置。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_end</code></a> | 设置 Grid 行结束线。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_end_auto</code></a> | 自动选择行结束位置。 |
-| <a href="https://tailwindcss.com/docs/grid-row" target="_blank" rel="noopener noreferrer"><code>row_span_full</code></a> | 跨越完整的 Grid 行范围。 |
+| [`flex_row`](https://tailwindcss.com/docs/flex-direction) | 沿横向排列 Flex 子项。 |
+| [`flex_col`](https://tailwindcss.com/docs/flex-direction) | 沿纵向排列 Flex 子项。 |
+| [`flex_wrap`](https://tailwindcss.com/docs/flex-wrap) | 允许 Flex 子项换行。 |
+| [`flex_nowrap`](https://tailwindcss.com/docs/flex-wrap) | 让 Flex 子项保持在同一行。 |
+| [`items_start`](https://tailwindcss.com/docs/align-items) | 让子项沿交叉轴向起点对齐。 |
+| [`items_center`](https://tailwindcss.com/docs/align-items) | 让子项沿交叉轴居中。 |
+| [`items_stretch`](https://tailwindcss.com/docs/align-items) | 让子项沿交叉轴拉伸。 |
+| [`self_center`](https://tailwindcss.com/docs/align-self) | 让当前子项沿父容器的交叉轴居中。 |
+| [`self_stretch`](https://tailwindcss.com/docs/align-self) | 让当前子项沿父容器的交叉轴拉伸。 |
+| [`justify_center`](https://tailwindcss.com/docs/justify-content) | 让子项沿主轴居中。 |
+| [`justify_between`](https://tailwindcss.com/docs/justify-content) | 把主轴剩余空间分配到子项之间。 |
+| [`content_between`](https://tailwindcss.com/docs/align-content) | 沿交叉轴分配换行后的各行。 |
+| [`flex_basis`](https://tailwindcss.com/docs/flex-basis) | 设置带类型的主轴初始尺寸。 |
+| [`flex_1`](https://tailwindcss.com/docs/flex) | 以零 Flex basis 伸长或收缩。 |
+| [`flex_auto`](https://tailwindcss.com/docs/flex) | 以自动 basis 为起点伸长或收缩。 |
+| [`flex_grow_1`](https://tailwindcss.com/docs/flex-grow) | 允许 Flex 子项伸长。 |
+| [`flex_shrink_0`](https://tailwindcss.com/docs/flex-shrink) | 阻止 Flex 子项收缩。 |
+| [`grid_cols`](https://tailwindcss.com/docs/grid-template-columns) | 设置指定列数的 Grid 模板。 |
+| [`grid_rows`](https://tailwindcss.com/docs/grid-template-rows) | 设置指定行数的 Grid 模板。 |
+| [`col_span`](https://tailwindcss.com/docs/grid-column) | 跨越指定数量的 Grid 列。 |
+| [`row_span`](https://tailwindcss.com/docs/grid-row) | 跨越指定数量的 Grid 行。 |
+| [`flex_row_reverse`](https://tailwindcss.com/docs/flex-direction) | 反向排列横向子项。 |
+| [`flex_col_reverse`](https://tailwindcss.com/docs/flex-direction) | 反向排列纵向子项。 |
+| [`flex_wrap_reverse`](https://tailwindcss.com/docs/flex-wrap) | 反向排列换行后的 Flex 行。 |
+| [`items_end`](https://tailwindcss.com/docs/align-items) | 让子项沿交叉轴向终点对齐。 |
+| [`items_baseline`](https://tailwindcss.com/docs/align-items) | 按文字基线对齐子项。 |
+| [`self_start`](https://tailwindcss.com/docs/align-self) | 让当前子项沿交叉轴向起点对齐。 |
+| [`self_end`](https://tailwindcss.com/docs/align-self) | 让当前子项沿交叉轴向终点对齐。 |
+| [`self_flex_start`](https://tailwindcss.com/docs/align-self) | 让当前子项向 Flex 起点对齐。 |
+| [`self_flex_end`](https://tailwindcss.com/docs/align-self) | 让当前子项向 Flex 终点对齐。 |
+| [`self_baseline`](https://tailwindcss.com/docs/align-self) | 按文字基线对齐当前子项。 |
+| [`justify_start`](https://tailwindcss.com/docs/justify-content) | 让子项向主轴起点聚集。 |
+| [`justify_end`](https://tailwindcss.com/docs/justify-content) | 让子项向主轴终点聚集。 |
+| [`justify_around`](https://tailwindcss.com/docs/justify-content) | 在子项周围分配空间。 |
+| [`justify_evenly`](https://tailwindcss.com/docs/justify-content) | 沿主轴均匀分配间距。 |
+| [`content_normal`](https://tailwindcss.com/docs/align-content) | 使用默认的交叉轴行排列。 |
+| [`content_start`](https://tailwindcss.com/docs/align-content) | 让换行后的各行向交叉轴起点聚集。 |
+| [`content_center`](https://tailwindcss.com/docs/align-content) | 让换行后的各行沿交叉轴居中。 |
+| [`content_end`](https://tailwindcss.com/docs/align-content) | 让换行后的各行向交叉轴终点聚集。 |
+| [`content_around`](https://tailwindcss.com/docs/align-content) | 在换行后的各行周围分配空间。 |
+| [`content_evenly`](https://tailwindcss.com/docs/align-content) | 在换行后的各行之间均匀分配空间。 |
+| [`content_stretch`](https://tailwindcss.com/docs/align-content) | 沿交叉轴拉伸换行后的各行。 |
+| [`flex_initial`](https://tailwindcss.com/docs/flex) | 使用自动 basis，可收缩但不伸长。 |
+| [`flex_none`](https://tailwindcss.com/docs/flex) | 同时禁止 Flex 伸长与收缩。 |
+| [`flex_grow`](https://tailwindcss.com/docs/flex-grow) | 设置数字形式的 Flex 伸长系数。 |
+| [`flex_grow_0`](https://tailwindcss.com/docs/flex-grow) | 禁止 Flex 伸长。 |
+| [`flex_shrink`](https://tailwindcss.com/docs/flex-shrink) | 设置数字形式的 Flex 收缩系数。 |
+| [`flex_shrink_1`](https://tailwindcss.com/docs/flex-shrink) | 允许 Flex 收缩。 |
+| [`grid_cols_min_content`](https://tailwindcss.com/docs/grid-template-columns) | 以 min-content 为最小值创建列。 |
+| [`grid_cols_max_content`](https://tailwindcss.com/docs/grid-template-columns) | 以 max-content 为约束创建列。 |
+| [`grid_rows_min_content`](https://tailwindcss.com/docs/grid-template-rows) | 以 min-content 为最小值创建行。 |
+| [`grid_rows_max_content`](https://tailwindcss.com/docs/grid-template-rows) | 以 max-content 为约束创建行。 |
+| [`col_start`](https://tailwindcss.com/docs/grid-column) | 设置 Grid 列起始线。 |
+| [`col_start_auto`](https://tailwindcss.com/docs/grid-column) | 自动选择列起始位置。 |
+| [`col_end`](https://tailwindcss.com/docs/grid-column) | 设置 Grid 列结束线。 |
+| [`col_end_auto`](https://tailwindcss.com/docs/grid-column) | 自动选择列结束位置。 |
+| [`col_span_full`](https://tailwindcss.com/docs/grid-column) | 跨越完整的 Grid 列范围。 |
+| [`row_start`](https://tailwindcss.com/docs/grid-row) | 设置 Grid 行起始线。 |
+| [`row_start_auto`](https://tailwindcss.com/docs/grid-row) | 自动选择行起始位置。 |
+| [`row_end`](https://tailwindcss.com/docs/grid-row) | 设置 Grid 行结束线。 |
+| [`row_end_auto`](https://tailwindcss.com/docs/grid-row) | 自动选择行结束位置。 |
+| [`row_span_full`](https://tailwindcss.com/docs/grid-row) | 跨越完整的 Grid 行范围。 |
 
 ### 间距与尺寸
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap_2</code></a> | 行间隙和列间隙均设为 `0.5rem`。 |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap</code></a> | 在双轴设置带类型的间隙。 |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap_x_2</code></a> | 列间隙设为 `0.5rem`。 |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap_y_2</code></a> | 行间隙设为 `0.5rem`。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>p_4</code></a> | 四边内边距设为 `1rem`。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>p</code></a> | 四边设置带类型的内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>px_3</code></a> | 水平内边距设为 `0.75rem`。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>py_2</code></a> | 垂直内边距设为 `0.5rem`。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>mt_4</code></a> | 上外边距设为 `1rem`。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>m</code></a> | 四边设置带类型的外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>m_auto</code></a> | 四边外边距设为自动。 |
-| <a href="https://tailwindcss.com/docs/width" target="_blank" rel="noopener noreferrer"><code>w</code></a> | 设置带类型的宽度。 |
-| <a href="https://tailwindcss.com/docs/width" target="_blank" rel="noopener noreferrer"><code>w_full</code></a> | 填满可用宽度。 |
-| <a href="https://tailwindcss.com/docs/height" target="_blank" rel="noopener noreferrer"><code>h</code></a> | 设置带类型的高度。 |
-| <a href="https://tailwindcss.com/docs/height" target="_blank" rel="noopener noreferrer"><code>h_full</code></a> | 填满可用高度。 |
-| <a href="https://tailwindcss.com/docs/min-width" target="_blank" rel="noopener noreferrer"><code>min_w</code></a> | 设置带类型的最小宽度。 |
-| <a href="https://tailwindcss.com/docs/min-width" target="_blank" rel="noopener noreferrer"><code>min_w_0</code></a> | 允许宽度收缩到零。 |
-| <a href="https://tailwindcss.com/docs/max-width" target="_blank" rel="noopener noreferrer"><code>max_w</code></a> | 设置带类型的最大宽度。 |
-| <a href="https://tailwindcss.com/docs/width#setting-both-width-and-height" target="_blank" rel="noopener noreferrer"><code>size</code></a> | 同时设置带类型的宽度与高度。 |
-| <a href="https://tailwindcss.com/docs/width#setting-both-width-and-height" target="_blank" rel="noopener noreferrer"><code>size_4</code></a> | 宽度和高度均设为 `1rem`。 |
-| <a href="https://tailwindcss.com/docs/aspect-ratio" target="_blank" rel="noopener noreferrer"><code>aspect_square</code></a> | 保持 1:1 的宽高比。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>mt</code></a> | 设置带类型的上外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>mb</code></a> | 设置带类型的下外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>mx</code></a> | 设置带类型的水平外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>my</code></a> | 设置带类型的垂直外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>ml</code></a> | 设置带类型的左外边距。 |
-| <a href="https://tailwindcss.com/docs/margin" target="_blank" rel="noopener noreferrer"><code>mr</code></a> | 设置带类型的右外边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>px</code></a> | 设置带类型的水平内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>py</code></a> | 设置带类型的垂直内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>pt</code></a> | 设置带类型的上内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>pb</code></a> | 设置带类型的下内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>pl</code></a> | 设置带类型的左内边距。 |
-| <a href="https://tailwindcss.com/docs/padding" target="_blank" rel="noopener noreferrer"><code>pr</code></a> | 设置带类型的右内边距。 |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap_x</code></a> | 设置带类型的列间隙。 |
-| <a href="https://tailwindcss.com/docs/gap" target="_blank" rel="noopener noreferrer"><code>gap_y</code></a> | 设置带类型的行间隙。 |
-| <a href="https://tailwindcss.com/docs/min-height" target="_blank" rel="noopener noreferrer"><code>min_h</code></a> | 设置带类型的最小高度。 |
-| <a href="https://tailwindcss.com/docs/max-height" target="_blank" rel="noopener noreferrer"><code>max_h</code></a> | 设置带类型的最大高度。 |
-| <a href="https://tailwindcss.com/docs/aspect-ratio" target="_blank" rel="noopener noreferrer"><code>aspect_ratio</code></a> | 设置数字形式的宽高比。 |
+| [`gap_2`](https://tailwindcss.com/docs/gap) | 行间隙和列间隙均设为 `0.5rem`。 |
+| [`gap`](https://tailwindcss.com/docs/gap) | 在双轴设置带类型的间隙。 |
+| [`gap_x_2`](https://tailwindcss.com/docs/gap) | 列间隙设为 `0.5rem`。 |
+| [`gap_y_2`](https://tailwindcss.com/docs/gap) | 行间隙设为 `0.5rem`。 |
+| [`p_4`](https://tailwindcss.com/docs/padding) | 四边内边距设为 `1rem`。 |
+| [`p`](https://tailwindcss.com/docs/padding) | 四边设置带类型的内边距。 |
+| [`px_3`](https://tailwindcss.com/docs/padding) | 水平内边距设为 `0.75rem`。 |
+| [`py_2`](https://tailwindcss.com/docs/padding) | 垂直内边距设为 `0.5rem`。 |
+| [`mt_4`](https://tailwindcss.com/docs/margin) | 上外边距设为 `1rem`。 |
+| [`m`](https://tailwindcss.com/docs/margin) | 四边设置带类型的外边距。 |
+| [`m_auto`](https://tailwindcss.com/docs/margin) | 四边外边距设为自动。 |
+| [`w`](https://tailwindcss.com/docs/width) | 设置带类型的宽度。 |
+| [`w_full`](https://tailwindcss.com/docs/width) | 填满可用宽度。 |
+| [`h`](https://tailwindcss.com/docs/height) | 设置带类型的高度。 |
+| [`h_full`](https://tailwindcss.com/docs/height) | 填满可用高度。 |
+| [`min_w`](https://tailwindcss.com/docs/min-width) | 设置带类型的最小宽度。 |
+| [`min_w_0`](https://tailwindcss.com/docs/min-width) | 允许宽度收缩到零。 |
+| [`max_w`](https://tailwindcss.com/docs/max-width) | 设置带类型的最大宽度。 |
+| [`size`](https://tailwindcss.com/docs/width#setting-both-width-and-height) | 同时设置带类型的宽度与高度。 |
+| [`size_4`](https://tailwindcss.com/docs/width#setting-both-width-and-height) | 宽度和高度均设为 `1rem`。 |
+| [`aspect_square`](https://tailwindcss.com/docs/aspect-ratio) | 保持 1:1 的宽高比。 |
+| [`mt`](https://tailwindcss.com/docs/margin) | 设置带类型的上外边距。 |
+| [`mb`](https://tailwindcss.com/docs/margin) | 设置带类型的下外边距。 |
+| [`mx`](https://tailwindcss.com/docs/margin) | 设置带类型的水平外边距。 |
+| [`my`](https://tailwindcss.com/docs/margin) | 设置带类型的垂直外边距。 |
+| [`ml`](https://tailwindcss.com/docs/margin) | 设置带类型的左外边距。 |
+| [`mr`](https://tailwindcss.com/docs/margin) | 设置带类型的右外边距。 |
+| [`px`](https://tailwindcss.com/docs/padding) | 设置带类型的水平内边距。 |
+| [`py`](https://tailwindcss.com/docs/padding) | 设置带类型的垂直内边距。 |
+| [`pt`](https://tailwindcss.com/docs/padding) | 设置带类型的上内边距。 |
+| [`pb`](https://tailwindcss.com/docs/padding) | 设置带类型的下内边距。 |
+| [`pl`](https://tailwindcss.com/docs/padding) | 设置带类型的左内边距。 |
+| [`pr`](https://tailwindcss.com/docs/padding) | 设置带类型的右内边距。 |
+| [`gap_x`](https://tailwindcss.com/docs/gap) | 设置带类型的列间隙。 |
+| [`gap_y`](https://tailwindcss.com/docs/gap) | 设置带类型的行间隙。 |
+| [`min_h`](https://tailwindcss.com/docs/min-height) | 设置带类型的最小高度。 |
+| [`max_h`](https://tailwindcss.com/docs/max-height) | 设置带类型的最大高度。 |
+| [`aspect_ratio`](https://tailwindcss.com/docs/aspect-ratio) | 设置数字形式的宽高比。 |
 
 ### 定位与溢出
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/position" target="_blank" rel="noopener noreferrer"><code>relative</code></a> | 保持正常布局位置，并作为定位祖先。 |
-| <a href="https://tailwindcss.com/docs/position" target="_blank" rel="noopener noreferrer"><code>absolute</code></a> | 用 inset 偏移，相对祖先定位。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>inset</code></a> | 四边设置带类型的偏移。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>inset_0</code></a> | 上、右、下、左偏移均设为零。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>top</code></a> | 设置带类型的上方偏移。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>top_0</code></a> | 上方偏移设为零。 |
-| <a href="https://tailwindcss.com/docs/overflow" target="_blank" rel="noopener noreferrer"><code>overflow_hidden</code></a> | 在双轴裁剪溢出的内容。 |
-| <a href="https://tailwindcss.com/docs/overflow" target="_blank" rel="noopener noreferrer"><code>overflow_x_hidden</code></a> | 只裁剪水平溢出。 |
-| <a href="https://tailwindcss.com/docs/overflow" target="_blank" rel="noopener noreferrer"><code>overflow_y_hidden</code></a> | 只裁剪垂直溢出。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>bottom</code></a> | 设置带类型的下方偏移。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>left</code></a> | 设置带类型的左方偏移。 |
-| <a href="https://tailwindcss.com/docs/top-right-bottom-left" target="_blank" rel="noopener noreferrer"><code>right</code></a> | 设置带类型的右方偏移。 |
-| <a href="https://tailwindcss.com/docs/scrollbar-width" target="_blank" rel="noopener noreferrer"><code>scrollbar_width</code></a> | 在滚动布局中预留带类型的滚动条宽度。 |
+| [`relative`](https://tailwindcss.com/docs/position) | 保持正常布局位置，并作为定位祖先。 |
+| [`absolute`](https://tailwindcss.com/docs/position) | 用 inset 偏移，相对祖先定位。 |
+| [`inset`](https://tailwindcss.com/docs/top-right-bottom-left) | 四边设置带类型的偏移。 |
+| [`inset_0`](https://tailwindcss.com/docs/top-right-bottom-left) | 上、右、下、左偏移均设为零。 |
+| [`top`](https://tailwindcss.com/docs/top-right-bottom-left) | 设置带类型的上方偏移。 |
+| [`top_0`](https://tailwindcss.com/docs/top-right-bottom-left) | 上方偏移设为零。 |
+| [`overflow_hidden`](https://tailwindcss.com/docs/overflow) | 在双轴裁剪溢出的内容。 |
+| [`overflow_x_hidden`](https://tailwindcss.com/docs/overflow) | 只裁剪水平溢出。 |
+| [`overflow_y_hidden`](https://tailwindcss.com/docs/overflow) | 只裁剪垂直溢出。 |
+| [`bottom`](https://tailwindcss.com/docs/top-right-bottom-left) | 设置带类型的下方偏移。 |
+| [`left`](https://tailwindcss.com/docs/top-right-bottom-left) | 设置带类型的左方偏移。 |
+| [`right`](https://tailwindcss.com/docs/top-right-bottom-left) | 设置带类型的右方偏移。 |
+| [`scrollbar_width`](https://tailwindcss.com/docs/scrollbar-width) | 在滚动布局中预留带类型的滚动条宽度。 |
 
 ### 颜色与边框
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/background-color" target="_blank" rel="noopener noreferrer"><code>bg</code></a> | 设置带类型的背景填充。 |
-| <a href="https://tailwindcss.com/docs/color" target="_blank" rel="noopener noreferrer"><code>text_color</code></a> | 设置带类型的文字颜色。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_1</code></a> | 四边设置一像素边框。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_t_1</code></a> | 上边设置一像素边框。 |
-| <a href="https://tailwindcss.com/docs/border-color" target="_blank" rel="noopener noreferrer"><code>border_color</code></a> | 设置带类型的边框颜色。 |
-| <a href="https://tailwindcss.com/docs/border-style" target="_blank" rel="noopener noreferrer"><code>border_dashed</code></a> | 绘制虚线边框。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded</code></a> | 设置带类型的圆角半径。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_lg</code></a> | 使用命名的大圆角半径。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_full</code></a> | 让圆角半径尽可能适应该元素的尺寸。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border</code></a> | 四边设置带类型的边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_t</code></a> | 设置带类型的上边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_b</code></a> | 设置带类型的下边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_l</code></a> | 设置带类型的左边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_r</code></a> | 设置带类型的右边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_x</code></a> | 设置带类型的左右边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-width" target="_blank" rel="noopener noreferrer"><code>border_y</code></a> | 设置带类型的上下边框宽度。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_t</code></a> | 设置带类型的上侧圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_b</code></a> | 设置带类型的下侧圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_l</code></a> | 设置带类型的左侧圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_r</code></a> | 设置带类型的右侧圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_tl</code></a> | 设置带类型的左上圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_tr</code></a> | 设置带类型的右上圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_bl</code></a> | 设置带类型的左下圆角。 |
-| <a href="https://tailwindcss.com/docs/border-radius" target="_blank" rel="noopener noreferrer"><code>rounded_br</code></a> | 设置带类型的右下圆角。 |
+| [`bg`](https://tailwindcss.com/docs/background-color) | 设置带类型的背景填充。 |
+| [`text_color`](https://tailwindcss.com/docs/color) | 设置带类型的文字颜色。 |
+| [`border_1`](https://tailwindcss.com/docs/border-width) | 四边设置一像素边框。 |
+| [`border_t_1`](https://tailwindcss.com/docs/border-width) | 上边设置一像素边框。 |
+| [`border_color`](https://tailwindcss.com/docs/border-color) | 设置带类型的边框颜色。 |
+| [`border_dashed`](https://tailwindcss.com/docs/border-style) | 绘制虚线边框。 |
+| [`rounded`](https://tailwindcss.com/docs/border-radius) | 设置带类型的圆角半径。 |
+| [`rounded_lg`](https://tailwindcss.com/docs/border-radius) | 使用命名的大圆角半径。 |
+| [`rounded_full`](https://tailwindcss.com/docs/border-radius) | 让圆角半径尽可能适应该元素的尺寸。 |
+| [`border`](https://tailwindcss.com/docs/border-width) | 四边设置带类型的边框宽度。 |
+| [`border_t`](https://tailwindcss.com/docs/border-width) | 设置带类型的上边框宽度。 |
+| [`border_b`](https://tailwindcss.com/docs/border-width) | 设置带类型的下边框宽度。 |
+| [`border_l`](https://tailwindcss.com/docs/border-width) | 设置带类型的左边框宽度。 |
+| [`border_r`](https://tailwindcss.com/docs/border-width) | 设置带类型的右边框宽度。 |
+| [`border_x`](https://tailwindcss.com/docs/border-width) | 设置带类型的左右边框宽度。 |
+| [`border_y`](https://tailwindcss.com/docs/border-width) | 设置带类型的上下边框宽度。 |
+| [`rounded_t`](https://tailwindcss.com/docs/border-radius) | 设置带类型的上侧圆角。 |
+| [`rounded_b`](https://tailwindcss.com/docs/border-radius) | 设置带类型的下侧圆角。 |
+| [`rounded_l`](https://tailwindcss.com/docs/border-radius) | 设置带类型的左侧圆角。 |
+| [`rounded_r`](https://tailwindcss.com/docs/border-radius) | 设置带类型的右侧圆角。 |
+| [`rounded_tl`](https://tailwindcss.com/docs/border-radius) | 设置带类型的左上圆角。 |
+| [`rounded_tr`](https://tailwindcss.com/docs/border-radius) | 设置带类型的右上圆角。 |
+| [`rounded_bl`](https://tailwindcss.com/docs/border-radius) | 设置带类型的左下圆角。 |
+| [`rounded_br`](https://tailwindcss.com/docs/border-radius) | 设置带类型的右下圆角。 |
 
 ### 排版
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/font-family" target="_blank" rel="noopener noreferrer"><code>font_family</code></a> | 按名称设置字体族。 |
-| <a href="https://tailwindcss.com/docs/font-weight" target="_blank" rel="noopener noreferrer"><code>font_weight</code></a> | 设置带类型的字重。 |
-| <a href="https://tailwindcss.com/docs/font-style" target="_blank" rel="noopener noreferrer"><code>italic</code></a> | 使用斜体文字。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_size</code></a> | 设置带类型的字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_xs</code></a> | 使用特小字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_sm</code></a> | 使用小字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_lg</code></a> | 使用大字号。 |
-| <a href="https://tailwindcss.com/docs/text-align" target="_blank" rel="noopener noreferrer"><code>text_left</code></a> | 左对齐文字。 |
-| <a href="https://tailwindcss.com/docs/text-align" target="_blank" rel="noopener noreferrer"><code>text_center</code></a> | 让一行中的文字居中。 |
-| <a href="https://tailwindcss.com/docs/text-align" target="_blank" rel="noopener noreferrer"><code>text_right</code></a> | 右对齐文字。 |
-| <a href="https://tailwindcss.com/docs/line-height" target="_blank" rel="noopener noreferrer"><code>line_height</code></a> | 设置带类型的行高。 |
-| <a href="https://tailwindcss.com/docs/white-space" target="_blank" rel="noopener noreferrer"><code>whitespace_normal</code></a> | 允许文字正常换行。 |
-| <a href="https://tailwindcss.com/docs/white-space" target="_blank" rel="noopener noreferrer"><code>whitespace_nowrap</code></a> | 阻止文字换行。 |
-| <a href="https://tailwindcss.com/docs/text-overflow" target="_blank" rel="noopener noreferrer"><code>text_ellipsis</code></a> | 在溢出文字末尾添加省略号。 |
-| <a href="https://tailwindcss.com/docs/text-overflow" target="_blank" rel="noopener noreferrer"><code>truncate</code></a> | 裁剪单行文字并添加省略号。 |
-| <a href="https://tailwindcss.com/docs/line-clamp" target="_blank" rel="noopener noreferrer"><code>line_clamp</code></a> | 将文字限制为指定行数。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_base</code></a> | 使用基础字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_xl</code></a> | 使用特大字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_2xl</code></a> | 使用 2× 大字号。 |
-| <a href="https://tailwindcss.com/docs/font-size" target="_blank" rel="noopener noreferrer"><code>text_3xl</code></a> | 使用 3× 大字号。 |
-| <a href="https://tailwindcss.com/docs/text-align" target="_blank" rel="noopener noreferrer"><code>text_align</code></a> | 设置带类型的文字对齐方式。 |
-| <a href="https://tailwindcss.com/docs/font-style" target="_blank" rel="noopener noreferrer"><code>not_italic</code></a> | 使用非斜体文字。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-line" target="_blank" rel="noopener noreferrer"><code>underline</code></a> | 添加文字下划线。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-line" target="_blank" rel="noopener noreferrer"><code>line_through</code></a> | 添加文字删除线。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-line" target="_blank" rel="noopener noreferrer"><code>text_decoration_none</code></a> | 移除文字装饰线。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-color" target="_blank" rel="noopener noreferrer"><code>text_decoration_color</code></a> | 设置文字装饰线颜色。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-style" target="_blank" rel="noopener noreferrer"><code>text_decoration_solid</code></a> | 使用实线文字装饰。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-style" target="_blank" rel="noopener noreferrer"><code>text_decoration_wavy</code></a> | 使用波浪线文字装饰。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-thickness" target="_blank" rel="noopener noreferrer"><code>text_decoration_0</code></a> | 把文字装饰线宽度设为零。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-thickness" target="_blank" rel="noopener noreferrer"><code>text_decoration_1</code></a> | 把文字装饰线宽度设为一像素。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-thickness" target="_blank" rel="noopener noreferrer"><code>text_decoration_2</code></a> | 把文字装饰线宽度设为两像素。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-thickness" target="_blank" rel="noopener noreferrer"><code>text_decoration_4</code></a> | 把文字装饰线宽度设为四像素。 |
-| <a href="https://tailwindcss.com/docs/text-decoration-thickness" target="_blank" rel="noopener noreferrer"><code>text_decoration_8</code></a> | 把文字装饰线宽度设为八像素。 |
-| <a href="https://tailwindcss.com/docs/text-overflow" target="_blank" rel="noopener noreferrer"><code>text_overflow</code></a> | 设置带类型的文字溢出行为。 |
-| <a href="https://tailwindcss.com/docs/font-feature-settings" target="_blank" rel="noopener noreferrer"><code>font_features</code></a> | 设置 OpenType 字体特性。 |
+| [`font_family`](https://tailwindcss.com/docs/font-family) | 按名称设置字体族。 |
+| [`font_weight`](https://tailwindcss.com/docs/font-weight) | 设置带类型的字重。 |
+| [`italic`](https://tailwindcss.com/docs/font-style) | 使用斜体文字。 |
+| [`text_size`](https://tailwindcss.com/docs/font-size) | 设置带类型的字号。 |
+| [`text_xs`](https://tailwindcss.com/docs/font-size) | 使用特小字号。 |
+| [`text_sm`](https://tailwindcss.com/docs/font-size) | 使用小字号。 |
+| [`text_lg`](https://tailwindcss.com/docs/font-size) | 使用大字号。 |
+| [`text_left`](https://tailwindcss.com/docs/text-align) | 左对齐文字。 |
+| [`text_center`](https://tailwindcss.com/docs/text-align) | 让一行中的文字居中。 |
+| [`text_right`](https://tailwindcss.com/docs/text-align) | 右对齐文字。 |
+| [`line_height`](https://tailwindcss.com/docs/line-height) | 设置带类型的行高。 |
+| [`whitespace_normal`](https://tailwindcss.com/docs/white-space) | 允许文字正常换行。 |
+| [`whitespace_nowrap`](https://tailwindcss.com/docs/white-space) | 阻止文字换行。 |
+| [`text_ellipsis`](https://tailwindcss.com/docs/text-overflow) | 在溢出文字末尾添加省略号。 |
+| [`truncate`](https://tailwindcss.com/docs/text-overflow) | 裁剪单行文字并添加省略号。 |
+| [`line_clamp`](https://tailwindcss.com/docs/line-clamp) | 将文字限制为指定行数。 |
+| [`text_base`](https://tailwindcss.com/docs/font-size) | 使用基础字号。 |
+| [`text_xl`](https://tailwindcss.com/docs/font-size) | 使用特大字号。 |
+| [`text_2xl`](https://tailwindcss.com/docs/font-size) | 使用 2× 大字号。 |
+| [`text_3xl`](https://tailwindcss.com/docs/font-size) | 使用 3× 大字号。 |
+| [`text_align`](https://tailwindcss.com/docs/text-align) | 设置带类型的文字对齐方式。 |
+| [`not_italic`](https://tailwindcss.com/docs/font-style) | 使用非斜体文字。 |
+| [`underline`](https://tailwindcss.com/docs/text-decoration-line) | 添加文字下划线。 |
+| [`line_through`](https://tailwindcss.com/docs/text-decoration-line) | 添加文字删除线。 |
+| [`text_decoration_none`](https://tailwindcss.com/docs/text-decoration-line) | 移除文字装饰线。 |
+| [`text_decoration_color`](https://tailwindcss.com/docs/text-decoration-color) | 设置文字装饰线颜色。 |
+| [`text_decoration_solid`](https://tailwindcss.com/docs/text-decoration-style) | 使用实线文字装饰。 |
+| [`text_decoration_wavy`](https://tailwindcss.com/docs/text-decoration-style) | 使用波浪线文字装饰。 |
+| [`text_decoration_0`](https://tailwindcss.com/docs/text-decoration-thickness) | 把文字装饰线宽度设为零。 |
+| [`text_decoration_1`](https://tailwindcss.com/docs/text-decoration-thickness) | 把文字装饰线宽度设为一像素。 |
+| [`text_decoration_2`](https://tailwindcss.com/docs/text-decoration-thickness) | 把文字装饰线宽度设为两像素。 |
+| [`text_decoration_4`](https://tailwindcss.com/docs/text-decoration-thickness) | 把文字装饰线宽度设为四像素。 |
+| [`text_decoration_8`](https://tailwindcss.com/docs/text-decoration-thickness) | 把文字装饰线宽度设为八像素。 |
+| [`text_overflow`](https://tailwindcss.com/docs/text-overflow) | 设置带类型的文字溢出行为。 |
+| [`font_features`](https://tailwindcss.com/docs/font-feature-settings) | 设置 OpenType 字体特性。 |
 
 ### 效果与光标
 
 | 方法 | 说明 |
 | --- | --- |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_none</code></a> | 移除盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_sm</code></a> | 使用命名的小盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_md</code></a> | 使用命名的中等盒阴影。 |
-| <a href="https://tailwindcss.com/docs/opacity" target="_blank" rel="noopener noreferrer"><code>opacity</code></a> | 用浮点值设置不透明度。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_pointer</code></a> | 悬停时使用指向手形光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_text</code></a> | 悬停时使用文本插入光标。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow</code></a> | 设置带类型的盒阴影列表。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_2xs</code></a> | 使用命名的 2× 特小盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_xs</code></a> | 使用命名的特小盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_lg</code></a> | 使用命名的大盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_xl</code></a> | 使用命名的特大盒阴影。 |
-| <a href="https://tailwindcss.com/docs/box-shadow" target="_blank" rel="noopener noreferrer"><code>shadow_2xl</code></a> | 使用命名的 2× 特大盒阴影。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor</code></a> | 设置带类型的鼠标光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_default</code></a> | 使用默认光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_move</code></a> | 使用移动光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_not_allowed</code></a> | 使用禁止操作光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_context_menu</code></a> | 使用上下文菜单光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_crosshair</code></a> | 使用十字光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_vertical_text</code></a> | 使用竖排文字光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_alias</code></a> | 使用别名光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_copy</code></a> | 使用复制光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_no_drop</code></a> | 使用禁止拖放光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_grab</code></a> | 使用抓取光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_grabbing</code></a> | 使用正在抓取的光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_ew_resize</code></a> | 使用水平调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_ns_resize</code></a> | 使用垂直调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_nesw_resize</code></a> | 使用东北至西南方向调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_nwse_resize</code></a> | 使用西北至东南方向调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_col_resize</code></a> | 使用列宽调整光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_row_resize</code></a> | 使用行高调整光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_n_resize</code></a> | 使用向上调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_e_resize</code></a> | 使用向右调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_s_resize</code></a> | 使用向下调整尺寸光标。 |
-| <a href="https://tailwindcss.com/docs/cursor" target="_blank" rel="noopener noreferrer"><code>cursor_w_resize</code></a> | 使用向左调整尺寸光标。 |
+| [`shadow_none`](https://tailwindcss.com/docs/box-shadow) | 移除盒阴影。 |
+| [`shadow_sm`](https://tailwindcss.com/docs/box-shadow) | 使用命名的小盒阴影。 |
+| [`shadow_md`](https://tailwindcss.com/docs/box-shadow) | 使用命名的中等盒阴影。 |
+| [`opacity`](https://tailwindcss.com/docs/opacity) | 用浮点值设置不透明度。 |
+| [`cursor_pointer`](https://tailwindcss.com/docs/cursor) | 悬停时使用指向手形光标。 |
+| [`cursor_text`](https://tailwindcss.com/docs/cursor) | 悬停时使用文本插入光标。 |
+| [`shadow`](https://tailwindcss.com/docs/box-shadow) | 设置带类型的盒阴影列表。 |
+| [`shadow_2xs`](https://tailwindcss.com/docs/box-shadow) | 使用命名的 2× 特小盒阴影。 |
+| [`shadow_xs`](https://tailwindcss.com/docs/box-shadow) | 使用命名的特小盒阴影。 |
+| [`shadow_lg`](https://tailwindcss.com/docs/box-shadow) | 使用命名的大盒阴影。 |
+| [`shadow_xl`](https://tailwindcss.com/docs/box-shadow) | 使用命名的特大盒阴影。 |
+| [`shadow_2xl`](https://tailwindcss.com/docs/box-shadow) | 使用命名的 2× 特大盒阴影。 |
+| [`cursor`](https://tailwindcss.com/docs/cursor) | 设置带类型的鼠标光标。 |
+| [`cursor_default`](https://tailwindcss.com/docs/cursor) | 使用默认光标。 |
+| [`cursor_move`](https://tailwindcss.com/docs/cursor) | 使用移动光标。 |
+| [`cursor_not_allowed`](https://tailwindcss.com/docs/cursor) | 使用禁止操作光标。 |
+| [`cursor_context_menu`](https://tailwindcss.com/docs/cursor) | 使用上下文菜单光标。 |
+| [`cursor_crosshair`](https://tailwindcss.com/docs/cursor) | 使用十字光标。 |
+| [`cursor_vertical_text`](https://tailwindcss.com/docs/cursor) | 使用竖排文字光标。 |
+| [`cursor_alias`](https://tailwindcss.com/docs/cursor) | 使用别名光标。 |
+| [`cursor_copy`](https://tailwindcss.com/docs/cursor) | 使用复制光标。 |
+| [`cursor_no_drop`](https://tailwindcss.com/docs/cursor) | 使用禁止拖放光标。 |
+| [`cursor_grab`](https://tailwindcss.com/docs/cursor) | 使用抓取光标。 |
+| [`cursor_grabbing`](https://tailwindcss.com/docs/cursor) | 使用正在抓取的光标。 |
+| [`cursor_ew_resize`](https://tailwindcss.com/docs/cursor) | 使用水平调整尺寸光标。 |
+| [`cursor_ns_resize`](https://tailwindcss.com/docs/cursor) | 使用垂直调整尺寸光标。 |
+| [`cursor_nesw_resize`](https://tailwindcss.com/docs/cursor) | 使用东北至西南方向调整尺寸光标。 |
+| [`cursor_nwse_resize`](https://tailwindcss.com/docs/cursor) | 使用西北至东南方向调整尺寸光标。 |
+| [`cursor_col_resize`](https://tailwindcss.com/docs/cursor) | 使用列宽调整光标。 |
+| [`cursor_row_resize`](https://tailwindcss.com/docs/cursor) | 使用行高调整光标。 |
+| [`cursor_n_resize`](https://tailwindcss.com/docs/cursor) | 使用向上调整尺寸光标。 |
+| [`cursor_e_resize`](https://tailwindcss.com/docs/cursor) | 使用向右调整尺寸光标。 |
+| [`cursor_s_resize`](https://tailwindcss.com/docs/cursor) | 使用向下调整尺寸光标。 |
+| [`cursor_w_resize`](https://tailwindcss.com/docs/cursor) | 使用向左调整尺寸光标。 |
 
 ### GPUI 特有方法
 
