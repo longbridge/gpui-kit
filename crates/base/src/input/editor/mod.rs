@@ -338,6 +338,12 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_select_next_occurrence),
+            )
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_select_all_occurrences),
+            )
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_signature_help))
             .on_action(window.listener_for(entity, InputBaseState::on_action_signature_help_next))
             .on_action(

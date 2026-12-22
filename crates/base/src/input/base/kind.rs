@@ -523,6 +523,9 @@ pub struct EditorExtras {
     pub(crate) hover_popover: Option<HoverPopoverState>,
     pub(crate) signature_help: SignatureHelpSession,
     pub(crate) hover_definition: HoverDefinition,
+    /// The words that `SelectNextOccurrence` selected at the carets and their
+    /// matches. While these are the selections, it matches whole words.
+    pub(crate) selected_words: Vec<std::ops::Range<usize>>,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
 
@@ -542,6 +545,7 @@ impl Default for EditorExtras {
             hover_popover: None,
             signature_help: SignatureHelpSession::default(),
             hover_definition: HoverDefinition::default(),
+            selected_words: Vec::new(),
             context_menu_task: Task::ready(Ok(())),
         }
     }

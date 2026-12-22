@@ -1538,3 +1538,42 @@ fn visual_end_does_not_scroll_a_fully_visible_wrapped_editor_row(cx: &mut TestAp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn typing_replaces_the_selected_occurrences(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        KeyBinding,
+        component::input::{SelectAllOccurrences, SelectNextOccurrence},
+    };
+
+    let value = "id ids\nid id";
+    let (handle, state) = editor(cx, "plaintext", value);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let context = Some("Input && mode == editor");
+        cx.bind_keys([
+            KeyBinding::new("f5", SelectNextOccurrence, context),
+            KeyBinding::new("f6", SelectAllOccurrences, context),
+        ]);
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+
+        window.press("f5", cx);
+        window.press("f5", cx);
+        window.input("x", cx);
+        assert_eq!(state.read(cx).value(), "x ids\nx id");
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), value);
+
+        // The selections are the two again, and the next one follows them.
+        window.press("f5", cx);
+        window.input("x", cx);
+        assert_eq!(state.read(cx).value(), "x ids\nx x");
+        window.press("secondary-z", cx);
+        window.press("escape", cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("f6", cx);
+        window.input("a", cx);
+        assert_eq!(state.read(cx).value(), "a ids\na a");
+    })
+    .unwrap();
+}

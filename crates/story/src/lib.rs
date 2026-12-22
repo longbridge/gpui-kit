@@ -270,6 +270,30 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-k", SelectTheme, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-k", SelectTheme, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-d",
+            gpui_kit::component::input::SelectNextOccurrence,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-d",
+            gpui_kit::component::input::SelectNextOccurrence,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-l",
+            gpui_kit::component::input::SelectAllOccurrences,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-l",
+            gpui_kit::component::input::SelectAllOccurrences,
+            Some("Input && mode == editor"),
+        ),
     ]);
 
     cx.on_action(|_: &Quit, cx: &mut App| {

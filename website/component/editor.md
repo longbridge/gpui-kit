@@ -417,6 +417,38 @@ div()
     .child(Editor::new(&this.editor))
 ```
 
+## Selecting occurrences
+
+`SelectNextOccurrence` selects the word at the caret. Each further one adds the
+next match of the selected text as another selection, and goes on from the top
+after the last match. `SelectAllOccurrences` selects every match at once. Typing
+then edits all of them, and Escape goes back to the first selection.
+
+Matches have the same case. A search that starts from a caret takes whole words
+only, while text you selected yourself matches anywhere. A match inside a fold
+opens it. Both actions work in readonly editors too, and neither changes what the
+search panel looks for.
+
+The actions have **no default shortcuts**. Bind them for the editor alone, or
+dispatch them to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::{SelectAllOccurrences, SelectNextOccurrence};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-d", SelectNextOccurrence, EDITOR),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-shift-l", SelectAllOccurrences, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-d", SelectNextOccurrence, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
+]);
+```
+
 ## Decorations
 
 ```rust

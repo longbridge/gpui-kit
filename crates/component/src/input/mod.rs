@@ -49,6 +49,7 @@ pub use gpui_base::input::{
 };
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
+pub use gpui_base::input::{SelectAllOccurrences, SelectNextOccurrence};
 pub use gutter_style::GutterStyle;
 #[doc(hidden)]
 mod editor;
