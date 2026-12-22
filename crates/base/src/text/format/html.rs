@@ -650,13 +650,18 @@ fn parse_node(
             }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
+                let mut before = vec![];
+                consume_paragraph(&mut before, paragraph);
                 let children = consume_children_nodes(node, paragraph, cx);
-                Some(BlockNode::List {
-                    children,
-                    ordered,
-                    start: None,
-                    span: None,
-                })
+                Some(after_text(
+                    before,
+                    BlockNode::List {
+                        children,
+                        ordered,
+                        start: None,
+                        span: None,
+                    },
+                ))
             }
             local_name!("li") => {
                 let mut children = vec![];
@@ -745,11 +750,16 @@ fn parse_node(
                 }
             }
             local_name!("blockquote") => {
+                let mut before = vec![];
+                consume_paragraph(&mut before, paragraph);
                 let children = consume_children_nodes(node, paragraph, cx);
-                Some(BlockNode::Blockquote {
-                    children,
-                    span: None,
-                })
+                Some(after_text(
+                    before,
+                    BlockNode::Blockquote {
+                        children,
+                        span: None,
+                    },
+                ))
             }
             local_name!("pre") => {
                 let mut code = HtmlParagraph::default();
@@ -906,6 +916,21 @@ fn consume_children_nodes(
     children
 }
 
+/// `block`, after the blocks of the text that stands `before` it in the
+/// element around both.
+fn after_text(mut before: Vec<BlockNode>, block: BlockNode) -> BlockNode {
+    if before.is_empty() {
+        return block;
+    }
+    before.push(block);
+    BlockNode::Root {
+        children: before,
+        align: None,
+        indent: false,
+        span: None,
+    }
+}
+
 fn consume_paragraph(children: &mut Vec<BlockNode>, paragraph: &mut HtmlParagraph) {
     if paragraph.content.is_empty() {
         return;
@@ -976,6 +1001,21 @@ mod tests {
             String::from_utf8(cleaned).unwrap(),
             "<p>and <em><code>code</code> <i>italic</i></em> text"
         );
+    }
+
+    #[test]
+    fn test_text_before_a_list_or_a_quote_stays_before_it() {
+        for (html, markdown) in [
+            (
+                "<div>Buy:<ul><li>Milk</li><li>Tea</li></ul>Then rest.</div>",
+                "Buy:\n\n- Milk\n- Tea\n\nThen rest.",
+            ),
+            ("Steps<ol><li>Go</li></ol>", "Steps\n\n1. Go"),
+            ("Before<blockquote>Quote</blockquote>", "Before\n\n> Quote"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
     }
 
     /// The code and language of the one code block `html` parses to.
