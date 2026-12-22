@@ -469,67 +469,156 @@ impl LineItem {
     }
 }
 
-/// What the row queries need while the text is not wrapped: each buffer line is one row.
+/// Most rows in a [`PlainBlock`] made by a scan. An edit rescans the blocks it touches, so this
+/// bounds the work of an edit, while the block list stays a few bytes per thousand rows.
+const PLAIN_BLOCK_ROWS: usize = 1024;
+
+/// Consecutive rows of unwrapped text with their longest line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlainBlock {
+    rows: usize,
+    longest_len: usize,
+    /// First row in the block with `longest_len` bytes, counted from the block start.
+    longest_at: usize,
+}
+
+/// What the row queries need while the text is not wrapped: each buffer line is one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PlainLines {
     rows: usize,
     /// First row with the greatest byte length, as [`LineSummary::longest_row`].
     longest_row: usize,
     longest_len: usize,
+    /// All rows in order, grouped so an edit rescans only the blocks it touches.
+    blocks: Vec<PlainBlock>,
 }
 
 impl PlainLines {
     /// Walk every line of `text`.
     fn scan(text: &Rope) -> Self {
+        let blocks = Self::scan_blocks(text, 0, None).unwrap_or_default();
+        Self::from_blocks(blocks)
+    }
+
+    /// Blocks for the `rows` lines from `start_row` on, or for all of them when `rows` is `None`.
+    /// `None` when the text has fewer lines than asked for.
+    fn scan_blocks(text: &Rope, start_row: usize, rows: Option<usize>) -> Option<Vec<PlainBlock>> {
+        let mut blocks = Vec::new();
+        let mut block = PlainBlock {
+            rows: 0,
+            longest_len: 0,
+            longest_at: 0,
+        };
+        let mut lens = LineLens::new(text, start_row);
+        for _ in 0..rows.unwrap_or(usize::MAX) {
+            let Some(len) = lens.next() else {
+                if rows.is_some() {
+                    return None;
+                }
+                break;
+            };
+            if block.rows == PLAIN_BLOCK_ROWS {
+                blocks.push(block);
+                block = PlainBlock {
+                    rows: 0,
+                    longest_len: 0,
+                    longest_at: 0,
+                };
+            }
+            if block.rows == 0 || len > block.longest_len {
+                block.longest_len = len;
+                block.longest_at = block.rows;
+            }
+            block.rows += 1;
+        }
+        if block.rows > 0 {
+            blocks.push(block);
+        }
+        Some(blocks)
+    }
+
+    fn from_blocks(blocks: Vec<PlainBlock>) -> Self {
         let mut plain = Self {
             rows: 0,
             longest_row: 0,
             longest_len: 0,
+            blocks: Vec::new(),
         };
-        for (row, (_, line)) in LinesFrom::new(text, 0).enumerate() {
-            plain.rows = row + 1;
-            if line.len() > plain.longest_len {
-                plain.longest_len = line.len();
-                plain.longest_row = row;
+        for block in &blocks {
+            // Strictly longer, so a tie keeps the first row.
+            if plain.rows == 0 || block.longest_len > plain.longest_len {
+                plain.longest_len = block.longest_len;
+                plain.longest_row = plain.rows + block.longest_at;
             }
+            plain.rows += block.rows;
         }
+        plain.blocks = blocks;
         plain
     }
 
-    /// Follow edits that leave the longest line alone; `None` when one of them touches it, so the
-    /// text has to be scanned again.
+    /// Follow the edits by rescanning only the blocks they touch. `None` when the edits do not
+    /// fit the blocks, so the text has to be scanned again.
     fn after_splices(
-        self,
+        mut self,
         text: &Rope,
         row_splices: &[(usize, usize, usize, usize)],
     ) -> Option<Self> {
-        let mut shift: isize = 0;
-        for &(old_start, old_end, new_start, new_end) in row_splices {
-            if (old_start..=old_end).contains(&self.longest_row) {
-                return None;
-            }
-            if old_end < self.longest_row {
-                shift += (new_end - new_start) as isize - (old_end - old_start) as isize;
-            }
+        let mut starts = Vec::with_capacity(self.blocks.len());
+        let mut rows = 0;
+        for block in &self.blocks {
+            starts.push(rows);
+            rows += block.rows;
+        }
+        if rows != self.rows {
+            return None;
         }
 
-        let mut next = Self {
-            rows: text.offset_to_point(text.len()).row + 1,
-            longest_row: self.longest_row.checked_add_signed(shift)?,
-            longest_len: self.longest_len,
-        };
-        for &(_, _, new_start, new_end) in row_splices {
-            let lines = LinesFrom::new(text, new_start).take(new_end + 1 - new_start);
-            for (row, (_, line)) in (new_start..).zip(lines) {
-                let longer = line.len() > next.longest_len
-                    || (line.len() == next.longest_len && row < next.longest_row);
-                if longer {
-                    next.longest_len = line.len();
-                    next.longest_row = row;
-                }
+        // From the last edit back: rows before an edit keep their old numbers, so the earlier
+        // edits still find their blocks. The touched blocks become one dirty block.
+        let mut dirty = vec![false; self.blocks.len()];
+        for &(old_start, old_end, new_start, new_end) in row_splices.iter().rev() {
+            if old_start > old_end || old_end >= self.rows || new_start > new_end {
+                return None;
             }
+            let first = starts
+                .partition_point(|&start| start <= old_start)
+                .checked_sub(1)?;
+            let last = starts
+                .partition_point(|&start| start <= old_end)
+                .checked_sub(1)?;
+            let old_rows: usize = self.blocks.get(first..=last)?.iter().map(|b| b.rows).sum();
+            let rows =
+                (old_rows + (new_end - new_start + 1)).checked_sub(old_end - old_start + 1)?;
+            let block = PlainBlock {
+                rows,
+                longest_len: 0,
+                longest_at: 0,
+            };
+            self.blocks.splice(first..=last, [block]);
+            dirty.splice(first..=last, [true]);
+            // A block left small by deletions takes in the next one, so blocks do not dwindle.
+            if rows < PLAIN_BLOCK_ROWS / 2 && first + 1 < self.blocks.len() {
+                let absorbed = self.blocks.remove(first + 1);
+                dirty.remove(first + 1);
+                self.blocks[first].rows += absorbed.rows;
+            }
+            starts.truncate(first + 1);
         }
-        Some(next)
+
+        let mut blocks = Vec::with_capacity(self.blocks.len() + 1);
+        let mut row = 0;
+        for (block, dirty) in self.blocks.iter().zip(dirty) {
+            if dirty {
+                blocks.extend(Self::scan_blocks(text, row, Some(block.rows))?);
+            } else {
+                blocks.push(*block);
+            }
+            row += block.rows;
+        }
+        if row != text.offset_to_point(text.len()).row + 1 {
+            return None;
+        }
+        Some(Self::from_blocks(blocks))
     }
 }
 
@@ -734,7 +823,7 @@ impl TextWrapper {
 
     #[inline]
     fn plain_rows(&self) -> usize {
-        self.plain.map_or(0, |plain| plain.rows)
+        self.plain.as_ref().map_or(0, |plain| plain.rows)
     }
 
     /// A number that changes whenever the lines are wrapped again.
@@ -756,7 +845,7 @@ impl TextWrapper {
     #[inline]
     pub(crate) fn longest_row(&self) -> usize {
         if self.is_plain() {
-            return self.plain.map_or(0, |plain| plain.longest_row);
+            return self.plain.as_ref().map_or(0, |plain| plain.longest_row);
         }
         self.lines.summary().longest_row
     }
@@ -1834,12 +1923,11 @@ impl TextWrapper {
     }
 
     /// Replace the rows of sorted, disjoint `(old_start_row, old_end_row, new_start_row, new_end_row)`
-    /// edits while the text is not wrapped. Only the row count and the longest line are kept: the
-    /// longest line moves with the rows before it, and is looked for again only when an edit
-    /// touches it.
+    /// edits while the text is not wrapped. Only the row count and the longest line are kept, per
+    /// block of rows; an edit rescans the blocks it touches.
     fn update_plain(&mut self, changed_text: &Rope, row_splices: &[(usize, usize, usize, usize)]) {
         self.lines = SumTree::new(&());
-        self.plain = Some(match self.plain {
+        self.plain = Some(match self.plain.take() {
             Some(old) => old
                 .after_splices(changed_text, row_splices)
                 .unwrap_or_else(|| PlainLines::scan(changed_text)),
@@ -2029,6 +2117,56 @@ impl<'a> LinesFrom<'a> {
         let start = self.offset;
         self.offset += line.len() + 1;
         (start, line)
+    }
+}
+
+/// Byte lengths of the lines from a row on, without their `\n`, read from the rope chunks without
+/// copying a line that spans chunks. The text after the last `\n` is a line too, even when empty.
+struct LineLens<'a> {
+    chunks: ropey::iter::Chunks<'a>,
+    /// Unread text of the current chunk.
+    rest: &'a str,
+    done: bool,
+}
+
+impl<'a> LineLens<'a> {
+    fn new(text: &'a Rope, row: usize) -> Self {
+        let offset = text.line_start_offset(row);
+        let (mut chunks, chunk_start) = text.chunks_at(offset);
+        let rest = chunks
+            .next()
+            .map_or("", |chunk| &chunk[offset - chunk_start..]);
+        Self {
+            chunks,
+            rest,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for LineLens<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.done {
+            return None;
+        }
+        let mut len = 0;
+        loop {
+            if let Some(newline) = self.rest.find('\n') {
+                self.rest = &self.rest[newline + 1..];
+                return Some(len + newline);
+            }
+            len += self.rest.len();
+            match self.chunks.next() {
+                Some(chunk) => self.rest = chunk,
+                None => {
+                    self.done = true;
+                    self.rest = "";
+                    return Some(len);
+                }
+            }
+        }
     }
 }
 
@@ -2947,6 +3085,67 @@ mod tests {
         wrapper._update(&text, &all, &Rope::new(), &mut |_, _, _| vec![]);
         check(&wrapper, &text);
     }
+    /// Across many blocks, rescanning only the touched blocks gives what a scan of the whole text
+    /// gives, through edits that shrink, grow, split and join lines, the longest one included.
+    #[test]
+    fn unwrapped_blocks_match_a_full_scan() {
+        let lines: Vec<String> = (0..5000).map(|i| "x".repeat((i * 7919) % 97)).collect();
+        let mut text = Rope::from(lines.join("\n").as_str());
+        let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
+        wrapper._update(&text, &(0..text.len()), &text, &mut |_, _, _| vec![]);
+        assert!(wrapper.plain.as_ref().unwrap().blocks.len() > 4);
+
+        let mut seed: u64 = 7;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % bound.max(1)
+        };
+        for step in 0..400 {
+            let (range, new_text) = match step % 4 {
+                // Shrink the longest line, so another one has to be found.
+                0 => {
+                    let row = wrapper.longest_row();
+                    let end = text.line_end_offset(row);
+                    let start = text.line_start_offset(row).max(end.saturating_sub(5));
+                    (start..end, String::new())
+                }
+                // Grow a line.
+                1 => {
+                    let at = text.line_end_offset(next(text.lines_len()));
+                    (at..at, "y".repeat(next(150)))
+                }
+                // Split lines, sometimes many at once.
+                2 => {
+                    let at = text.line_start_offset(next(text.lines_len()));
+                    (at..at, "a\n".repeat(1 + next(3000) * (step % 3)))
+                }
+                // Join lines across a range, sometimes across blocks.
+                _ => {
+                    let start = text.line_start_offset(next(text.lines_len()));
+                    let end = (start + next(20_000)).min(text.len());
+                    (start..end, String::new())
+                }
+            };
+            text.replace(range.clone(), &new_text);
+            wrapper._update(
+                &text,
+                &range,
+                &Rope::from(new_text.as_str()),
+                &mut |_, _, _| vec![],
+            );
+            let plain = wrapper.plain.as_ref().unwrap();
+            let fresh = PlainLines::scan(&text);
+            assert_eq!(
+                (plain.rows, plain.longest_row, plain.longest_len),
+                (fresh.rows, fresh.longest_row, fresh.longest_len),
+                "step {step}"
+            );
+            assert!(plain.blocks.iter().all(|block| block.rows > 0));
+        }
+    }
+
     /// The longest-row summary stays exact when the previously-longest line is shrunk.
     #[test]
     fn test_longest_row_after_shrink() {
