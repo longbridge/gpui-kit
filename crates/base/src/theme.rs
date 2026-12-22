@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use gpui::{App, Global};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,13 +49,19 @@ impl Theme {
 
 /// Access to the active base theme through an application context.
 pub(crate) trait ActiveTheme {
-    fn theme(&self) -> Theme;
+    /// The Base theme, borrowed from the global when one is installed.
+    ///
+    /// Elements read it on every frame, and it holds every token and style,
+    /// so it is not cloned; only the fallback before any theme is installed
+    /// is an owned [`Theme::default`], as in [`Theme::global`].
+    fn theme(&self) -> Cow<'_, Theme>;
 }
 
 impl ActiveTheme for App {
     #[inline(always)]
-    fn theme(&self) -> Theme {
-        Theme::global(self)
+    fn theme(&self) -> Cow<'_, Theme> {
+        self.try_global::<Theme>()
+            .map_or_else(|| Cow::Owned(Theme::default()), Cow::Borrowed)
     }
 }
 
