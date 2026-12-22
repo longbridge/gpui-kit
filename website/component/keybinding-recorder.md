@@ -5,9 +5,9 @@ description: A field that records the next key combination the user presses.
 
 # KeybindingRecorder
 
-A focusable shortcut recorder for keymap settings. It shows the recorded shortcut with [`Kbd`](kbd), or a placeholder when unset, and captures the next key combination together with its modifiers and special keys.
+A focusable shortcut recorder for keymap settings. It shows the recorded shortcut as space-separated [`Kbd`](kbd) tags, or a placeholder when unset, and captures up to two keystrokes together with their modifiers and special keys.
 
-A recorder holds a single `Keystroke`, not a multi-stroke sequence such as `cmd-k cmd-s`. While recording, every non-modifier key — including Tab — is captured. Escape, clicking the field again, or losing focus cancels.
+A recorder holds a sequence of up to two `Keystroke`s, such as `cmd-k cmd-s`. While recording, every non-modifier key — including Tab — appends a stroke. Reaching two strokes, Enter, losing focus, or a short pause after the last stroke commits the sequence; Escape or clicking the field again cancels and keeps the previous value.
 
 ## Import
 
@@ -40,8 +40,10 @@ struct KeymapSettings {
 impl KeymapSettings {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let run = cx.new(|cx| {
-            KeybindingRecorderState::new(window, cx)
-                .default_value(Keystroke::parse("ctrl-r").unwrap())
+            KeybindingRecorderState::new(window, cx).default_value([
+                Keystroke::parse("ctrl-k").unwrap(),
+                Keystroke::parse("ctrl-s").unwrap(),
+            ])
         });
         let _subscriptions = vec![cx.subscribe(&run, |this, _, event, cx| {
             let KeybindingRecorderEvent::Change(binding) = event;
@@ -64,7 +66,7 @@ impl Render for KeymapSettings {
 }
 ```
 
-Clicking the field or pressing Enter/Space while it is focused starts recording. The next non-modifier keystroke replaces the shortcut and emits `KeybindingRecorderEvent::Change(Some(keystroke))`. Escape, blur, or clicking again cancels without changing the bound shortcut. The clear button emits `Change(None)`.
+Clicking the field or pressing Enter/Space while it is focused starts recording. Each non-modifier keystroke appends a stroke, up to two. Reaching two strokes, Enter, losing focus, or a short pause after the last stroke commits the sequence and emits `KeybindingRecorderEvent::Change(Some(strokes))`. Escape or clicking again discards the draft and keeps the previous value. The clear button emits `Change(None)`.
 
 ### Sizes and Disabled State
 
@@ -84,7 +86,7 @@ KeybindingRecorder::new(&state)
     .cleanable(false)
 ```
 
-`cleanable(true)` is the default and shows a clear button when a shortcut is bound and the recorder is enabled. Use `KeybindingRecorderState::set_value` to replace the shortcut without emitting a change event.
+`cleanable(true)` is the default and shows a clear button when a shortcut is bound and the recorder is enabled. Use `KeybindingRecorderState::set_value` with a sequence to replace the shortcut without emitting a change event, or an empty slice to clear it silently.
 
 ## API Reference
 
@@ -95,11 +97,13 @@ KeybindingRecorder::new(&state)
 ### KeybindingRecorderState
 
 - `new(window, cx)` - Create a recorder state with no shortcut bound.
-- `default_value(keystroke)` - Set the initial shortcut without emitting a change event.
-- `value()` - Return the bound shortcut, if any.
-- `set_value(value, cx)` - Replace the shortcut without emitting a change event.
-- `is_recording()` - Whether the recorder is waiting for the next shortcut.
+- `default_value(strokes)` - Set the initial sequence without emitting a change event.
+- `value()` - Return the bound sequence as `&[Keystroke]`, empty when unset.
+- `set_value(strokes, cx)` - Replace the sequence without emitting a change event.
+- `is_recording()` - Whether the recorder is waiting for the next stroke.
 - `clear(cx)` - Clear the shortcut and emit `Change(None)`.
+
+`KeybindingRecorderEvent::Change(Option<Vec<Keystroke>>)` carries `Some(strokes)` when a shortcut is recorded and `None` when it is cleared.
 
 ### KeybindingRecorder
 

@@ -28,7 +28,7 @@ impl super::Story for KeybindingRecorderStory {
     }
 
     fn description() -> &'static str {
-        "Record the next key combination the user presses."
+        "Record a single shortcut or a two-stroke chord."
     }
 
     fn new_view(window: &mut Window, cx: &mut App) -> Entity<impl Render> {
@@ -44,19 +44,26 @@ impl KeybindingRecorderStory {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let empty = cx.new(|cx| KeybindingRecorderState::new(window, cx));
         let bound = cx.new(|cx| {
-            KeybindingRecorderState::new(window, cx)
-                .default_value(Keystroke::parse("cmd-shift-p").unwrap())
+            KeybindingRecorderState::new(window, cx).default_value([
+                Keystroke::parse("cmd-k").unwrap(),
+                Keystroke::parse("cmd-s").unwrap(),
+            ])
         });
         let disabled = cx.new(|cx| {
             KeybindingRecorderState::new(window, cx)
-                .default_value(Keystroke::parse("ctrl-alt-delete").unwrap())
+                .default_value([Keystroke::parse("ctrl-alt-delete").unwrap()])
         });
         let _subscriptions = vec![cx.subscribe(&bound, |this, _, event, cx| {
             let KeybindingRecorderEvent::Change(binding) = event;
             this.last_change = match binding {
                 Some(binding) => {
                     let os = cx.platform_info().os;
-                    format!("Changed to {}", binding.unparse(os)).into()
+                    let text = binding
+                        .iter()
+                        .map(|stroke| stroke.unparse(os))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("Changed to {text}").into()
                 }
                 None => "Cleared".into(),
             };
@@ -94,7 +101,7 @@ impl Render for KeybindingRecorderStory {
             .child(
                 section("Recorder")
                     .description(
-                        "Click a field and press a shortcut. Escape, blur, or clicking again cancels.",
+                        "Click a field and press one or two keystrokes. Enter, blur, or a short pause commits; Escape or clicking again cancels.",
                     )
                     .w(px(560.))
                     .child(
@@ -120,11 +127,11 @@ impl Render for KeybindingRecorderStory {
                                     .items_center()
                                     .justify_between()
                                     .gap_4()
-                                    .child(div().child("Command palette"))
+                                    .child(div().child("Chord"))
                                     .child(
                                         KeybindingRecorder::new(&self.bound)
                                             .with_size(self.size)
-                                            .accessibility_label("Command palette"),
+                                            .accessibility_label("Chord"),
                                     ),
                             )
                             .child(

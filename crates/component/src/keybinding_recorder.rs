@@ -1,5 +1,7 @@
+use std::time::Duration;
+
 use gpui::{
-    App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Half,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Half,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
     Window, div, prelude::FluentBuilder as _, px,
@@ -12,11 +14,16 @@ use crate::{
     StyledExt as _, ThemeStyled as _, kbd::Kbd,
 };
 
+/// Maximum number of strokes recorded in one shortcut sequence.
+const MAX_STROKES: usize = 2;
+/// Pause after the last stroke that commits the recording.
+const STROKE_PAUSE: Duration = Duration::from_millis(1_000);
+
 /// Events emitted by a [`KeybindingRecorderState`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeybindingRecorderEvent {
     /// The recorded shortcut changed. `None` means it was cleared.
-    Change(Option<gpui::Keystroke>),
+    Change(Option<Vec<gpui::Keystroke>>),
 }
 
 /// The state of a [`KeybindingRecorder`].
@@ -25,15 +32,19 @@ pub enum KeybindingRecorderEvent {
 /// application listens for [`KeybindingRecorderEvent::Change`] and renders the
 /// view with [`KeybindingRecorder::new`].
 ///
-/// A recorder holds a single [`Keystroke`], not a multi-stroke sequence. The
-/// recorded value carries the modifiers and key with `key_char` cleared, so it
-/// names the key combination rather than the character the key would type.
-/// While recording, every non-modifier key — including Tab — is captured;
-/// Escape, clicking the field again or losing focus cancels.
+/// A recorder holds a sequence of up to two [`Keystroke`]s, such as
+/// `cmd-k cmd-s`. Each recorded stroke carries the modifiers and key with
+/// `key_char` cleared, so it names the key combination rather than the
+/// character the key would type. While recording, every non-modifier key —
+/// including Tab — appends a stroke. Enter, losing focus, or a short pause
+/// after the last stroke commits the sequence; Escape or clicking the field
+/// again cancels and keeps the previous value.
 pub struct KeybindingRecorderState {
     focus_handle: FocusHandle,
-    binding: Option<gpui::Keystroke>,
+    binding: Vec<gpui::Keystroke>,
+    draft: Vec<gpui::Keystroke>,
     recording: bool,
+    pause_token: u64,
     _blur_subscription: gpui::Subscription,
 }
 
@@ -44,21 +55,23 @@ impl KeybindingRecorderState {
         let blur_subscription = cx.on_blur(&focus_handle, window, Self::on_blur);
         Self {
             focus_handle,
-            binding: None,
+            binding: Vec::new(),
+            draft: Vec::new(),
             recording: false,
+            pause_token: 0,
             _blur_subscription: blur_subscription,
         }
     }
 
     /// Set the initial shortcut without emitting a change event.
-    pub fn default_value(mut self, binding: impl Into<gpui::Keystroke>) -> Self {
-        self.binding = Some(binding.into());
+    pub fn default_value(mut self, binding: impl Into<Vec<gpui::Keystroke>>) -> Self {
+        self.binding = binding.into();
         self
     }
 
-    /// Return the bound shortcut, if any.
-    pub fn value(&self) -> Option<&gpui::Keystroke> {
-        self.binding.as_ref()
+    /// Return the bound shortcut sequence, empty when no shortcut is bound.
+    pub fn value(&self) -> &[gpui::Keystroke] {
+        &self.binding
     }
 
     /// Whether the recorder is waiting for the next shortcut.
@@ -67,16 +80,17 @@ impl KeybindingRecorderState {
     }
 
     /// Replace the shortcut without emitting a change event.
-    pub fn set_value(&mut self, value: Option<gpui::Keystroke>, cx: &mut Context<Self>) {
-        self.binding = value;
-        self.recording = false;
+    pub fn set_value(&mut self, value: impl Into<Vec<gpui::Keystroke>>, cx: &mut Context<Self>) {
+        self.binding = value.into();
+        self.stop_recording();
         cx.notify();
     }
 
     /// Clear the shortcut and emit [`KeybindingRecorderEvent::Change`].
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.recording = false;
-        if self.binding.take().is_some() {
+        self.stop_recording();
+        if !self.binding.is_empty() {
+            self.binding.clear();
             cx.emit(KeybindingRecorderEvent::Change(None));
         }
         cx.notify();
@@ -88,6 +102,8 @@ impl KeybindingRecorderState {
             return;
         }
         self.recording = true;
+        self.draft.clear();
+        self.bump_pause_token();
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -95,13 +111,41 @@ impl KeybindingRecorderState {
     /// Stop recording without changing the bound shortcut.
     pub(crate) fn cancel_recording(&mut self, cx: &mut Context<Self>) {
         if self.recording {
-            self.recording = false;
+            self.stop_recording();
             cx.notify();
         }
     }
 
+    fn stop_recording(&mut self) {
+        self.recording = false;
+        self.draft.clear();
+        self.bump_pause_token();
+    }
+
+    fn bump_pause_token(&mut self) {
+        self.pause_token = self.pause_token.wrapping_add(1);
+    }
+
+    fn finish_recording(&mut self, cx: &mut Context<Self>) {
+        if !self.recording {
+            return;
+        }
+        self.recording = false;
+        self.bump_pause_token();
+        let draft = std::mem::take(&mut self.draft);
+        if !draft.is_empty() && self.binding != draft {
+            self.binding = draft;
+            cx.emit(KeybindingRecorderEvent::Change(Some(self.binding.clone())));
+        }
+        cx.notify();
+    }
+
+    fn draft(&self) -> &[gpui::Keystroke] {
+        &self.draft
+    }
+
     fn on_blur(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_recording(cx);
+        self.finish_recording(cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -125,12 +169,24 @@ impl KeybindingRecorderState {
             return;
         }
 
+        if keystroke.key == "enter" && !keystroke.modifiers.modified() {
+            window.prevent_default();
+            cx.stop_propagation();
+            self.finish_recording(cx);
+            return;
+        }
+
         if is_modifier_key(keystroke) {
             // Modifier-only presses describe the shortcut being built, not a
             // shortcut of their own. Keep recording and consume the press so
-            // ancestors do not react to it.
+            // ancestors do not react to it. A modifier held while starting the
+            // next chord must not let the pause timer commit the strokes
+            // already recorded.
             window.prevent_default();
             cx.stop_propagation();
+            if !self.draft.is_empty() {
+                self.bump_pause_token();
+            }
             return;
         }
 
@@ -141,14 +197,23 @@ impl KeybindingRecorderState {
             key: keystroke.key.clone(),
             key_char: None,
         };
-        if self.binding.as_ref() == Some(&recorded) {
-            self.recording = false;
-            cx.notify();
+        self.draft.push(recorded);
+        if self.draft.len() >= MAX_STROKES {
+            self.finish_recording(cx);
             return;
         }
-        self.binding = Some(recorded.clone());
-        self.recording = false;
-        cx.emit(KeybindingRecorderEvent::Change(Some(recorded)));
+
+        self.bump_pause_token();
+        let token = self.pause_token;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STROKE_PAUSE).await;
+            _ = this.update(cx, |state, cx| {
+                if state.recording && state.pause_token == token {
+                    state.finish_recording(cx);
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -190,8 +255,10 @@ impl Render for KeybindingRecorderState {
 /// A shortcut recorder element.
 ///
 /// Clicking the control or pressing Enter/Space while it is focused starts
-/// recording. The next non-modifier keystroke replaces the shortcut, Escape or
-/// losing focus cancels, and the clear button (or [`KeybindingRecorderState::clear`])
+/// recording. Each non-modifier keystroke appends to a sequence of up to two
+/// strokes; reaching two strokes, Enter, losing focus, or a short pause after
+/// the last stroke commits it. Escape or clicking again cancels and keeps the
+/// previous value, and the clear button (or [`KeybindingRecorderState::clear`])
 /// clears it.
 #[derive(IntoElement)]
 pub struct KeybindingRecorder {
@@ -284,7 +351,8 @@ impl RenderOnce for KeybindingRecorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
         let recording = state.is_recording();
-        let binding = state.value().cloned();
+        let binding = state.value().to_vec();
+        let draft = state.draft().to_vec();
         let focus_handle = state.focus_handle(cx);
         let focused = focus_handle.is_focused(window) && !self.disabled;
         let disabled = self.disabled;
@@ -305,12 +373,22 @@ impl RenderOnce for KeybindingRecorder {
         };
 
         let status = if recording {
-            div()
-                .text_color(cx.theme().primary)
-                .child(t!("KeybindingRecorder.PressKeys").to_string())
-                .into_any_element()
-        } else if let Some(binding) = binding.clone() {
-            Kbd::new(binding).into_any_element()
+            if draft.is_empty() {
+                div()
+                    .text_color(cx.theme().primary)
+                    .child(t!("KeybindingRecorder.PressKeys").to_string())
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(render_strokes(&draft))
+                    .child(div().text_color(cx.theme().primary).child("…"))
+                    .into_any_element()
+            }
+        } else if !binding.is_empty() {
+            render_strokes(&binding)
         } else {
             let placeholder = self
                 .placeholder
@@ -323,37 +401,52 @@ impl RenderOnce for KeybindingRecorder {
         };
 
         let accessibility_label = self.accessibility_label.or_else(|| {
-            binding
-                .as_ref()
-                .map(|binding| binding.unparse(cx.platform_info().os).into())
+            let strokes = if recording && !draft.is_empty() {
+                &draft
+            } else {
+                &binding
+            };
+            if strokes.is_empty() {
+                return None;
+            }
+            let os = cx.platform_info().os;
+            Some(
+                strokes
+                    .iter()
+                    .map(|stroke| stroke.unparse(os))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into(),
+            )
         });
         let clear_state = self.state.clone();
         let muted = cx.theme().tokens.muted;
-        let clear_button = (cleanable && !disabled && !recording && binding.is_some()).then(|| {
-            div()
-                .id("keybinding-recorder-clear")
-                .debug_selector(|| "keybinding-recorder-clear".into())
-                .role(Role::Button)
-                .aria_label(t!("KeybindingRecorder.Clear").to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.))
-                .rounded(cx.theme().radius.half())
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(move |this| this.bg(muted))
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    clear_state.update(cx, |state, cx| state.clear(cx));
-                })
-                .child(Icon::new(IconName::Close).with_size(Size::Small))
-        });
+        let clear_button =
+            (cleanable && !disabled && !recording && !binding.is_empty()).then(|| {
+                div()
+                    .id("keybinding-recorder-clear")
+                    .debug_selector(|| "keybinding-recorder-clear".into())
+                    .role(Role::Button)
+                    .aria_label(t!("KeybindingRecorder.Clear").to_string())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.))
+                    .rounded(cx.theme().radius.half())
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(move |this| this.bg(muted))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        clear_state.update(cx, |state, cx| state.clear(cx));
+                    })
+                    .child(Icon::new(IconName::Close).with_size(Size::Small))
+            });
 
         let state = self.state.clone();
         div()
@@ -410,6 +503,17 @@ impl RenderOnce for KeybindingRecorder {
     }
 }
 
+fn render_strokes(strokes: &[gpui::Keystroke]) -> AnyElement {
+    let mut row = div().flex().items_center();
+    for (index, stroke) in strokes.iter().enumerate() {
+        if index > 0 {
+            row = row.child(div().child(" "));
+        }
+        row = row.child(Kbd::new(stroke.clone()));
+    }
+    row.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -443,10 +547,10 @@ mod tests {
     ) -> (
         &mut VisualTestContext,
         Entity<KeybindingRecorderState>,
-        Rc<RefCell<Vec<Option<Keystroke>>>>,
+        Rc<RefCell<Vec<Option<Vec<Keystroke>>>>>,
     ) {
         cx.update(crate::init);
-        let changes: Rc<RefCell<Vec<Option<Keystroke>>>> = Rc::default();
+        let changes: Rc<RefCell<Vec<Option<Vec<Keystroke>>>>> = Rc::default();
         let state_slot: Rc<RefCell<Option<Entity<KeybindingRecorderState>>>> = Rc::default();
         let changes_for_window = changes.clone();
         let state_slot_for_window = state_slot.clone();
@@ -464,7 +568,11 @@ mod tests {
                 disabled,
             }
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
         let state = state_slot.borrow().clone().expect("state");
         (cx, state, changes)
     }
@@ -480,39 +588,140 @@ mod tests {
         cx.simulate_event(KeyUpEvent { keystroke });
     }
 
+    fn wait_pause(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(STROKE_PAUSE);
+        cx.run_until_parked();
+    }
+
+    fn keys(keys: &[&'static str]) -> Vec<Keystroke> {
+        keys.iter()
+            .map(|key| Keystroke::parse(key).unwrap())
+            .collect()
+    }
+
     #[gpui::test]
-    fn clicking_and_pressing_a_shortcut_records_and_emits_change(cx: &mut TestAppContext) {
+    fn clicking_and_pressing_a_shortcut_records_after_the_pause(cx: &mut TestAppContext) {
         let (cx, state, changes) = harness(cx, false);
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert!(cx.read(|cx| state.read(cx).is_recording()));
 
         press_key(cx, "ctrl-k");
+        assert!(cx.read(|cx| state.read(cx).is_recording()));
+        assert!(cx.read(|cx| state.read(cx).value().is_empty()));
+        assert!(changes.borrow().is_empty());
+
+        wait_pause(cx);
         assert!(!cx.read(|cx| state.read(cx).is_recording()));
-        let binding = cx.read(|cx| state.read(cx).value().cloned());
-        assert_eq!(binding, Some(Keystroke::parse("ctrl-k").unwrap()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).value().to_vec()),
+            keys(&["ctrl-k"])
+        );
+        assert_eq!(*changes.borrow(), vec![Some(keys(&["ctrl-k"]))]);
+    }
+
+    #[gpui::test]
+    fn two_stroke_chord_records_and_commits_at_the_cap(cx: &mut TestAppContext) {
+        let (cx, state, changes) = harness(cx, false);
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-k");
+        assert!(cx.read(|cx| state.read(cx).is_recording()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).draft().to_vec()),
+            keys(&["ctrl-k"])
+        );
+
+        press_key(cx, "ctrl-s");
+        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+        let expected = keys(&["ctrl-k", "ctrl-s"]);
+        assert_eq!(cx.read(|cx| state.read(cx).value().to_vec()), expected);
+        assert_eq!(*changes.borrow(), vec![Some(expected)]);
+    }
+
+    #[gpui::test]
+    fn enter_and_blur_finish_while_escape_and_click_again_cancel(cx: &mut TestAppContext) {
+        let (cx, state, changes) = harness(cx, false);
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value([Keystroke::parse("ctrl-j").unwrap()], cx);
+            });
+        });
+
+        // Enter commits the pending sequence.
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-k");
+        press_key(cx, "enter");
+        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).value().to_vec()),
+            keys(&["ctrl-k"])
+        );
+        assert_eq!(*changes.borrow(), vec![Some(keys(&["ctrl-k"]))]);
+
+        // Escape discards the draft and keeps the previous sequence.
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-s");
+        press_key(cx, "escape");
+        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).value().to_vec()),
+            keys(&["ctrl-k"])
+        );
+        assert_eq!(*changes.borrow(), vec![Some(keys(&["ctrl-k"]))]);
+
+        // Clicking the field again also cancels without firing Change.
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-l");
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).value().to_vec()),
+            keys(&["ctrl-k"])
+        );
+        assert_eq!(*changes.borrow(), vec![Some(keys(&["ctrl-k"]))]);
+
+        // Losing focus commits the draft.
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-s");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.update(|window, cx| state.read(cx).focus_handle.is_focused(window)));
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+        assert_eq!(
+            cx.read(|cx| state.read(cx).value().to_vec()),
+            keys(&["ctrl-s"])
+        );
         assert_eq!(
             *changes.borrow(),
-            vec![Some(Keystroke::parse("ctrl-k").unwrap())]
+            vec![Some(keys(&["ctrl-k"])), Some(keys(&["ctrl-s"]))]
         );
     }
 
     #[gpui::test]
-    fn escape_and_blur_cancel_and_modifier_keys_stay_recording(cx: &mut TestAppContext) {
+    fn modifier_keys_stay_recording_and_cancel_the_pending_pause(cx: &mut TestAppContext) {
         let (cx, state, changes) = harness(cx, false);
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         press_key(cx, "ctrl");
         assert!(cx.read(|cx| state.read(cx).is_recording()));
-        press_key(cx, "escape");
-        assert!(!cx.read(|cx| state.read(cx).is_recording()));
+
+        press_key(cx, "ctrl-k");
+        assert!(cx.read(|cx| state.read(cx).is_recording()));
+
+        // Starting the next chord with a modifier keeps the draft open even
+        // past the pause after the first stroke.
+        press_key(cx, "ctrl");
+        wait_pause(cx);
+        assert!(cx.read(|cx| state.read(cx).is_recording()));
         assert!(changes.borrow().is_empty());
 
-        // Clicking again while recording cancels without recording a shortcut.
-        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
-        assert!(cx.read(|cx| state.read(cx).is_recording()));
-        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        press_key(cx, "ctrl-s");
         assert!(!cx.read(|cx| state.read(cx).is_recording()));
-        assert!(changes.borrow().is_empty());
-        assert!(cx.read(|cx| state.read(cx).value().is_none()));
+        let expected = keys(&["ctrl-k", "ctrl-s"]);
+        assert_eq!(cx.read(|cx| state.read(cx).value().to_vec()), expected);
+        assert_eq!(*changes.borrow(), vec![Some(expected)]);
     }
 
     #[gpui::test]
@@ -520,7 +729,7 @@ mod tests {
         let (cx, state, changes) = harness(cx, false);
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
-                state.set_value(Some(Keystroke::parse("ctrl-k").unwrap()), cx);
+                state.set_value([Keystroke::parse("ctrl-k").unwrap()], cx);
             });
             window.draw(cx).clear(cx);
         });
@@ -530,7 +739,7 @@ mod tests {
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(*changes.borrow(), vec![None]);
-        assert!(cx.read(|cx| state.read(cx).value().is_none()));
+        assert!(cx.read(|cx| state.read(cx).value().is_empty()));
         assert!(cx.read(|cx| !state.read(cx).is_recording()));
 
         let (cx, state, changes) = harness(cx, true);
