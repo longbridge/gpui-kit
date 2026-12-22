@@ -404,13 +404,17 @@ fn a_source_copy_quotes_the_selection_under_the_marker(cx: &mut TestAppContext) 
             };
             for (from, to, copied) in [
                 ("mid", "mid", in_one_block),
-                ("first", "last", "> [!summary]\n> first *em*\n> mid\n> last"),
+                (
+                    "first",
+                    "last",
+                    "> [!summary]\n> first *em*\n>\n> mid\n>\n> last",
+                ),
                 (
                     "before",
                     "last",
-                    "before\n\n> [!summary]\n> first *em*\n> mid\n> last",
+                    "before\n\n> [!summary]\n> first *em*\n>\n> mid\n>\n> last",
                 ),
-                ("mid", "after", "> [!summary]\n> mid\n> last\n\nafter"),
+                ("mid", "after", "> [!summary]\n> mid\n>\n> last\n\nafter"),
                 ("before", "after", &source),
             ] {
                 assert_eq!(
