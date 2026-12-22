@@ -71,6 +71,7 @@ pub mod history;
 pub mod hover_card;
 pub mod input;
 pub mod kbd;
+pub mod keybinding_recorder;
 pub mod label;
 pub mod link;
 pub mod list;
