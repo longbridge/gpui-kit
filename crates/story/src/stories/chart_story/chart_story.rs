@@ -444,6 +444,7 @@ enum ChartCard {
     BarGradientRight,
     BarGradientPerBar,
     BarGradientDiagonal,
+    LineMultiple,
     Line,
     LineLinear,
     LineStepAfter,
@@ -1101,6 +1102,34 @@ impl ChartCard {
                     )
                     .note("One diagonal gradient across all bars")
             }
+            Self::LineMultiple => {
+                let light = cx.theme().chart_1;
+                let days: Vec<_> = data.daily_devices.iter().take(30).cloned().collect();
+                Card::new("Visitors by Device", "April 2025")
+                    .legend(deep, "Desktop")
+                    .legend(accent, "Mobile")
+                    .legend(light, "Tablet")
+                    .trend(
+                        windowed_change(days.iter().map(|d| d.desktop + d.mobile + d.tablet), 7),
+                        "this week",
+                    )
+                    .chart(
+                        LineChart::new(days)
+                            .x(|d| d.date.clone())
+                            .y(|d| d.desktop)
+                            .stroke(deep)
+                            .name("Desktop")
+                            .y(|d| d.mobile)
+                            .stroke(accent)
+                            .name("Mobile")
+                            .y(|d| d.tablet)
+                            .stroke(light)
+                            .name("Tablet")
+                            .tick_margin(4)
+                            .id("line-chart-multiple"),
+                    )
+                    .note("One line per series, sharing the axes and the tooltip")
+            }
             Self::Line => Card::new("Monthly Recurring Revenue", "2025")
                 .chart(
                     LineChart::new(data.metrics.clone())
@@ -1623,7 +1652,8 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
             BarGradientPerBar,
             BarGradientDiagonal,
         ]),
-        ChartSection::after_rule([Line, LineLinear, LineStepAfter, LineDots]),
+        ChartSection::after_rule([LineMultiple]),
+        ChartSection::new([Line, LineLinear, LineStepAfter, LineDots]),
         ChartSection::after_rule([Area, AreaLinear, AreaGradient, AreaInProgress]),
         ChartSection::after_rule([
             Candlestick,

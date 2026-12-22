@@ -19,8 +19,25 @@ use crate::{
 use super::{
     AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, TooltipContent, ValueExtent,
     axis_point_count, build_point_x_labels, caller_id, labeled_items, pinned_plot_mask,
-    point_range, point_value_scale, reveal_mask,
+    point_range, point_value_scale, reveal_mask, series_color,
 };
+
+/// One line of the chart.
+struct LineSeries<T, Y> {
+    y: Option<Rc<dyn Fn(&T) -> Y>>,
+    stroke: Option<Hsla>,
+    name: Option<SharedString>,
+}
+
+impl<T, Y> Default for LineSeries<T, Y> {
+    fn default() -> Self {
+        Self {
+            y: None,
+            stroke: None,
+            name: None,
+        }
+    }
+}
 
 #[derive(IntoPlot)]
 pub struct LineChart<T, X, Y>
@@ -31,8 +48,8 @@ where
 {
     data: Vec<T>,
     x: Option<Rc<dyn Fn(&T) -> X>>,
-    y: Option<Rc<dyn Fn(&T) -> Y>>,
-    stroke: Option<Hsla>,
+    /// Never empty: the last one takes the settings that follow its `y`.
+    series: Vec<LineSeries<T, Y>>,
     curve: Curve,
     dot: bool,
     tick_margin: usize,
@@ -45,7 +62,6 @@ where
     accessibility_label: Option<SharedString>,
     interactive: bool,
     appear: ChartAppear,
-    name: Option<SharedString>,
     tooltip_content: TooltipContent<T>,
 }
 
@@ -61,11 +77,10 @@ where
     {
         Self {
             data: data.into_iter().collect(),
-            stroke: None,
+            series: vec![LineSeries::default()],
             curve: Default::default(),
             dot: false,
             x: None,
-            y: None,
             tick_margin: 1,
             x_axis: true,
             grid: true,
@@ -76,7 +91,6 @@ where
             accessibility_label: None,
             interactive: true,
             appear: ChartAppear::default(),
-            name: None,
             tooltip_content: TooltipContent::default(),
         }
     }
@@ -136,9 +150,12 @@ where
         self
     }
 
-    /// Set the series name shown in the hover tooltip row (e.g. "Desktop").
+    /// Set the name of the most recently added series, shown in its tooltip row.
+    ///
+    /// Call after the matching [`y`](Self::y)
+    /// (e.g. `.y(..).stroke(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
+        self.last_series().name = Some(name.into());
         self
     }
 
@@ -148,15 +165,16 @@ where
         self
     }
 
-    /// Set the text of the tooltip row's value; the raw number by default.
+    /// Set the text of a tooltip row's value; the raw number by default.
     ///
-    /// The closure receives the datum and the value the row reads.
+    /// The closure receives the datum and the value the row reads, for the row
+    /// of every series.
     pub fn tooltip_value(mut self, value: impl Fn(&T, f64) -> SharedString + 'static) -> Self {
         self.tooltip_content.set_value(move |d, _, v| value(d, v));
         self
     }
 
-    /// Color the tooltip row's value, such as green or red by its sign; the
+    /// Color a tooltip row's value, such as green or red by its sign; the
     /// tooltip's text color by default.
     ///
     /// The closure receives the same arguments as
@@ -192,14 +210,28 @@ where
         self
     }
 
+    /// Add a series: a line through the value `y` gives each datum.
+    ///
+    /// Call again for more lines, such as `.y(..).name("Desktop")` and then
+    /// `.y(..).name("Mobile")`. They share the axes and the hover tooltip.
     pub fn y(mut self, y: impl Fn(&T) -> Y + 'static) -> Self {
-        self.y = Some(Rc::new(y));
+        if self.last_series().y.is_some() {
+            self.series.push(LineSeries::default());
+        }
+        self.last_series().y = Some(Rc::new(y));
         self
     }
 
+    /// Set the stroke color of the most recently added series.
+    ///
+    /// Defaults to the theme chart colors, cycled per series.
     pub fn stroke(mut self, stroke: impl Into<Hsla>) -> Self {
-        self.stroke = Some(stroke.into());
+        self.last_series().stroke = Some(stroke.into());
         self
+    }
+
+    fn last_series(&mut self) -> &mut LineSeries<T, Y> {
+        self.series.last_mut().expect("never empty")
     }
 
     pub fn natural(mut self) -> Self {
@@ -359,7 +391,11 @@ where
         &self,
         bounds: Bounds<Pixels>,
     ) -> Option<(ScalePoint<X>, ScaleLinear<Y>, ValueExtent)> {
-        let (x_fn, y_fn) = (self.x.as_ref()?, self.y.as_ref()?);
+        let x_fn = self.x.as_ref()?;
+        let y_fns: Vec<_> = self.series.iter().filter_map(|s| s.y.as_ref()).collect();
+        if y_fns.is_empty() {
+            return None;
+        }
 
         let width = bounds.size.width.as_f32();
         let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
@@ -376,13 +412,35 @@ where
             ),
         );
         let (y, extent) = point_value_scale(
-            self.data.iter().map(|v| y_fn(v)),
+            self.data
+                .iter()
+                .flat_map(|v| y_fns.iter().map(|y_fn| y_fn(v))),
             self.y_domain,
             height,
             self.axes.y_padding,
         );
 
         Some((x, y, extent))
+    }
+
+    /// The values of datum `d` that have a position on `y`: the index of the
+    /// series, the value, and the position.
+    fn points_at(&self, d: &T, y: &ScaleLinear<Y>) -> Vec<(usize, Y, f32)> {
+        self.series
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, series)| {
+                let value = series.y.as_ref()?(d);
+                Some((ix, value, finite_tick(y, value)?))
+            })
+            .collect()
+    }
+
+    /// The stroke color of the series at `ix`, set or default.
+    fn series_stroke(&self, ix: usize, cx: &App) -> Hsla {
+        self.series[ix]
+            .stroke
+            .unwrap_or_else(|| series_color(ix, cx))
     }
 }
 
@@ -413,7 +471,7 @@ where
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let (Some(x_fn), Some(y_fn)) = (self.x.as_ref(), self.y.as_ref()) else {
+        let Some(x_fn) = self.x.as_ref() else {
             return;
         };
         let Some((x, y, extent)) = self.scales(bounds) else {
@@ -459,35 +517,44 @@ where
             self.axes.paint_grid(bounds, height, window, cx);
         }
 
-        // Draw line
-        let stroke = self.stroke.unwrap_or(cx.theme().chart_2);
-        // The x domain holds one entry per datum, so a point's x is its index's
-        // tick; looking its value up in the domain would make each paint O(n^2).
-        let y_fn = y_fn.clone();
-        let mut line = Line::new()
-            .data(self.data.iter().enumerate())
-            .x(move |(i, _)| x.tick_at(*i))
-            .y(move |(_, d)| finite_tick(&y, y_fn(d)))
-            .stroke(stroke)
-            .curve(self.curve)
-            .stroke_width(2.);
+        // Draw lines
+        let (x, y) = (Rc::new(x), Rc::new(y));
+        let lines = self.series.iter().enumerate().filter_map(|(ix, series)| {
+            let y_fn = series.y.clone()?;
+            let stroke = self.series_stroke(ix, cx);
+            let (x, y) = (x.clone(), y.clone());
+            // The x domain holds one entry per datum, so a point's x is its index's
+            // tick; looking its value up in the domain would make each paint O(n^2).
+            let line = Line::new()
+                .data(self.data.iter().enumerate())
+                .x(move |(i, _)| x.tick_at(*i))
+                .y(move |(_, d)| finite_tick(&y, y_fn(d)))
+                .stroke(stroke)
+                .curve(self.curve)
+                .stroke_width(2.);
 
-        if self.dot {
-            line = line.dot().dot_size(8.).dot_fill(stroke);
-        }
+            Some(if self.dot {
+                line.dot().dot_size(8.).dot_fill(stroke)
+            } else {
+                line
+            })
+        });
+        let lines: Vec<_> = lines.collect();
 
         let mask = self
             .y_domain
             .is_some()
             .then(|| pinned_plot_mask(bounds, height));
-        // The line draws in from the left under a mask, so its shape, and the
-        // cached path, stay the same on every frame of the appear.
+        // The lines draw in from the left under a mask, so their shapes, and the
+        // cached paths, stay the same on every frame of the appear.
         let reveal = reveal_mask(bounds, left, self.appear.get().progress());
         window.with_content_mask(mask, |window| {
             window.with_content_mask(reveal, |window| {
                 let caches = PathCaches::for_paint("line", window, cx);
                 caches.update(cx, |caches, _| {
-                    line.paint_cached(&bounds, caches.slot(0), window);
+                    for (ix, line) in lines.iter().enumerate() {
+                        line.paint_cached(&bounds, caches.slot(ix), window);
+                    }
                 });
             });
         });
@@ -523,7 +590,6 @@ where
         bounds: Bounds<Pixels>,
         _cx: &App,
     ) -> Option<TooltipState> {
-        let y_fn = self.y.as_ref()?;
         let (x, y, _) = self.scales(bounds)?;
 
         // Ignore the x-axis label gutter so hovering the labels doesn't show a tooltip.
@@ -537,12 +603,21 @@ where
         let index = x.nearest_index(position.x.as_f32());
         let d = self.data.get(index)?;
         let x_tick = x.tick_at(index)?;
-        let y_tick = finite_tick(&y, y_fn(d))?;
+
+        // One dot per series that has a value at the hovered x.
+        let dots: Vec<_> = self
+            .points_at(d, &y)
+            .into_iter()
+            .map(|(_, _, tick)| point(px(x_tick), px(tick)))
+            .collect();
+        if dots.is_empty() {
+            return None;
+        }
 
         Some(TooltipState::new(
             index,
             point(px(x_tick), position.y),
-            vec![point(px(x_tick), px(y_tick))],
+            dots,
         ))
     }
 
@@ -554,13 +629,15 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (x_fn, y_fn) = (self.x.as_ref()?, self.y.as_ref()?);
+        let x_fn = self.x.as_ref()?;
         let d = self.data.get(state.index)?;
-        let stroke = self.stroke.unwrap_or(cx.theme().chart_2);
-        let name = self.name.clone().unwrap_or_default();
-        let dot = *state.dots.first()?;
+        let (_, y, _) = self.scales(bounds)?;
+        // The same series, in the same order, as the dots of `state`.
+        let points = self.points_at(d, &y);
+        let dot_stroke = cx.theme().background;
+        let color = |ix: usize| self.series_stroke(ix, cx);
 
-        // Follow the cursor; the crosshair and dot glide to the data point.
+        // Follow the cursor; the crosshair and dots glide to the data point.
         let tooltip = Tooltip::new(cursor, bounds.size)
             .gap(px(8.))
             // Confine the crosshair to the plot area so it doesn't cross the x-axis.
@@ -568,22 +645,26 @@ where
                 CrossLine::new(state.cross_line)
                     .height(bounds.size.height.as_f32() - if self.x_axis { AXIS_GAP } else { 0. }),
             )
-            .dots(Some(
-                Dot::new(dot)
+            .dots(state.dots.iter().zip(&points).map(|(dot, (ix, _, _))| {
+                Dot::new(*dot)
                     .size(HOVER_DOT_SIZE)
                     .halo(HOVER_HALO_SIZE)
-                    .stroke(cx.theme().background)
-                    .fill(stroke),
-            ));
+                    .stroke(dot_stroke)
+                    .fill(color(*ix))
+            }));
 
-        let tooltip = self.tooltip_content.apply(
-            tooltip,
-            d,
-            || Some(x_fn(d).into()),
-            || Some([(stroke, name, y_fn(d).to_f64()?)]),
-            window,
-            cx,
-        )?;
+        // One row per series: swatch + label + value.
+        let rows: Option<Vec<_>> = points
+            .iter()
+            .map(|(ix, value, _)| {
+                let name = self.series[*ix].name.clone().unwrap_or_default();
+                Some((color(*ix), name, value.to_f64()?))
+            })
+            .collect();
+
+        let tooltip =
+            self.tooltip_content
+                .apply(tooltip, d, || Some(x_fn(d).into()), || rows, window, cx)?;
 
         Some(tooltip.into_any_element())
     }
@@ -594,7 +675,7 @@ mod tests {
     use gpui::{Bounds, point, px, size};
 
     use super::LineChart;
-    use crate::plot::scale::Scale;
+    use crate::{ActiveTheme as _, plot::scale::Scale};
 
     #[test]
     fn test_f32_values_scale_like_f64() {
@@ -614,6 +695,58 @@ mod tests {
             .1;
         assert_eq!(y.tick(&4.), y64.tick(&4.));
         assert_eq!(y.tick(&0.), y64.tick(&0.));
+    }
+
+    fn bounds() -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(0.), px(0.)), size(px(100.), px(50.)))
+    }
+
+    #[test]
+    fn every_series_fits_the_scales() {
+        let chart = LineChart::new([(1., 40.), (-5., 2.)])
+            .x(|d| d.0.to_string())
+            .y(|d| d.0)
+            .y(|d| d.1)
+            .x_axis(false)
+            .y_padding(0., 0.);
+        let (_, y, _) = chart.scales(bounds()).unwrap();
+        assert_eq!(y.tick(&40.), Some(0.));
+        assert_eq!(y.tick(&-5.), Some(50.));
+    }
+
+    #[gpui::test]
+    fn settings_belong_to_the_series_before_them(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (red, blue) = (gpui::red(), gpui::blue());
+        let chart = LineChart::<f64, String, f64>::new([1.])
+            .stroke(red)
+            .y(|v| *v)
+            .name("a")
+            .y(|v| *v)
+            .y(|v| *v)
+            .name("c")
+            .stroke(red)
+            .stroke(blue);
+        let names: Vec<_> = chart.series.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, [Some("a".into()), None, Some("c".into())]);
+        cx.update(|cx| {
+            let strokes = [0, 1, 2].map(|ix| chart.series_stroke(ix, cx));
+            assert_eq!(strokes, [red, cx.theme().chart_4, blue]);
+        });
+    }
+
+    #[test]
+    fn a_series_without_a_value_has_no_point() {
+        let data = [(1., f64::NAN, 3.)];
+        let chart = LineChart::new(data)
+            .x(|d| d.0.to_string())
+            .y(|d| d.0)
+            .y(|d| d.1)
+            .y(|d| d.2);
+        let (_, y, _) = chart.scales(bounds()).unwrap();
+        let points = chart.points_at(&data[0], &y);
+        let points: Vec<_> = points.iter().map(|(ix, value, _)| (*ix, *value)).collect();
+        assert_eq!(points, [(0, 1.), (2, 3.)]);
     }
 
     /// A NaN or infinite value has no finite position on the scale: it is

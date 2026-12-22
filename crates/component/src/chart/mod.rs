@@ -124,6 +124,21 @@ pub(crate) fn reveal_mask(
     })
 }
 
+/// The color of the series at `ix` in a line or bar chart that sets none: the
+/// theme chart colors in turn, from the `chart_2` a chart with one series uses,
+/// in an order that keeps the first few apart when they are shades of one color.
+pub(crate) fn series_color(ix: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let colors = [
+        theme.chart_2,
+        theme.chart_4,
+        theme.chart_1,
+        theme.chart_5,
+        theme.chart_3,
+    ];
+    colors[ix % colors.len()]
+}
+
 /// The size of the dot marking the hovered data point.
 pub(crate) const HOVER_DOT_SIZE: Pixels = px(8.);
 
