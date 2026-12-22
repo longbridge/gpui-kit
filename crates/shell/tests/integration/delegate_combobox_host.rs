@@ -2,6 +2,8 @@
 #[cfg(feature = "gpui-fast")]
 extern crate gpui_fast as gpui;
 
+use crate::support;
+
 #[path = "../../src/components/shell/delegate_combobox/mod.rs"]
 mod delegate_combobox;
 

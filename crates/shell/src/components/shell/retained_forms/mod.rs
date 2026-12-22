@@ -10,6 +10,7 @@
 //! can provide an honest searchable-list delegate rather than fabricated
 //! options.
 
+use super::support::disabled_method;
 use gpui_component::{
     Disableable as _,
     calendar::{Calendar, CalendarState},
@@ -28,6 +29,7 @@ use gpui_shell::{
         Styled as _,
     },
 };
+
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -155,7 +157,6 @@ mod tests {
 
 #[derive(Clone)]
 enum FormOp {
-    Disabled(bool),
     Placeholder(String),
     AriaLabel(String),
     Groups(usize),
@@ -164,17 +165,6 @@ enum FormOp {
     Label(String),
     AccessibilityLabel(String),
     Months(usize),
-}
-
-fn bool_op(
-    arguments: &[ComponentArgument],
-    callable: &str,
-    make: impl FnOnce(bool) -> FormOp,
-) -> Result<ComponentPayload, String> {
-    match arguments {
-        [ComponentArgument::Boolean(value)] => Ok(ComponentPayload::new(make(*value))),
-        _ => Err(format!("{callable} expects one boolean")),
-    }
 }
 
 fn string_op(
@@ -295,13 +285,14 @@ impl ComponentMaterializer for InputMaterializer {
             &request,
             super::input_tokens::State::Input(state.clone()),
         )?;
-        let mut input = binding.input(Input::new(&state));
+        let mut input = binding
+            .input(Input::new(&state))
+            .disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<FormOp>())
         {
             input = match op {
-                FormOp::Disabled(value) => input.disabled(*value),
                 FormOp::AriaLabel(value) => input.aria_label(value.clone()),
                 _ => input,
             };
@@ -314,13 +305,12 @@ struct NumberInputMaterializer;
 impl ComponentMaterializer for NumberInputMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
         let state = state_entity!(request, InputState);
-        let mut input = NumberInput::new(&state);
+        let mut input = NumberInput::new(&state).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<FormOp>())
         {
             input = match op {
-                FormOp::Disabled(value) => input.disabled(*value),
                 FormOp::Placeholder(value) => input.placeholder(value.clone()),
                 FormOp::AccessibilityLabel(value) => input.accessibility_label(value.clone()),
                 _ => input,
@@ -334,13 +324,12 @@ struct OtpInputMaterializer;
 impl ComponentMaterializer for OtpInputMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
         let state = state_entity!(request, OtpState);
-        let mut input = OtpInput::new(&state);
+        let mut input = OtpInput::new(&state).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<FormOp>())
         {
             input = match op {
-                FormOp::Disabled(value) => input.disabled(*value),
                 FormOp::Groups(value) => input.groups(*value),
                 _ => input,
             };
@@ -353,13 +342,12 @@ struct SliderMaterializer;
 impl ComponentMaterializer for SliderMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
         let state = state_entity!(request, SliderState);
-        let mut slider = Slider::new(&state);
+        let mut slider = Slider::new(&state).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<FormOp>())
         {
             slider = match op {
-                FormOp::Disabled(value) => slider.disabled(*value),
                 FormOp::Vertical => slider.vertical(),
                 FormOp::Reverse => slider.reverse(),
                 FormOp::AccessibilityLabel(value) => slider.accessibility_label(value.clone()),
@@ -393,13 +381,12 @@ struct DatePickerMaterializer;
 impl ComponentMaterializer for DatePickerMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
         let state = state_entity!(request, DatePickerState);
-        let mut picker = DatePicker::new(&state);
+        let mut picker = DatePicker::new(&state).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<FormOp>())
         {
             picker = match op {
-                FormOp::Disabled(value) => picker.disabled(*value),
                 FormOp::Placeholder(value) => picker.placeholder(value.clone()),
                 _ => picker,
             };
@@ -412,15 +399,7 @@ struct TimeFieldMaterializer;
 impl ComponentMaterializer for TimeFieldMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
         let state = state_entity!(request, TimeFieldState);
-        let mut field = TimeField::new(&state);
-        for op in request
-            .methods()
-            .filter_map(|method| method.payload().downcast_ref::<FormOp>())
-        {
-            if let FormOp::Disabled(value) = op {
-                field = field.disabled(*value);
-            }
-        }
+        let field = TimeField::new(&state).disabled(request.disabled());
         finish_leaf(&mut request, field)
     }
 }
@@ -440,15 +419,6 @@ impl ComponentMaterializer for CalendarMaterializer {
         }
         finish_leaf(&mut request, calendar)
     }
-}
-
-fn disabled_method(owner: &'static str) -> MethodDescriptor {
-    MethodDescriptor::new(
-        "disabled",
-        vec![ArgumentDescriptor::new("disabled", ArgumentSchema::Boolean)],
-        move |arguments| bool_op(arguments, &format!("{owner}.disabled"), FormOp::Disabled),
-    )
-    .with_documentation("Controls whether the form control accepts interaction.")
 }
 
 fn placeholder_method(owner: &'static str) -> MethodDescriptor {
