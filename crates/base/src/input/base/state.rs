@@ -9353,6 +9353,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_replace_moves_past_a_replacement_that_matches(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        for (replacement, steps) in [
+            ("Foo", ["Foo foo foo", "Foo Foo foo", "Foo Foo Foo"]),
+            (
+                "foobar",
+                [
+                    "foobar foo foo",
+                    "foobar foobar foo",
+                    "foobar foobar foobar",
+                ],
+            ),
+        ] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value("foo foo foo", window, cx);
+                    state.set_search_query("foo", true, cx);
+                    for (ix, step) in steps.into_iter().enumerate() {
+                        assert_eq!(state.search_session().matcher.current(), Some(ix));
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.text().to_string(), step);
+                    }
+                    // Past the last match, the search is back at the first.
+                    assert_eq!(state.search_session().matcher.current(), Some(0));
+                });
+            });
+        }
+    }
+
+    #[gpui::test]
     fn test_set_search_query_highlights_without_the_panel(cx: &mut TestAppContext) {
         let input_view = InputView::build_editor(cx, |state| state.searchable(false));
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
