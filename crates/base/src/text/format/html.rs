@@ -291,10 +291,8 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
                 ref attrs,
                 ..
             } if name.local == local_name!("td") || name.local == local_name!("th") => {
-                if child.children.borrow().is_empty() {
-                    continue;
-                }
-
+                // An empty cell keeps its place, so the cells after it stay in
+                // their columns, as a Markdown table's empty cells do.
                 count += 1;
                 parse_table_cell(&mut row, child, attrs);
             }
@@ -1143,6 +1141,39 @@ mod tests {
             - Item 2
             "#}
             .trim()
+        );
+    }
+
+    /// The text of every cell, row by row, of the table `html` parses to.
+    fn table_cells(html: &str) -> Vec<Vec<String>> {
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let BlockNode::Table(table) = &document.blocks[0] else {
+            panic!("expected one table, got {:?}", document.blocks);
+        };
+        table
+            .children
+            .iter()
+            .map(|row| {
+                row.children
+                    .iter()
+                    .map(|cell| cell.children.text())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_empty_table_cells_keep_their_column() {
+        assert_eq!(
+            table_cells("<table><tr><td>1</td><td></td><td>3</td></tr></table>"),
+            vec![vec!["1", "", "3"]]
+        );
+        assert_eq!(
+            table_cells(
+                "<table><tr><th>A</th><th> </th><th>C</th></tr><tr><td></td><td></td><td></td></tr><tr><td>x</td></tr></table>"
+            ),
+            vec![vec!["A", "", "C"], vec!["", "", ""], vec!["x"]]
         );
     }
 
