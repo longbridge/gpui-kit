@@ -796,6 +796,10 @@ where
         cx: &mut Context<Self>,
     ) {
         self.set_searching(true, window, cx);
+        // From here on, not when the rows arrive: going back to the query
+        // before this one has to search again, or this one's rows would land
+        // under a text they do not match.
+        self.last_query = Some(query.clone());
         let search = self.delegate.perform_search(&query, window, cx);
         self.invalidate_item_heights();
 
@@ -831,7 +835,6 @@ where
                 // rows the list returns to.
                 this.item_heights = None;
                 this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-                this.last_query = Some(query);
             });
 
             // Always wait 100ms to avoid flicker
@@ -2068,6 +2071,88 @@ mod measurement_tests {
                 div()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::list::ListItem;
+
+    /// Shows the query of the last search that finished.
+    #[derive(Default)]
+    struct SlowSearch {
+        shown: String,
+    }
+
+    impl ListDelegate for SlowSearch {
+        type Item = ListItem;
+
+        fn items_count(&self, _: usize, _: &App) -> usize {
+            1
+        }
+
+        fn perform_search(
+            &mut self,
+            query: &str,
+            _: &mut Window,
+            cx: &mut Context<ListState<Self>>,
+        ) -> Task<()> {
+            let query = query.to_string();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                _ = this.update(cx, |this, _| this.delegate_mut().shown = query);
+            })
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(ix.row))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+    }
+
+    #[gpui::test]
+    fn going_back_to_the_previous_query_searches_it_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let list = cx.update(|window, cx| {
+            cx.new(|cx| ListState::new(SlowSearch::default(), window, cx).searchable(true))
+        });
+        let search = |query: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let input = list.read(cx).query_input.clone();
+                input.update(cx, |input, cx| input.replace_all(query, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            list.read_with(cx, |list, _| list.delegate().shown.clone())
+        };
+
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
+
+        // Back to "ru" before the search for "rus" finishes.
+        search("rus", cx);
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
     }
 }
 
