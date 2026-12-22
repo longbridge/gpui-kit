@@ -172,10 +172,14 @@ fn calculate_items(current: usize, total: usize, max_visible: usize) -> Vec<Pagi
 
     let mut pages = vec![PaginationItem::Page(1)];
     let side_pages = (max_visible - 3) / 2;
+    // Near either end the run of pages stays as long as in the middle: the
+    // pages the other side would show move to this side instead of being
+    // dropped.
+    let run = side_pages * 2;
     let start = if current <= side_pages + 1 {
         2
-    } else if current > total - side_pages - 1 {
-        total - side_pages - 1
+    } else if current >= total - side_pages {
+        total - 1 - run
     } else {
         current - side_pages
     };
@@ -187,7 +191,7 @@ fn calculate_items(current: usize, total: usize, max_visible: usize) -> Vec<Pagi
     let end = if current >= total - side_pages {
         total - 1
     } else if current <= side_pages + 1 {
-        side_pages + 2
+        2 + run
     } else {
         current + side_pages
     };
@@ -236,6 +240,61 @@ mod tests {
                 PaginationItem::Page(7),
                 PaginationItem::Ellipsis(8..10),
                 PaginationItem::Page(10),
+            ]
+        );
+    }
+
+    #[test]
+    fn shows_as_many_pages_near_either_end_as_in_the_middle() {
+        use PaginationItem::{Ellipsis, Page};
+        let pages = |current| {
+            PaginationState::new(current, 10)
+                .visible_pages(7)
+                .items()
+                .into_iter()
+                .filter(|item| matches!(item, Page(_)))
+                .count()
+        };
+        for current in 1..=10 {
+            assert_eq!(pages(current), 7, "page {current} of 10");
+        }
+
+        assert_eq!(
+            PaginationState::new(3, 10).visible_pages(7).items(),
+            vec![
+                Page(1),
+                Page(2),
+                Page(3),
+                Page(4),
+                Page(5),
+                Page(6),
+                Ellipsis(7..10),
+                Page(10),
+            ]
+        );
+        assert_eq!(
+            PaginationState::new(8, 10).visible_pages(7).items(),
+            vec![
+                Page(1),
+                Ellipsis(2..5),
+                Page(5),
+                Page(6),
+                Page(7),
+                Page(8),
+                Page(9),
+                Page(10),
+            ]
+        );
+        // The default five pages: the first page still shows two after it.
+        assert_eq!(
+            PaginationState::new(1, 10).items(),
+            vec![
+                Page(1),
+                Page(2),
+                Page(3),
+                Page(4),
+                Ellipsis(5..10),
+                Page(10)
             ]
         );
     }
