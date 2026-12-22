@@ -48,10 +48,15 @@ impl<T> ScaleBand<T> {
         }
     }
 
-    /// The width of a band: the range divided among the bands, less the inner
-    /// padding, and no wider than [`Self::max_band_width`] when set.
+    /// The width of a band: the step less the inner padding, and no wider
+    /// than [`Self::max_band_width`] when set.
     pub fn band_width(&self) -> f32 {
-        let width = self.avg_width() * (1. - self.padding_inner);
+        let slot = if self.len() <= 1 {
+            self.avg_width()
+        } else {
+            self.step()
+        };
+        let width = slot * (1. - self.padding_inner);
         self.max_band_width
             .map_or(width, |max_band_width| width.min(max_band_width))
     }
@@ -69,7 +74,10 @@ impl<T> ScaleBand<T> {
         if self.len() <= 1 {
             self.range_diff
         } else {
-            self.display_avg_width() * self.ratio()
+            // As D3 does: the range holds every band and inner gap, with the
+            // outer padding (in steps) at each end.
+            let steps = self.len() as f32 - self.padding_inner + self.padding_outer * 2.;
+            self.range_diff / steps.max(1.)
         }
     }
 
@@ -109,15 +117,11 @@ impl<T> ScaleBand<T> {
         }
     }
 
-    /// Get the ratio of the band.
-    fn ratio(&self) -> f32 {
-        1. + self.padding_inner / (self.len() - 1) as f32
-    }
-
-    /// Get the average width of the band for display.
-    fn display_avg_width(&self) -> f32 {
-        let padding_outer_width = self.avg_width() * self.padding_outer;
-        (self.range_diff - padding_outer_width * 2.) / self.len() as f32
+    /// The space before the first band: what the bands and the gaps between
+    /// them leave of the range, split evenly between the two ends.
+    fn leading_space(&self) -> f32 {
+        let bands = self.len() as f32 - self.padding_inner;
+        (self.range_diff - self.step() * bands) / 2.
     }
 }
 
@@ -134,9 +138,7 @@ where
             return Some(self.range_start + (self.range_diff - self.band_width()) / 2.);
         }
 
-        let avg_width = self.display_avg_width();
-        let padding_outer_width = self.avg_width() * self.padding_outer;
-        Some(self.range_start + index as f32 * avg_width * self.ratio() + padding_outer_width)
+        Some(self.range_start + self.leading_space() + index as f32 * self.step())
     }
 
     fn nearest_index(&self, tick: f32) -> usize {
@@ -150,12 +152,10 @@ where
             return 0;
         }
 
-        let avg_width = self.display_avg_width();
-        let padding_outer_width = self.avg_width() * self.padding_outer;
         // Measured from the center of the first band: a band is nearest by its
         // center, so every position on a band resolves to it.
-        let adjusted_tick = tick - self.range_start - padding_outer_width - self.band_width() / 2.;
-        let index = (adjusted_tick / (avg_width * self.ratio())).round() as i32;
+        let adjusted_tick = tick - self.range_start - self.leading_space() - self.band_width() / 2.;
+        let index = (adjusted_tick / self.step()).round() as i32;
 
         (index.max(0) as usize).min(domain_len.saturating_sub(1))
     }
@@ -212,6 +212,29 @@ mod tests {
 
         // A single band spans the range.
         assert_eq!(ScaleBand::new(vec![1], [0., 90.]).step(), 90.);
+    }
+
+    #[test]
+    fn outer_padding_is_the_same_at_both_ends() {
+        for (inner, outer) in [(0., 0.2), (0.4, 0.2), (0.2, 0.5)] {
+            let scale = ScaleBand::new(vec![1, 2, 3], [0., 90.])
+                .padding_inner(inner)
+                .padding_outer(outer);
+            let first = scale.tick(&1).unwrap();
+            let last_end = scale.tick(&3).unwrap() + scale.band_width();
+            assert!(
+                (first - (90. - last_end)).abs() < 1e-4,
+                "inner {inner}, outer {outer}: {first} before the first band, {} after the last",
+                90. - last_end
+            );
+            // Adjacent bands never overlap.
+            assert!(scale.step() >= scale.band_width());
+        }
+
+        // D3's numbers for `scaleBand([1, 2, 3], [0, 90]).paddingOuter(0.2)`.
+        let scale = ScaleBand::new(vec![1, 2, 3], [0., 90.]).padding_outer(0.2);
+        assert!((scale.band_width() - 90. / 3.4).abs() < 1e-4);
+        assert!((scale.tick(&1).unwrap() - 0.2 * 90. / 3.4).abs() < 1e-4);
     }
 
     #[test]
