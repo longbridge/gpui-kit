@@ -769,6 +769,7 @@ where
     ///
     /// Text that does not fit the menu's width then wraps instead of being truncated.
     /// In a long list the items out of view are measured over the next frames.
+    /// It needs a [`Self::menu_width`] that is automatic or absolute, not relative.
     pub fn variable_item_height(mut self, variable: bool) -> Self {
         self.options.variable_item_height = variable;
         self
@@ -988,7 +989,7 @@ mod tests {
         variable: bool,
         top: gpui::Pixels,
         width: gpui::Pixels,
-        menu_width: gpui::Length,
+        nowrap: bool,
     }
 
     impl<D: crate::searchable_list::SearchableListDelegate + 'static> gpui::Render for TallProbe<D>
@@ -1000,20 +1001,42 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement as _, Styled as _};
+            use gpui::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
 
-            gpui::div().pt(self.top).child(
-                gpui::div().w(self.width).child(
-                    Select::new(&self.state)
-                        .menu_width(self.menu_width)
-                        .variable_item_height(self.variable),
-                ),
-            )
+            gpui::div()
+                .pt(self.top)
+                .when(self.nowrap, |this| this.whitespace_nowrap())
+                .child(
+                    gpui::div()
+                        .w(self.width)
+                        .child(Select::new(&self.state).variable_item_height(self.variable)),
+                )
         }
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// Draw the next `frames`, in which a long list goes on measuring.
+    fn settle(frames: usize, cx: &mut gpui::VisualTestContext) {
+        for _ in 0..frames {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(cx);
+        }
+    }
+
+    fn scroll_to<D: crate::list::ListDelegate>(
+        list: &gpui::Entity<crate::list::ListState<D>>,
+        offset: f32,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        list.update(cx, |list, cx| {
+            let offset = gpui::point(gpui::px(0.), gpui::px(-offset));
+            list.scroll_handle().base_handle().set_offset(offset);
+            cx.notify();
+        });
+        draw(cx);
     }
 
     /// The height reserved for each item of an open select.
@@ -1057,9 +1080,9 @@ mod tests {
                         .searchable(true)
                 }),
                 variable,
+                nowrap: false,
                 top: gpui::px(top),
                 width: gpui::px(200.),
-                menu_width: gpui::Length::Auto,
             });
             let state = view.read_with(cx, |view, _| view.state.clone());
             draw(cx);
@@ -1127,9 +1150,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
             state: cx.new(|cx| SelectState::new(groups, None, window, cx)),
             variable: true,
+            nowrap: false,
             top: gpui::px(0.),
             width: gpui::px(200.),
-            menu_width: gpui::Length::Auto,
         });
         let state = view.read_with(cx, |view, _| view.state.clone());
         draw(cx);
@@ -1146,9 +1169,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
             state: cx.new(|cx| SelectState::new(tall_items(&lines, &rendered), None, window, cx)),
             variable: true,
+            nowrap: false,
             top: gpui::px(0.),
             width: gpui::px(200.),
-            menu_width: gpui::Length::Auto,
         });
         let state = view.read_with(cx, |view, _| view.state.clone());
         draw(cx);
@@ -1159,10 +1182,7 @@ mod tests {
             "opening measures the items near the view: {}",
             rendered.get()
         );
-        for _ in 0..12 {
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            draw(cx);
-        }
+        settle(12, cx);
         // 4px above and below lines of 20px.
         let expected = lines
             .iter()
@@ -1226,9 +1246,9 @@ mod tests {
                 )
             }),
             variable: true,
+            nowrap: false,
             top: gpui::px(0.),
             width: gpui::px(200.),
-            menu_width: gpui::Length::Auto,
         });
         let state = view.read_with(cx, |view, _| view.state.clone());
         let list = state.read_with(cx, |state, _| state.state.list.clone());
@@ -1255,8 +1275,7 @@ mod tests {
             "the selected item is in view: {top}"
         );
         for frame in 0..16 {
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            draw(cx);
+            settle(1, cx);
             assert_eq!(selected(cx).0, top, "the view moved in frame {frame}");
         }
         assert_eq!(
@@ -1278,43 +1297,97 @@ mod tests {
     fn variable_item_height_wraps_text_at_the_menu_width(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let long = "a long description of this option that needs several lines";
-        for menu_width in [gpui::Length::Auto, gpui::relative(0.3).into()] {
+        for nowrap in [false, true] {
             let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
                 state: cx.new(|cx| SelectState::new(vec!["short", long], None, window, cx)),
                 variable: true,
+                nowrap,
                 top: gpui::px(0.),
                 width: gpui::px(200.),
-                menu_width,
             });
             let state = view.read_with(cx, |view, _| view.state.clone());
             draw(cx);
             state.update(cx, |state, cx| state.set_open(true, cx));
             draw(cx);
-            let first = item_heights(&state, cx);
-            // Only a menu width unknown before layout takes a second frame.
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            draw(cx);
-            let settled = item_heights(&state, cx);
+            let heights = item_heights(&state, cx);
             assert!(
-                settled[1] > settled[0] * 1.5,
-                "the long text wraps: {settled:?}"
+                heights[1] > heights[0] * 1.5,
+                "the long text wraps, nowrap around the select: {nowrap}, {heights:?}"
             );
-            if menu_width == gpui::Length::Auto {
-                assert_eq!(first, settled, "the first frame is already right");
 
-                view.update(cx, |view, cx| {
-                    view.width = gpui::px(400.);
-                    cx.notify();
-                });
-                draw(cx);
-                view.update(cx, |_, cx| cx.notify());
-                draw(cx);
-                assert!(
-                    item_heights(&state, cx)[1] < settled[1],
-                    "a wider menu wraps less"
-                );
-            }
+            view.update(cx, |view, cx| {
+                view.width = gpui::px(400.);
+                cx.notify();
+            });
+            draw(cx);
+            view.update(cx, |_, cx| cx.notify());
+            draw(cx);
+            assert!(
+                item_heights(&state, cx)[1] < heights[1],
+                "a wider menu wraps less"
+            );
         }
+    }
+
+    #[gpui::test]
+    fn variable_item_height_keeps_the_view_when_items_are_added(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let rendered = std::rc::Rc::default();
+        let lines = |count: usize| (0..count).map(|ix| ix % 3 + 1).collect::<Vec<_>>();
+        let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
+            state: cx
+                .new(|cx| SelectState::new(tall_items(&lines(200), &rendered), None, window, cx)),
+            variable: true,
+            nowrap: false,
+            top: gpui::px(0.),
+            width: gpui::px(200.),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+        draw(cx);
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        settle(12, cx);
+        let top = item_heights(&state, cx)[..100].iter().sum::<f32>();
+        scroll_to(&list, top, cx);
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(tall_items(&lines(201), &rendered), window, cx)
+            });
+        });
+        settle(12, cx);
+        assert_eq!(item_heights(&state, cx)[..100].iter().sum::<f32>(), top);
+        let offset = list.read_with(cx, |list, _| list.scroll_handle().base_handle().offset().y);
+        assert_eq!(offset, gpui::px(-top), "row 100 stays at the top");
+    }
+
+    /// With the view far inside a tall item, the items after it are in view
+    /// although they are further from its top than the view is tall.
+    #[gpui::test]
+    fn variable_item_height_measures_what_follows_a_tall_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let rendered = std::rc::Rc::default();
+        let lines = (0..300)
+            .map(|ix| if ix == 150 { 16 } else { 4 })
+            .collect::<Vec<_>>();
+        let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
+            state: cx.new(|cx| {
+                let items = tall_items(&lines, &rendered);
+                SelectState::new(items, Some(IndexPath::new(150)), window, cx)
+            }),
+            variable: true,
+            nowrap: false,
+            top: gpui::px(0.),
+            width: gpui::px(200.),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+        draw(cx);
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        draw(cx);
+        let top = item_heights(&state, cx)[..150].iter().sum::<f32>();
+        scroll_to(&list, top + 300., cx);
+        assert_eq!(item_heights(&state, cx)[150..154], [328., 88., 88., 88.]);
     }
 
     struct MenuSideProbe {

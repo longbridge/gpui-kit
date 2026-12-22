@@ -864,6 +864,7 @@ where
     ///
     /// Text that does not fit the menu's width then wraps instead of being truncated.
     /// In a long list the items out of view are measured over the next frames.
+    /// It needs a [`Self::menu_width`] that is automatic or absolute, not relative.
     pub fn variable_item_height(mut self, variable: bool) -> Self {
         self.options.variable_item_height = variable;
         self

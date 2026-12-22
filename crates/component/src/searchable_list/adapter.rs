@@ -141,6 +141,8 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 SearchableListItemElement::new(ix.row)
                     .disabled(disabled)
                     .with_size(size)
+                    // The menu inherits the text style around its trigger.
+                    .when(self.variable_item_height, |this| this.whitespace_normal())
                     .child(el),
             );
         }
@@ -166,6 +168,7 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 .check_icon(check_icon)
                 .disabled(disabled)
                 .with_size(size)
+                .when(self.variable_item_height, |this| this.whitespace_normal())
                 .child(content.into_any_element()),
         )
     }

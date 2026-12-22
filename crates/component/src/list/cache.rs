@@ -91,6 +91,15 @@ impl ItemHeights {
         self.heights.len()
     }
 
+    /// Change the number of items; those added take the last item's height.
+    pub(crate) fn resize(&mut self, count: usize) {
+        if count != self.len() {
+            let estimate = self.heights.last().copied().unwrap_or_default();
+            Rc::make_mut(&mut self.heights).resize(count, estimate);
+            self.measured.resize(count, false);
+        }
+    }
+
     /// Measure every item again, keeping the heights as estimates.
     pub(crate) fn invalidate(&mut self) {
         self.measured.fill(false);

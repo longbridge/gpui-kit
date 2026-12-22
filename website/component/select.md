@@ -216,7 +216,11 @@ over the next frames, so a long list opens without a pause; its scrollbar may
 adjust briefly until every option is measured.
 
 If an option's content depends on state outside the items, call `set_items` when
-that state changes so an open menu measures it again.
+that state changes so an open menu measures it again. It shows every option,
+even with text in the search field.
+
+Set the menu's width in pixels or rems, or leave it automatic: options cannot be
+measured at a relative `menu_width`.
 
 ### Empty State
 

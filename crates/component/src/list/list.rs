@@ -209,8 +209,6 @@ pub struct ListState<D: ListDelegate> {
     drawn_items_height: Rc<Cell<Option<Pixels>>>,
     /// The item heights measured with `ListOptions::variable_item_width`.
     item_heights: Option<(ItemsMeasureKey, ItemHeights)>,
-    /// The width items were drawn at, for the `variable_item_width` asked for.
-    drawn_item_width: Rc<Cell<Option<(Pixels, Pixels)>>>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
@@ -259,7 +257,6 @@ where
             held_items_height: Rc::default(),
             drawn_items_height: Rc::default(),
             item_heights: None,
-            drawn_item_width: Rc::default(),
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -1105,13 +1102,9 @@ where
         /// What a frame may spend on items that are not needed to draw it.
         const ITEMS_PER_FRAME: usize = 24;
 
-        let Some(requested_width) = self.options.variable_item_width else {
+        let Some(width) = self.options.variable_item_width else {
             self.item_heights = None;
             return None;
-        };
-        let width = match self.drawn_item_width.get() {
-            Some((requested, drawn)) if requested == requested_width => drawn,
-            _ => requested_width,
         };
         let key = ItemsMeasureKey {
             width,
@@ -1130,7 +1123,8 @@ where
         let mut fresh = false;
         let mut heights = match self.item_heights.take() {
             Some((measured, heights)) if measured == key => heights,
-            Some((measured, mut heights)) if measured.sections == key.sections => {
+            Some((_, mut heights)) if heights.len() > 0 => {
+                heights.resize(items_count);
                 heights.invalidate();
                 heights
             }
@@ -1168,12 +1162,11 @@ where
             (row, top)
         };
 
-        let window_height = window.viewport_size().height;
         let extent = match self.options.max_height {
             Some(Length::Definite(DefiniteLength::Absolute(height))) => {
-                height.to_pixels(window.rem_size()).min(window_height)
+                height.to_pixels(window.rem_size())
             }
-            _ => window_height,
+            _ => window.viewport_size().height,
         };
         let target = self.deferred_scroll_to_index.and_then(|(ix, _)| row_of(ix));
         let mut offset = self.scroll_handle.base_handle().offset();
@@ -1199,7 +1192,14 @@ where
         let (anchor, anchor_top) = top_item(&before, -offset.y);
         // A list that scrolls to an item shows it at an edge of the view or
         // within it, so the items around it are the ones to be drawn.
-        let mut count = heights.measure_around(target.unwrap_or(anchor), extent, &mut measure);
+        let mut count = match target {
+            Some(target) => heights.measure_around(target, extent, &mut measure),
+            None => {
+                // The view may start far inside a tall item.
+                let hidden = (-offset.y - anchor_top).max(px(0.));
+                heights.measure_around(anchor, extent + hidden, &mut measure)
+            }
+        };
         if fresh {
             // A search returns to the top.
             count += heights.measure_around(0, extent, &mut measure);
@@ -1346,29 +1346,6 @@ where
                     drawn_items_height.set(Some(bounds.size.height));
                     if held_items_height.get().is_none() && bounds.size.height > px(0.) {
                         held_items_height.set(Some(bounds.size.height));
-                    }
-                })
-            })
-            .when_some(self.options.variable_item_width, |this, requested| {
-                let paddings = self.options.paddings.clone();
-                let drawn_item_width = self.drawn_item_width.clone();
-                this.on_prepaint(move |bounds, window, _| {
-                    let padding = |length: Option<DefiniteLength>| {
-                        length.map_or(px(0.), |length| {
-                            length.to_pixels(bounds.size.width.into(), window.rem_size())
-                        })
-                    };
-                    let drawn =
-                        bounds.size.width - padding(paddings.left) - padding(paddings.right);
-                    let measured = match drawn_item_width.get() {
-                        Some((width, drawn)) if width == requested => drawn,
-                        _ => requested,
-                    };
-                    // Items were measured before the list was laid out: when it
-                    // came out at another width, measure them again at that one.
-                    if (drawn - measured).abs() > px(0.01) {
-                        drawn_item_width.set(Some((requested, drawn)));
-                        window.on_next_frame(|window, _| window.refresh());
                     }
                 })
             })

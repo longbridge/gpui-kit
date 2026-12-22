@@ -273,8 +273,8 @@ where
     }
 
     /// The width to measure each item at, or `None` to size every item like the
-    /// first. A fraction of the window is not known before layout, so it starts
-    /// from the trigger's width and the list corrects it once drawn.
+    /// first. A relative menu width is not known before layout, so items are
+    /// measured at the trigger's width.
     pub(crate) fn variable_item_width(&self, window: &Window) -> Option<Pixels> {
         if !self.variable_item_height {
             return None;
