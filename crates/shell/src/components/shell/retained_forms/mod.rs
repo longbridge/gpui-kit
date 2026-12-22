@@ -135,6 +135,17 @@ mod tests {
     }
 
     #[test]
+    fn otp_length_matches_the_base_binding_limit() {
+        assert_eq!(otp_length(&[ComponentArgument::Number(64.0)]), Ok(64));
+        for value in [0.0, 65.0, 600_000.0] {
+            assert_eq!(
+                otp_length(&[ComponentArgument::Number(value)]),
+                Err("OtpState expects a whole number between 1 and 64".into()),
+            );
+        }
+    }
+
+    #[test]
     fn otp_leaf_contract_rejects_ordinary_children() {
         let error = ensure_leaf(1, "OtpInput").unwrap_err();
         assert_eq!(error.to_string(), "OtpInput does not accept children");
@@ -193,6 +204,20 @@ fn positive_usize(arguments: &[ComponentArgument], callable: &str) -> Result<usi
             }
         }
         _ => Err(format!("{callable} expects a positive integer")),
+    }
+}
+
+/// The most cells an `OtpState` takes, the same limit as the `gpui-base`
+/// binding: the input renders a cell for each, so a typed-in length in the
+/// hundreds of thousands freezes the window.
+const MAX_OTP_LENGTH: usize = 64;
+
+fn otp_length(arguments: &[ComponentArgument]) -> Result<usize, String> {
+    match positive_usize(arguments, "OtpState") {
+        Ok(length) if length <= MAX_OTP_LENGTH => Ok(length),
+        _ => Err(format!(
+            "OtpState expects a whole number between 1 and {MAX_OTP_LENGTH}"
+        )),
     }
 }
 
@@ -533,7 +558,7 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
             "OtpState",
             vec![ArgumentDescriptor::new("length", ArgumentSchema::Number)],
             |arguments, window, cx| {
-                let length = positive_usize(arguments, "OtpState")?;
+                let length = otp_length(arguments)?;
                 Ok(Box::new(cx.new(|cx| OtpState::new(length, window, cx))))
             },
         )
