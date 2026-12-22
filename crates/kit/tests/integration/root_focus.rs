@@ -6,8 +6,9 @@ use crate::common;
 use gpui_kit::component::button::Button;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, KeyBinding, ParentElement as _, Render,
-    TestAppContext, Window, WindowHandle, actions, base::Root, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, FocusHandle, IntoElement, KeyBinding, ParentElement as _,
+    Render, TestAppContext, Window, WindowHandle, actions, base::Root, div,
+    prelude::FluentBuilder as _,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -75,6 +76,9 @@ fn tab_reaches_the_controls_again_after_the_focused_one_goes_away(cx: &mut TestA
         controls.show_middle = false;
         cx.notify();
     });
+    // The draw above drops the button's state; the next flush releases the
+    // focus handle in it.
+    cx.update(|_| {});
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
@@ -82,6 +86,65 @@ fn tab_reaches_the_controls_again_after_the_focused_one_goes_away(cx: &mut TestA
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(window.find_by_label("First").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+struct OwnedFocus {
+    middle: FocusHandle,
+    show_middle: bool,
+}
+
+impl Render for OwnedFocus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(Button::new("first").label("First"))
+            .when(self.show_middle, |this| {
+                this.child(
+                    Button::new("middle")
+                        .label("Middle")
+                        .track_focus(&self.middle),
+                )
+            })
+            .child(Button::new("last").label("Last"))
+    }
+}
+
+#[gpui_kit::test]
+fn tab_and_shift_tab_leave_a_control_that_is_gone_while_its_handle_lives_on(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (handle, controls) = common::open_window(cx, None, |_, cx| {
+        cx.new(|cx| OwnedFocus {
+            middle: cx.focus_handle(),
+            show_middle: true,
+        })
+    });
+    let middle = controls.read_with(cx, |controls, _| controls.middle.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        middle.focus(window, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    controls.update(cx, |controls, cx| {
+        controls.show_middle = false;
+        cx.notify();
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(middle.is_focused(window));
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("First").focused(), Some(true));
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        middle.focus(window, cx);
+        window.render_frame(cx);
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Last").focused(), Some(true));
     })
     .unwrap();
 }

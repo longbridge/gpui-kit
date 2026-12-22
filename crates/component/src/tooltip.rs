@@ -1,4 +1,4 @@
-use crate::root::WindowState;
+use crate::root::{TooltipTriggerLifetime, WindowState};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -308,7 +308,7 @@ impl ComponentTooltip {
 
 #[derive(Default)]
 struct TooltipLifetime {
-    keep_alive: Rc<()>,
+    keep_alive: Rc<TooltipTriggerLifetime>,
     /// The trigger's bounds on the last frame it was painted, so a move
     /// under a resting pointer is visible without a hover change.
     last_bounds: Cell<Option<Bounds<Pixels>>>,
@@ -317,7 +317,7 @@ struct TooltipLifetime {
 #[derive(Default)]
 struct TooltipTrigger {
     id: Option<GlobalElementId>,
-    lifetime: Weak<()>,
+    lifetime: Weak<TooltipTriggerLifetime>,
     bounds: Bounds<Pixels>,
 }
 
@@ -402,7 +402,7 @@ pub(crate) trait ManagedTooltipExt:
                 if let Some(overlay) = WindowState::tooltip_overlay_for_trigger(
                     id,
                     bounds,
-                    trigger.lifetime.clone(),
+                    &trigger.lifetime,
                     *hovered,
                     window,
                     cx,
