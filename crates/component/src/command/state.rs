@@ -172,7 +172,7 @@ pub struct CommandState {
     /// Rows that have been individually measured at `list_measurement_key`,
     /// mapped to the keybinding hint they showed when measured (`None` for
     /// headings and unbound items).
-    measured_rows: HashMap<usize, Option<Keystroke>>,
+    measured_rows: HashMap<usize, Option<Vec<Keystroke>>>,
     in_prepaint: bool,
     layout_notify_scheduled: bool,
     scrolled_row_this_frame: Option<usize>,
@@ -961,11 +961,11 @@ impl CommandState {
             return false;
         }
 
-        let keystroke = binding.as_ref().map(|kbd| kbd.keystroke().clone());
+        let keystrokes = binding.as_ref().map(|kbd| kbd.keystrokes().to_vec());
         let height = self.measure_row_height(row_ix, binding, available, window, cx);
 
         if mark_measured {
-            self.measured_rows.insert(row_ix, keystroke);
+            self.measured_rows.insert(row_ix, keystrokes);
         }
 
         if self
@@ -1200,7 +1200,7 @@ impl CommandState {
                     let needs_row_measure = match self.measured_rows.get(&row_ix) {
                         None => true,
                         Some(measured_binding) => {
-                            measured_binding.as_ref() != binding.as_ref().map(Kbd::keystroke)
+                            measured_binding.as_deref() != binding.as_ref().map(Kbd::keystrokes)
                         }
                     };
                     if needs_row_measure {
@@ -3648,6 +3648,36 @@ mod tests {
             off_screen_calls.get(),
             0,
             "a keybinding change on row 0 must not measure off-screen rows",
+        );
+    }
+
+    #[gpui::test]
+    fn changing_a_later_keystroke_of_a_chord_remeasures_the_row(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| LazyMeasureHarness {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+            width: px(240.),
+            off_screen_calls: Rc::default(),
+            include_action_on_first: true,
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        let mut row_height = |keys: &'static str| {
+            cx.update(|window, cx| {
+                cx.bind_keys([KeyBinding::new(keys, OpenTestItem, None)]);
+                state.update(cx, |_, cx| cx.notify());
+                _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| _ = window.draw(cx));
+            state.read_with(cx, |state, _| state.row_sizes[0].height)
+        };
+
+        let short = row_height("ctrl-k v");
+        let long = row_height("ctrl-k ctrl-alt-shift-backspace");
+        assert!(
+            long > short,
+            "the label wraps next to the wider hint, so the row must grow: {short} -> {long}",
         );
     }
 }
