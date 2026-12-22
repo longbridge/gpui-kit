@@ -1609,7 +1609,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Set disabled mode. Disabling the input clears its undo and redo history.
+    /// Set disabled mode.
+    ///
+    /// Undo and redo do nothing while the input is disabled. Their history is kept
+    /// for when it is enabled again, unless the text changes in the meantime.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {
             return;
@@ -1638,7 +1641,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Set read-only mode. Making the input read-only clears its undo and redo history.
+    /// Set read-only mode.
+    ///
+    /// Undo and redo do nothing while the input is read-only. Their history is kept
+    /// for when it is editable again, unless the text changes in the meantime.
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         if self.readonly == readonly {
             return;
@@ -3968,12 +3974,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) -> bool {
         self.document_revision = self.document_revision.wrapping_add(1);
         let token_delta = self.edit_tokens(range, new_text.len());
+        let range =
+            text.clip_offset(range.start, Bias::Left)..text.clip_offset(range.end, Bias::Right);
+        if self.undo_manager.has_suspended_steps()
+            && (token_delta.is_some() || text.slice(range.clone()) != new_text)
+        {
+            // Nothing records this edit, so replaying the steps from before it
+            // would change the wrong text.
+            self.undo_manager.discard_steps();
+        }
         if self.undo_manager.is_ignoring() {
             return false;
         }
 
-        let range =
-            text.clip_offset(range.start, Bias::Left)..text.clip_offset(range.end, Bias::Right);
         let old_text = text.slice(range.clone()).to_string();
         let new_range = range.start..range.start + new_text.len();
 
@@ -6708,7 +6721,8 @@ mod tests {
             window.draw(cx).clear(cx);
             window.dispatch_action(Box::new(Undo), cx);
         });
-        assert_eq!(state.read_with(cx, |state, _| state.value()), "updated🦀");
+        // The edit from before the lock is still there to undo.
+        assert_eq!(state.read_with(cx, |state, _| state.value()), "initial");
         let masked_action = gpui::accesskit::ActionData::Value("masked🦀".into());
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
@@ -10784,7 +10798,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_leaving_editable_mode_clears_undo_and_redo(cx: &mut TestAppContext) {
+    fn test_leaving_editable_mode_keeps_undo_and_redo(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("original", window, cx);
+                state.set_selected_range(8..8, cx);
+                state.insert(" one", window, cx);
+                state.insert(" two", window, cx);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "original one");
+
+                for readonly in [false, true] {
+                    let lock = |state: &mut InputBaseState<_>, locked: bool, cx: &mut _| {
+                        if readonly {
+                            state.set_readonly(locked, cx);
+                        } else {
+                            state.set_disabled(locked, cx);
+                        }
+                    };
+                    lock(state, true, cx);
+                    // Nothing replays while it is locked.
+                    state.undo(&Undo, window, cx);
+                    state.redo(&Redo, window, cx);
+                    assert_eq!(state.value(), "original one");
+                    // Rewriting the text as it is leaves the steps valid.
+                    state.replace_all("original one", window, cx);
+                    lock(state, false, cx);
+
+                    state.redo(&Redo, window, cx);
+                    assert_eq!(state.value(), "original one two");
+                    state.undo(&Undo, window, cx);
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), "original");
+                    state.redo(&Redo, window, cx);
+                    assert_eq!(state.value(), "original one");
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_typing_after_a_lock_is_its_own_undo_step(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "a", window, cx);
+                state.begin_undo_group();
+                state.replace_text_in_range(None, "b", window, cx);
+                state.set_disabled(true, cx);
+                assert!(!state.undo_manager.has_open_transaction());
+                state.set_disabled(false, cx);
+                state.end_undo_group();
+                state.replace_text_in_range(None, "c", window, cx);
+                assert_eq!(state.value(), "abc");
+
+                for expected in ["ab", "a", ""] {
+                    state.undo(&Undo, window, cx);
+                    assert_eq!(state.value(), expected);
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_editing_a_locked_input_clears_undo_and_redo(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
         let input = input_view.input;
@@ -10799,9 +10883,9 @@ mod tests {
                 assert!(state.undo_manager.has_undos());
 
                 state.set_readonly(true, cx);
-                assert!(!state.undo_manager.has_undos());
                 state.set_disabled(true, cx);
                 state.set_readonly(false, cx);
+                assert!(state.undo_manager.has_undos());
                 state.insert(" disabled", window, cx);
                 assert_eq!(state.value(), "original one disabled");
                 assert!(!state.undo_manager.has_undos());
@@ -12240,6 +12324,8 @@ mod tests {
 
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "as");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "a");
                 assert!(!state.undo_manager.has_undos());
             });
         });
