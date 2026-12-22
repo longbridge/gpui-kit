@@ -117,14 +117,28 @@ fn cpp_highlights_query() -> &'static str {
 /// grammar is TypeScript's with JSX, so it takes the TypeScript query this
 /// crate already chains (JavaScript's rules included) and then
 /// tree-sitter-javascript's JSX rules, which name only JSX nodes.
+///
+/// The first capture on a node wins, so component tags (`<Banner>`,
+/// `<Menu.Item>`) come first: otherwise TypeScript's `(identifier) @variable`
+/// takes them before any capitalised `@type` rule is reached.
 #[cfg(feature = "tree-sitter-tsx")]
 fn tsx_highlights_query() -> &'static str {
     use std::sync::OnceLock;
 
+    const COMPONENT_TAGS: &str = r#"
+(jsx_opening_element name: (identifier) @type (#match? @type "^[A-Z]"))
+(jsx_closing_element name: (identifier) @type (#match? @type "^[A-Z]"))
+(jsx_self_closing_element name: (identifier) @type (#match? @type "^[A-Z]"))
+(jsx_opening_element name: (member_expression) @type)
+(jsx_closing_element name: (member_expression) @type)
+(jsx_self_closing_element name: (member_expression) @type)
+"#;
+
     static CHAINED: OnceLock<String> = OnceLock::new();
     CHAINED.get_or_init(|| {
         format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
+            COMPONENT_TAGS,
             include_str!("languages/typescript/highlights.scm"),
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
         )
