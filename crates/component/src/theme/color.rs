@@ -26,7 +26,8 @@ pub trait Colorize: Sized {
     ///
     /// The divisor in range of 0.0 .. 1.0
     fn divide(&self, divisor: f32) -> Self;
-    /// Return inverted color
+    /// Return the inverted color: each RGB channel subtracted from 1, so red
+    /// becomes cyan. The alpha is kept.
     fn invert(&self) -> Self;
     /// Return inverted lightness
     fn invert_l(&self) -> Self;
@@ -168,9 +169,11 @@ impl Colorize for Hsla {
     }
 
     fn invert(&self) -> Self {
+        // Inverting every RGB channel turns the hue half way round, keeps the
+        // saturation and mirrors the lightness.
         Self {
-            h: 1.0 - self.h,
-            s: 1.0 - self.s,
+            h: (self.h + 0.5).rem_euclid(1.0),
+            s: self.s,
             l: 1.0 - self.l,
             a: self.a,
         }
@@ -1069,6 +1072,21 @@ mod tests {
         assert_eq!(red.mix(blue, 0.5).to_hex(), "#FF00FF");
         assert_eq!(green.mix(red, 0.5).to_hex(), "#FFFF00");
         assert_eq!(blue.mix(yellow, 0.2).to_hex(), "#0099FF");
+    }
+
+    #[test]
+    fn invert_returns_the_rgb_complement() {
+        let invert = |hex: &str| Hsla::parse_hex(hex).unwrap().invert().to_hex();
+        assert_eq!(invert("#FF0000"), "#00FFFF");
+        assert_eq!(invert("#336699"), "#CC9966");
+        assert_eq!(invert("#000000"), "#FFFFFF");
+        assert_eq!(invert("#FFFFFF"), "#000000");
+
+        // Inverting twice gives the color back, alpha included.
+        let color = Hsla::parse_hex("#336699").unwrap().opacity(0.5);
+        let twice = color.invert().invert();
+        assert_eq!(twice.to_hex(), color.to_hex());
+        assert_eq!(twice.a, color.a);
     }
 
     #[test]
