@@ -166,6 +166,9 @@ pub struct CommandState {
     template_heights: Option<TemplateRowHeights>,
     list_measurement_key: Option<ListMeasurementKey>,
     needs_measure: bool,
+    /// The rows are the ones `row_sizes` was built for, so the next measure
+    /// can start from those heights rather than from the templates.
+    keeps_row_sizes: bool,
     /// Rows that have been individually measured at `list_measurement_key`,
     /// mapped to the keybinding hint they showed when measured (`None` for
     /// headings and unbound items).
@@ -206,6 +209,7 @@ impl CommandState {
             template_heights: None,
             list_measurement_key: None,
             needs_measure: true,
+            keeps_row_sizes: false,
             measured_rows: HashMap::new(),
             has_non_template_row_sizes: false,
             in_prepaint: false,
@@ -227,6 +231,7 @@ impl CommandState {
     pub(crate) fn set_options(&mut self, options: CommandOptions) {
         if self.options.style.text != options.style.text {
             self.needs_measure = true;
+            self.keeps_row_sizes = false;
         }
         self.options = options;
     }
@@ -247,7 +252,19 @@ impl CommandState {
                 .all(|(entry, other)| entry.same_layout(other));
         self.model = model;
         if !same_layout {
+            let sizes_match_rows = !self.needs_measure || self.keeps_row_sizes;
+            let rows = std::mem::take(&mut self.rows);
+            let matched = std::mem::take(&mut self.matched);
             self.update_matches(cx);
+            // Custom rows cannot be compared, so they are measured again on
+            // every host re-render, but the same rows keep their heights.
+            self.keeps_row_sizes = sizes_match_rows
+                && self.rows == rows
+                && self
+                    .matched
+                    .iter()
+                    .map(|matched| matched.index_path)
+                    .eq(matched.iter().map(|matched| matched.index_path));
         }
 
         let preserved_selection = selected_index_path.and_then(|selected_index_path| {
@@ -496,6 +513,7 @@ impl CommandState {
         self.rows = rows;
         self.matched = matched;
         self.needs_measure = true;
+        self.keeps_row_sizes = false;
         self.selected_index = self.selected_index.and_then(|selected_index| {
             (selected_index < self.matched.len()).then_some(selected_index)
         });
@@ -967,8 +985,18 @@ impl CommandState {
     /// Seed row sizes in O(1) template layout work and pre-measure only the
     /// rows expected to be visible. Off-screen rows are measured lazily when
     /// scrolled into view.
+    ///
+    /// When the rows did not change, off-screen rows keep the heights they
+    /// already have. Back at the template height they would move the rows below
+    /// them under an unchanged scroll offset.
     fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.seed_row_sizes(window, cx);
+        let kept_row_sizes =
+            std::mem::take(&mut self.keeps_row_sizes).then(|| self.row_sizes.clone());
+        if kept_row_sizes.is_some() {
+            self.measured_rows.clear();
+        } else {
+            self.seed_row_sizes(window, cx);
+        }
 
         let visible = self.estimated_visible_rows(window);
         let known_width = self.list_measurement_key.is_some();
@@ -993,6 +1021,37 @@ impl CommandState {
                     }
                 }
             }
+        }
+
+        if let Some(row_sizes) = kept_row_sizes {
+            self.hold_scroll_position(&row_sizes, window);
+        }
+    }
+
+    /// Keep the first visible row where it is when the rows above it changed
+    /// height since `previous`.
+    fn hold_scroll_position(&self, previous: &Rc<Vec<Size<Pixels>>>, window: &Window) {
+        if Rc::ptr_eq(previous, &self.row_sizes) {
+            return;
+        }
+
+        let mut offset = self.scroll_handle.offset();
+        let scroll_top = -offset.y;
+        let mut bottom = px(0.);
+        let mut shift = px(0.);
+        for (previous, current) in previous.iter().zip(self.row_sizes.iter()) {
+            // The virtual list places rows by their snapped heights.
+            let height = window.pixel_snap(previous.height);
+            bottom += height;
+            if bottom > scroll_top {
+                break;
+            }
+            shift += window.pixel_snap(current.height) - height;
+        }
+
+        if shift != px(0.) {
+            offset.y -= shift;
+            self.scroll_handle.set_offset(offset);
         }
     }
 
@@ -1432,7 +1491,7 @@ mod tests {
 
     use super::{CONTEXT, CommandModel, CommandRow, CommandState, SEPARATOR_ROW_HEIGHT};
     use crate::{
-        Disableable as _, Icon, IconName, IndexPath,
+        Disableable as _, ElementExt as _, Icon, IconName, IndexPath,
         actions::{Cancel, Confirm, SelectDown},
         command::{Command, CommandEntry, CommandGroup, CommandItem},
     };
@@ -3064,6 +3123,126 @@ mod tests {
             state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y) < px(0.),
             "selecting the last row should have scrolled the list",
         );
+    }
+
+    const SCROLL_HARNESS_ROWS: usize = 60;
+
+    struct ScrollHarness {
+        state: Entity<CommandState>,
+        max_h: Pixels,
+        tops: Rc<RefCell<Vec<(usize, Pixels)>>>,
+    }
+
+    impl Render for ScrollHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Command::new(&self.state).max_h(self.max_h).items(
+                    (0..SCROLL_HARNESS_ROWS).map(|ix| {
+                        let tops = self.tops.clone();
+                        CommandItem::new()
+                            .label(format!("Item {ix}"))
+                            .child(move |_, _| {
+                                let tops = tops.clone();
+                                div()
+                                    .h(px(20.))
+                                    .child("Item")
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tops.borrow_mut().push((ix, bounds.top()));
+                                    })
+                            })
+                    }),
+                ))
+        }
+    }
+
+    /// The template is taller than these rows, and a host re-render measures
+    /// custom rows again, so any height that falls back to the template shows
+    /// up as the selected row moving after the key press.
+    #[gpui::test]
+    fn custom_rows_stay_put_after_a_keyboard_scroll(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+
+        for max_h in [200., 350., 382.] {
+            // The top of every row prepainted, in order.
+            let tops: Rc<RefCell<Vec<(usize, Pixels)>>> = Rc::default();
+            let (harness, cx) = cx.add_window_view(|window, cx| ScrollHarness {
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                max_h: px(max_h),
+                tops: tops.clone(),
+            });
+            cx.simulate_resize(gpui::size(px(500.), px(900.)));
+            let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+            // Through the whole list and back, then up from a row selected in
+            // the middle, above which nothing has been measured yet.
+            let last = SCROLL_HARNESS_ROWS - 1;
+            let down = std::iter::repeat_n(1, last);
+            let up = std::iter::repeat_n(-1, last);
+            let middle = last / 2;
+            for (start, steps) in [
+                (0, down.chain(up).collect::<Vec<isize>>()),
+                (middle, vec![-1; middle]),
+            ] {
+                // A fresh model forgets the heights of the previous pass.
+                state.update(cx, |state, cx| {
+                    state.keeps_row_sizes = false;
+                    state.row_sizes = Rc::new(Vec::new());
+                    state.needs_measure = true;
+                    state.selected_index = Some(start);
+                    state.pending_scroll = Some(start);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+
+                for step in steps {
+                    let previous = tops.borrow().clone();
+                    tops.borrow_mut().clear();
+                    let selected = cx.update(|window, cx| {
+                        state.update(cx, |state, cx| {
+                            state.select_by(step, window, cx);
+                            state.selected_index.unwrap()
+                        })
+                    });
+                    for _ in 0..3 {
+                        cx.update(|window, cx| {
+                            harness.update(cx, |_, cx| cx.notify());
+                            _ = window.draw(cx);
+                        });
+                        cx.run_until_parked();
+                    }
+
+                    let tops = tops.borrow().clone();
+                    let of = |tops: &[(usize, Pixels)]| {
+                        tops.iter()
+                            .filter(|(ix, _)| *ix == selected)
+                            .map(|(_, top)| *top)
+                            .collect::<Vec<_>>()
+                    };
+                    let current = of(&tops);
+                    assert!(
+                        current.iter().all(|top| Some(top) == current.first()),
+                        "max_h {max_h}, step {step}: row {selected} moved: {current:?}",
+                    );
+
+                    // A row that was already fully visible needs no scroll.
+                    // The content sits 6px inside its row, and the list has a
+                    // 4px padding.
+                    let viewport =
+                        cx.update(|_, cx| state.read(cx).scroll_handle.base_handle().bounds());
+                    if let Some(top) = of(&previous).last()
+                        && *top - px(6.) >= viewport.top() + px(4.)
+                        && *top + px(26.) <= viewport.bottom() - px(4.)
+                    {
+                        assert_eq!(
+                            current.last(),
+                            Some(top),
+                            "max_h {max_h}, step {step}: the list scrolled to visible row {selected}",
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[gpui::test]
