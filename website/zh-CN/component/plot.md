@@ -223,3 +223,4 @@ impl Plot for StackedBarChart {
         bar.paint(&bounds, window, cx);
     }
 }
+```

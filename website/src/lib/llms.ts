@@ -1,13 +1,47 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
+import { visit } from 'unist-util-visit';
+import { parseMarkdown } from './doc-sources.js';
 import { expandDocVariables } from './doc-variables.js';
 import { DOCS_FALLBACK_GROUP_LABEL, DOCS_GROUPS } from './docs-taxonomy';
+import { formatMarkdownForLlm } from './llms-format';
 import { rewriteDocLinks } from './remark-doc-links.js';
 
+export { formatMarkdownForLlm };
+
+export type LlmsLocale = 'en' | 'zh-CN';
+export type LlmsSection = 'docs' | 'component' | 'base' | 'shell';
+
+export interface BuildLlmsContentOptions {
+  locale?: LlmsLocale;
+  section?: LlmsSection;
+  base?: string;
+}
+
+export interface BuildLlmsIndexOptions {
+  base?: string;
+}
+
+export interface ExpandSnippetsOptions {
+  compact?: boolean;
+  repoRoot?: string;
+  pageMdUrl?: string;
+  lang?: LlmsLocale;
+}
+
 const SITE_TITLE = 'GPUI Kit';
-const SITE_DESCRIPTION =
-  'A comprehensive Rust framework for building fantastic, high-performance desktop apps with GPUI.';
-const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/$/, '');
+const SITE_DESCRIPTION: Record<LlmsLocale, string> = {
+  en: 'A comprehensive Rust framework for building fantastic, high-performance desktop apps with GPUI.',
+  'zh-CN': '基于 GPUI 的 Rust 桌面应用框架，用于构建高性能跨平台桌面应用。',
+};
+const SECTION_LABELS: Record<LlmsSection, Record<LlmsLocale, string>> = {
+  docs: { en: 'Docs', 'zh-CN': '文档' },
+  component: { en: 'GPUI Component', 'zh-CN': 'GPUI Component' },
+  base: { en: 'GPUI Base', 'zh-CN': 'GPUI Base' },
+  shell: { en: 'GPUI Shell', 'zh-CN': 'GPUI Shell' },
+};
+const ALL_SECTIONS: readonly LlmsSection[] = ['docs', 'component', 'base', 'shell'];
+const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/+$/, '');
 
 interface PageEntry {
   slug: string;
@@ -27,18 +61,39 @@ interface RecipeInventoryEntry {
 
 const TESTED_RECIPE_LABEL = 'Tested consumer recipe';
 
+const SNIPPET_LANG_BY_EXT: Record<string, string> = {
+  rs: 'rust',
+  ts: 'typescript',
+  js: 'javascript',
+  mjs: 'javascript',
+  jsx: 'jsx',
+  tsx: 'tsx',
+  json: 'json',
+  toml: 'toml',
+  md: 'markdown',
+  sh: 'bash',
+  bash: 'bash',
+  css: 'css',
+  html: 'html',
+  vue: 'vue',
+  yml: 'yaml',
+  yaml: 'yaml',
+};
+
+function normalizeBasePrefix(base?: string): string {
+  return (base ?? BASE_URL).replace(/\/+$/, '');
+}
+
+function joinBaseUrl(basePrefix: string, path: string): string {
+  return `${basePrefix}/${path}`.replace(/\/+/g, '/').replace(/\/$/, '') || '/';
+}
+
 /** Keep the machine-readable documentation exports in step with the HTML footer. */
 export function documentationLicenseNotice(lang: 'en' | 'zh-CN', source: string): string {
   if (lang === 'zh-CN') {
     return `文档许可：GPUI Kit 有权授权的原创正文与图示另以 CC BY 4.0 提供。复制或改编时请署名 GPUI Kit，链接原文（${source}）及 https://creativecommons.org/licenses/by/4.0/，并注明修改。代码示例与软件源码采用 Apache-2.0；第三方内容保留原许可；既有 Apache-2.0 使用权不受影响。`;
   }
   return `Documentation license: original prose and illustrations for which GPUI Kit holds licensing rights are also offered under CC BY 4.0. When copying or adapting, credit GPUI Kit, link the source (${source}) and https://creativecommons.org/licenses/by/4.0/, and indicate changes. Code examples and software source use Apache-2.0; third-party material retains its terms; existing Apache-2.0 permissions remain.`;
-}
-
-function documentationLicenseSummary(lang: 'en' | 'zh-CN', source: string): string {
-  return lang === 'zh-CN'
-    ? `许可：GPUI Kit 有权授权的正文与原创图示另适用 CC BY 4.0；引用请署名 GPUI Kit、链接 ${source} 与 https://creativecommons.org/licenses/by/4.0/ 并注明修改。代码示例适用 Apache-2.0。`
-    : `License: GPUI Kit-authorized prose and original illustrations are also CC BY 4.0; credit GPUI Kit, link ${source} and https://creativecommons.org/licenses/by/4.0/, and indicate changes. Code examples use Apache-2.0.`;
 }
 
 function recipeDestinations(websiteRoot: string): Map<string, string[]> {
@@ -89,228 +144,144 @@ function withoutLeadingHeading(body: string, title: string): string {
   return body.slice(match[0].length).trimStart();
 }
 
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&');
+function selectSnippetRegion(source: string, region: string): string | undefined {
+  const escaped = region.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const start = new RegExp(`^.*#region\\s+${escaped}\\s*$`, 'm').exec(source);
+  if (!start) return undefined;
+  const after = source.slice(start.index + start[0].length);
+  const end = new RegExp(`^.*#endregion\\s+${escaped}\\s*$`, 'm').exec(after);
+  return (end ? after.slice(0, end.index) : after).replace(/^\r?\n/, '').trimEnd();
 }
 
-function inlineHtmlToMarkdown(html: string): string {
-  return decodeHtmlEntities(
-    html
-      .replace(/<a\s+[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
-      .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
-      .replace(/<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
-      .replace(/<(?:em|i)[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
-      .replace(/<[^>]+>/g, ''),
-  )
-    .replace(/[ \t]*\r?\n[ \t]*/g, ' ')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
-function extractSvgSummary(svgHtml: string): string {
-  const aria = svgHtml.match(/<svg\b[^>]*\baria-label="([^"]+)"/i)?.[1];
-  if (aria) return decodeHtmlEntities(aria).trim();
-
-  const title = svgHtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
-  const desc = svgHtml.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i)?.[1];
-  const parts = [title, desc]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .map((part) => decodeHtmlEntities(part).replace(/\s+/g, ' ').trim());
-  if (parts.length === 2) return `${parts[0]} — ${parts[1]}`;
-  return parts[0] ?? '';
-}
-
-function formatDiagramSummary(lang: 'en' | 'zh-CN', svgSummary: string, caption: string): string {
-  const label = lang === 'zh-CN' ? '图示：' : 'Diagram: ';
-  const lines: string[] = [];
-  if (svgSummary) lines.push(`> **${label}**${svgSummary}`);
-  if (caption && caption !== svgSummary) {
-    if (lines.length > 0) lines.push('>');
-    lines.push(lines.length > 0 ? `> ${caption}` : `> **${label}**${caption}`);
+function formatCompactSnippetNote(
+  repoPath: string,
+  lineCount: number | undefined,
+  pageMdUrl: string | undefined,
+  lang: LlmsLocale,
+): string {
+  if (lang === 'zh-CN') {
+    const countPart = lineCount !== undefined ? `的 ${lineCount} 行` : '的';
+    const linkPart = pageMdUrl ? `；完整示例见 [${pageMdUrl}](${pageMdUrl})` : '';
+    return `*(精简汇总中已省略来自 \`${repoPath}\` ${countPart}嵌入示例${linkPart}。)*`;
   }
-  return lines.join('\n');
+  const lead =
+    lineCount !== undefined
+      ? `${lineCount}-line embedded example from \`${repoPath}\``
+      : `Embedded example from \`${repoPath}\``;
+  const linkPart = pageMdUrl ? `; read the full example in [${pageMdUrl}](${pageMdUrl})` : '';
+  return `*(${lead} omitted in compact bundle${linkPart}.)*`;
 }
 
-function convertHtmlPanelToMarkdown(panelHtml: string): string {
-  const blocks: string[] = [];
-  const tokenRe =
-    /<pre\b[^>]*><code(?:\s+class="language-([^"]+)")?[^>]*>([\s\S]*?)<\/code><\/pre>|<ul\b[^>]*>([\s\S]*?)<\/ul>|<p\b[^>]*>([\s\S]*?)<\/p>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(panelHtml)) !== null) {
-    const [, codeLang, codeHtml, ulHtml, pHtml] = match;
-    if (codeHtml !== undefined) {
-      const code = decodeHtmlEntities(codeHtml.replace(/<[^>]+>/g, '')).replace(/\s+$/, '');
-      blocks.push('```' + (codeLang ?? '') + '\n' + code + '\n```');
-    } else if (ulHtml !== undefined) {
-      const items = [...ulHtml.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)]
-        .map((m) => `- ${inlineHtmlToMarkdown(m[1])}`)
-        .filter((line) => line.length > 2);
-      if (items.length > 0) blocks.push(items.join('\n'));
-    } else if (pHtml !== undefined) {
-      const text = inlineHtmlToMarkdown(pHtml);
-      if (text) blocks.push(text);
-    }
-  }
-  return blocks.join('\n\n');
-}
-
-function replaceDocTabs(text: string): string {
-  const marker = /<div\b[^>]*class="[^"]*\bdoc-tabs\b[^"]*"[^>]*>/i;
-  let out = text;
-  let match: RegExpExecArray | null;
-  while ((match = marker.exec(out)) !== null) {
-    const start = match.index;
-    const tagRe = /<\/?div\b[^>]*>/gi;
-    tagRe.lastIndex = start;
-    let depth = 0;
-    let end = -1;
-    let tag: RegExpExecArray | null;
-    while ((tag = tagRe.exec(out)) !== null) {
-      if (tag[0].startsWith('</')) depth -= 1;
-      else depth += 1;
-      if (depth === 0) {
-        end = tag.index + tag[0].length;
-        break;
-      }
-    }
-    if (end === -1) break;
-
-    const block = out.slice(start, end);
-    const labels = [...block.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/gi)].map((m) =>
-      inlineHtmlToMarkdown(m[1]),
-    );
-    const panels = [...block.matchAll(/<section\b[^>]*class="[^"]*\bdoc-tabs__panel\b[^"]*"[^>]*>([\s\S]*?)<\/section>/gi)].map(
-      (m) => convertHtmlPanelToMarkdown(m[1]),
-    );
-
-    const rendered = panels
-      .map((panel, index) => {
-        const heading = labels[index] ? `### ${labels[index]}\n\n` : '';
-        return `${heading}${panel}`.trim();
-      })
-      .filter(Boolean)
-      .join('\n\n');
-
-    out = out.slice(0, start) + rendered + out.slice(end);
-  }
-  return out;
-}
-
-function replaceTopLevelDetails(body: string, compactDetails: boolean): string {
-  const lines = body.split('\n');
-  const out: string[] = [];
-  let inFence = false;
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    if (/^[ \t]*```/.test(line)) {
-      inFence = !inFence;
-      out.push(line);
-      i += 1;
-      continue;
-    }
-
-    if (!inFence && /^[ \t]*<details\b/i.test(line)) {
-      const start = i;
-      let end = -1;
-      for (let j = i; j < lines.length; j += 1) {
-        if (/<\/details>/i.test(lines[j])) {
-          end = j;
-          break;
-        }
-      }
-      if (end !== -1) {
-        const block = lines.slice(start, end + 1).join('\n');
-        const openTag = block.match(/<details\b([^>]*)>/i)?.[1] ?? '';
-        const summaryOverride = compactDetails
-          ? openTag.match(/\bdata-llms-summary="([^"]+)"/i)?.[1]
-          : undefined;
-        if (summaryOverride) {
-          out.push(decodeHtmlEntities(summaryOverride).trim());
-        } else {
-          const inner = block
-            .replace(/^\s*<details\b[^>]*>/i, '')
-            .replace(/<\/details>\s*$/i, '')
-            .trim();
-          const summaryMatch = inner.match(/^<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
-          if (summaryMatch) {
-            const title = inlineHtmlToMarkdown(summaryMatch[1]);
-            const rest = inner.slice(summaryMatch[0].length).trim();
-            out.push(rest ? `**${title}**\n\n${rest}` : `**${title}**`);
-          } else if (inner) {
-            out.push(inner);
-          }
-        }
-        i = end + 1;
-        continue;
-      }
-    }
-
-    out.push(line);
-    i += 1;
-  }
-
-  return out.join('\n');
-}
-
-function transformNonFenceChunk(chunk: string, lang: 'en' | 'zh-CN'): string {
-  return replaceDocTabs(chunk)
-    .replace(/<figure\b[^>]*>[\s\S]*?<\/figure>/gi, (figure) => {
-      if (!/<svg\b/i.test(figure)) return figure;
-      const firstSvg = figure.match(/<svg\b[\s\S]*?<\/svg>/i)?.[0] ?? '';
-      const svgSummary = extractSvgSummary(firstSvg);
-      const captionHtml = figure.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i)?.[1] ?? '';
-      const caption = captionHtml ? inlineHtmlToMarkdown(captionHtml) : '';
-      return formatDiagramSummary(lang, svgSummary, caption);
-    })
-    .replace(/<svg\b[\s\S]*?<\/svg>/gi, (svg) => {
-      const svgSummary = extractSvgSummary(svg);
-      return svgSummary ? formatDiagramSummary(lang, svgSummary, '') : '';
-    })
-    .replace(/<!--[\s\S]*?-->/g, '');
+function formatMarkdownDestination(url: string, title?: string | null): string {
+  const needsAngles = /[\s()]/.test(url);
+  const dest = needsAngles ? `<${url}>` : url;
+  if (!title) return dest;
+  const escapedTitle = title.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `${dest} "${escapedTitle}"`;
 }
 
 /**
- * Prepares a page's Markdown body for LLM consumers while keeping the single
- * Markdown source intact for HTML:
- * - Always replaces inline `<figure>`/`<svg>` XML with concise text summaries
- *   from existing `aria-label`, `<title>`/`<desc>`, and `<figcaption>`.
- * - Always converts `<div class="doc-tabs">` HTML tabs into plain Markdown
- *   sections and strips HTML comment markers outside fenced code blocks.
- * - Handles `<details>` by consumer:
- *   - `compactDetails: true` (`/llms-full.txt`): replaces `<details data-llms-summary="...">`
- *     with its 1-line summary + source link, and unwraps other `<details>`.
- *   - `compactDetails: false` (single-page `*.md`): unwraps every `<details>`
- *     so an agent fetching one page directly receives complete, self-contained
- *     examples without an extra network hop.
+ * Inlines page-local Markdown reference links (`[Entity]` / `[text][ref]`) and
+ * removes their standalone `[ref]: url` definitions so concatenating multiple
+ * pages into `llms-full.txt` never causes duplicate reference identifiers
+ * across pages to override each other.
  */
-export function formatMarkdownForLlm(
-  body: string,
-  lang: 'en' | 'zh-CN' = 'en',
-  options: { compactDetails?: boolean } = {},
-): string {
-  const afterDetails = replaceTopLevelDetails(body, options.compactDetails ?? false);
-  const parts = afterDetails.split(/(^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$)/gm);
-  const transformed = parts
-    .map((part, index) => (index % 2 === 1 ? part : transformNonFenceChunk(part, lang)))
-    .join('');
+function inlineReferenceLinks(markdown: string): string {
+  // Fast path: skip full mdast parsing on pages with no reference definitions.
+  if (!/^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S/m.test(markdown)) return markdown;
+  const tree = parseMarkdown(markdown);
+  const defs = new Map<string, { url: string; title?: string | null }>();
+  const edits: Array<{ start: number; end: number; replacement: string }> = [];
 
-  return transformed.replace(/\n{3,}/g, '\n\n').trim();
+  visit(tree, (node: any) => {
+    if (node.type === 'definition' && typeof node.identifier === 'string' && typeof node.url === 'string') {
+      if (!defs.has(node.identifier)) {
+        defs.set(node.identifier, { url: node.url, title: node.title });
+      }
+    }
+  });
+
+  if (defs.size === 0) return markdown;
+
+  visit(tree, (node: any) => {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (typeof start !== 'number' || typeof end !== 'number') return;
+
+    if (node.type === 'definition') {
+      let removeEnd = end;
+      while (removeEnd < markdown.length && (markdown[removeEnd] === ' ' || markdown[removeEnd] === '\t')) {
+        removeEnd += 1;
+      }
+      if (markdown[removeEnd] === '\r') removeEnd += 1;
+      if (markdown[removeEnd] === '\n') removeEnd += 1;
+      edits.push({ start, end: removeEnd, replacement: '' });
+      return;
+    }
+
+    if (node.type === 'linkReference' || node.type === 'imageReference') {
+      const def = defs.get(node.identifier);
+      if (!def) return;
+      const dest = formatMarkdownDestination(def.url, def.title);
+
+      if (node.type === 'imageReference') {
+        const alt = (node.alt ?? '').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+        edits.push({ start, end, replacement: `![${alt}](${dest})` });
+        return;
+      }
+
+      let label: string;
+      const children = node.children ?? [];
+      if (
+        children.length > 0 &&
+        typeof children[0].position?.start?.offset === 'number' &&
+        typeof children[children.length - 1].position?.end?.offset === 'number'
+      ) {
+        label = markdown.slice(
+          children[0].position.start.offset,
+          children[children.length - 1].position.end.offset,
+        );
+      } else {
+        label = node.label ?? node.identifier;
+      }
+      edits.push({ start, end, replacement: `[${label}](${dest})` });
+    }
+  });
+
+  if (edits.length === 0) return markdown;
+
+  // Keep only non-overlapping edits (outer wins if any reference wraps another).
+  edits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const filtered: typeof edits = [];
+  let cursor = -1;
+  for (const edit of edits) {
+    if (edit.start < cursor) continue;
+    filtered.push(edit);
+    cursor = edit.end;
+  }
+
+  let out = markdown;
+  for (let i = filtered.length - 1; i >= 0; i -= 1) {
+    const { start, end, replacement } = filtered[i];
+    out = out.slice(0, start) + replacement + out.slice(end);
+  }
+  return out;
 }
 
 /**
  * Cleans up markup a reader of the plain-text bundle cannot resolve:
  * HTML-only blocks (SVGs, folded recipes, tabs), VitePress container
- * fences, and in-repo relative links, which point at source paths rather than pages.
+ * fences, embedded showcase snippets, page-local reference definitions, and
+ * in-repo relative links, which point at source paths rather than pages.
  */
-function forPlainText(body: string, fileDir: string, websiteRoot: string, lang: 'en' | 'zh-CN'): string {
+function forPlainText(
+  body: string,
+  fileDir: string,
+  websiteRoot: string,
+  lang: LlmsLocale,
+  pageMdUrl: string,
+  basePrefix: string,
+): string {
   const withoutCallouts = body
     // `:::tip` / `::: warning Title` open a callout; `:::` closes it. Keep any
     // title as a plain line so the emphasis is not lost entirely.
@@ -319,31 +290,63 @@ function forPlainText(body: string, fileDir: string, websiteRoot: string, lang: 
   const rewritten = rewriteDocLinks(withoutCallouts, {
     fromDir: fileDir,
     siteRoot: websiteRoot,
-    base: BASE_URL || '/',
+    base: basePrefix || '/',
   });
-  return formatMarkdownForLlm(expandDocVariables(expandSnippets(rewritten, fileDir)), lang, {
+  const withInlinedRefs = inlineReferenceLinks(rewritten);
+  const withCompactSnippets = expandSnippets(withInlinedRefs, fileDir, {
+    compact: true,
+    repoRoot: resolve(websiteRoot, '..'),
+    pageMdUrl,
+    lang,
+  });
+  return formatMarkdownForLlm(expandDocVariables(withCompactSnippets), lang, {
     compactDetails: true,
   });
 }
 
 /**
- * Expands VitePress snippet imports (`<<< ../path.rs{rust}`) into fenced code,
- * so the bundle carries the source a reader of the page would see rather than
- * a path they cannot follow.
+ * Expands VitePress snippet imports (`<<< ../path.rs{rust}`) into fenced code
+ * (default, used by standalone `.md` endpoints) or a concise 1-line reference
+ * note (`options.compact: true`, used by `llms-full.txt` bundles).
  */
-export function expandSnippets(body: string, fileDir: string): string {
+export function expandSnippets(
+  body: string,
+  fileDir: string,
+  options: ExpandSnippetsOptions = {},
+): string {
+  const { compact = false, repoRoot, pageMdUrl, lang = 'en' } = options;
+
   return body.replace(/^<<<\s+(\S+?)(?:\{([^}]*)\})?[ \t]*$/gm, (whole, target: string, braces = '') => {
-    const [rel] = target.split('#');
-    const lang =
-      braces.trim().split(/\s+/).find((part) => /^[a-z][\w+-]*$/i.test(part)) ??
-      { rs: 'rust', ts: 'typescript', js: 'javascript', toml: 'toml' }[rel.split('.').pop()?.toLowerCase() ?? ''] ??
-      '';
+    const [rel, region] = target.split('#');
+    const targetPath = resolve(fileDir, rel);
+
+    let source: string | undefined;
     try {
-      const source = readFileSync(join(fileDir, rel), 'utf-8').replace(/\s+$/, '');
-      return '```' + lang + '\n' + source + '\n```';
+      const raw = readFileSync(targetPath, 'utf-8');
+      source = region ? selectSnippetRegion(raw, region) : raw;
     } catch {
-      return whole;
+      source = undefined;
     }
+
+    if (compact) {
+      const displayBase = repoRoot
+        ? relative(repoRoot, targetPath).replace(/\\/g, '/')
+        : rel.replace(/\\/g, '/');
+      const displayPath = region ? `${displayBase}#${region}` : displayBase;
+      const trimmed = source?.replace(/\s+$/, '');
+      const lineCount = trimmed !== undefined ? (trimmed ? trimmed.split(/\r?\n/).length : 0) : undefined;
+      return formatCompactSnippetNote(displayPath, lineCount, pageMdUrl, lang);
+    }
+
+    if (source === undefined) return whole;
+    const codeLang =
+      braces
+        .trim()
+        .split(/\s+/)
+        .find((part) => /^[a-z][\w+-]*$/i.test(part) && !/^[\d,-]+$/.test(part)) ??
+      SNIPPET_LANG_BY_EXT[rel.split('.').pop()?.toLowerCase() ?? ''] ??
+      '';
+    return '```' + codeLang + '\n' + source.replace(/\s+$/, '') + '\n```';
   });
 }
 
@@ -352,6 +355,7 @@ function scanDir(
   baseDir: string,
   urlPrefix: string,
   recipePaths: Map<string, string[]>,
+  basePrefix: string,
 ): PageEntry[] {
   const results: PageEntry[] = [];
   let entries: string[];
@@ -364,17 +368,25 @@ function scanDir(
   for (const name of entries) {
     const fullPath = join(dir, name);
     let stat: ReturnType<typeof statSync>;
-    try { stat = statSync(fullPath); } catch { continue; }
+    try {
+      stat = statSync(fullPath);
+    } catch {
+      continue;
+    }
 
     if (stat.isDirectory()) {
       // `relPath` below is already relative to `baseDir`, so the prefix must
       // stay the tree's root — appending the directory here counted it twice
       // and repeated the nested directory in every URL.
-      const sub = scanDir(fullPath, baseDir, urlPrefix, recipePaths);
+      const sub = scanDir(fullPath, baseDir, urlPrefix, recipePaths, basePrefix);
       results.push(...sub);
     } else if (extname(name) === '.md') {
       let content = '';
-      try { content = readFileSync(fullPath, 'utf-8'); } catch { continue; }
+      try {
+        content = readFileSync(fullPath, 'utf-8');
+      } catch {
+        continue;
+      }
 
       const title =
         parseFrontmatterTitle(content) ||
@@ -384,7 +396,7 @@ function scanDir(
       const rawRel = relative(baseDir, fullPath).replace(/\\/g, '/').replace(/\.md$/, '');
       const slug = rawRel === 'index' ? 'index' : rawRel.replace(/\/index$/, '');
       const relPath = rawRel.replace(/(?:^|\/)index$/, '');
-      const url = `${BASE_URL}/${urlPrefix}/${relPath}`.replace(/\/+/g, '/').replace(/\/$/, '');
+      const url = joinBaseUrl(basePrefix, `${urlPrefix}/${relPath}`);
       const body = bodyWithoutFrontmatter(content);
 
       try {
@@ -424,7 +436,7 @@ function sortNonDocsEntries(entries: PageEntry[]): PageEntry[] {
 
 function groupDocsEntries(
   entries: PageEntry[],
-  locale: 'en' | 'zh-CN',
+  locale: LlmsLocale,
 ): Array<{ heading: string; entries: PageEntry[] }> {
   const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
   const used = new Set<string>();
@@ -453,10 +465,54 @@ function groupDocsEntries(
   return groups;
 }
 
+function sectionHasPages(websiteRoot: string, locale: LlmsLocale, section: LlmsSection): boolean {
+  const prefix = `${locale === 'zh-CN' ? 'zh-CN/' : ''}${section}`;
+  const dir = join(websiteRoot, prefix);
+  return scanDir(dir, dir, prefix, new Map(), '').length > 0;
+}
+
+function renderFullBundlesSection(websiteRoot: string, basePrefix: string): string {
+  const bundleUrl = (path: string) => joinBaseUrl(basePrefix, path);
+  const enSections = ALL_SECTIONS.filter((section) => sectionHasPages(websiteRoot, 'en', section));
+  const zhSections = ALL_SECTIONS.filter((section) => sectionHasPages(websiteRoot, 'zh-CN', section));
+
+  const lines: string[] = [
+    '## Full Bundles',
+    '',
+    'Bundles omit long folded recipes and embedded showcase source files to stay compact; fetch any individual `.md` page below for complete, self-contained examples.',
+    '',
+  ];
+
+  if (enSections.length > 0) {
+    lines.push(`- English full bundle: [English full documentation](${bundleUrl('llms-full.txt')})`);
+    lines.push(
+      `- English layer bundles: ${enSections
+        .map((section) => `[${SECTION_LABELS[section].en}](${bundleUrl(`${section}/llms-full.txt`)})`)
+        .join(' · ')}`,
+    );
+  }
+  if (zhSections.length > 0) {
+    lines.push(
+      `- Chinese (\`zh-CN\`) full bundle: [中文完整文档 (zh-CN)](${bundleUrl('zh-CN/llms-full.txt')})`,
+    );
+    lines.push(
+      `- Chinese layer bundles: ${zhSections
+        .map(
+          (section) =>
+            `[${SECTION_LABELS[section]['zh-CN']}](${bundleUrl(`zh-CN/${section}/llms-full.txt`)})`,
+        )
+        .join(' · ')}`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
 function renderLocaleIndex(
   websiteRoot: string,
-  locale: 'en' | 'zh-CN',
+  locale: LlmsLocale,
   recipePaths: Map<string, string[]>,
+  basePrefix: string,
 ): string[] {
   const prefixBase = locale === 'zh-CN' ? 'zh-CN/' : '';
   const headingPrefix = locale === 'zh-CN' ? '###' : '##';
@@ -471,6 +527,7 @@ function renderLocaleIndex(
     join(websiteRoot, `${prefixBase}docs`),
     `${prefixBase}docs`,
     recipePaths,
+    basePrefix,
   );
   for (const group of groupDocsEntries(docsEntries, locale)) {
     blocks.push(
@@ -486,7 +543,13 @@ function renderLocaleIndex(
 
   for (const section of otherSections) {
     const entries = sortNonDocsEntries(
-      scanDir(join(websiteRoot, section.dir), join(websiteRoot, section.dir), section.prefix, recipePaths),
+      scanDir(
+        join(websiteRoot, section.dir),
+        join(websiteRoot, section.dir),
+        section.prefix,
+        recipePaths,
+        basePrefix,
+      ),
     );
     if (entries.length === 0) continue;
     blocks.push(`${headingPrefix} ${section.label}\n\n${entries.map(formatIndexLine).join('\n')}`);
@@ -499,52 +562,95 @@ function renderLocaleIndex(
  * `llms.txt`: the site's table of contents, grouped by learning path and layer
  * so a model can locate the right `.md` page without scanning a flat list.
  */
-export function buildLlmsIndex(websiteRoot: string): string {
+export function buildLlmsIndex(
+  websiteRoot: string,
+  options: BuildLlmsIndexOptions = {},
+): string {
+  const basePrefix = normalizeBasePrefix(options.base);
   const recipePaths = recipeDestinations(websiteRoot);
   const blocks = [
-    ...renderLocaleIndex(websiteRoot, 'en', recipePaths),
-    ...renderLocaleIndex(websiteRoot, 'zh-CN', recipePaths),
+    renderFullBundlesSection(websiteRoot, basePrefix),
+    ...renderLocaleIndex(websiteRoot, 'en', recipePaths, basePrefix),
+    ...renderLocaleIndex(websiteRoot, 'zh-CN', recipePaths, basePrefix),
   ];
 
-  return `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION}\n\n${documentationLicenseNotice('en', 'https://gpui-kit.com')}\n\n${blocks.join('\n\n')}\n`;
+  return `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION.en}\n\n${documentationLicenseNotice('en', `https://gpui-kit.com${basePrefix}`)}\n\n${blocks.join('\n\n')}\n`;
 }
 
-export function buildLlmsContent(websiteRoot: string): string {
+export function buildLlmsContent(
+  websiteRoot: string,
+  options: BuildLlmsContentOptions = {},
+): string {
+  const locale: LlmsLocale = options.locale ?? 'en';
+  const basePrefix = normalizeBasePrefix(options.base);
   const recipePaths = recipeDestinations(websiteRoot);
-  const sections: Array<{ dir: string; prefix: string; isDocs?: boolean; locale: 'en' | 'zh-CN' }> = [
-    { dir: join(websiteRoot, 'docs'), prefix: 'docs', isDocs: true, locale: 'en' },
-    { dir: join(websiteRoot, 'component'), prefix: 'component', locale: 'en' },
-    { dir: join(websiteRoot, 'base'), prefix: 'base', locale: 'en' },
-    { dir: join(websiteRoot, 'shell'), prefix: 'shell', locale: 'en' },
-    { dir: join(websiteRoot, 'zh-CN/docs'), prefix: 'zh-CN/docs', isDocs: true, locale: 'zh-CN' },
-    { dir: join(websiteRoot, 'zh-CN/component'), prefix: 'zh-CN/component', locale: 'zh-CN' },
-    { dir: join(websiteRoot, 'zh-CN/base'), prefix: 'zh-CN/base', locale: 'zh-CN' },
-    { dir: join(websiteRoot, 'zh-CN/shell'), prefix: 'zh-CN/shell', locale: 'zh-CN' },
-  ];
+  const localePrefix = locale === 'zh-CN' ? 'zh-CN/' : '';
+  const targetSections: readonly LlmsSection[] = options.section ? [options.section] : ALL_SECTIONS;
 
-  const header = `# ${SITE_TITLE}\n\n> ${SITE_DESCRIPTION}\n\n${documentationLicenseNotice('en', 'https://gpui-kit.com')}\n\n---\n`;
+  const bundleTitle = options.section
+    ? `${SITE_TITLE} — ${SECTION_LABELS[options.section][locale]}`
+    : locale === 'zh-CN'
+      ? `${SITE_TITLE} — 中文文档`
+      : SITE_TITLE;
+
+  const sourcePath = options.section
+    ? joinBaseUrl(basePrefix, `${localePrefix}${options.section}`)
+    : locale === 'zh-CN'
+      ? joinBaseUrl(basePrefix, 'zh-CN')
+      : basePrefix;
+  const sourceUrl = `https://gpui-kit.com${sourcePath}`;
+
+  const header = `# ${bundleTitle}\n\n> ${SITE_DESCRIPTION[locale]}\n\n${documentationLicenseNotice(locale, sourceUrl)}\n\n---\n\n`;
 
   const pages: string[] = [];
-  for (const { dir, prefix, isDocs, locale } of sections) {
-    const rawEntries = scanDir(dir, dir, prefix, recipePaths);
-    const entries = isDocs
-      ? groupDocsEntries(rawEntries, locale).flatMap((group) => group.entries)
-      : sortNonDocsEntries(rawEntries);
+  for (const section of targetSections) {
+    const prefix = `${localePrefix}${section}`;
+    const dir = join(websiteRoot, prefix);
+    const rawEntries = scanDir(dir, dir, prefix, recipePaths, basePrefix);
+    const entries =
+      section === 'docs'
+        ? groupDocsEntries(rawEntries, locale).flatMap((group) => group.entries)
+        : sortNonDocsEntries(rawEntries);
+
     for (const entry of entries) {
-      const lang = entry.url.startsWith(`${BASE_URL}/zh-CN/`) ? 'zh-CN' : 'en';
       const body = forPlainText(
         withoutLeadingHeading(entry.body, entry.title),
         entry.fileDir,
         websiteRoot,
-        lang,
+        locale,
+        `${entry.url}.md`,
+        basePrefix,
       );
       const provenance = entry.recipes.length
         ? `\n\n${TESTED_RECIPE_LABEL}: ${entry.recipes.join(', ')}`
         : '';
-      const source = `https://gpui-kit.com${entry.url}`;
-      pages.push(`# ${entry.title}\n\nSource: ${entry.url}${provenance}\n\n${documentationLicenseSummary(lang, source)}\n\n${body}`);
+      pages.push(`# ${entry.title}\n\nSource: ${entry.url}${provenance}\n\n${body}`);
     }
   }
 
-  return header + pages.join('\n\n---\n\n');
+  if (pages.length === 0) {
+    return `${header.replace(/\n+---\n+$/, '')}\n`;
+  }
+
+  return `${header}${pages.join('\n\n---\n\n')}\n`;
+}
+
+/**
+ * Serves a generated `llms-full.txt` bundle from an Astro static API route.
+ */
+export function llmsBundleResponse(
+  options: BuildLlmsContentOptions = {},
+  websiteRoot: string = process.cwd(),
+): Response {
+  // Not `import.meta.url`: Astro rearranges server assets during the build, so
+  // the module's own location stops pointing at `src/pages` and walking up from
+  // it produced a root with no markdown under it — the file built empty. Astro
+  // runs from the project root, so that is the reliable anchor.
+  const content = buildLlmsContent(websiteRoot, options);
+  return new Response(content, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  });
 }
