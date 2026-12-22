@@ -301,6 +301,15 @@ impl RenderOnce for WindowControl {
             .active(|style| style.bg(active_bg).text_color(hover_fg))
             .when(is_windows, |this| {
                 this.window_control_area(icon.window_control_area())
+                    // Windows acts on the button through the caption hit test.
+                    // Mark the press as taken so the bar does not read it, plus
+                    // any drift, as the start of a window move: that move
+                    // releases the mouse capture the press holds, and the click
+                    // is lost. Propagation is left alone so the native press
+                    // still ends in the button's action.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
             })
             .when(is_linux, |this| {
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -862,6 +871,24 @@ mod tests {
                 assert_eq!(control.label(), Some(name), "{id}");
             }
         });
+    }
+
+    /// On Windows the controls act through the native caption hit test. A
+    /// press on one that drifts by a pixel must stay the control's, not turn
+    /// into a window move (the test platform panics in `start_window_move`).
+    #[cfg(feature = "test-support")]
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_press_on_a_window_control_does_not_move_the_window(cx: &mut TestAppContext) {
+        use gpui::ElementId;
+
+        let mut cx = open_bar(true, None, cx);
+        let close = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from("close"))
+                .expect("the close button is drawn")
+                .bounds()
+        });
+        click_with_drift(&mut cx, close.center());
     }
 
     #[gpui::test]
