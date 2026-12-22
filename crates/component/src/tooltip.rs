@@ -401,6 +401,7 @@ pub(crate) trait ManagedTooltipExt:
                 }
                 if let Some(overlay) = WindowState::tooltip_overlay_for_trigger(
                     id,
+                    bounds,
                     trigger.lifetime.clone(),
                     *hovered,
                     window,
@@ -670,6 +671,30 @@ mod tests {
             wait(&mut cx);
             assert_tooltip_shown(&mut cx, shown);
         }
+    }
+
+    /// Escape dismisses a tooltip shown on hover, which WCAG 1.4.13 asks
+    /// for, and it stays away while the pointer rests on its trigger.
+    #[gpui::test]
+    fn escape_dismisses_the_tooltip_until_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (mut cx, _) = open(cx, false, Rc::new(Cell::new(0)));
+        let on_the_trigger = point(px(50.), px(25.));
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.simulate_keystrokes("escape");
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+        cx.simulate_mouse_move(point(px(60.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        wait(&mut cx);
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
     }
 
     #[gpui::test]

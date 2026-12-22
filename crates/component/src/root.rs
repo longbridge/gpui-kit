@@ -94,6 +94,9 @@ pub(crate) struct WindowState {
     pub notification: Entity<NotificationList>,
     pub(crate) tooltip_overlay: Entity<gpui_base::TooltipOverlay>,
     tooltip_hovered_trigger: Option<GlobalElementId>,
+    /// Bounds of the hovered trigger, for Escape to keep its tooltip
+    /// dismissed as a press does.
+    tooltip_hovered_bounds: Option<Bounds<Pixels>>,
     tooltip_trigger_lifetime: std::rc::Weak<()>,
     /// Bounds of the tooltip trigger last pressed, whose tooltip stays
     /// dismissed until the pointer moves outside them.
@@ -105,6 +108,7 @@ pub(crate) struct WindowState {
     /// Source of stable dialog identities, including their rendered subtrees.
     next_dialog_id: usize,
     _focus_lost: Subscription,
+    _escape: Subscription,
 }
 
 #[derive(Clone)]
@@ -186,6 +190,7 @@ impl WindowState {
             tooltip_overlay: cx
                 .new(|_| gpui_base::TooltipOverlay::new().render_with(tooltip_renderer())),
             tooltip_hovered_trigger: None,
+            tooltip_hovered_bounds: None,
             tooltip_trigger_lifetime: std::rc::Weak::new(),
             tooltip_pressed_trigger: None,
             native_menu_overlay: cx.new(|_| FallbackMenuOverlay::new()),
@@ -194,7 +199,30 @@ impl WindowState {
             pending_focus_restore: None,
             next_dialog_id: 0,
             _focus_lost: cx.on_focus_lost(window, Self::restore_modal_focus),
+            _escape: {
+                let handle = window.window_handle();
+                cx.observe_keystrokes(move |state, event, window, cx| {
+                    let keystroke = &event.keystroke;
+                    if window.window_handle() == handle
+                        && keystroke.key == "escape"
+                        && !keystroke.modifiers.modified()
+                    {
+                        state.dismiss_tooltip_from_keyboard(cx);
+                    }
+                })
+            },
         }
+    }
+
+    /// Escape dismisses the tooltip, as WCAG asks of content shown on hover,
+    /// and keeps the hovered trigger's tooltip away until the pointer leaves
+    /// it, as a press does. The key still goes on to whatever handles it.
+    fn dismiss_tooltip_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(bounds) = self.tooltip_hovered_bounds {
+            self.tooltip_pressed_trigger = Some(bounds);
+        }
+        self.tooltip_overlay
+            .update(cx, |overlay, cx| overlay.hide(cx));
     }
 
     /// Keeps focus inside the topmost open dialog, or the open sheet when no
@@ -855,6 +883,7 @@ impl WindowState {
     /// reverse paint order, so a new trigger can enter before the old one leaves.
     pub(crate) fn tooltip_overlay_for_trigger(
         trigger: &GlobalElementId,
+        bounds: Bounds<Pixels>,
         lifetime: std::rc::Weak<()>,
         hovered: bool,
         window: &Window,
@@ -863,9 +892,11 @@ impl WindowState {
         Self::entity(window, cx)?.update(cx, |state, _| {
             if hovered {
                 state.tooltip_hovered_trigger = Some(trigger.clone());
+                state.tooltip_hovered_bounds = Some(bounds);
                 state.tooltip_trigger_lifetime = lifetime;
             } else if state.tooltip_hovered_trigger.as_ref() == Some(trigger) {
                 state.tooltip_hovered_trigger = None;
+                state.tooltip_hovered_bounds = None;
                 state.tooltip_trigger_lifetime = std::rc::Weak::new();
             } else {
                 return None;
@@ -899,6 +930,7 @@ impl WindowState {
             }
             state.update(cx, |state, cx| {
                 state.tooltip_hovered_trigger = None;
+                state.tooltip_hovered_bounds = None;
                 state.tooltip_trigger_lifetime = std::rc::Weak::new();
                 state
                     .tooltip_overlay
