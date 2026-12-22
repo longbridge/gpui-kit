@@ -2344,6 +2344,13 @@ impl<M: InputModeKind> InputBaseState<M> {
             selection.end = end;
             new_selections.push(selection);
         }
+        // Nothing to delete, such as Delete at the end of the text. The empty
+        // edit would still report a change and clear the diagnostics.
+        if self.ime_marked_range.is_none() && new_selections.iter().all(|sel| sel.is_empty()) {
+            self.undo_manager.break_transaction_coalescing();
+            self.pause_blink_cursor(cx);
+            return;
+        }
         // Capture the user's selections before expanding or merging deletion
         // ranges. The edit ranges cannot reconstruct their original carets.
         self.undo_manager.begin_transaction_with(intent);
@@ -12102,6 +12109,58 @@ mod tests {
                 assert_eq!(s.undo_manager.undo_count(), after_cancel + 1);
             });
         });
+    }
+
+    /// Pressing Delete at the end, or deleting a word or line at either end,
+    /// changes nothing, so nothing is reported and the diagnostics stay.
+    #[gpui::test]
+    fn test_deleting_nothing_is_not_a_change(cx: &mut TestAppContext) {
+        use crate::input::{Diagnostic, Position};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("hello", window, cx);
+                state.diagnostics_mut().unwrap().push(Diagnostic::new(
+                    Position::new(0, 0)..Position::new(0, 5),
+                    "unknown word",
+                ));
+            });
+        });
+        let changes = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    changes.set(changes.get() + 1);
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(5..5, cx);
+                state.delete(&Delete, window, cx);
+                state.delete_next_word(&DeleteToNextWordEnd, window, cx);
+                state.delete_to_end_of_line(&DeleteToEndOfLine, window, cx);
+                state.set_selected_range(0..0, cx);
+                state.delete_previous_word(&DeleteToPreviousWordStart, window, cx);
+                state.delete_to_beginning_of_line(&DeleteToBeginningOfLine, window, cx);
+                assert_eq!(state.value(), "hello");
+                assert_eq!(state.diagnostics().unwrap().len(), 1);
+            });
+        });
+        assert_eq!(changes.get(), 0);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.delete(&Delete, window, cx));
+        });
+        assert_eq!(changes.get(), 1);
+        assert_eq!(input.read_with(&cx, |state, _| state.value()), "ello");
     }
 
     #[gpui::test]
