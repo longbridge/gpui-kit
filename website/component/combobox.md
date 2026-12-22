@@ -206,8 +206,9 @@ Combobox::new(&state).variable_item_height(true)
 ```
 
 Every option takes the height of the first one by default. With
-`variable_item_height(true)` each option is as tall as its own content, and text
-that does not fit the menu's width wraps instead of being truncated.
+`variable_item_height(true)` each option is as tall as its own content. Use it when
+some options have a description or a progress bar and others only a name. Text that
+does not fit the menu's width also wraps instead of being truncated.
 
 Options are measured when the menu opens, after a search, and when the items,
 selection, or menu width change. Those in view are measured first and the rest

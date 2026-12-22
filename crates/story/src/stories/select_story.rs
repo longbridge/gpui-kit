@@ -1,5 +1,5 @@
-use gpui_kit::component::{button::*, input::*, select::*, separator::*, *};
-use gpui_kit::*;
+use gpui_kit::component::{button::*, input::*, progress::Progress, select::*, separator::*, *};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use itertools::Itertools as _;
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,69 @@ impl SelectItem for UpdateChannel {
     }
 }
 
+/// A place to save files: some have only a name, others a detail or a usage bar.
+#[derive(Clone)]
+struct SaveLocation {
+    name: SharedString,
+    detail: Option<SharedString>,
+    used_percent: Option<f32>,
+}
+
+impl SaveLocation {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            detail: None,
+            used_percent: None,
+        }
+    }
+
+    fn detail(mut self, detail: &'static str) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    fn used_percent(mut self, used_percent: f32) -> Self {
+        self.used_percent = Some(used_percent);
+        self
+    }
+}
+
+impl SelectItem for SaveLocation {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.name
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        v_flex()
+            .child(self.name.clone())
+            .when_some(self.detail.clone(), |this, detail| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
+            })
+            .when_some(self.used_percent, |this, used_percent| {
+                this.child(
+                    div().py_1().child(
+                        Progress::new("usage")
+                            .xsmall()
+                            .value(used_percent)
+                            .accessibility_label("Storage used"),
+                    ),
+                )
+            })
+    }
+}
+
 pub struct SelectStory {
     disabled: bool,
     size: gpui_kit::component::Size,
@@ -101,7 +164,8 @@ pub struct SelectStory {
     simple_select2: Entity<SelectState<SearchableVec<&'static str>>>,
     simple_select3: Entity<SelectState<Vec<SharedString>>>,
     menu_max_h_select: Entity<SelectState<Vec<&'static str>>>,
-    variable_item_height_select: Entity<SelectState<Vec<UpdateChannel>>>,
+    variable_item_height_select: Entity<SelectState<Vec<SaveLocation>>>,
+    wrapped_text_select: Entity<SelectState<Vec<UpdateChannel>>>,
     disabled_select: Entity<SelectState<Vec<SharedString>>>,
     appearance_select: Entity<SelectState<Vec<SharedString>>>,
     input_state: Entity<InputState>,
@@ -224,6 +288,21 @@ impl SelectStory {
                     )
                 }),
                 variable_item_height_select: cx.new(|cx| {
+                    SelectState::new(
+                        vec![
+                            SaveLocation::new("Ask every time"),
+                            SaveLocation::new("This computer").detail("Documents/Exports"),
+                            SaveLocation::new("Home server")
+                                .detail("38 GB used of 50 GB")
+                                .used_percent(76.),
+                            SaveLocation::new("USB drive").detail("Not connected"),
+                        ],
+                        Some(IndexPath::default()),
+                        window,
+                        cx,
+                    )
+                }),
+                wrapped_text_select: cx.new(|cx| {
                     SelectState::new(
                         vec![
                             UpdateChannel::new(
@@ -376,6 +455,20 @@ impl Render for SelectStory {
                     .items_center()
                     .child(
                         Select::new(&self.variable_item_height_select)
+                            .accessibility_label("Save location")
+                            .w(px(280.))
+                            .with_size(self.size)
+                            .disabled(self.disabled)
+                            .variable_item_height(true),
+                    ),
+            )
+            .child(
+                section("Variable item height with long text")
+                    .description("Text too long for the menu wraps, and its option grows.")
+                    .w(px(280.))
+                    .items_center()
+                    .child(
+                        Select::new(&self.wrapped_text_select)
                             .accessibility_label("Update channel")
                             .w(px(280.))
                             .with_size(self.size)
