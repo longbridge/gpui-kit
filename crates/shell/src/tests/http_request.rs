@@ -104,6 +104,30 @@ export default class Probe extends View {
 }
 "#;
 
+const BYTE_ORDER_MARK_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const response = await fetch("__URL__");
+        const text = await response.text();
+        const value = await response.json();
+        const bytes = await response.bytes();
+        this.state = `${text.length}|${value.answer}|${bytes.length}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render(cx) { return v_flex().child(this.state); }
+}
+"#;
+
 /// A regression here would silently turn OAuth token exchanges into GETs, or
 /// drop bearer credentials before they leave the capability-gated boundary.
 #[gpui::test]
@@ -210,6 +234,32 @@ fn fetch_json_returns_a_promise(cx: &mut TestAppContext) {
     draw(&mut context, &view);
     let rendered = snapshot(&mut context, &view);
     assert!(rendered.contains("true|42"), "{rendered}");
+    server.join().expect("HTTP server");
+}
+
+/// The byte order mark some servers put first is not part of the text, which
+/// would make the JSON invalid.
+#[gpui::test]
+fn fetch_text_and_json_leave_a_byte_order_mark_out(cx: &mut TestAppContext) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("HTTP listener");
+    let address = listener.local_addr().expect("listener address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("HTTP connection");
+        let _ = read_request_without_body(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n\xEF\xBB\xBF{\"answer\":42}",
+            )
+            .expect("HTTP response");
+    });
+
+    let source = BYTE_ORDER_MARK_PROBE.replace("__URL__", &format!("http://{address}/json"));
+    let (_runtime, view, mut context) = probe(cx, &source);
+    context.run_until_parked();
+    draw(&mut context, &view);
+    let rendered = snapshot(&mut context, &view);
+    // The bytes themselves are the body as it came.
+    assert!(rendered.contains("13|42|16"), "{rendered}");
     server.join().expect("HTTP server");
 }
 
