@@ -720,7 +720,7 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -732,7 +732,7 @@ impl BlockNode {
                 }
             }
             BlockNode::Surface { name, children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Quoted under its marker, as a blockquote's selection is
                     // quoted, so that it round-trips as the same surface.
@@ -820,6 +820,21 @@ impl BlockNode {
         }
 
         text
+    }
+
+    /// The text of the blocks inside a quote. Selected source keeps the blank
+    /// line between blocks, without which Markdown joins two paragraphs.
+    fn quoted_children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
+        if !matches!(kind, BlockTextKind::SelectedSource) {
+            return Self::children_text(children, kind);
+        }
+        children
+            .iter()
+            .map(|child| child.text_by_kind(kind))
+            .map(|text| text.trim_end_matches('\n').to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Synchronously clear the selection stored in every inline state.
@@ -7012,6 +7027,21 @@ mod tests {
         assert_eq!(
             quote.selected_text(SelectionFormat::Source),
             "> quoted text\n"
+        );
+    }
+
+    #[test]
+    fn blockquote_selected_source_keeps_paragraphs_apart() {
+        let quote = BlockNode::Blockquote {
+            span: None,
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("first paragraph")),
+                BlockNode::Paragraph(selected_paragraph("second paragraph")),
+            ],
+        };
+        assert_eq!(
+            quote.selected_text(SelectionFormat::Source),
+            "> first paragraph\n>\n> second paragraph\n"
         );
     }
 
