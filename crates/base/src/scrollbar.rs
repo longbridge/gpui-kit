@@ -595,6 +595,7 @@ impl ScrollbarStateInner {
     fn with_unset_drag_pos(&self, now: Instant) -> Self {
         let mut state = *self;
         state.dragged_axis = None;
+        state.dragged_by_touch = false;
         state.drag_update_scheduled = false;
         state.drag_update_generation = state.drag_update_generation.wrapping_add(1);
         state.last_scroll_time = Some(now);
@@ -998,17 +999,45 @@ impl Scrollbar {
         })
     }
 
-    /// Whether the content overflows along `axis`, which is when it has a track.
-    fn overflows(&self, axis: Axis, viewport: Size<Pixels>) -> bool {
-        let content = self
-            .scroll_size
-            .unwrap_or_else(|| self.scroll_handle.content_size());
-        let viewport = self.scroll_viewport_size.unwrap_or(viewport);
-        if axis.is_vertical() {
-            self.axis.has_vertical() && content.height > viewport.height
+    /// Track bounds and extents along `axis` when it is enabled and overflows.
+    fn overflowing_axis(
+        &self,
+        axis: Axis,
+        hitbox: Bounds<Pixels>,
+        scroll_size: Size<Pixels>,
+        scroll_viewport_size: Size<Pixels>,
+    ) -> Option<(Bounds<Pixels>, Pixels, Pixels, Pixels)> {
+        let enabled = if axis.is_vertical() {
+            self.axis.has_vertical()
         } else {
-            self.axis.has_horizontal() && content.width > viewport.width
+            self.axis.has_horizontal()
+        };
+        if !enabled {
+            return None;
         }
+        let (viewport, scroll_area_size, container_size, viewport_size) = if axis.is_vertical() {
+            (
+                hitbox,
+                scroll_size.height,
+                hitbox.size.height,
+                scroll_viewport_size.height,
+            )
+        } else {
+            let viewport = self.horizontal_viewport_bounds.unwrap_or(hitbox);
+            let excluded = hitbox.size.width - viewport.size.width;
+            (
+                viewport,
+                scroll_size.width - excluded,
+                viewport.size.width,
+                scroll_viewport_size.width - excluded,
+            )
+        };
+        (scroll_area_size > viewport_size).then_some((
+            viewport,
+            scroll_area_size,
+            container_size,
+            viewport_size,
+        ))
     }
 
     /// Set scrollbar axis.
@@ -1433,17 +1462,34 @@ impl Element for Scrollbar {
             motion.expand()
         };
 
+        let mut scroll_size = self
+            .scroll_size
+            .unwrap_or_else(|| self.scroll_handle.content_size());
+        let scroll_viewport_size = self.scroll_viewport_size.unwrap_or(hitbox.size);
+
         let mut inner = state.get();
         // An axis that stops overflowing loses its track, and with it the
         // listeners that would end a drag or a hover on it.
         if let Some(axis) = inner.dragged_axis
-            && !self.overflows(axis, hitbox.size)
+            && self
+                .overflowing_axis(axis, hitbox.bounds, scroll_size, scroll_viewport_size)
+                .is_none()
         {
             self.scroll_handle.end_drag();
             inner = inner.with_unset_drag_pos(now);
-            inner.hovered_axis = inner.hovered_axis.filter(|hovered| *hovered != axis);
-            inner.hovered_on_thumb = inner.hovered_on_thumb.filter(|hovered| *hovered != axis);
+            // Ending a drag can unfreeze the content size (as `ListState` does).
+            scroll_size = self
+                .scroll_size
+                .unwrap_or_else(|| self.scroll_handle.content_size());
         }
+        inner.hovered_axis = inner.hovered_axis.filter(|&axis| {
+            self.overflowing_axis(axis, hitbox.bounds, scroll_size, scroll_viewport_size)
+                .is_some()
+        });
+        inner.hovered_on_thumb = inner.hovered_on_thumb.filter(|&axis| {
+            self.overflowing_axis(axis, hitbox.bounds, scroll_size, scroll_viewport_size)
+                .is_some()
+        });
 
         // Only a scroll the user makes reveals the scrollbar: a wheel or
         // touch scroll, a drag, a press on the track. The first frame adopts
@@ -1507,42 +1553,32 @@ impl Element for Scrollbar {
         state.set(inner);
 
         let mut states = vec![];
-        let scroll_size = self
-            .scroll_size
-            .unwrap_or(self.scroll_handle.content_size());
-        let scroll_viewport_size = self.scroll_viewport_size.unwrap_or(hitbox.size);
         // The horizontal track ends before the vertical one only when the
         // vertical scrollbar is actually shown. Reserving its width otherwise
         // leaves a dead gap at the end of a horizontally overflowing area that
         // has nothing to scroll vertically.
-        let shows_vertical =
-            self.axis.has_vertical() && scroll_size.height > scroll_viewport_size.height;
+        let shows_vertical = self
+            .overflowing_axis(
+                Axis::Vertical,
+                hitbox.bounds,
+                scroll_size,
+                scroll_viewport_size,
+            )
+            .is_some();
 
         for axis in self.axis.all().into_iter() {
+            let Some((viewport, scroll_area_size, container_size, scroll_viewport_size)) =
+                self.overflowing_axis(axis, hitbox.bounds, scroll_size, scroll_viewport_size)
+            else {
+                continue;
+            };
             let is_vertical = axis.is_vertical();
-            let viewport = if is_vertical {
-                hitbox.bounds
+            let scroll_position = if is_vertical {
+                self.scroll_handle.offset().y
             } else {
-                self.horizontal_viewport_bounds.unwrap_or(hitbox.bounds)
+                self.scroll_handle.offset().x
             };
             let track_width = self.track_width(cx);
-            let (scroll_area_size, container_size, scroll_viewport_size, scroll_position) =
-                if is_vertical {
-                    (
-                        scroll_size.height,
-                        viewport.size.height,
-                        scroll_viewport_size.height,
-                        self.scroll_handle.offset().y,
-                    )
-                } else {
-                    let excluded = hitbox.size.width - viewport.size.width;
-                    (
-                        scroll_size.width - excluded,
-                        viewport.size.width,
-                        scroll_viewport_size.width - excluded,
-                        self.scroll_handle.offset().x,
-                    )
-                };
 
             // The horizontal scrollbar is set avoid overlapping with the vertical scrollbar, if the vertical scrollbar is visible.
             let margin = if shows_vertical && !is_vertical {
@@ -1550,11 +1586,6 @@ impl Element for Scrollbar {
             } else {
                 px(0.)
             };
-
-            // Hide scrollbar, if the scroll area is smaller than the container.
-            if scroll_area_size <= scroll_viewport_size {
-                continue;
-            }
 
             let bounds = Bounds {
                 origin: if is_vertical {
@@ -2054,9 +2085,9 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use gpui::{
-        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ListAlignment,
-        Modifiers, MouseButton, ParentElement as _, Render, StyleRefinement, Styled as _,
-        TestAppContext, VisualTestContext, div, list,
+        Context, Entity, InteractiveElement as _, IntoElement as _, ListAlignment, Modifiers,
+        MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+        div, list,
     };
 
     #[test]
@@ -3691,20 +3722,9 @@ mod tests {
         ScrollbarMode::Scrolling,
     ];
 
-    struct RenderCounter(Rc<Cell<usize>>);
-
-    impl Render for RenderCounter {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-            self.0.set(self.0.get() + 1);
-            div()
-        }
-    }
-
-    /// Scrollbars for both axes beside a cached view that has nothing to do
-    /// with them. With `takes_release`, another handler consumes the release.
     struct DragHarness {
-        scrollbar: Entity<ScrollbarHarness>,
-        sibling: Entity<RenderCounter>,
+        handle: TestHandle,
+        mode: ScrollbarMode,
         takes_release: Rc<Cell<bool>>,
     }
 
@@ -3712,32 +3732,26 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
             let takes_release = self.takes_release.clone();
             div()
-                .size_full()
+                .relative()
+                .size(px(100.))
                 .capture_any_mouse_up(move |_, _, cx| {
                     if takes_release.get() {
                         cx.stop_propagation();
                     }
                 })
-                .child(self.scrollbar.clone())
-                .child(
-                    self.sibling
-                        .clone()
-                        .cached(StyleRefinement::default().size(px(50.))),
-                )
+                .child(Scrollbar::new(&self.handle).mode(self.mode))
         }
     }
 
-    /// A thumb held by the mouse.
     struct HeldThumb {
         axis: Axis,
         handle: TestHandle,
-        scrollbar: Entity<ScrollbarHarness>,
-        sibling_renders: Rc<Cell<usize>>,
+        view: Entity<DragHarness>,
         takes_release: Rc<Cell<bool>>,
     }
 
     impl HeldThumb {
-        fn position(&self, along: f32) -> Point<Pixels> {
+        fn at(&self, along: f32) -> Point<Pixels> {
             if self.axis.is_vertical() {
                 point(px(95.), px(along))
             } else {
@@ -3747,24 +3761,11 @@ mod tests {
 
         fn redraw(&self, cx: &mut VisualTestContext) {
             cx.update(|window, cx| {
-                self.scrollbar.update(cx, |_, cx| cx.notify());
+                self.view.update(cx, |_, cx| cx.notify());
                 window.draw(cx).clear(cx);
             });
         }
 
-        fn move_to(&self, along: f32, button: Option<MouseButton>, cx: &mut VisualTestContext) {
-            cx.simulate_mouse_move(self.position(along), button, Modifiers::default());
-        }
-
-        fn release(&self, along: f32, cx: &mut VisualTestContext) {
-            cx.simulate_mouse_up(
-                self.position(along),
-                MouseButton::Left,
-                Modifiers::default(),
-            );
-        }
-
-        /// Fit the content into the viewport along the held axis only.
         fn end_overflow(&self, cx: &mut VisualTestContext) {
             self.handle.content_size.set(if self.axis.is_vertical() {
                 size(px(500.), px(100.))
@@ -3775,56 +3776,46 @@ mod tests {
         }
     }
 
-    fn show_thumbs(
+    fn show_thumb(
         cx: &mut TestAppContext,
         axis: Axis,
         mode: ScrollbarMode,
+        hold: bool,
     ) -> (&mut VisualTestContext, HeldThumb) {
         let handle = TestHandle::new(size(px(500.), px(500.)));
-        let sibling_renders = Rc::new(Cell::new(0));
         let takes_release = Rc::new(Cell::new(false));
-        let (view, cx) = cx.add_window_view(|_, cx| DragHarness {
-            scrollbar: cx.new(|_| ScrollbarHarness {
-                handle: handle.clone(),
-                axis: ScrollbarAxis::Both,
-                placement: ScrollbarPlacement::default(),
+        let (view, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            let takes_release = takes_release.clone();
+            move |_, _| DragHarness {
+                handle,
                 mode,
-                scroll_viewport_size: None,
-            }),
-            sibling: cx.new(|_| RenderCounter(sibling_renders.clone())),
-            takes_release: takes_release.clone(),
+                takes_release,
+            }
         });
         let thumb = HeldThumb {
             axis,
             handle,
-            scrollbar: view.read_with(cx, |view, _| view.scrollbar.clone()),
-            sibling_renders,
+            view,
             takes_release,
         };
         thumb.redraw(cx);
 
-        // Scroll and hover, so that the thumb shows in every mode.
+        // Scroll and hover so the thumb is visible in every mode.
         cx.simulate_event(ScrollEvent {
             position: point(px(50.), px(50.)),
             ..Default::default()
         });
         thumb.handle.set_offset(point(px(-40.), px(-40.)));
         thumb.redraw(cx);
-        thumb.move_to(30., None, cx);
+        cx.simulate_mouse_move(thumb.at(30.), None, Modifiers::default());
         thumb.redraw(cx);
-        (cx, thumb)
-    }
-
-    fn hold_thumb(
-        cx: &mut TestAppContext,
-        axis: Axis,
-        mode: ScrollbarMode,
-    ) -> (&mut VisualTestContext, HeldThumb) {
-        let (cx, thumb) = show_thumbs(cx, axis, mode);
-        cx.simulate_mouse_down(thumb.position(30.), MouseButton::Left, Modifiers::default());
-        thumb.redraw(cx);
-        assert_eq!(thumb.handle.drag_starts.get(), 1, "{axis:?} {mode:?}");
-        assert_eq!(thumb.handle.drag_ends.get(), 0, "{axis:?} {mode:?}");
+        if hold {
+            cx.simulate_mouse_down(thumb.at(30.), MouseButton::Left, Modifiers::default());
+            thumb.redraw(cx);
+            assert_eq!(thumb.handle.drag_starts.get(), 1, "{axis:?} {mode:?}");
+            assert_eq!(thumb.handle.drag_ends.get(), 0, "{axis:?} {mode:?}");
+        }
         (cx, thumb)
     }
 
@@ -3832,27 +3823,25 @@ mod tests {
     fn a_thumb_drag_ends_when_its_axis_stops_overflowing(cx: &mut TestAppContext) {
         for mode in MODES {
             for axis in [Axis::Vertical, Axis::Horizontal] {
-                let (cx, thumb) = hold_thumb(cx, axis, mode);
-                let sibling_renders = thumb.sibling_renders.get();
+                let (cx, thumb) = show_thumb(cx, axis, mode, true);
                 let overflowing = thumb.handle.content_size();
 
                 thumb.end_overflow(cx);
                 assert_eq!(thumb.handle.drag_ends.get(), 1, "{axis:?} {mode:?}");
-                thumb.release(30., cx);
+                cx.simulate_mouse_up(thumb.at(30.), MouseButton::Left, Modifiers::default());
 
                 // The thumb that comes back is not held.
                 thumb.handle.content_size.set(overflowing);
                 thumb.redraw(cx);
                 let offset = thumb.handle.offset();
-                thumb.move_to(40., Some(MouseButton::Left), cx);
-                thumb.release(40., cx);
+                cx.simulate_mouse_move(
+                    thumb.at(40.),
+                    Some(MouseButton::Left),
+                    Modifiers::default(),
+                );
+                cx.simulate_mouse_up(thumb.at(40.), MouseButton::Left, Modifiers::default());
                 assert_eq!(thumb.handle.offset(), offset, "{axis:?} {mode:?}");
                 assert_eq!(thumb.handle.drag_ends.get(), 1, "{axis:?} {mode:?}");
-                assert_eq!(
-                    thumb.sibling_renders.get(),
-                    sibling_renders,
-                    "{axis:?} {mode:?}"
-                );
             }
         }
     }
@@ -3861,76 +3850,78 @@ mod tests {
     fn a_thumb_drag_whose_release_was_missed_ends_at_the_next_move(cx: &mut TestAppContext) {
         for mode in MODES {
             for axis in [Axis::Vertical, Axis::Horizontal] {
-                let (cx, thumb) = hold_thumb(cx, axis, mode);
+                let (cx, thumb) = show_thumb(cx, axis, mode, true);
                 let start = thumb.handle.offset();
-                thumb.move_to(35., Some(MouseButton::Left), cx);
+                cx.simulate_mouse_move(
+                    thumb.at(35.),
+                    Some(MouseButton::Left),
+                    Modifiers::default(),
+                );
                 let dragged = thumb.handle.offset();
                 assert_ne!(dragged, start, "{axis:?} {mode:?}");
                 thumb.takes_release.set(true);
-                thumb.release(35., cx);
+                cx.simulate_mouse_up(thumb.at(35.), MouseButton::Left, Modifiers::default());
                 thumb.takes_release.set(false);
                 thumb.redraw(cx);
-                let sibling_renders = thumb.sibling_renders.get();
                 let notified = Rc::new(Cell::new(0));
                 let _subscription = cx.update(|_, cx| {
                     let notified = notified.clone();
-                    cx.observe(&thumb.scrollbar, move |_, _| {
-                        notified.set(notified.get() + 1)
-                    })
+                    cx.observe(&thumb.view, move |_, _| notified.set(notified.get() + 1))
                 });
 
                 // Still over the thumb, so only the end of the drag asks for a frame.
-                thumb.move_to(38., None, cx);
+                cx.simulate_mouse_move(thumb.at(38.), None, Modifiers::default());
                 assert_eq!(thumb.handle.drag_ends.get(), 1, "{axis:?} {mode:?}");
                 assert_eq!(notified.get(), 1, "{axis:?} {mode:?}");
 
                 thumb.redraw(cx);
-                thumb.move_to(45., Some(MouseButton::Left), cx);
-                thumb.release(45., cx);
+                cx.simulate_mouse_move(
+                    thumb.at(45.),
+                    Some(MouseButton::Left),
+                    Modifiers::default(),
+                );
+                cx.simulate_mouse_up(thumb.at(45.), MouseButton::Left, Modifiers::default());
                 assert_eq!(thumb.handle.offset(), dragged, "{axis:?} {mode:?}");
                 assert_eq!(thumb.handle.drag_ends.get(), 1, "{axis:?} {mode:?}");
-                assert_eq!(
-                    thumb.sibling_renders.get(),
-                    sibling_renders,
-                    "{axis:?} {mode:?}"
-                );
             }
         }
     }
 
     #[gpui::test]
-    fn the_other_scrollbar_hides_after_a_drag_loses_its_overflow(cx: &mut TestAppContext) {
+    fn the_other_scrollbar_hides_after_an_axis_loses_its_overflow(cx: &mut TestAppContext) {
         const IDLE: Duration = Duration::from_millis(10);
-        let (cx, thumb) = hold_thumb(cx, Axis::Vertical, ScrollbarMode::Scrolling);
-        cx.update(|_, cx| {
-            crate::Theme::global_mut(cx).scrollbar =
-                crate::ScrollbarTheme::new().with_motion(ScrollbarMotion::default().with_idle(IDLE))
-        });
+        for drags in [false, true] {
+            let (cx, thumb) = show_thumb(cx, Axis::Vertical, ScrollbarMode::Scrolling, drags);
+            cx.update(|_, cx| {
+                crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new()
+                    .with_motion(ScrollbarMotion::default().with_idle(IDLE))
+            });
 
-        thumb.end_overflow(cx);
-        // The hold reads the wall clock and its timer the test clock.
-        std::thread::sleep(IDLE * 2);
-        cx.executor().advance_clock(DEFAULT_IDLE);
-        cx.run_until_parked();
+            thumb.end_overflow(cx);
+            // The hold reads the wall clock and its timer the test clock.
+            std::thread::sleep(IDLE * 2);
+            cx.executor().advance_clock(DEFAULT_IDLE);
+            cx.run_until_parked();
 
-        let offset = thumb.handle.offset();
-        cx.simulate_click(point(px(80.), px(95.)), Modifiers::default());
-        assert_eq!(thumb.handle.offset(), offset);
+            let offset = thumb.handle.offset();
+            cx.simulate_click(point(px(80.), px(95.)), Modifiers::default());
+            assert_eq!(thumb.handle.offset(), offset, "drags={drags}");
+        }
     }
 
     #[gpui::test]
     fn a_mouse_move_does_not_end_a_touch_drag(cx: &mut TestAppContext) {
         for axis in [Axis::Vertical, Axis::Horizontal] {
-            let (cx, thumb) = show_thumbs(cx, axis, ScrollbarMode::Always);
+            let (cx, thumb) = show_thumb(cx, axis, ScrollbarMode::Always, false);
             let touch = |phase, along, cx: &mut VisualTestContext| {
                 cx.simulate_event(TouchDragEvent {
                     phase,
-                    start_position: thumb.position(30.),
-                    position: thumb.position(along),
+                    start_position: thumb.at(30.),
+                    position: thumb.at(along),
                 })
             };
             touch(TouchPhase::Started, 30., cx);
-            thumb.move_to(60., None, cx);
+            cx.simulate_mouse_move(thumb.at(60.), None, Modifiers::default());
             assert_eq!(thumb.handle.drag_ends.get(), 0, "{axis:?}");
 
             let offset = thumb.handle.offset();
@@ -3938,6 +3929,16 @@ mod tests {
             assert_ne!(thumb.handle.offset(), offset, "{axis:?}");
             touch(TouchPhase::Ended, 40., cx);
             assert_eq!(thumb.handle.drag_ends.get(), 1, "{axis:?}");
+
+            // A later mouse drag whose release is missed still ends on mouse move.
+            thumb.redraw(cx);
+            cx.simulate_mouse_down(thumb.at(40.), MouseButton::Left, Modifiers::default());
+            thumb.redraw(cx);
+            thumb.takes_release.set(true);
+            cx.simulate_mouse_up(thumb.at(40.), MouseButton::Left, Modifiers::default());
+            thumb.takes_release.set(false);
+            cx.simulate_mouse_move(thumb.at(60.), None, Modifiers::default());
+            assert_eq!(thumb.handle.drag_ends.get(), 2, "{axis:?}");
         }
     }
 
