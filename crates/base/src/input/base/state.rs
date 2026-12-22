@@ -132,6 +132,7 @@ actions!(
         ToggleCodeActions,
         ShowCompletions,
         ShowHover,
+        ShowSignatureHelp,
         Search,
         Replace,
         GoToDefinition,

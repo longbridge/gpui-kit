@@ -56,6 +56,30 @@ fn fit_popup_origin(
     )
 }
 
+/// Like [`fit_popup_origin`] with the sides swapped: the popup goes above the
+/// caret's line, and below it only when it does not fit above and there is
+/// more room below.
+fn fit_popup_origin_above(
+    anchor: Point<Pixels>,
+    popup_size: Size<Pixels>,
+    geometry: PrepaintCaretGeometry,
+    room: Bounds<Pixels>,
+) -> Point<Pixels> {
+    let x = anchor
+        .x
+        .min(room.right() - popup_size.width)
+        .max(room.left());
+    let space_below = room.bottom() - anchor.y;
+    let space_above = caret_top(geometry) - CARET_GAP - room.top();
+    if popup_size.height <= space_above || space_below <= space_above {
+        return Point::new(
+            x,
+            (caret_top(geometry) - CARET_GAP - popup_size.height).max(room.top()),
+        );
+    }
+    Point::new(x, anchor.y)
+}
+
 /// A popup positioned at the caret from the input's current-frame prepaint.
 ///
 /// The content is built in prepaint (not render) from the resolved anchor,
@@ -66,6 +90,8 @@ pub(crate) struct CaretAnchoredPopup {
     editor: WeakEntity<EditorState>,
     build: Box<dyn Fn(Point<Pixels>, &mut Window, &mut App) -> AnyElement>,
     content: Option<AnyElement>,
+    /// Whether the popup goes above the caret's line rather than below it.
+    above: bool,
 }
 
 impl CaretAnchoredPopup {
@@ -77,7 +103,15 @@ impl CaretAnchoredPopup {
             editor,
             build: Box::new(build),
             content: None,
+            above: false,
         }
+    }
+
+    /// Places the popup above the caret's line, as signature help is, so it
+    /// leaves the room below to a completion menu opened beside it.
+    pub(crate) fn above(mut self) -> Self {
+        self.above = true;
+        self
     }
 }
 
@@ -133,7 +167,11 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size, geometry, room);
+        let origin = if self.above {
+            fit_popup_origin_above(anchor, size, geometry, room)
+        } else {
+            fit_popup_origin(anchor, size, geometry, room)
+        };
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }
