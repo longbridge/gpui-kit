@@ -341,6 +341,7 @@ where
             _ => vec![],
         };
         self.state.sync_snapshot(cx);
+        cx.notify();
     }
 
     /// Set selected value for the select.
@@ -1954,6 +1955,39 @@ mod tests {
                 Some(IndexPath::new(0).section(1)),
             );
         });
+    }
+
+    /// The trigger shows the selection, so clearing it from code repaints the
+    /// select.
+    #[gpui::test]
+    fn test_select_clearing_the_selection_notifies(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["Rust", "Go"]);
+            cx.new(|cx| SelectState::new(items, Some(IndexPath::new(1)), window, cx))
+        });
+        let notified = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&state, move |_, _| notified.set(true))
+        });
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_selected_index(None, window, cx));
+        });
+        assert!(notified.replace(false));
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                state.set_selected_value(&"Zig", window, cx);
+                assert_eq!(state.selected_value(), None);
+            });
+        });
+        assert!(notified.get());
     }
 
     #[gpui::test]
