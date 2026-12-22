@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { contentFiles } from '../src/lib/doc-sources.js';
 import { DOCS_GROUPS } from '../src/lib/docs-taxonomy.ts';
 import {
   bodyWithoutFrontmatter,
@@ -169,7 +171,7 @@ test('formatMarkdownForLlm splits compact llms-full.txt vs complete single-page 
   ].join('\n');
 
   const compact = formatMarkdownForLlm(sample, 'en', { compactDetails: true });
-  assert.ok(compact.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(compact.includes('> **Diagram:** Loop: Entity `<View>` -> render()'));
   assert.ok(compact.includes('> Events call `cx.notify()`.'));
   assert.ok(compact.includes('See [recipe](https://example.com/recipe.rs).'));
   assert.ok(!compact.includes('fn very_long()'));
@@ -179,7 +181,7 @@ test('formatMarkdownForLlm splits compact llms-full.txt vs complete single-page 
   assert.ok(!stripFencedCodeBlocks(compact).includes('<details'));
 
   const complete = formatMarkdownForLlm(sample, 'en', { compactDetails: false });
-  assert.ok(complete.includes('> **Diagram: **Loop: Entity <View> -> render()'));
+  assert.ok(complete.includes('> **Diagram:** Loop: Entity `<View>` -> render()'));
   assert.ok(complete.includes('**Long recipe**'));
   assert.ok(complete.includes('fn very_long() {}'));
   assert.ok(complete.includes('**Platform caveat**\n\nRequires Vulkan driver.'));
@@ -282,25 +284,336 @@ test('markdown endpoints rewrite relative links against the source directory to 
 });
 
 test('llms-full.txt resolves index, extensionless, and reference links against source directories', () => {
-  const full = buildLlmsContent(websiteRoot);
-  assert.ok(full.includes('[Installation](/docs/installation)'));
-  assert.ok(full.includes('[Getting Started](/docs/getting-started)'));
-  assert.ok(!full.includes('](/installation)'));
-  assert.ok(!full.includes('](/getting-started)'));
+  const fullEn = buildLlmsContent(websiteRoot);
+  assert.ok(fullEn.includes('[Installation](/docs/installation)'));
+  assert.ok(fullEn.includes('[Getting Started](/docs/getting-started)'));
+  assert.ok(!fullEn.includes('](/installation)'));
+  assert.ok(!fullEn.includes('](/getting-started)'));
 
-  assert.ok(full.includes('[Accordion](/base/primitives/accordion)'));
-  assert.ok(!full.includes('](/base/accordion)'));
+  assert.ok(fullEn.includes('[Accordion](/base/primitives/accordion)'));
+  assert.ok(!fullEn.includes('](/base/accordion)'));
 
-  assert.ok(full.includes('[Accordion](/component/accordion)'));
-  assert.ok(!full.includes('](accordion)'));
+  assert.ok(fullEn.includes('[Accordion](/component/accordion)'));
+  assert.ok(!fullEn.includes('](accordion)'));
 
-  assert.ok(full.includes('[Context](/docs/context)'));
-  assert.ok(!full.includes('](./context)'));
-  assert.ok(full.includes('[Entity]: /docs/entity'));
-  assert.ok(!full.includes('[Entity]: ./entity.md'));
+  assert.ok(fullEn.includes('[Context](/docs/context)'));
+  assert.ok(!fullEn.includes('](./context)'));
+  // Page-local reference definitions (such as `[Entity]: ./entity.md` in
+  // `context.md`) are inlined in multi-page bundles so they never collide with
+  // same-named definitions in earlier pages (like `entity.md`'s docs.rs link).
+  const contextSection = fullEn
+    .split('\n\n---\n\n')
+    .find((page) => page.includes('Source: /docs/context'));
+  assert.ok(contextSection, 'EN llms-full.txt should contain /docs/context');
+  assert.ok(contextSection.includes('[Entity](/docs/entity)'));
+  assert.ok(!contextSection.includes('[Entity]: ./entity.md'));
+  assert.ok(!fullEn.includes('Source: /zh-CN/'), 'English llms-full.txt must not include zh-CN pages');
 
-  assert.ok(full.includes('](/zh-CN/docs/installation)'));
-  assert.ok(!full.includes('](/zh-CN/installation)'));
+  const fullZh = buildLlmsContent(websiteRoot, { locale: 'zh-CN' });
+  assert.ok(fullZh.includes('](/zh-CN/docs/installation)'));
+  assert.ok(!fullZh.includes('](/zh-CN/installation)'));
+  assert.ok(!fullZh.includes('Source: /docs/'), 'zh-CN llms-full.txt must not include English pages');
+});
+
+test('llms-full.txt splits by language and layer, indexes bundles in llms.txt, and states license once', () => {
+  const index = buildLlmsIndex(websiteRoot);
+  assert.ok(index.includes('## Full Bundles'));
+  for (const path of [
+    '/llms-full.txt',
+    '/docs/llms-full.txt',
+    '/component/llms-full.txt',
+    '/base/llms-full.txt',
+    '/shell/llms-full.txt',
+    '/zh-CN/llms-full.txt',
+    '/zh-CN/docs/llms-full.txt',
+    '/zh-CN/component/llms-full.txt',
+    '/zh-CN/base/llms-full.txt',
+    '/zh-CN/shell/llms-full.txt',
+  ]) {
+    assert.ok(index.includes(`(${path})`), `llms.txt should link bundle ${path}`);
+  }
+
+  const versionedIndex = buildLlmsIndex(websiteRoot, { base: '/versions/test/' });
+  assert.ok(versionedIndex.includes('(/versions/test/llms-full.txt)'));
+  assert.ok(versionedIndex.includes('(/versions/test/zh-CN/docs/llms-full.txt)'));
+
+  const enFull = buildLlmsContent(websiteRoot, { locale: 'en' });
+  const zhFull = buildLlmsContent(websiteRoot, { locale: 'zh-CN' });
+  assert.equal((enFull.match(/CC BY 4\.0/g) ?? []).length, 1, 'EN bundle should carry one header license notice');
+  assert.equal((zhFull.match(/CC BY 4\.0/g) ?? []).length, 1, 'zh-CN bundle should carry one header license notice');
+  assert.ok(!/^License: GPUI Kit-authorized/m.test(enFull));
+  assert.ok(!/^许可：GPUI Kit/m.test(zhFull));
+
+  const expectedRoutes = (locale: 'en' | 'zh-CN') =>
+    contentFiles(websiteRoot)
+      .filter((f) => (locale === 'zh-CN' ? f.startsWith('zh-CN/') : !f.startsWith('zh-CN/')))
+      .map((f) => `/${f.replace(/\.md$/, '').replace(/(?:^|\/)index$/, '')}`)
+      .sort();
+
+  const extractBundleSources = (bundle: string) =>
+    bundle
+      .split('\n\n---\n\n')
+      .slice(1)
+      .map((page) => page.match(/^Source: (\S+)$/m)?.[1] ?? '')
+      .filter(Boolean);
+
+  for (const locale of ['en', 'zh-CN'] as const) {
+    const fullBundle = locale === 'en' ? enFull : zhFull;
+    const fullSources = extractBundleSources(fullBundle);
+    assert.deepEqual(
+      [...fullSources].sort(),
+      expectedRoutes(locale),
+      `${locale} llms-full.txt must contain the exact set of ${locale} documentation pages`,
+    );
+
+    const prefix = locale === 'zh-CN' ? '/zh-CN' : '';
+    const combinedLayerSources: string[] = [];
+    for (const section of ['docs', 'component', 'base', 'shell'] as const) {
+      const bundle = buildLlmsContent(websiteRoot, { locale, section });
+      const sources = extractBundleSources(bundle);
+      assert.ok(sources.length > 0, `${locale}/${section} bundle should contain pages`);
+      const expectedPrefix = `${prefix}/${section}`;
+      for (const src of sources) {
+        assert.ok(
+          src === expectedPrefix || src.startsWith(`${expectedPrefix}/`),
+          `${locale}/${section} bundle leaked page ${src}`,
+        );
+      }
+      combinedLayerSources.push(...sources);
+      assert.equal(
+        (bundle.match(/CC BY 4\.0/g) ?? []).length,
+        1,
+        `${locale}/${section} bundle should carry one header license notice`,
+      );
+    }
+    assert.deepEqual(
+      combinedLayerSources,
+      fullSources,
+      `${locale} layer bundles combined must match full bundle in exact order`,
+    );
+  }
+});
+
+test('llms.txt omits empty layer bundles in historical snapshots (e.g. v0.6.0 layout)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'gpui-llms-hist-'));
+  try {
+    mkdirSync(join(tmp, 'docs/components'), { recursive: true });
+    mkdirSync(join(tmp, 'zh-CN/docs/components'), { recursive: true });
+    writeFileSync(join(tmp, 'docs/index.md'), '---\ntitle: Docs\n---\n# Docs\n');
+    writeFileSync(join(tmp, 'docs/components/button.md'), '---\ntitle: Button\n---\n# Button\n');
+    writeFileSync(join(tmp, 'zh-CN/docs/index.md'), '---\ntitle: 文档\n---\n# 文档\n');
+
+    const index = buildLlmsIndex(tmp);
+    assert.ok(index.includes('(/llms-full.txt)'));
+    assert.ok(index.includes('(/docs/llms-full.txt)'));
+    assert.ok(index.includes('(/zh-CN/llms-full.txt)'));
+    assert.ok(index.includes('(/zh-CN/docs/llms-full.txt)'));
+    assert.ok(!index.includes('/component/llms-full.txt'), 'empty component bundle must not be indexed');
+    assert.ok(!index.includes('/base/llms-full.txt'), 'empty base bundle must not be indexed');
+    assert.ok(!index.includes('/shell/llms-full.txt'), 'empty shell bundle must not be indexed');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('compact bundles summarize <<< showcase embeds while single-page .md endpoints expand full source', async () => {
+  const enBaseBundle = buildLlmsContent(websiteRoot, { locale: 'en', section: 'base' });
+  assert.ok(
+    enBaseBundle.includes('crates/base/examples/showcase/components/accordion.rs'),
+    'EN base bundle should reference accordion showcase repo path',
+  );
+  assert.ok(
+    enBaseBundle.includes('[/base/primitives/accordion.md](/base/primitives/accordion.md)'),
+    'EN base bundle should link complete single-page accordion.md',
+  );
+  assert.ok(
+    !enBaseBundle.includes('pub(in super::super) fn accordion('),
+    'EN base bundle should omit raw showcase implementation',
+  );
+
+  const enAccordionMd = await markdownResponse({
+    filePath: 'base/primitives/accordion.md',
+    route: '/base/primitives/accordion',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    enAccordionMd.includes('pub(in super::super) fn accordion(') && enAccordionMd.includes('Accordion::new'),
+    'Single-page /base/primitives/accordion.md should expand complete Rust showcase source',
+  );
+
+  const zhBaseBundle = buildLlmsContent(websiteRoot, { locale: 'zh-CN', section: 'base' });
+  assert.ok(
+    zhBaseBundle.includes('[/zh-CN/base/primitives/accordion.md](/zh-CN/base/primitives/accordion.md)'),
+    'zh-CN base bundle should link complete single-page zh-CN accordion.md',
+  );
+  assert.ok(
+    !zhBaseBundle.includes('pub(in super::super) fn accordion('),
+    'zh-CN base bundle should omit raw showcase implementation',
+  );
+
+  const zhAccordionMd = await markdownResponse({
+    filePath: 'zh-CN/base/primitives/accordion.md',
+    route: '/zh-CN/base/primitives/accordion',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    zhAccordionMd.includes('pub(in super::super) fn accordion(') && zhAccordionMd.includes('Accordion::new'),
+    'Single-page /zh-CN/base/primitives/accordion.md should expand complete Rust showcase source',
+  );
+});
+
+test('formatMarkdownForLlm normalizes HTML widgets losslessly and leaves zero raw HTML across all bundles', async () => {
+  const sample = [
+    'Legend: <comparison-status value="yes" decorative></comparison-status> Yes · <comparison-status value="partial" decorative></comparison-status> Partial · <comparison-status value="no" decorative></comparison-status> No.',
+    '| Feature | <comparison-status value="yes"></comparison-status> | <comparison-status value="partial"></comparison-status> | <comparison-status value="no"></comparison-status> |',
+    'Self-closing <comparison-status value="yes" /> keeps prose before <comparison-status value="no"></comparison-status>.',
+    '',
+    'Keep inline `<svg>` and `<comparison-status value="yes">` and `Entity<T>` untouched.',
+    '',
+    '```rust',
+    'fn keep_blanks() {',
+    '',
+    '',
+    '    let x = 1;',
+    '}',
+    '```',
+    '',
+    '<img class="architecture-light" src="/a-light.svg" alt="Architecture diagram">',
+    '<img class="architecture-dark" src="/a-dark.svg" alt="Architecture diagram">',
+    '',
+    'See <a href="https://example.com" target="_blank" rel="noopener noreferrer"><code>demo</code></a>.',
+  ].join('\n');
+
+  const out = formatMarkdownForLlm(sample, 'en');
+  assert.ok(out.includes('Legend: Yes · Partial · No.'));
+  assert.ok(out.includes('| Feature | Yes | Partial | No |'));
+  assert.ok(out.includes('Self-closing Yes keeps prose before No.'));
+  assert.ok(out.includes('Keep inline `<svg>` and `<comparison-status value="yes">` and `Entity<T>` untouched.'));
+  assert.ok(out.includes('fn keep_blanks() {\n\n\n    let x = 1;\n}'), 'fenced code blank lines must be preserved');
+  assert.equal((out.match(/Architecture diagram/g) ?? []).length, 1, 'light/dark img pair should deduplicate');
+  assert.ok(out.includes('![Architecture diagram](/a-light.svg)'), 'deduplicated img should preserve asset URL');
+  assert.ok(out.includes('See [`demo`](https://example.com).'));
+
+  // Auto-close unclosed code fences at EOF so historical snapshots never bleed
+  // across page separators in concatenated bundles.
+  const unclosedFence = formatMarkdownForLlm('Intro\n\n```rust\nfn dangling() {}', 'en');
+  assert.equal(unclosedFence, 'Intro\n\n```rust\nfn dangling() {}\n```');
+
+  // Chinese bold labels with trailing full-width colon must place `：` outside
+  // `**...**` so CommonMark parses them as strong emphasis.
+  const zhInstallMd = await markdownResponse({
+    filePath: 'zh-CN/docs/installation.md',
+    route: '/zh-CN/docs/installation',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(zhInstallMd.includes('**Xcode Command Line Tools**：运行'));
+  assert.ok(zhInstallMd.includes('**CMake 已加入 `PATH`**：在执行 Cargo'));
+
+  // SVG summaries wrap generic angle-bracket types like `Entity<View>` in code
+  // spans so CommonMark never parses `<View>` as raw HTML.
+  const gettingStartedMd = await markdownResponse({
+    filePath: 'docs/getting-started.md',
+    route: '/docs/getting-started',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(gettingStartedMd.includes('`Entity<View>`'));
+
+  const comparisonMd = await markdownResponse({
+    filePath: 'docs/comparison.md',
+    route: '/docs/comparison',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(comparisonMd.includes('Legend: Yes · Partial · No.'));
+  assert.ok(comparisonMd.includes('| Code editor | Yes | Partial | Partial | Yes | Partial |'));
+
+  const styleEn = await markdownResponse({
+    filePath: 'docs/style.md',
+    route: '/docs/style',
+    siteRoot: websiteRoot,
+  }).text();
+  const styleZh = await markdownResponse({
+    filePath: 'zh-CN/docs/style.md',
+    route: '/zh-CN/docs/style',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(styleEn.includes('[`items_center`](https://tailwindcss.com/docs/align-items)'));
+  assert.ok(styleZh.includes('[`items_center`](https://tailwindcss.com/docs/align-items)'));
+
+  const keybindingMd = await markdownResponse({
+    filePath: 'docs/keybinding.md',
+    route: '/docs/keybinding',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    keybindingMd.includes(
+      '> - **Window**\n>   - **Workspace** — Escape → ClearWorkspaceSelection\n>     - **Editor** — Escape → CloseEditorSearch\n>   - **Modal** — No Escape binding',
+    ),
+    'keybinding-demo should preserve nested focus tree hierarchy',
+  );
+  assert.ok(keybindingMd.includes('`CloseEditorSearch`') && keybindingMd.includes('`ClearWorkspaceSelection`'));
+
+  const elementMd = await markdownResponse({
+    filePath: 'docs/element.md',
+    route: '/docs/element',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    elementMd.includes('> **Diagram:** GPUI Element frame lifecycle') &&
+      elementMd.includes('01. **request_layout**') &&
+      elementMd.includes('02. **prepaint**') &&
+      elementMd.includes('03. **paint**'),
+  );
+
+  const fpsMd = await markdownResponse({
+    filePath: 'docs/fps.md',
+    route: '/docs/fps',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    fpsMd.includes('> **Diagram:** When GPUI needs a new drawing pass') &&
+      fpsMd.includes('- **Idle:** No new element tree required') &&
+      fpsMd.includes('- **Input:** Event → invalidation → draw') &&
+      fpsMd.includes('- **Animation:** Requested frames while active'),
+  );
+
+  const codingGuidesMd = await markdownResponse({
+    filePath: 'docs/coding-guides.md',
+    route: '/docs/coding-guides',
+    siteRoot: websiteRoot,
+  }).text();
+  assert.ok(
+    codingGuidesMd.includes('![GPUI application architecture layers](/application-layers-light.svg'),
+    'deduplicated diagram img should preserve accessible image URL in .md output',
+  );
+
+  for (const [filePath, route] of [
+    ['docs/comparison.md', '/docs/comparison'],
+    ['zh-CN/docs/comparison.md', '/zh-CN/docs/comparison'],
+    ['docs/style.md', '/docs/style'],
+    ['zh-CN/docs/style.md', '/zh-CN/docs/style'],
+    ['docs/keybinding.md', '/docs/keybinding'],
+    ['zh-CN/docs/keybinding.md', '/zh-CN/docs/keybinding'],
+    ['docs/element.md', '/docs/element'],
+    ['docs/fps.md', '/docs/fps'],
+    ['docs/event.md', '/docs/event'],
+    ['shell/performance.md', '/shell/performance'],
+  ] as const) {
+    const md = await markdownResponse({ filePath, route, siteRoot: websiteRoot }).text();
+    const withoutCode = stripFencedCodeBlocks(md).replace(/`[^`\n]+`/g, '');
+    const leaked = [...withoutCode.matchAll(/<([a-z][a-z0-9-]*)(?:\s[^>]*)?>/g)]
+      .map((m) => m[1])
+      .filter((tag) => !['http', 'https'].includes(tag));
+    assert.deepEqual(leaked, [], `${route}.md leaked raw HTML tags: ${leaked.join(', ')}`);
+  }
+
+  for (const locale of ['en', 'zh-CN'] as const) {
+    const bundle = buildLlmsContent(websiteRoot, { locale });
+    const withoutCode = stripFencedCodeBlocks(bundle).replace(/`[^`\n]+`/g, '');
+    const leaked = [...withoutCode.matchAll(/<([a-z][a-z0-9-]*)(?:\s[^>]*)?>/g)]
+      .map((m) => m[1])
+      .filter((tag) => !['http', 'https'].includes(tag));
+    assert.deepEqual(leaked, [], `${locale} llms-full.txt leaked raw HTML tags: ${leaked.slice(0, 10).join(', ')}`);
+  }
 });
 
 test('rewriteDocLinks preserves code, external links, titles, and non-doc root links', () => {
