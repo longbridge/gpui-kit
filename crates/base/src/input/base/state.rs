@@ -2843,12 +2843,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// The selection is kept, so the menu's Cut and Copy act on it. The menu
     /// opens below the caret, inside the input when the caret is scrolled out
     /// of view. The component layer calls this for `ShowContextMenu`
-    /// (Shift+F10); an application can call it from a command too.
+    /// (Shift+F10); applications dispatch that action instead.
     ///
     /// Returns `false`, opening nothing, while the input is disabled, its
     /// context menu is off, no menu is set, a popup owns the interaction, or
     /// before the input is laid out, so the caller can let the key reach an
     /// enclosing menu.
+    #[doc(hidden)]
     pub fn show_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.disabled
             || !self.enable_context_menu
