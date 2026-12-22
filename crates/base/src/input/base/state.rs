@@ -3669,6 +3669,13 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let row = point.row;
 
+        // Lines above the target that still wait to be wrapped hold their old row counts, and
+        // the frame that applies this scroll wraps more of them before it, so the row would
+        // be off by the difference. Wrap them now: the target's row is then exact (#5052).
+        if self.display_map.has_stale_lines_in(0..row + 1) {
+            self.display_map.wrap_stale_lines(0..row + 1, None, cx);
+        }
+
         // Resolve the wrapped row even when the target is outside the last layout.
         let display_row = self
             .display_map
