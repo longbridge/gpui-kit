@@ -3651,18 +3651,33 @@ mod tests {
         );
     }
 
+    /// Built-in rows only: a row with custom content installs a new model on
+    /// every render, which measures all visible rows again on its own.
+    struct ChordHintHarness {
+        state: Entity<CommandState>,
+    }
+
+    impl Render for ChordHintHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).child(
+                Command::new(&self.state).item(
+                    CommandItem::new()
+                        .label("Item")
+                        .action(Box::new(OpenTestItem)),
+                ),
+            )
+        }
+    }
+
     #[gpui::test]
     fn changing_a_later_keystroke_of_a_chord_remeasures_the_row(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (harness, cx) = cx.add_window_view(|window, cx| LazyMeasureHarness {
+        let (harness, cx) = cx.add_window_view(|window, cx| ChordHintHarness {
             state: cx.new(|cx| CommandState::new(window, cx)),
-            width: px(240.),
-            off_screen_calls: Rc::default(),
-            include_action_on_first: true,
         });
         let state = cx.update(|_, cx| harness.read(cx).state.clone());
 
-        let mut row_height = |keys: &'static str| {
+        let mut measured_for = |keys: &'static str| {
             cx.update(|window, cx| {
                 cx.bind_keys([KeyBinding::new(keys, OpenTestItem, None)]);
                 state.update(cx, |_, cx| cx.notify());
@@ -3670,14 +3685,17 @@ mod tests {
             });
             cx.run_until_parked();
             cx.update(|window, cx| _ = window.draw(cx));
-            state.read_with(cx, |state, _| state.row_sizes[0].height)
+            state.read_with(cx, |state, _| {
+                let keystrokes = state.measured_rows[&0].iter().flatten();
+                keystrokes.map(|key| key.key.clone()).collect::<Vec<_>>()
+            })
         };
 
-        let short = row_height("ctrl-k v");
-        let long = row_height("ctrl-k ctrl-alt-shift-backspace");
-        assert!(
-            long > short,
-            "the label wraps next to the wider hint, so the row must grow: {short} -> {long}",
+        assert_eq!(measured_for("ctrl-k v"), ["k", "v"]);
+        assert_eq!(
+            measured_for("ctrl-k s"),
+            ["k", "s"],
+            "the row must be measured again when only the second keystroke changes",
         );
     }
 }
