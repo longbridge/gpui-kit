@@ -254,3 +254,107 @@ fn a_file_notice_can_replace_the_default_message(cx: &mut TestAppContext) {
         "returning None keeps the default notice: {texts:?}"
     );
 }
+
+#[cfg(feature = "test-support")]
+struct Annotated {
+    state: Entity<DiffState>,
+    annotation: DiffAnnotation,
+}
+
+#[cfg(feature = "test-support")]
+impl Render for Annotated {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::InteractiveElement as _;
+        use gpui_base::TestSupportExt as _;
+        div().w(px(600.)).h(px(400.)).child(
+            Diff::new(&self.state)
+                .size_full()
+                .annotations([self.annotation.clone()])
+                .render_annotation(|_, _, _| {
+                    div().id("card-content").test_support().w_full().h(px(10.))
+                }),
+        )
+    }
+}
+
+/// The width of the card content of `annotation` on `side`'s line 1 of a
+/// one-line change, in `mode`.
+#[cfg(feature = "test-support")]
+fn card_width(
+    cx: &mut TestAppContext,
+    mode: super::DiffMode,
+    side: DiffSide,
+    full_width: bool,
+) -> gpui::Pixels {
+    let state = cx.new(|cx| {
+        let file = fixture::modified("file.rs", "let value = 1;\n", "let value = 2;\n");
+        let mut state = DiffState::new([file], cx);
+        state.set_mode(mode, cx);
+        state
+    });
+    let annotation = DiffAnnotation::line("note", DiffLinePosition::new("file.rs", side, 1));
+    let annotation = match full_width {
+        true => annotation.full_width(),
+        false => annotation,
+    };
+    assert_eq!(annotation.is_full_width(), full_width);
+    let (_, cx) = cx.add_window_view(move |_, _| Annotated { state, annotation });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+    cx.update(|window, _| {
+        gpui_base::test_support::find(window, &[], &"card-content".into())
+            .expect("the card is rendered")
+            .bounds()
+            .size
+            .width
+    })
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn a_full_width_annotation_spans_both_split_columns(cx: &mut TestAppContext) {
+    use super::DiffMode::{Split, Unified};
+    cx.update(crate::init);
+    for side in [DiffSide::Original, DiffSide::Modified] {
+        let column = card_width(cx, Split, side, false);
+        let full = card_width(cx, Split, side, true);
+        assert!(column < px(300.), "{side:?}: one column, {column:?}");
+        assert!(full > px(500.), "{side:?}: both columns, {full:?}");
+    }
+    // Unified mode has one column: the same width either way.
+    let modified = DiffSide::Modified;
+    assert_eq!(
+        card_width(cx, Unified, modified, false),
+        card_width(cx, Unified, modified, true)
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[gpui::test]
+fn a_full_width_annotation_is_shown_once_in_split_mode(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    // An unchanged line has a row on both sides; the card is not repeated.
+    let state = cx.new(|cx| {
+        let file = fixture::modified("file.rs", "same\nold\n", "same\nnew\n");
+        let mut state = DiffState::new([file], cx);
+        state.set_mode(super::DiffMode::Split, cx);
+        state
+    });
+    let position = DiffLinePosition::new("file.rs", DiffSide::Modified, 1);
+    let annotation = DiffAnnotation::line("note", position).full_width();
+    let (_, cx) = cx.add_window_view(move |_, _| Annotated { state, annotation });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+    let cards = cx.update(|window, _| {
+        gpui_base::test_support::find_all(window, &[], &"card-content".into()).len()
+    });
+    assert_eq!(cards, 1);
+}
