@@ -1516,13 +1516,14 @@ impl Render for CommandState {
 mod tests {
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         rc::Rc,
     };
 
     use gpui::{
-        AppContext as _, AvailableSpace, Entity, InteractiveElement as _, IntoElement, KeyBinding,
-        Modifiers, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, Window,
-        actions, div, point, prelude::FluentBuilder as _, px,
+        AppContext as _, AvailableSpace, Entity, Focusable as _, InteractiveElement as _,
+        IntoElement, KeyBinding, Modifiers, ParentElement as _, Pixels, Render, Styled as _,
+        TestAppContext, Window, actions, div, point, prelude::FluentBuilder as _, px,
     };
 
     use super::{CONTEXT, CommandModel, CommandRow, CommandState, SEPARATOR_ROW_HEIGHT};
@@ -3379,35 +3380,37 @@ mod tests {
             for _ in 0..40 {
                 cx.simulate_keystrokes("down");
             }
-            let before = tops.borrow().iter().rfind(|(ix, _)| *ix == 40).copied();
 
-            tops.borrow_mut().clear();
-            harness.update(cx, |harness, cx| {
-                harness.width = px(width);
-                harness.content_h = px(next_content_h);
-                cx.notify();
-            });
-            for _ in 0..3 {
-                cx.update(|window, cx| {
-                    harness.update(cx, |_, cx| cx.notify());
+            // The rows in the viewport, read on each frame on its own.
+            let viewport = state.read_with(cx, |state, _| state.scroll_handle.bounds());
+            let mut frame = |width: f32, content_h: f32| {
+                let rows = cx.update(|window, cx| {
+                    harness.update(cx, |harness, cx| {
+                        harness.width = px(width);
+                        harness.content_h = px(content_h);
+                        cx.notify();
+                    });
+                    tops.borrow_mut().clear();
                     _ = window.draw(cx);
+                    tops.borrow()
+                        .iter()
+                        .filter(|(_, top)| *top < viewport.bottom())
+                        .copied()
+                        .collect::<BTreeMap<_, _>>()
                 });
                 cx.run_until_parked();
-            }
+                rows
+            };
+            let before = frame(400., content_h);
+            let frames = [(); 4].map(|_| frame(width, next_content_h));
 
-            let after = tops
-                .borrow()
-                .iter()
-                .filter(|(ix, _)| *ix == 40)
-                .copied()
-                .collect::<Vec<_>>();
-            assert!(!after.is_empty(), "content {content_h}: row 40 is gone");
+            assert!(before.contains_key(&40) && frames[0].contains_key(&40));
             assert!(
-                after.iter().all(|top| *top == after[0]),
-                "content {content_h}: row 40 moved between frames: {after:?}",
+                frames.iter().all(|rows| *rows == frames[0]),
+                "content {content_h}: rows moved between frames: {frames:?}",
             );
             if content_h == next_content_h {
-                assert_eq!(after.first(), before.as_ref());
+                assert_eq!(frames[0], before);
             }
         }
     }
