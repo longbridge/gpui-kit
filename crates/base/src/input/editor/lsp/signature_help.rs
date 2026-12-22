@@ -121,6 +121,28 @@ impl InputBaseState<EditorMode> {
         self.extras.signature_help.help.clone()
     }
 
+    /// Select the signature of the open signature help answer by index.
+    ///
+    /// Unlike [`Self::signature_help`], this changes which signature the
+    /// built-in popover shows and publishes a new answer so overlays redraw.
+    /// Returns `false` while no help is open or when `index` is out of range.
+    pub fn select_signature_help(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(help) = self.extras.signature_help.help.as_ref() else {
+            return false;
+        };
+        if index >= help.signatures.len() {
+            return false;
+        }
+        if help.active_signature == Some(index as u32) {
+            return true;
+        }
+        let mut next = (**help).clone();
+        next.active_signature = Some(index as u32);
+        self.extras.signature_help.help = Some(Rc::new(next));
+        cx.notify();
+        true
+    }
+
     /// Opens signature help, or asks again while it is open, when the provider
     /// takes the just typed `new_text` for a trigger.
     pub(crate) fn handle_signature_help_trigger(

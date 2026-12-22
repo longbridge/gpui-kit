@@ -69,6 +69,8 @@ struct Signatures {
     /// Whether `(` and `,` open it; off is the trait's default.
     triggers: bool,
     deferred: bool,
+    /// Add a second signature to every answer, for overload navigation.
+    overloads: bool,
     requests: RefCell<Vec<Request>>,
     pending: RefCell<Vec<Rc<RefCell<Pending>>>>,
 }
@@ -147,7 +149,20 @@ impl SignatureHelpProvider for Signatures {
                 .active_signature_help
                 .and_then(|help| help.active_parameter),
         });
-        let answer = draw_signature(&text.to_string(), offset);
+        let answer = draw_signature(&text.to_string(), offset).map(|mut help| {
+            if self.overloads {
+                let mut second = help.signatures[0].clone();
+                second.label = "draw(x: i32, y: i32, z: i32)".into();
+                if let Some(parameters) = second.parameters.as_mut() {
+                    parameters.push(ParameterInformation {
+                        label: ParameterLabel::Simple("z: i32".into()),
+                        documentation: None,
+                    });
+                }
+                help.signatures.push(second);
+            }
+            help
+        });
         if !self.deferred {
             return Task::ready(Ok(answer));
         }
@@ -299,6 +314,13 @@ impl Fixture {
     fn shown(&self, cx: &mut TestAppContext) -> Option<Option<u32>> {
         self.state.read_with(cx, |state, _| {
             state.signature_help().map(|help| help.active_parameter)
+        })
+    }
+
+    /// The active signature index of the answer on screen, or `None` when closed.
+    fn shown_signature(&self, cx: &mut TestAppContext) -> Option<Option<u32>> {
+        self.state.read_with(cx, |state, _| {
+            state.signature_help().map(|help| help.active_signature)
         })
     }
 
@@ -544,6 +566,58 @@ fn signature_help_opens_above_the_caret(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(
+        cx,
+        Signatures {
+            triggers: true,
+            overloads: true,
+            ..Default::default()
+        },
+        false,
+    );
+    fixture.input("(", cx);
+    fixture.provider.take_requests();
+    assert_eq!(fixture.shown_signature(cx), Some(None));
+    assert!(fixture.popover_painted(cx));
+
+    // Selecting another signature publishes a new answer locally; no provider
+    // request is needed and the active parameter stays with the answer.
+    fixture.state.update(cx, |state, cx| {
+        assert!(state.select_signature_help(1, cx));
+        assert!(!state.select_signature_help(2, cx));
+    });
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert!(fixture.provider.take_requests().is_empty());
+    assert!(fixture.popover_painted(cx));
+
+    // The popover's next/previous buttons wrap around the answers.
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-next", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-previous", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+
+    // Nothing happens once signature help is closed.
+    fixture.press("escape", cx);
+    fixture.state.update(cx, |state, cx| {
+        assert!(!state.select_signature_help(0, cx));
+    });
+    assert_eq!(fixture.shown_signature(cx), None);
 }
 
 #[gpui_kit::test]

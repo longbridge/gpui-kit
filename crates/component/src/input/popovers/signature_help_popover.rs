@@ -11,12 +11,14 @@ use gpui::{
 use lsp_types::{
     Documentation, ParameterInformation, ParameterLabel, SignatureHelp, SignatureInformation,
 };
+use rust_i18n::t;
 
 use gpui_base::TestSupportExt as _;
 
 use crate::{
-    ActiveTheme as _,
+    ActiveTheme as _, IconName, Sizable as _,
     beyond_window::ExtendBeyondWindow as _,
+    button::{Button, ButtonVariants as _},
     input::{
         EditorState,
         popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
@@ -46,6 +48,12 @@ impl Render for SignatureHelpPopover {
         let Some(signature) = active_signature(&self.help) else {
             return Empty.into_any_element();
         };
+        let signature_count = self.help.signatures.len();
+        let signature_index = active_signature_index(&self.help).unwrap_or(0);
+        let previous_index = (signature_index + signature_count - 1) % signature_count;
+        let next_index = (signature_index + 1) % signature_count;
+        let previous_editor = self.editor.clone();
+        let next_editor = self.editor.clone();
         let parameter = active_parameter(&self.help, signature);
         let label = SharedString::from(signature.label.clone());
         let highlight = parameter.and_then(|ix| parameter_label_range(signature, ix));
@@ -97,6 +105,61 @@ impl Render for SignatureHelpPopover {
                                         StyledText::new(label.clone()).with_highlights(highlights),
                                     ),
                             )
+                            .when(signature_count > 1, |this| {
+                                let previous_editor = previous_editor.clone();
+                                let next_editor = next_editor.clone();
+                                this.child(
+                                    div()
+                                        .id("signature-help-navigation")
+                                        .mt_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new("signature-help-previous")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::ChevronUp)
+                                                .accessibility_label(
+                                                    t!("SignatureHelp.Previous").to_string(),
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    let _ =
+                                                        previous_editor.update(cx, |editor, cx| {
+                                                            editor.select_signature_help(
+                                                                previous_index,
+                                                                cx,
+                                                            );
+                                                        });
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "{}/{}",
+                                                    signature_index + 1,
+                                                    signature_count
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("signature-help-next")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::ChevronDown)
+                                                .accessibility_label(
+                                                    t!("SignatureHelp.Next").to_string(),
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = next_editor.update(cx, |editor, cx| {
+                                                        editor
+                                                            .select_signature_help(next_index, cx);
+                                                    });
+                                                }),
+                                        ),
+                                )
+                            })
                             .when(!documentation.is_empty(), |this| {
                                 this.child(
                                     div()
@@ -127,11 +190,24 @@ impl Render for SignatureHelpPopover {
     }
 }
 
+/// The selected signature index, falling back to the first signature when the
+/// index is missing or out of range, as the protocol says.
+fn active_signature_index(help: &SignatureHelp) -> Option<usize> {
+    let requested = help.active_signature.unwrap_or(0) as usize;
+    if requested < help.signatures.len() {
+        Some(requested)
+    } else if help.signatures.is_empty() {
+        None
+    } else {
+        Some(0)
+    }
+}
+
 /// The signature to show: the answer's active one, or its first when the
 /// index is missing or out of range, as the protocol says.
 fn active_signature(help: &SignatureHelp) -> Option<&SignatureInformation> {
-    let ix = help.active_signature.unwrap_or(0) as usize;
-    help.signatures.get(ix).or_else(|| help.signatures.first())
+    let ix = active_signature_index(help)?;
+    help.signatures.get(ix)
 }
 
 /// The index of the parameter being typed.
