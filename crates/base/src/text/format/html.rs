@@ -783,6 +783,18 @@ fn parse_node(
                     })
                 }
             }
+            local_name!("hr") => {
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
+                children.push(BlockNode::HorizontalRule { span: None });
+
+                Some(BlockNode::Root {
+                    children,
+                    align: None,
+                    indent: false,
+                    span: None,
+                })
+            }
             local_name!("style") | local_name!("script") => None,
             _ => {
                 if BLOCK_ELEMENTS.contains(&name.local.trim()) {
@@ -1261,6 +1273,17 @@ mod tests {
             aligned_texts(r#"<p align="justify">Text</p>"#),
             vec![("Text".to_string(), None)]
         );
+    }
+
+    #[test]
+    fn test_hr_is_a_horizontal_rule() {
+        for (html, markdown) in [
+            ("<p>one</p><hr><p>two</p>", "one\n\n---\n\ntwo"),
+            ("<div>one<hr/>two</div>", "one\n\n---\n\ntwo"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
     }
 
     #[test]
