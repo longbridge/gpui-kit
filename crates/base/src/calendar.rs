@@ -329,11 +329,14 @@ impl CalendarState {
             .chunks(20)
             .map(<[_]>::to_vec)
             .collect();
-        self.year_page = self
-            .years
+        self.year_page = self.current_year_page().unwrap_or(0);
+    }
+    /// The page of `years` that holds the year being shown, if any does.
+    fn current_year_page(&self) -> Option<i32> {
+        self.years
             .iter()
             .position(|v| v.contains(&self.current_year))
-            .unwrap_or(0) as i32;
+            .map(|page| page as i32)
     }
     pub fn offset_year_month(&self, offset: usize) -> (i32, u32) {
         let n = self.current_month as i64 - 1 + offset as i64;
@@ -400,6 +403,13 @@ impl CalendarState {
         self.view
     }
     pub fn set_view(&mut self, view: CalendarView) {
+        // Open the year grid on the page of the year being shown, which may
+        // have moved since the range was set.
+        if view == CalendarView::Year
+            && let Some(page) = self.current_year_page()
+        {
+            self.year_page = page;
+        }
         self.view = view;
     }
     pub fn current_year(&self) -> i32 {
@@ -1409,6 +1419,23 @@ mod tests {
         assert_eq!(picker_grid_layout(CalendarView::Month), Some((3, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Year), Some((5, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Day), None);
+    }
+
+    #[gpui::test]
+    fn year_view_opens_on_the_page_of_the_shown_year(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_year_range((1976, 2076));
+            s.apply_date(Date::Single(Some(civil::date(1990, 6, 1))));
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+
+            // Paging the year grid away and reopening it comes back too.
+            s.next_year_page();
+            s.set_view(CalendarView::Day);
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+        });
     }
 
     #[gpui::test]

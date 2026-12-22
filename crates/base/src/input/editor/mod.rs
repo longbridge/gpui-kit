@@ -185,6 +185,14 @@ impl InputModeKind for EditorMode {
         state.extras.lsp.update(&text, window, cx);
     }
 
+    fn accept_completion_menu(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.accept_completion_menu(window, cx)
+    }
+
     fn accept_inline_completion(
         state: &mut InputBaseState<Self>,
         window: &mut Window,

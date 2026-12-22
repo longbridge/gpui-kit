@@ -1126,12 +1126,7 @@ fn prepare_objects(
                 style,
             } => {
                 let style = text_style.clone().highlight(*style);
-                let context = super::InlineRenderContext::new(
-                    style.clone(),
-                    style.font_size.to_pixels(window.rem_size()),
-                    style.line_height_in_pixels(window.rem_size()),
-                    window.rem_size(),
-                );
+                let context = super::InlineRenderContext::new(style.clone(), window.rem_size());
                 // Must be the id `InlineObject` paints under: GPUI asserts a
                 // stateful child (a plugin's HoverCard) sees the same id path
                 // in request_layout as in prepaint, and the element is laid

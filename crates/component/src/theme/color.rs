@@ -742,6 +742,20 @@ pub fn try_parse_color(color: &str) -> Result<Hsla> {
     let mut hsla = match name.as_str() {
         "black" => Ok::<Hsla, Error>(crate::black()),
         "white" => Ok(crate::white()),
+        // Slate, zinc and stone have color functions but no `ColorName`, whose
+        // variants are frozen, so look up their scales here.
+        "slate" | "zinc" | "stone" => {
+            let scales = match name.as_str() {
+                "slate" => &DEFAULT_COLORS.slate,
+                "zinc" => &DEFAULT_COLORS.zinc,
+                _ => &DEFAULT_COLORS.stone,
+            };
+            let color = scales
+                .get(&scale.unwrap_or(500))
+                .or_else(|| scales.get(&500))
+                .unwrap();
+            Ok(color.hsla)
+        }
         _ => {
             let color_name = ColorName::try_from(name.as_str())?;
             if let Some(scale) = scale {
@@ -1159,6 +1173,12 @@ mod tests {
         assert_eq!(
             try_parse_color("orange-300/66").ok(),
             Some(crate::orange_300().opacity(0.66))
+        );
+        assert_eq!(try_parse_color("zinc-800").ok(), Some(crate::zinc_800()));
+        assert_eq!(try_parse_color("slate").ok(), Some(crate::slate_500()));
+        assert_eq!(
+            try_parse_color("stone-300/50").ok(),
+            Some(crate::stone_300().opacity(0.5))
         );
     }
 

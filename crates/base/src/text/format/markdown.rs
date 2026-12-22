@@ -1237,7 +1237,11 @@ fn parse_paragraph(
             });
         }
         Node::ImageReference(raw) => {
-            if let Some(definition) = cx.link_refs.get(raw.identifier.as_str()) {
+            if let Some(definition) = cx
+                .link_refs
+                .as_ref()
+                .and_then(|refs| refs.get(raw.identifier.as_str()))
+            {
                 paragraph.push_image(ImageNode {
                     url: definition.url.clone().into(),
                     title: definition.title.clone(),
