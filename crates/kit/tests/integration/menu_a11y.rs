@@ -34,7 +34,7 @@ impl Render for Sort {
 }
 
 /// Each menu item in the last frame's accessibility tree, as its label,
-/// position and set size, in position order.
+/// zero-based position and set size, in position order.
 fn accessible_menu_items(window: &Window) -> Vec<(String, Option<u64>, Option<u64>)> {
     let json = window.debug_a11y_tree_json().expect("accessibility tree");
     let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -96,10 +96,10 @@ fn a_menu_is_named_and_numbers_its_items_without_separators(cx: &mut TestAppCont
         assert_eq!(
             accessible_menu_items(window),
             [
-                item("Name", 1),
-                item("Date", 2),
-                item("Group by", 3),
-                item("Reset", 4),
+                item("Name", 0),
+                item("Date", 1),
+                item("Group by", 2),
+                item("Reset", 3),
             ]
         );
 
