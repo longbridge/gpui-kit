@@ -13,6 +13,41 @@ pub enum SeparatorStyle {
 }
 
 /// A separator that can be either vertical or horizontal.
+///
+/// Use it to group related content: a horizontal rule between sections of a
+/// form or menu, and a vertical rule between the items of a toolbar or status
+/// bar. The line is one pixel wide and uses the theme's border color unless
+/// [`color`](Self::color) sets another one. An optional
+/// [`label`](Self::label) is drawn centered on the line, which suits an "or"
+/// between alternative actions.
+///
+/// Start with [`horizontal`](Self::horizontal) or
+/// [`vertical`](Self::vertical); the `_dashed` constructors and
+/// [`dashed`](Self::dashed) draw a dashed line instead of a solid one. A
+/// vertical separator fills the height of its container, so give the row it
+/// sits in a height. The element implements [`Styled`] as well, so it can be
+/// sized, colored, and spaced like any other element.
+///
+/// # Examples
+///
+/// ```rust
+/// use gpui::{div, ParentElement as _, Styled as _};
+/// use gpui_component::separator::Separator;
+///
+/// // Between actions in a toolbar.
+/// let _toolbar = div()
+///     .flex()
+///     .items_center()
+///     .child("Copy")
+///     .child(Separator::vertical())
+///     .child("Paste");
+///
+/// // Between sections of a form, with a centered label.
+/// let _form = div()
+///     .child("Account")
+///     .child(Separator::horizontal().label("or"))
+///     .child("Organization");
+/// ```
 #[derive(IntoElement)]
 pub struct Separator {
     base: Div,

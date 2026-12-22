@@ -116,6 +116,10 @@ impl RenderOnce for Tree {
                         let item = render_item(ix, entry, entry_state.is_selected(), window, cx)
                             .disabled(entry.is_disabled())
                             .selected(entry_state.is_selected())
+                            .selected_neighbors(
+                                entry_state.is_previous_selected(),
+                                entry_state.is_next_selected(),
+                            )
                             .secondary_selected(entry_state.is_right_clicked());
 
                         let row = div().child(item).context_menu(move |menu, window, cx| {

@@ -778,7 +778,8 @@ impl RenderOnce for ColorSwatch {
             .when_some(
                 (!disabled).then_some(self.on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| on_click(color, event, window, cx))
+                    this.on_key_down(crate::actions::claim_enter)
+                        .on_click(move |event, window, cx| on_click(color, event, window, cx))
                 },
             )
             .children(self.children)
@@ -806,6 +807,7 @@ mod tests {
                     nodes.clear();
                     for disabled in [false, true] {
                         let picker = ColorPicker::new("picker")
+                            .accessibility_id("theme.accent")
                             .disabled(disabled)
                             .render(window, cx)
                             .into_element();
@@ -815,6 +817,7 @@ mod tests {
                         nodes.push((disabled, Role::Button, node));
 
                         let swatch = ColorSwatch::new("swatch", hsla(0., 1., 0.5, 1.))
+                            .accessibility_id("theme.red")
                             .disabled(disabled)
                             .render(window, cx)
                             .into_element();
@@ -850,6 +853,12 @@ mod tests {
         );
         for (disabled, role, node) in nodes.iter() {
             assert_eq!(node.role(), *role, "disabled {disabled}");
+            let id = if *role == Role::Button {
+                "theme.accent"
+            } else {
+                "theme.red"
+            };
+            assert_eq!(node.author_id(), Some(id), "disabled {disabled}");
         }
     }
 

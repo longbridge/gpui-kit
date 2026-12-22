@@ -65,6 +65,8 @@ mod lsp;
 mod mask_pattern;
 #[path = "base/mode.rs"]
 mod mode;
+mod task_window;
+pub(crate) use task_window::update_in_task_window;
 #[path = "base/movement.rs"]
 mod movement;
 #[path = "base/native.rs"]
@@ -131,8 +133,8 @@ pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
     DocumentColorProvider, DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider,
-    InlayHintProvider, InputOverlayKind, Lsp, ShowDocumentHandler, highlight_characters,
-    highlight_contains, highlight_prefix,
+    InlayHintProvider, InputOverlayKind, Lsp, ShowDocumentHandler, SignatureHelpProvider,
+    highlight_characters, highlight_contains, highlight_prefix,
 };
 pub use lsp_types::Position;
 pub use mask_pattern::MaskPattern;

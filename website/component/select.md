@@ -200,6 +200,55 @@ Select::new(&state)
     .title_prefix("Country: ")      // Add prefix to selected title
 ```
 
+### Variable Item Height
+
+```rust
+use gpui_kit::prelude::FluentBuilder as _;
+
+#[derive(Clone)]
+struct SaveLocation {
+    name: SharedString,
+    detail: Option<SharedString>,
+}
+
+impl SelectItem for SaveLocation {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.name
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        v_flex()
+            .child(self.name.clone())
+            .when_some(self.detail.clone(), |this, detail| this.child(detail))
+    }
+}
+
+Select::new(&state).variable_item_height(true)
+```
+
+Every option takes the height of the first one by default. With
+`variable_item_height(true)` each option is as tall as its own content. Use it when
+some options have a description or a progress bar and others only a name. Text that
+does not fit the menu's width also wraps instead of being truncated.
+
+Options are measured when the menu opens, after a search, and when the items,
+selection, or menu width change. Those in view are measured first and the rest
+over the next frames, so a long list opens without a pause; its scrollbar may
+adjust briefly until every option is measured.
+
+If an option's content depends on state outside the items, call `set_items` when
+that state changes so an open menu measures it again. It shows every option,
+even with text in the search field.
+
+Set the menu's width in pixels or rems, or leave it automatic: options cannot be
+measured at a relative `menu_width`.
+
 ### Empty State
 
 ```rust

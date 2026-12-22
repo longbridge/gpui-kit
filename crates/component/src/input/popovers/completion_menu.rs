@@ -1,5 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
+use crate::styled::concentric_radius;
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
@@ -62,7 +63,7 @@ use crate::{
 
 struct ContextMenuDelegate {
     query: SharedString,
-    menu: Entity<CompletionMenu>,
+    menu: WeakEntity<CompletionMenu>,
     items: Vec<Rc<CompletionItem>>,
     selected_ix: usize,
     highlight: Rc<CompletionHighlighter>,
@@ -123,7 +124,7 @@ impl ParentElement for CompletionMenuItem {
     }
 }
 impl RenderOnce for CompletionMenuItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
@@ -151,7 +152,11 @@ impl RenderOnce for CompletionMenuItem {
             .px_2()
             .h(rems(26. / 16.))
             .mb_0p5()
-            .rounded(cx.theme().radius)
+            // Rows sit `editor_popover`'s `p_1` inside the popup's corners.
+            .rounded(concentric_radius(
+                cx.theme().radius,
+                rems(0.25).to_pixels(window.rem_size()),
+            ))
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
             .child(
                 h_flex()
@@ -211,7 +216,7 @@ impl ListDelegate for ContextMenuDelegate {
             return;
         };
 
-        self.menu.update(cx, |this, cx| {
+        let _ = self.menu.update(cx, |this, cx| {
             this.select_item(&item, window, cx);
         });
     }
@@ -240,10 +245,9 @@ impl CompletionMenu {
         cx: &mut App,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let view = cx.entity();
             let menu = ContextMenuDelegate {
                 query: SharedString::default(),
-                menu: view,
+                menu: cx.weak_entity(),
                 items: vec![],
                 selected_ix: 0,
                 highlight: Rc::new(gpui_base::input::highlight_prefix),
@@ -500,7 +504,7 @@ impl Render for CompletionMenu {
                     .into_any_element()
             },
         ))
-        .with_priority(gpui_base::POPUP_PRIORITY)
+        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
         .extend_beyond_window(cx)
         .into_any_element()
     }
@@ -670,6 +674,90 @@ mod tests {
             propagated_down.get(),
             0,
             "code-action navigation is handled by its menu"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_accepts_the_selected_completion(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: Rc::default(),
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_completion_items(
+                    0,
+                    "",
+                    ["alpha", "beta"]
+                        .into_iter()
+                        .map(|label| CompletionItem {
+                            label: label.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down tab");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.value().as_ref(), "beta");
+            assert!(!editor.completion_menu_state().open);
+        });
+
+        // With no menu open, Tab indents as before.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let indented = editor.read_with(cx, |editor, _| editor.value().to_string());
+        assert!(
+            !indented.is_empty() && indented.trim().is_empty(),
+            "{indented:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_indents_with_the_code_action_menu_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: Rc::default(),
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_code_actions(
+                    vec![gpui_base::input::CodeActionItem {
+                        provider_id: "test".into(),
+                        action: lsp_types::CodeAction {
+                            title: "Fix".into(),
+                            ..Default::default()
+                        },
+                    }],
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let indented = editor.read_with(cx, |editor, _| editor.value().to_string());
+        assert!(
+            !indented.is_empty() && indented.trim().is_empty(),
+            "Tab only confirms the completion menu: {indented:?}"
         );
     }
 }

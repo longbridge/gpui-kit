@@ -370,6 +370,19 @@ Both `TabBar` and `Tab` implement `Sizable` trait:
 - `medium()` - Medium size (default)
 - `large()` - Large size
 
+Each variant sets its own corner radius. `.rounded(..)` on a `TabBar` replaces
+the bar's radius; on a `Tab` it replaces the tab's, and the highlight that marks
+the tab selected (the sliding indicator of `pill()` and `segmented()`) follows it:
+
+```rust
+TabBar::new("tabs")
+    .segmented()
+    .rounded(px(12.))
+    .selected_index(0)
+    .child(Tab::new().label("Video").rounded(px(12.)))
+    .child(Tab::new().label("Music").rounded(px(12.)))
+```
+
 ## Advanced Examples
 
 ### Custom Tab Content

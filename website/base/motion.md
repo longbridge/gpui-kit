@@ -136,7 +136,7 @@ Sequence::new(("row", index), px(12.))
 
 ## Measured reveal
 
-`MotionReveal` measures a child at its natural size and clips its visible height by progress. `Collapsible::motion_id(...)` is the convenient control-level facade. Without a motion ID, the control keeps immediate mount/unmount behavior.
+`MotionReveal` measures a child at its natural size and clips its visible height by progress. `Collapsible::motion_id(...)` is the convenient control-level facade. Without a motion ID, the control keeps immediate mount/unmount behavior. At progress 0 the reveal still measures its child but does not prepaint or paint it, so collapsed content leaves Tab order, hit testing and the accessibility tree; pass a small positive progress on the first frame of an opening reveal if that frame must paint.
 
 ## Reduced motion and performance
 

@@ -105,6 +105,7 @@ pub struct Slider {
     style: StyleRefinement,
     disabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     reverse: bool,
     tab_stop: bool,
     tab_index: isize,
@@ -119,6 +120,7 @@ impl Slider {
             style: StyleRefinement::default(),
             disabled: false,
             accessibility_label: None,
+            accessibility_id: None,
             reverse: false,
             tab_stop: true,
             tab_index: 0,
@@ -146,6 +148,12 @@ impl Slider {
     /// Sets the label exposed to accessibility clients.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -329,6 +337,7 @@ impl RenderOnce for Slider {
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .flex()
             .flex_1()
             .items_center()

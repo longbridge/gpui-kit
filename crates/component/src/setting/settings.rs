@@ -360,7 +360,11 @@ impl Settings {
                                 search_input.update(cx, |input, cx| input.clean(window, cx));
                             }
                         })
-                        .child(Input::new(&search_input).prefix(IconName::Search)),
+                        .child(
+                            Input::new(&search_input)
+                                .prefix(IconName::Search)
+                                .cleanable(true),
+                        ),
                 )
             })
             .children(sections.into_iter().zip(menu_focus_handles).map(

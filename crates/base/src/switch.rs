@@ -390,9 +390,11 @@ impl RenderOnce for Switch {
             .when_some(
                 (!disabled).then_some(self.on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(!checked, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(!checked, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)
@@ -709,6 +711,7 @@ mod tests {
                             Switch::new("enabled")
                                 .checked(true)
                                 .accessibility_label("Airplane mode")
+                                .accessibility_id("settings.airplane")
                                 .on_change(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -733,6 +736,7 @@ mod tests {
 
         assert_eq!(enabled.role(), Role::Switch);
         assert_eq!(enabled.label(), Some("Airplane mode"));
+        assert_eq!(enabled.author_id(), Some("settings.airplane"));
         assert_eq!(enabled.toggled(), Some(Toggled::True));
         assert!(enabled.supports_action(accesskit::Action::Click));
 

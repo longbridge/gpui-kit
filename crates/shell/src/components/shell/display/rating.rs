@@ -45,19 +45,18 @@ impl RatingMaterializer {
     }
 }
 
+/// Returns the last `value` and the last `max`, with the value clamped to the
+/// max once, so `value(7).max(10)` and `max(10).value(7)` both give 7 of 10.
 fn rating_settings(operations: &[&RatingOp]) -> (usize, usize) {
     let (mut value, mut max) = (0, 5);
     for operation in operations {
         match operation {
-            RatingOp::Value(next) => value = (*next).min(max),
-            RatingOp::Max(next) => {
-                max = *next;
-                value = value.min(max);
-            }
+            RatingOp::Value(next) => value = *next,
+            RatingOp::Max(next) => max = *next,
             RatingOp::Color(_) | RatingOp::Size(_) | RatingOp::OnChange(_) => {}
         }
     }
-    (value, max)
+    (value.min(max), max)
 }
 impl ComponentMaterializer for RatingMaterializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<gpui::AnyElement> {
@@ -217,6 +216,26 @@ mod tests {
         assert_eq!(
             rating_settings(&[&RatingOp::Value(4), &RatingOp::Max(3), &RatingOp::Value(2),]),
             (2, 3)
+        );
+    }
+
+    #[test]
+    fn value_and_max_apply_in_either_order() {
+        assert_eq!(
+            rating_settings(&[&RatingOp::Value(7), &RatingOp::Max(10)]),
+            (7, 10)
+        );
+        assert_eq!(
+            rating_settings(&[&RatingOp::Max(10), &RatingOp::Value(7)]),
+            (7, 10)
+        );
+        assert_eq!(
+            rating_settings(&[&RatingOp::Max(3), &RatingOp::Value(4)]),
+            (3, 3)
+        );
+        assert_eq!(
+            rating_settings(&[&RatingOp::Value(7), &RatingOp::Max(3)]),
+            (3, 3)
         );
     }
 

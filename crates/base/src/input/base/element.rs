@@ -18,7 +18,8 @@ use gpui::{
 };
 use ropey::Rope;
 use smallvec::SmallVec;
-use std::{collections::BTreeSet, ops::Range, rc::Rc};
+use std::{collections::BTreeSet, ops::Range, rc::Rc, time::Duration};
+use web_time::Instant;
 
 use crate::{
     Scrollbar, ScrollbarPlacement, Side,
@@ -252,7 +253,151 @@ fn compose_decoration_collections<'a>(
     (!styles.is_empty()).then_some(styles)
 }
 
+/// How long a frame may spend wrapping after a wrap width change. The lines on screen are
+/// wrapped even past it, and the lines off screen one at least.
+const WRAP_BUDGET: Duration = Duration::from_millis(4);
+
+#[cfg(test)]
+thread_local! {
+    /// Replaces [`WRAP_BUDGET`] in tests; zero wraps one line off screen per frame.
+    static TEST_WRAP_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn wrap_budget() -> Duration {
+    #[cfg(test)]
+    if let Some(budget) = TEST_WRAP_BUDGET.with(|budget| budget.get()) {
+        return budget;
+    }
+    WRAP_BUDGET
+}
+
+/// The text at the top of the viewport, to keep it there while rows above change.
+#[derive(Clone, Copy, Debug)]
+struct ScrollAnchor {
+    /// Buffer line and byte offset where the first visible row starts.
+    line: usize,
+    offset: usize,
+    /// How far the viewport is scrolled past the top of that row.
+    past_row_top: f64,
+}
+
 impl<M: InputModeKind> InputBaseState<M> {
+    /// The text at the top of the viewport, or `None` while an explicit scroll waits to be
+    /// applied: that scroll decides where the viewport goes.
+    fn scroll_anchor(&self, line_height: Pixels) -> Option<ScrollAnchor> {
+        if self.deferred_scroll_offset.is_some() || self.deferred_scroll_y_f64.is_some() {
+            return None;
+        }
+        let row_count = self.display_map.display_row_count();
+        if row_count == 0 {
+            return None;
+        }
+        let line_height = f64::from(f32::from(line_height));
+        let scroll_top = (-self.effective_scroll_y_f64()).max(0.);
+        let row = ((scroll_top / line_height).floor() as usize).min(row_count - 1);
+        let point = self
+            .display_map
+            .display_pos_to_buffer_pos(crate::input::DisplayPoint::new(row, 0));
+        Some(ScrollAnchor {
+            line: point.line,
+            offset: self.text.line_start_offset(point.line) + point.col,
+            past_row_top: scroll_top - row as f64 * line_height,
+        })
+    }
+
+    /// Scroll so that `anchor`'s text is at the top of the viewport again.
+    fn restore_scroll_anchor(&mut self, anchor: ScrollAnchor, line_height: Pixels) {
+        let line_height = f64::from(f32::from(line_height));
+        let row = self.display_map.offset_to_display_row(anchor.offset, false);
+        let y = -(row as f64 * line_height + anchor.past_row_top);
+        let delta = y - self.effective_scroll_y_f64();
+        if delta.abs() <= f64::EPSILON {
+            return;
+        }
+        let handle_y = px(y as f32);
+        self.scroll_y_f64 = y;
+        self.last_synced_handle_y.set(handle_y);
+        let x = self.scroll_handle.offset().x;
+        self.scroll_handle.set_offset(point(x, handle_y));
+        // The text didn't move, so a resize that owned the scroll still owns it.
+        if let Some(geometry) = self.prepaint_caret_geometry.as_mut() {
+            geometry.scroll_y_f64 += delta;
+        }
+    }
+
+    /// Wrap the text at `wrap_width` for this frame. The lines on screen are wrapped at once,
+    /// the others while what they left of [`WRAP_BUDGET`] lasts: first a screen below and
+    /// above, then the rest.
+    /// Lines not wrapped yet keep their old rows, and the text at the top of the viewport
+    /// stays there while rows above it change.
+    ///
+    /// An auto grow field wraps every line at once: its height depends on their rows.
+    fn wrap_for_frame(
+        &mut self,
+        wrap_width: Option<Pixels>,
+        width_changed: bool,
+        line_height: Pixels,
+        viewport_height: Pixels,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.mode.is_auto_grow() || self.is_single_line() {
+            if width_changed {
+                self.display_map.on_layout_changed(wrap_width, cx);
+            }
+            return;
+        }
+        if !width_changed && !self.display_map.has_stale_lines() {
+            return;
+        }
+
+        // The budget counts the lines on screen too, so that a frame's wrapping stays near it.
+        let deadline = Instant::now() + wrap_budget();
+        let anchor = self.scroll_anchor(line_height);
+        if width_changed {
+            self.display_map.begin_wrap_width(wrap_width, cx);
+        }
+        if self.display_map.has_stale_lines() {
+            let line_count = self.display_map.buffer_line_count();
+            let first = anchor.map_or(0, |anchor| anchor.line);
+            // The anchor's line may start above the viewport.
+            let rows_above = anchor.map_or(0, |anchor| {
+                self.display_map
+                    .offset_to_display_row(anchor.offset, false)
+                    .saturating_sub(self.display_map.buffer_line_to_display_row(anchor.line))
+            });
+            let screen_rows = viewport_visible_lines(viewport_height, line_height) + 1;
+            let mut rows = 0;
+            let mut end = first;
+            while end < line_count && rows < rows_above + screen_rows {
+                self.display_map.wrap_stale_lines(end..end + 1, None, cx);
+                rows += self.display_map.visible_wrap_row_count_for_buffer_line(end);
+                end += 1;
+            }
+
+            let margin = (end - first).max(1);
+            for lines in [
+                end..(end + margin).min(line_count),
+                first.saturating_sub(margin)..first,
+                end..line_count,
+                0..first,
+            ] {
+                // A range cut short by the deadline ends the frame's wrapping; a range done
+                // gives way to the next. Every frame wraps a line at least.
+                let end = lines.end;
+                if self.display_map.wrap_stale_lines(lines, Some(deadline), cx) < end {
+                    break;
+                }
+            }
+            if self.display_map.has_stale_lines() {
+                window.request_animation_frame();
+            }
+        }
+        if let Some(anchor) = anchor {
+            self.restore_scroll_anchor(anchor, line_height);
+        }
+    }
+
     /// Give soft wrap the ranges that decorations draw in another weight or style than the
     /// font, so that a bold run wraps where it is drawn instead of running past the edge.
     /// Worked out again only when the text or the decorations changed.
@@ -755,6 +900,9 @@ pub(super) struct OverviewRulerRows {
 struct OverviewRulerKey {
     decorations: u64,
     document: u64,
+    /// The display map's rows version: rows move in place while a wrap width change is
+    /// wrapped over frames, with the totals and the width unchanged.
+    rows_version: usize,
     wrap_rows: usize,
     display_rows: usize,
     wrap_width: Option<Pixels>,
@@ -769,6 +917,7 @@ impl OverviewRulerKey {
     ) -> bool {
         self.decorations == state.extras.overview_ruler_revision()
             && self.document == state.document_revision
+            && self.rows_version == state.display_map.rows_version()
             && self.wrap_rows == state.display_map.wrap_row_count()
             && self.display_rows == state.display_map.display_row_count()
             && self.wrap_width == snapshot.wrap_width
@@ -825,6 +974,7 @@ fn layout_overview_ruler<M: InputModeKind>(
             key: Some(OverviewRulerKey {
                 decorations: state.extras.overview_ruler_revision(),
                 document: state.document_revision,
+                rows_version: state.display_map.rows_version(),
                 wrap_rows: state.display_map.wrap_row_count(),
                 display_rows: state.display_map.display_row_count(),
                 wrap_width: snapshot.wrap_width,
@@ -1241,15 +1391,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 if !hitbox.should_handle_scroll(window) {
                     return;
                 }
-                let line_height = state
-                    .read(cx)
-                    .last_layout
-                    .as_ref()
-                    .map_or(window.line_height(), |layout| layout.line_height);
-                let delta = event.delta.pixel_delta(line_height);
                 let now = cx.background_executor().now();
                 let claimed_around = crate::scroll_bounce::claimed_around(hitbox, window, cx);
                 let (takes, held) = state.update(cx, |state, cx| {
+                    let delta = state.wheel_pixels(event, window.line_height());
                     (
                         state.takes_scroll(event, delta, claimed_around, now, cx),
                         state.holds_scroll(event, now),
@@ -3669,12 +3814,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let text = &state.text;
         let is_multi_line = state.is_multi_line();
 
-        let (mut highlighter, diagnostics) = match &state.mode {
+        let (highlighter, diagnostics) = match &state.mode {
             LayoutMode::CodeEditor {
                 highlighter,
                 diagnostics,
                 ..
-            } => (highlighter.borrow_mut(), diagnostics),
+            } => (highlighter.borrow(), diagnostics),
             _ => {
                 // The words misspelled, under every decoration the app set.
                 let style = diagnostic_highlight_style(
@@ -3697,19 +3842,51 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .flatten();
             }
         };
-        let Some(highlighter) = highlighter.as_mut() else {
-            return (!state.masked)
-                .then(|| {
-                    compose_decoration_collections(
-                        Vec::new(),
-                        state.extras.decoration_layers().into_iter(),
-                        visible_byte_range,
-                    )
-                })
-                .flatten();
+
+        let diagnostic_styles = diagnostic_highlights(
+            diagnostics.range(visible_byte_range.clone()),
+            state.editor_style.diagnostics,
+        );
+
+        // Range semantic tokens, resolved from the LSP provider's cached
+        // result through the active highlight theme so it shares the same
+        // colour vocabulary as the tree-sitter path. Empty Vec when no
+        // provider is set, so composition leaves the syntax styles unchanged.
+        let custom_styles = state.extras.semantic_token_styles(
+            text,
+            &visible_byte_range,
+            state.editor_style.highlight_styles.as_ref(),
+        );
+
+        // hover definition style
+        let hover_style = M::hover_definition_style(state, cx);
+
+        let decoration_layers = if state.masked {
+            Vec::new()
+        } else {
+            state.extras.decoration_layers()
         };
 
-        let mut styles = Vec::with_capacity(visible_buffer_lines.len());
+        let highlighter = highlighter.as_deref();
+        if highlighter.is_none()
+            && diagnostic_styles.is_empty()
+            && custom_styles.is_empty()
+            && hover_style.is_none()
+            && !decoration_layers.iter().any(|layer| {
+                layer.iter().any(|decoration| {
+                    decoration.range.start.max(visible_byte_range.start)
+                        < decoration.range.end.min(visible_byte_range.end)
+                })
+            })
+        {
+            return None;
+        }
+
+        let mut styles = Vec::with_capacity(if highlighter.is_some() {
+            visible_buffer_lines.len()
+        } else {
+            1
+        });
         // Byte ranges of the flushed line groups; the composed styles are
         // clipped to these at the end so the resulting runs cover exactly the
         // visible (non-folded) lines' bytes.
@@ -3726,17 +3903,19 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 } else {
                     text.line_end_offset(end_line)
                 };
-                let range_styles = if skip {
-                    vec![(byte_start..byte_end, HighlightStyle::default())]
-                } else {
-                    highlighter.styles(
-                        &(byte_start..byte_end),
-                        state.editor_style.highlight_styles.as_ref(),
-                    )
-                };
+                match highlighter {
+                    Some(highlighter) if !skip => {
+                        styles.extend(highlighter.styles(
+                            &(byte_start..byte_end),
+                            state.editor_style.highlight_styles.as_ref(),
+                        ));
+                    }
+                    _ => {
+                        styles.push((byte_start..byte_end, HighlightStyle::default()));
+                    }
+                }
 
                 group_ranges.push(byte_start..byte_end);
-                styles.extend(range_styles);
             };
 
         // Group contiguous visible lines into ranges and call styles() once per range
@@ -3745,8 +3924,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         while let Some(&line) = visible_iter.next() {
             // Check if this line is too long for highlighting
-            let line_len = text.slice_line(line).len();
-            if line_len > MAX_HIGHLIGHT_LINE_LENGTH {
+            if highlighter.is_some() && text.slice_line(line).len() > MAX_HIGHLIGHT_LINE_LENGTH {
                 // Flush any accumulated range first
                 if let Some(start) = range_start.take() {
                     flush_range(start, line - 1, false, &mut styles);
@@ -3772,37 +3950,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             flush_range(start_line, line, false, &mut styles);
         }
 
-        let diagnostic_styles = diagnostic_highlights(
-            diagnostics.range(visible_byte_range.clone()),
-            state.editor_style.diagnostics,
-        );
-
-        // Range semantic tokens, resolved from the LSP provider's cached
-        // result through the active highlight theme so it shares the same
-        // colour vocabulary as the tree-sitter path. Empty Vec when no
-        // provider is set, so composition leaves the syntax styles unchanged.
-        let custom_styles = state.extras.semantic_token_styles(
-            text,
-            &visible_byte_range,
-            state.editor_style.highlight_styles.as_ref(),
-        );
-
         // hover definition style
-        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
+        let has_hover_style = hover_style.is_some();
+        if let Some(hover_style) = hover_style {
             styles.push(hover_style);
         }
 
-        // Compose tree-sitter, semantic, application, then diagnostic styles.
-        styles = combine_highlights(styles, custom_styles);
-        if !state.masked {
-            styles = compose_decoration_collections(
-                styles,
-                state.extras.decoration_layers().into_iter(),
-                visible_byte_range,
-            )
-            .unwrap_or_default();
+        // Compose syntax (or default), semantic, application, then diagnostic styles.
+        if highlighter.is_some() || has_hover_style || !custom_styles.is_empty() {
+            styles = combine_highlights(styles, custom_styles);
         }
-        styles = combine_highlights(styles, diagnostic_styles);
+        if !decoration_layers.is_empty() {
+            styles = compose_decoration_collections(styles, decoration_layers, visible_byte_range)
+                .unwrap_or_default();
+        }
+        if !diagnostic_styles.is_empty() {
+            styles = combine_highlights(styles, diagnostic_styles);
+        }
 
         // Some sources reach outside the flushed groups — a diagnostic
         // straddling the viewport edge, or any range inside a folded region —
@@ -3831,8 +3995,6 @@ pub(super) struct PrepaintState {
     /// Each is the shaped number and the count of soft wrapped rows it spans.
     line_numbers: Option<Vec<(ShapedLine, usize)>>,
     line_number_baseline_offset: Pixels,
-    /// Size of the scrollable area by entire lines.
-    scroll_size: Size<Pixels>,
     /// Caret bounds for every selection, active flagged.
     cursor_infos: Vec<CursorRenderInfo>,
     #[allow(dead_code)]
@@ -4053,15 +4215,20 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let state = self.state.read(cx);
         let line_height = window.line_height();
+        let measure_wrapped_rows = state.mode.is_auto_grow() && state.soft_wrap;
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         if state.is_multi_line() {
             style.flex_grow = 1.0;
             style.size.height = relative(1.).into();
-            // At least `rows` tall (auto grow: the content's rows, capped at
-            // `max_rows`); a taller parent still fills it.
-            let rows = state.mode.max_rows().min(state.mode.rows());
+            // Wrapped rows still describe the previous width. Only the
+            // configured minimum can constrain the height measured below.
+            let rows = if measure_wrapped_rows {
+                state.mode.min_rows()
+            } else {
+                state.mode.max_rows().min(state.mode.rows())
+            };
             // Round up to a whole device pixel: taffy snaps lengths to the
             // nearest device pixel, which at fractional scales (e.g. 5/3)
             // would make the box shorter than its rows.
@@ -4072,7 +4239,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        if !(state.mode.is_auto_grow() && state.soft_wrap) {
+        if !measure_wrapped_rows {
             return (window.request_layout(style, [], cx), ());
         }
         // Auto grow: the rows are only known once the text is wrapped at the
@@ -4202,14 +4369,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             .map(|l| l.wrapping_indent != wrapping_indent)
             .unwrap_or(true);
 
-        if wrap_width_changed || wrapping_indent_changed {
-            self.state.update(cx, |state, cx| {
-                state.display_map.on_layout_changed(wrap_width, cx);
-                state.display_map.set_wrapping_indent(wrapping_indent, cx);
-            });
-        }
-
         let line_height = window.line_height();
+        let viewport_height = bounds.size.height;
+        self.state.update(cx, |state, cx| {
+            state.wrap_for_frame(
+                wrap_width,
+                wrap_width_changed,
+                line_height,
+                viewport_height,
+                window,
+                cx,
+            );
+            if wrapping_indent_changed {
+                state.display_map.set_wrapping_indent(wrapping_indent, cx);
+            }
+        });
+
         let token_elements = self.measure_tokens(
             (text_width - RIGHT_MARGIN).max(px(1.)),
             line_height,
@@ -4222,6 +4397,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         self.ask_for_spacers(cx);
         let (resolved_scroll_y_f64, reveal_on_resize, resize_reveal_owned) =
             self.resolve_vertical_scroll_f64(bounds.size, line_height, window, cx);
+        // A scroll can land on lines still waiting to be wrapped: wrap them before they are
+        // drawn. Their new rows can bring more lines into view, so look again, a few times
+        // at most: each pass wraps every waiting line on screen.
+        for _ in 0..4 {
+            let state = self.state.read(cx);
+            let (lines, ..) = self.calculate_visible_range(
+                &state,
+                line_height,
+                bounds.size.height,
+                resolved_scroll_y_f64,
+            );
+            if !state.display_map.has_stale_lines_in(lines.clone()) {
+                break;
+            }
+            self.state.update(cx, |state, cx| {
+                state.display_map.wrap_stale_lines(lines, None, cx);
+            });
+        }
         let state = self.state.read(cx);
 
         let (
@@ -4883,7 +5076,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             hitbox,
             bounds,
             last_layout,
-            scroll_size,
             line_numbers,
             line_number_baseline_offset,
             cursor_infos,
@@ -5015,17 +5207,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
         }
 
-        // Keep scrollbar offset always be positive，Start from the left position
-        let scroll_offset = if text_align == TextAlign::Right {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-        } else if text_align == TextAlign::Center {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width)
-                .half()
-                .max(px(0.))
-        } else {
-            px(0.)
-        };
-
+        // Prepaint has already scrolled the bounds. Each row adds its own alignment.
+        let text_x = origin.x + prepaint.last_layout.text_origin_x;
         let gutter_bounds = editor_gutter_bounds(
             input_bounds,
             prepaint.last_layout.line_number_width,
@@ -5056,10 +5239,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 .iter()
                 .zip(prepaint.last_layout.row_extents())
             {
-                let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + scroll_offset,
-                    origin.y + top,
-                );
+                let p = point(text_x, origin.y + top);
 
                 line.paint_background(
                     p,
@@ -5134,10 +5314,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             {
                 let row = buffer_line;
                 let line_y = origin.y + top;
-                let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + (scroll_offset),
-                    line_y,
-                );
+                let p = point(text_x, line_y);
 
                 // Paint the actual line
                 line.paint(
@@ -5153,11 +5330,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
                 // After the cursor row, paint ghost lines (which shifts subsequent content down)
                 if has_ghost_lines && Some(row) == prepaint.current_row {
-                    let ghost_x = origin.x + prepaint.last_layout.text_origin_x;
                     let mut ghost_y = line_y + height;
 
                     for ghost_line in ghost_lines {
-                        let ghost_p = point(ghost_x, ghost_y);
+                        let ghost_p = point(text_x, ghost_y);
 
                         // Paint semi-transparent background for ghost line
                         let ghost_bounds = Bounds::new(
@@ -5806,16 +5982,44 @@ mod tests {
         assert_eq!((f32::from(h) * 5. / 3.).round(), 34.);
     }
 
-    struct ScaledTextareaHarness(Entity<crate::input::TextareaState>);
+    struct ScaledTextareaHarness(Entity<crate::input::TextareaState>, Pixels);
 
     impl Render for ScaledTextareaHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().child(
-                div()
-                    .w(px(240.))
-                    .child(crate::input::Textarea::new(&self.0)),
-            )
+            div().child(div().w(self.1).child(crate::input::Textarea::new(&self.0)))
         }
+    }
+
+    #[gpui::test]
+    fn auto_grow_textarea_shrinks_in_the_first_wider_frame(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let field = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(2, 5)
+                    .default_value(
+                        "One two three four five six seven eight nine ten eleven twelve.",
+                    )
+            });
+            ScaledTextareaHarness(field, px(96.))
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        draw_frame(cx);
+        assert!(field.read_with(cx, |f, _| f.display_map().wrap_row_count() >= 5));
+
+        // Inspect the very first layout at the new width. A second draw
+        // would already have the new row count and hide the stale minimum.
+        cx.update(|window, cx| {
+            view.update(cx, |view, _| view.1 = px(736.));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let field = field.read(cx);
+            assert!(field.display_map().wrap_row_count() <= 2);
+            assert_eq!(
+                field.text_bounds().unwrap().size.height,
+                field.line_height().unwrap() * 2.
+            );
+        });
     }
 
     fn textarea_layout(
@@ -5828,11 +6032,12 @@ mod tests {
         cx.update(crate::init);
         let text = text.to_string();
         let (view, cx) = cx.add_window_view(move |window, cx| {
-            ScaledTextareaHarness(cx.new(|cx| {
+            let field = cx.new(|cx| {
                 crate::input::TextareaState::new(window, cx)
                     .auto_grow(min_rows, max_rows)
                     .default_value(text)
-            }))
+            });
+            ScaledTextareaHarness(field, px(240.))
         });
         cx.simulate_scale_factor_change(scale);
         let field = view.read_with(cx, |view, _| view.0.clone());
@@ -7293,6 +7498,26 @@ mod tests {
 
         // Scrolling away while focused is left alone.
         list_state.scroll_to(ListOffset::default());
+        draw(&mut cx);
+        draw(&mut cx);
+        assert!(at_top());
+
+        // An input that stops being drawn while the window's focus stays with
+        // it, as an item scrolled out of a virtual list does, has not lost
+        // the focus to anything. Drawn again, it does not ask again.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.show_input = false;
+                cx.notify();
+            });
+        });
+        draw(&mut cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.show_input = true;
+                cx.notify();
+            });
+        });
         draw(&mut cx);
         draw(&mut cx);
         assert!(at_top());
@@ -9143,6 +9368,236 @@ mod tests {
         let (wider, fewer) = read(&mut cx);
         assert!(fewer < rows, "{fewer} < {rows}");
         assert_ne!(wider, version);
+    }
+
+    /// Prose long enough that a frame with no wrap budget leaves lines to wrap.
+    fn long_wrapped_editor(cx: &mut TestAppContext) -> (Entity<EditorState>, VisualTestContext) {
+        TEST_WRAP_BUDGET.with(|budget| budget.set(Some(Duration::ZERO)));
+        let text = (0..300)
+            .map(|line| format!("{line} {}", "some words to wrap ".repeat(1 + line % 5)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (editor, window) = decoration_editor(cx, &text, true);
+        let cx = VisualTestContext::from_window(window.into(), cx);
+        (editor, cx)
+    }
+
+    fn draw_frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// Draw frames until no line waits to be wrapped; returns how many it took.
+    fn draw_until_wrapped(editor: &Entity<EditorState>, cx: &mut VisualTestContext) -> usize {
+        let mut frames = 0;
+        while cx.update(|_, cx| editor.read(cx).display_map.has_stale_lines()) {
+            frames += 1;
+            assert!(frames < 2000, "the wrap must finish");
+            draw_frame(cx);
+        }
+        frames
+    }
+
+    /// The rows of each buffer line, wrapped in full at the editor's current width.
+    fn fully_wrapped_rows(editor: &Entity<EditorState>, cx: &mut App) -> Vec<usize> {
+        let state = editor.read(cx);
+        let (font, font_size) = state.display_map.font();
+        let mut map = DisplayMap::new(font.clone(), font_size, state.display_map.wrap_width());
+        let tab_size = state.mode.tab_size().tab_size;
+        let wrapping_indent = state.wrapping_indent;
+        let text = state.text.clone();
+        map.set_tab_size(tab_size, cx);
+        map.set_wrapping_indent(wrapping_indent, cx);
+        map.ensure_text_prepared(&text, cx);
+        (0..map.buffer_line_count())
+            .map(|line| map.visible_wrap_row_count_for_buffer_line(line))
+            .collect()
+    }
+
+    fn rows_per_line(editor: &Entity<EditorState>, cx: &App) -> Vec<usize> {
+        let map = &editor.read(cx).display_map;
+        (0..map.buffer_line_count())
+            .map(|line| map.visible_wrap_row_count_for_buffer_line(line))
+            .collect()
+    }
+
+    /// A reveal asked for while lines above the target still wait to be wrapped lands on the
+    /// target once wrapping settles, not short of it (#5052).
+    #[gpui::test]
+    fn revealing_a_far_offset_while_lines_wait_to_wrap_lands_on_it(cx: &mut TestAppContext) {
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        draw_until_wrapped(&editor, &mut cx);
+        // Wider: every line wraps to fewer rows, so stale lines above the target hold too many.
+        cx.simulate_resize(size(px(480.), px(140.)));
+        draw_frame(&mut cx);
+        assert!(
+            cx.update(|_, cx| editor.read(cx).display_map.has_stale_lines_in(0..290)),
+            "lines above the target still wait to be wrapped"
+        );
+        let target = cx.update(|_, cx| {
+            let state = editor.read(cx);
+            state.text.line_start_offset(290)
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_selected_range(target..target, cx);
+            })
+        });
+        draw_until_wrapped(&editor, &mut cx);
+        draw_frame(&mut cx);
+        cx.update(|_, cx| {
+            let state = editor.read(cx);
+            let visible = state.last_layout.as_ref().unwrap().visible_range.clone();
+            assert!(visible.contains(&290), "line 290 in {visible:?}");
+        });
+    }
+
+    /// After a width change, the lines on screen are wrapped for the new width in the frame
+    /// that draws them; the others follow over the next frames and end as a full wrap.
+    #[gpui::test]
+    fn a_width_change_wraps_the_visible_lines_first_and_the_rest_over_frames(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        assert!(
+            cx.update(|_, cx| editor.read(cx).display_map.has_stale_lines()),
+            "the first layout leaves lines to wrap"
+        );
+        assert!(draw_until_wrapped(&editor, &mut cx) > 1);
+        cx.update(|_, cx| assert_eq!(rows_per_line(&editor, cx), fully_wrapped_rows(&editor, cx)));
+
+        cx.simulate_resize(size(px(330.), px(140.)));
+        draw_frame(&mut cx);
+        cx.update(|_, cx| {
+            let state = editor.read(cx);
+            assert!(
+                state.display_map.has_stale_lines(),
+                "lines off screen still wait"
+            );
+            let visible = state.last_layout.as_ref().unwrap().visible_range.clone();
+            let full = fully_wrapped_rows(&editor, cx);
+            let rows = rows_per_line(&editor, cx);
+            assert_eq!(rows[visible.clone()], full[visible]);
+        });
+
+        draw_until_wrapped(&editor, &mut cx);
+        cx.update(|_, cx| {
+            let full = fully_wrapped_rows(&editor, cx);
+            assert_eq!(rows_per_line(&editor, cx), full);
+            assert_eq!(
+                editor.read(cx).display_map.display_row_count(),
+                full.iter().sum::<usize>()
+            );
+        });
+    }
+
+    /// While the lines above the viewport are wrapped again, the text at its top stays there.
+    #[gpui::test]
+    fn the_text_at_the_top_stays_while_the_lines_above_are_wrapped(cx: &mut TestAppContext) {
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        draw_until_wrapped(&editor, &mut cx);
+
+        let line_height = cx.update(|_, cx| {
+            let state = editor.read(cx);
+            state.last_layout.as_ref().unwrap().line_height
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), -line_height * 150.5), cx);
+            });
+        });
+        draw_frame(&mut cx);
+        let before = cx.update(|_, cx| editor.read(cx).scroll_anchor(line_height).unwrap());
+        // Where the text that was at the top is drawn: its row, and how far the viewport
+        // starts past that row's top.
+        let top = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let state = editor.read(cx);
+                let line_height = f64::from(f32::from(line_height));
+                let row = state
+                    .display_map
+                    .offset_to_display_row(before.offset, false);
+                -state.effective_scroll_y_f64() - row as f64 * line_height
+            })
+        };
+        assert!((top(&mut cx) - before.past_row_top).abs() < 0.01);
+
+        cx.simulate_resize(size(px(330.), px(140.)));
+        let mut frames = 0;
+        loop {
+            draw_frame(&mut cx);
+            assert!(
+                (top(&mut cx) - before.past_row_top).abs() < 0.01,
+                "frame {frames}: the text moved by {}",
+                top(&mut cx) - before.past_row_top
+            );
+            frames += 1;
+            if !cx.update(|_, cx| editor.read(cx).display_map.has_stale_lines()) {
+                break;
+            }
+            assert!(frames < 2000);
+        }
+        let moved = cx.update(|_, cx| {
+            let map = &editor.read(cx).display_map;
+            map.offset_to_display_row(before.offset, false)
+        });
+        assert!(
+            moved < 150,
+            "the lines above take fewer rows at the wider width: {moved}"
+        );
+    }
+
+    /// Moving the caret through lines not wrapped yet goes through their estimated rows to
+    /// the end of the text, and each frame shows the caret on lines wrapped for it.
+    #[gpui::test]
+    fn the_caret_moves_through_lines_not_wrapped_yet(cx: &mut TestAppContext) {
+        use crate::input::{MoveDown, MovePageDown};
+
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        let last_line = cx.update(|_, cx| editor.read(cx).display_map.buffer_line_count() - 1);
+        let mut previous = 0;
+        let mut crossed_waiting_lines = false;
+        for step in 0.. {
+            assert!(step < 500, "the caret must reach the end");
+            let line = cx.update(|window, cx| {
+                editor.update(cx, |state, cx| {
+                    crossed_waiting_lines |= state.display_map.has_stale_lines();
+                    if step % 2 == 0 {
+                        state.page_down(&MovePageDown, window, cx);
+                    } else {
+                        state.down(&MoveDown, window, cx);
+                    }
+                    state.cursor_position().line as usize
+                })
+            });
+            assert!(
+                line >= previous,
+                "step {step}: back from {previous} to {line}"
+            );
+            previous = line;
+
+            draw_frame(&mut cx);
+            cx.update(|_, cx| {
+                let state = editor.read(cx);
+                let visible = state.last_layout.as_ref().unwrap().visible_range.clone();
+                assert!(
+                    visible.contains(&line),
+                    "step {step}: line {line} off screen"
+                );
+                let full = fully_wrapped_rows(&editor, cx);
+                assert_eq!(rows_per_line(&editor, cx)[visible.clone()], full[visible]);
+            });
+            if line == last_line {
+                break;
+            }
+        }
+        assert!(crossed_waiting_lines);
     }
 
     #[gpui::test]
@@ -11657,6 +12112,43 @@ mod tests {
                         "the intercepted terminal must release the visible edge without another event"
                     );
                 }
+            }
+        }
+    }
+
+    /// Per-keystroke cost of a large editor while an accessibility client is
+    /// active (#4791). Run with `--ignored --nocapture` to print the timings.
+    #[gpui::test]
+    #[ignore]
+    fn typing_cost_with_an_accessibility_client(cx: &mut TestAppContext) {
+        for lines in [50usize, 500, 2_500, 5_000] {
+            let text: String = (0..lines)
+                .map(|i| format!("{i:06} {}\n", "lorem ipsum dolor sit amet ".repeat(4)))
+                .collect();
+            for a11y in [false, true] {
+                let (editor, window) = decoration_editor(cx, &text, false);
+                let mut cx = VisualTestContext::from_window(window.into(), cx);
+                if a11y {
+                    cx.simulate_accessibility_activation();
+                }
+                cx.update(|window, cx| {
+                    editor.update(cx, |state, _| {
+                        state.set_accessibility(crate::input::InputAccessibility::new(Some(
+                            gpui::Role::MultilineTextInput,
+                        )))
+                    });
+                    window.draw(cx).clear(cx);
+                    let start = std::time::Instant::now();
+                    for _ in 0..20 {
+                        editor.update(cx, |state, cx| state.insert("x", window, cx));
+                        window.draw(cx).clear(cx);
+                    }
+                    eprintln!(
+                        "#4791 bytes={} a11y={a11y} per_keystroke={:.2}ms",
+                        text.len(),
+                        start.elapsed().as_secs_f64() * 1000. / 20.
+                    );
+                });
             }
         }
     }

@@ -13,6 +13,9 @@ use super::{
 pub struct SearchMatcher {
     text: Rope,
     pub query: Option<AhoCorasick>,
+    /// The query for a case-insensitive search that is not ASCII, which
+    /// `query` folds only for ASCII letters.
+    unicode_query: Option<regex::Regex>,
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
@@ -282,13 +285,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         let direction = matcher
             .has_next_without_wrap()
             .then_some(MoveDirection::Down);
-        if direction.is_none() {
-            matcher.set_current_match_index(0);
-        }
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), replacement, window, cx);
+        // The replacement can match the query itself, as `Foo` for `foo`
+        // does, and is not to be replaced again.
+        self.sync_search_matcher();
+        self.search_session
+            .matcher
+            .move_to_match_from(range.start + replacement.len());
         true
     }
 
@@ -368,6 +374,7 @@ impl SearchMatcher {
         Self {
             text: "".into(),
             query: None,
+            unicode_query: None,
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
@@ -392,6 +399,16 @@ impl SearchMatcher {
                 .build([query])
                 .expect("failed to build input search query")
         });
+        // A query too long to compile within the regex size limit keeps the
+        // ASCII-folding matcher rather than failing the search.
+        self.unicode_query = (case_insensitive && !query.is_ascii())
+            .then(|| {
+                regex::RegexBuilder::new(&regex::escape(query))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .flatten();
         self.update_matches();
     }
 
@@ -468,8 +485,19 @@ impl SearchMatcher {
         self.replacing = true;
     }
 
+    #[cfg(test)]
     fn set_current_match_index(&mut self, index: usize) {
         self.current_match_ix = index.min(self.matched_ranges.len().saturating_sub(1));
+    }
+
+    /// Make the first match at or after `offset` the current one, wrapping to
+    /// the first match when there is none.
+    fn move_to_match_from(&mut self, offset: usize) {
+        self.current_match_ix = self
+            .matched_ranges
+            .iter()
+            .position(|range| range.start >= offset)
+            .unwrap_or(0);
     }
 
     fn next_index(&self) -> Option<usize> {
@@ -484,7 +512,22 @@ impl SearchMatcher {
 
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
-        if let Some(query) = &self.query {
+        if let Some(query) = &self.unicode_query {
+            let text = self.text.to_string();
+            let mut start = 0;
+            while let Some(found) = query.find_at(&text, start) {
+                let range = found.range();
+                if self.whole_word && !has_whole_word_boundaries(&text, &range) {
+                    // Look again from the next character, so this match does
+                    // not hide a later one that overlaps it.
+                    start =
+                        range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                start = range.end.max(range.start + 1);
+                ranges.push(range);
+            }
+        } else if let Some(query) = &self.query {
             let text = self.text.to_string();
             if self.whole_word {
                 // Filter overlapping matches before enforcing non-overlap, so an
@@ -677,6 +720,26 @@ mod tests {
 
         // The same boundaries hold when the query itself is non-ASCII.
         assert_eq!(whole_word_ranges("猫 猫猫 猫", "猫"), vec![0..3, 11..14]);
+    }
+
+    #[test]
+    fn case_insensitive_search_folds_non_ascii_letters() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("Привет привет ÄPFEL äpfel"));
+        matcher.update_query("ПРИВЕТ", true);
+        assert_eq!(matcher.len(), 2);
+        matcher.update_query("äpfel", true);
+        assert_eq!(matcher.len(), 2);
+
+        // A case-sensitive search still tells the cases apart.
+        matcher.update_query("привет", false);
+        assert_eq!(matcher.len(), 1);
+
+        // Whole-word search applies to these matches too.
+        matcher.update(&Rope::from("Été été étés"));
+        matcher.update_query("été", true);
+        matcher.set_whole_word(true);
+        assert_eq!(matcher.matched_ranges().as_ref(), &vec![0..5, 6..11]);
     }
 
     #[test]

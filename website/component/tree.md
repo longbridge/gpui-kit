@@ -10,7 +10,7 @@ A versatile tree component for displaying hierarchical data with expand/collapse
 ## Import
 
 ```rust
-use gpui_kit::component::tree::{tree, TreeState, TreeItem, TreeEntry};
+use gpui_kit::component::tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState};
 ```
 
 ## Usage
@@ -144,6 +144,46 @@ tree(&self.tree_state, {
 })
 ```
 
+### Multiple Selection
+
+`multiple(true)` lets users select more than one entry:
+
+```rust
+let tree_state = cx.new(|cx| TreeState::new(cx).multiple(true).items(items));
+```
+
+| Gesture | Result |
+| --- | --- |
+| Click | Selects only that entry, and opens or closes a folder |
+| ⌘-click (Ctrl-click on Windows and Linux) | Adds or removes the entry without opening a folder |
+| Shift-click, `Shift` + `↑/↓` | Selects the visible range from the anchor |
+| ⌘-Shift-click | Adds the range to the selection |
+| ⌘A / Ctrl+A | Selects every entry, including those in collapsed folders and those added later |
+
+Entries keep their selection by item id while folders open and close. An entry
+hidden in a collapsed folder stays selected and shows it again when the folder
+opens; `selected_indices()` reports visible entries only, in display order.
+A disabled entry is never selected: Select All or a Shift range that spans it
+leaves it out, and Shift+arrows pass over it, as in a macOS outline view.
+
+```rust
+use gpui_component::SelectionChange;
+
+let events = tree_state.read(cx).selection_events().clone();
+let _subscription = cx.subscribe(&events, |this, _, _: &SelectionChange, cx| {
+    let count = this.tree_state.read(cx).selected_indices().len();
+    println!("{count} selected");
+});
+
+tree_state.update(cx, |state, cx| state.set_selected_indices([0, 2], cx));
+```
+
+In multiple mode, the entity returned by `selection_events()` emits
+`SelectionChange` only when the selection changes. `selected_index()` and
+`selected_entry()` return the entry the
+keyboard is on while it is selected. Without `multiple(true)`, ⌘-click behaves
+like a plain click, as before.
+
 ### Disabled Items
 
 ```rust
@@ -200,6 +240,10 @@ tree_state.update(cx, |state, cx| {
 | `set_selected_item(item, cx)`  | Set selected by tree item        |
 | `selected_item(item, cx)`      | Get currently selected tree item |
 | `selected_entry()`             | Get currently selected entry     |
+| `multiple(bool)`               | Allow more than one selected entry |
+| `selected_indices()`           | Get every selected visible entry |
+| `set_selected_indices(indices, cx)` | Replace the selected entries |
+| `selection_events()`           | The entity that emits `SelectionChange` |
 | `scroll_to_item(ix, strategy)` | Scroll to specific item          |
 | `focus(window, cx)`            | Move keyboard focus to the tree  |
 | `focus_handle(cx)`             | The tree's focus handle (`Focusable`) |
@@ -328,56 +372,6 @@ fn filter_tree_items(items: &[TreeItem], query: &str) -> Vec<TreeItem> {
 }
 ```
 
-### Multi-Select Tree
-
-```rust
-struct MultiSelectTree {
-    tree_state: Entity<TreeState>,
-    selected_items: HashSet<String>,
-}
-
-impl MultiSelectTree {
-    fn toggle_selection(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        if self.selected_items.contains(item_id) {
-            self.selected_items.remove(item_id);
-        } else {
-            self.selected_items.insert(item_id.to_string());
-        }
-        cx.notify();
-    }
-
-    fn is_selected(&self, item_id: &str) -> bool {
-        self.selected_items.contains(item_id)
-    }
-}
-
-// In render method
-tree(&self.tree_state, {
-    let view = cx.entity();
-    move |ix, entry, _selected, window, cx| {
-        view.update(cx, |this, cx| {
-            let item = entry.item();
-            let is_multi_selected = this.is_selected(&item.id);
-
-            ListItem::new(ix)
-                .selected(is_multi_selected)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(checkbox().checked(is_multi_selected))
-                        .child(item.label.clone())
-                )
-                .on_click(cx.listener({
-                    let item_id = item.id.clone();
-                    move |this, _, _, cx| {
-                        this.toggle_selection(&item_id, cx);
-                    }
-                }))
-        })
-    }
-})
-```
-
 ## Keyboard Navigation
 
 The Tree component supports comprehensive keyboard navigation:
@@ -388,6 +382,8 @@ The Tree component supports comprehensive keyboard navigation:
 | `↓`     | Select next item                          |
 | `←`     | Collapse current folder or move to parent |
 | `→`     | Expand current folder                     |
+| `Shift` + `↑/↓` | Extend the selection (with `multiple(true)`) |
+| `⌘A` / `Ctrl+A` | Select every entry, including those in collapsed folders (with `multiple(true)`) |
 | `Enter` | Toggle expand/collapse for folders        |
 | `Space` | Custom action (configurable)              |
 

@@ -33,9 +33,12 @@ fn payload_id(payload: &ComponentPayload) -> anyhow::Result<String> {
         .clone())
 }
 
+/// The trigger of the last `trigger_element` call: like Rust's
+/// `HoverCard::trigger`, a later call replaces an earlier one.
 fn trigger_argument(operations: &[HoverCardOp]) -> anyhow::Result<&ComponentArgument> {
     operations
         .iter()
+        .rev()
         .find_map(|operation| match operation {
             HoverCardOp::Trigger(argument) => Some(argument),
             _ => None,
@@ -239,6 +242,19 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_trigger_element_call_wins() {
+        let first = ComponentArgument::Element(7);
+        let second = ComponentArgument::Element(9);
+        let operations = [
+            HoverCardOp::Trigger(first),
+            HoverCardOp::OpenDelay(Duration::from_millis(100)),
+            HoverCardOp::Trigger(second.clone()),
+        ];
+        assert_eq!(trigger_argument(&operations).unwrap(), &second);
+        assert!(trigger_argument(&[]).is_err());
+    }
 
     #[test]
     fn delay_schema_rejects_values_that_duration_cannot_honestly_represent() {

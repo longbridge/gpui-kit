@@ -242,6 +242,62 @@ caret, or to the range the provider returns. Escape, editing, moving the caret
 and losing focus close it; a late answer is dropped once any of those happened.
 Disabled editors, editors without a provider, and IME preedit issue no request.
 
+## Signature help
+
+A `SignatureHelpProvider` on `Lsp::signature_help_provider` shows the signature
+of the call the caret is in, above the caret, with the parameter being typed
+highlighted. It is the editor's counterpart of the LSP
+`textDocument/signatureHelp` request.
+
+```rust
+use gpui_kit::component::input::SignatureHelpProvider;
+
+struct Signatures;
+
+impl SignatureHelpProvider for Signatures {
+    fn signature_help(
+        &self,
+        text: &Rope,
+        offset: usize,
+        context: lsp_types::SignatureHelpContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::SignatureHelp>>> {
+        // Ask the language server about the call around `offset`.
+    }
+
+    // Opt in to opening it while typing, with the server's trigger and
+    // retrigger characters.
+    fn is_signature_help_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        new_text == "(" || new_text == ","
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().signature_help_provider = Some(Rc::new(Signatures));
+});
+```
+
+Typing opens it only when `is_signature_help_trigger` says so, and the default
+says no. `ShowSignatureHelp`, or `show_signature_help`, opens it from the
+keyboard; like `ShowHover`, it has **no default shortcut**.
+
+While it is open, every edit and caret move asks the provider again, with
+`is_retrigger` set and the answer on screen as `active_signature_help`. An
+answer of `None`, or one with no signatures, closes it, so the provider decides
+when the caret has left the call. Escape and losing focus close it too; with a
+completion menu open, Escape closes the menu first. Disabled editors, editors
+without a provider, and IME preedit issue no request.
+
+The answer's active signature is shown, with its active parameter highlighted
+for both simple and offset labels, and the parameter's and the signature's
+documentation drawn as Markdown, as hover content is. An active parameter past
+the last parameter highlights nothing. When an answer has several signatures,
+Up/Down while the help is open switch between them, as do Alt+Up/Alt+Down or the
+`SignatureHelpPrevious` / `SignatureHelpNext` actions that the
+popover arrows dispatch. Switching is local and does not ask the provider
+again.
+
 ## Keyboard shortcuts and column selection
 
 These defaults apply while the editor is focused. On macOS, Option is the Alt

@@ -141,6 +141,15 @@ DatePicker::new(&date_picker)
     .placeholder("Select a date...")
 ```
 
+### 可访问性
+
+给 Date Picker 一个不随日期变化的名称。所选日期是它的可访问值：
+
+```rust
+DatePicker::new(&date_picker)
+    .accessibility_label("Due date")
+```
+
 ### 可清空
 
 ```rust
@@ -255,7 +264,7 @@ let birthday_picker = cx.new(|cx| {
     let current_year = i32::from(jiff::ZonedDateTime::now().year());
     let mut picker = DatePickerState::new(window, cx)
         .date_format("%Y-%m-%d");
-    picker.set_year_range((1900, current_year + 1), window, cx);
+    picker.set_year_range((1900, current_year + 1), cx);
     picker
 });
 
@@ -265,6 +274,23 @@ DatePicker::new(&birthday_picker)
 ```
 
 `set_year_range` 对单日期和范围两种模式均有效。
+
+## 今天所用的时区
+
+日历会标出今天；还没有选择日期时，它打开今天所在的月份。默认情况下，“今天”取系统时区的日期。如果选择器所代表的日期属于另一个时区，就用 `time_zone` 让“今天”按那个时区计算——例如，报表里的每一天都是 UTC 日期。
+
+```rust
+use jiff::tz::TimeZone;
+
+let report_days = cx.new(|cx| DatePickerState::range(window, cx).time_zone(TimeZone::UTC));
+```
+
+之后可以用 `set_time_zone` 修改，例如用户为报表换了一个时区；传入 `None` 则恢复为系统时区：
+
+```rust
+let paris = TimeZone::get("Europe/Paris")?;
+report_days.update(cx, |state, cx| state.set_time_zone(Some(paris), cx));
+```
 
 ## 预设范围
 

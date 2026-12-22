@@ -1,5 +1,5 @@
 use super::{Carrier, take};
-use super::{bool_method, require_child};
+use super::{bool_method, disabled_method, require_child};
 use gpui_component::{
     Icon, IconName, h_flex,
     list::ListItem,
@@ -22,7 +22,6 @@ struct ItemPayload {
 #[derive(Clone, Copy)]
 enum ItemOp {
     Expanded(bool),
-    Disabled(bool),
 }
 #[derive(Clone)]
 struct TreePayload(String);
@@ -64,14 +63,13 @@ impl ComponentMaterializer for ItemMaterializer {
             .payload()
             .downcast_ref::<ItemPayload>()
             .ok_or_else(|| anyhow::anyhow!("TreeItem incompatible payload"))?;
-        let mut item = TreeItem::new(p.id.clone(), p.label.clone());
+        let mut item = TreeItem::new(p.id.clone(), p.label.clone()).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|m| m.payload().downcast_ref::<ItemOp>())
         {
             item = match op {
                 ItemOp::Expanded(value) => item.expanded(*value),
-                ItemOp::Disabled(value) => item.disabled(*value),
             }
         }
         let style = request.take_style();
@@ -256,7 +254,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
         )])
 .with_methods(vec![
             bool_method("TreeItem", "expanded", "Sets native tree item state.", ItemOp::Expanded),
-            bool_method("TreeItem", "disabled", "Sets native tree item state.", ItemOp::Disabled),
+            disabled_method("TreeItem").with_documentation("Sets native tree item state."),
         ])
 .with_documentation(
             "Typed native tree data item with a Tree-wide unique id, nested TreeItem children, and initial expanded/disabled state; style is rejected.",

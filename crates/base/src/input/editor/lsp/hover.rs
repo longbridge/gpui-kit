@@ -56,7 +56,7 @@ impl InputBaseState<EditorMode> {
                     .await;
             }
 
-            let task = this.update_in(cx, |_, window, cx| {
+            let task = crate::input::update_in_task_window(&this, cx, |_, window, cx| {
                 provider.hover(&text, offset, window, cx)
             })?;
             let result = task.await?;
@@ -138,7 +138,7 @@ impl InputBaseState<EditorMode> {
         let task = provider.hover(&self.text, offset, window, cx);
         self.extras.lsp._show_hover_task = cx.spawn_in(window, async move |editor, cx| {
             let result = task.await?;
-            editor.update_in(cx, |editor, window, cx| {
+            crate::input::update_in_task_window(&editor, cx, |editor, window, cx| {
                 if !editor.focus_handle.is_focused(window)
                     || editor.document_revision != revision
                     || editor.cursor() != offset

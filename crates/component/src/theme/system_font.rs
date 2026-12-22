@@ -14,6 +14,13 @@
 //! is drawn exactly as before. A family the application or a theme file
 //! chose explicitly is used as-is.
 //!
+//! The family it lands on must also have a bold face of its own. GPUI draws
+//! a variable font at the weight its default face declares, whatever weight
+//! the text asks for, so a family whose only face is variable (Ubuntu and
+//! Ubuntu Sans on Ubuntu 24.04) draws every semibold heading as regular
+//! text. Such a family is passed over for the first common Linux family that
+//! has one, and kept only when none of them is installed.
+//!
 //! GPUI panics when neither `.SystemUIFont` nor any family of its fallback
 //! stack is installed. On the web the text system starts with no fonts at
 //! all and only sees the ones the application adds, usually after `init`, so
@@ -35,6 +42,10 @@ use super::mono_font::no_fonts_installed;
 /// The virtual family GPUI resolves on every platform.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
+/// Families tried, in order, when the system font lands on a family without
+/// a bold face: the ones Linux desktops ship with separate weights.
+const BOLD_ALTERNATES: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+
 /// Replaces `.SystemUIFont` on the global theme with the installed family GPUI
 /// resolves it to, when that differs. Any other family is left alone.
 pub(super) fn resolve_default_font(cx: &mut App) {
@@ -51,6 +62,7 @@ pub(super) fn resolve_default_font(cx: &mut App) {
     let Some(family) = substitute(SYSTEM_UI_FONT, resolved.as_deref()) else {
         return;
     };
+    let family = with_bold_face(family, BOLD_ALTERNATES, |family| has_bold_face(cx, family));
     tracing::info!("UI font {SYSTEM_UI_FONT:?} resolves to {family:?}, naming it on the theme.");
     cx.global_mut::<super::Theme>().font_family = family;
 }
@@ -62,6 +74,31 @@ fn substitute(requested: &str, resolved: Option<&str>) -> Option<SharedString> {
     resolved
         .filter(|resolved| *resolved != requested)
         .map(|resolved| resolved.to_string().into())
+}
+
+/// Whether `family` has a bold face of its own: its regular and bold
+/// requests resolve to different fonts. A family that is not installed
+/// resolves both to the same fallback, and so does one whose only face is
+/// variable.
+fn has_bold_face(cx: &App, family: &str) -> bool {
+    let text_system = cx.text_system();
+    text_system.resolve_font(&font(family)) != text_system.resolve_font(&font(family).bold())
+}
+
+/// `family` when it has a bold face, else the first alternate that has one,
+/// else `family`.
+fn with_bold_face(
+    family: SharedString,
+    alternates: &[&str],
+    has_bold: impl Fn(&str) -> bool,
+) -> SharedString {
+    if has_bold(&family) {
+        return family;
+    }
+    alternates
+        .iter()
+        .find(|alternate| has_bold(alternate))
+        .map_or(family, |alternate| SharedString::from(*alternate))
 }
 
 #[cfg(test)]
@@ -84,5 +121,24 @@ mod tests {
     #[test]
     fn keeps_the_system_font_when_nothing_resolves() {
         assert_eq!(substitute(".SystemUIFont", None), None);
+    }
+
+    #[test]
+    fn keeps_a_family_with_a_bold_face() {
+        let family = with_bold_face("Ubuntu".into(), &["Noto Sans"], |_| true);
+        assert_eq!(family, "Ubuntu");
+    }
+
+    #[test]
+    fn passes_over_a_family_without_a_bold_face() {
+        let has_bold = |family: &str| family == "DejaVu Sans";
+        let family = with_bold_face("Ubuntu".into(), &["Noto Sans", "DejaVu Sans"], has_bold);
+        assert_eq!(family, "DejaVu Sans");
+    }
+
+    #[test]
+    fn keeps_the_family_when_no_alternate_has_a_bold_face() {
+        let family = with_bold_face("Ubuntu".into(), &["Noto Sans"], |_| false);
+        assert_eq!(family, "Ubuntu");
     }
 }

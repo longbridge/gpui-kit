@@ -3,8 +3,8 @@ use gpui::Bounds;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, ease_in_out, px,
-    relative,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, canvas, ease_in_out, px, relative,
 };
 use gpui_base::{Progress as BaseProgress, Transition, transition};
 use std::f32::consts::TAU;
@@ -20,6 +20,7 @@ pub struct ProgressCircle {
     color: Option<Hsla>,
     value: f32,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     size: Size,
     children: Vec<AnyElement>,
     loading: bool,
@@ -33,6 +34,7 @@ impl ProgressCircle {
             value: Default::default(),
             color: None,
             accessibility_label: None,
+            accessibility_id: None,
             style: StyleRefinement::default(),
             size: Size::default(),
             children: Vec::new(),
@@ -71,6 +73,12 @@ impl ProgressCircle {
     /// Set the accessible name exposed by the progress indicator.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -171,6 +179,7 @@ impl RenderOnce for ProgressCircle {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .flex()
             .items_center()
             .justify_center()

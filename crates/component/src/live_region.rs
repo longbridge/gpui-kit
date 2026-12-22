@@ -47,11 +47,18 @@ pub struct LiveRegion {
 impl LiveRegion {
     /// Creates a polite live region announcing `text`.
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        // A bare string child stays out of the accessibility tree.
+        let text = text.into();
+        Self::for_content(id.into(), text.clone(), div().child(text))
+    }
+
+    /// Announce text already drawn by the supplied content.
+    pub(crate) fn for_content(id: ElementId, text: SharedString, base: Div) -> Self {
         Self {
-            id: id.into(),
-            text: text.into(),
+            id,
+            text,
             live: accesskit::Live::Polite,
-            base: div(),
+            base,
         }
     }
 
@@ -88,10 +95,7 @@ impl Element for LiveRegion {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, AnyElement) {
-        // The text is a bare string child, which GPUI keeps out of the
-        // accessibility tree; this element's node is the only one carrying it.
-        let base = std::mem::replace(&mut self.base, div());
-        let mut content = base.child(self.text.clone()).into_any_element();
+        let mut content = std::mem::replace(&mut self.base, div()).into_any_element();
         (content.request_layout(window, cx), content)
     }
 

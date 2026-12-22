@@ -196,8 +196,8 @@ impl ScrollBounce {
     }
 
     /// Own vertical scrolling using the shared input overscroll engine.
-    /// Precise pixel input can bounce; ordinary line-wheel input only scrolls
-    /// and cancels any existing displacement. Keep fixed chrome outside it.
+    /// Precise pixel input can bounce; discrete wheel input only scrolls and
+    /// cancels any existing displacement. Keep fixed chrome outside it.
     ///
     /// On by default. Turned off, the child scrolls itself and only its
     /// unused deltas stretch the edge; that needs input that emits `Ended`
@@ -771,7 +771,7 @@ impl Element for ScrollBounce {
                 let takes = takes_wheel(
                     &state,
                     event,
-                    event.delta.pixel_delta(window.line_height()),
+                    crate::event::wheel_pixels(event.delta, window.line_height(), bounds.size),
                     handle.offset().y,
                     max_scroll_extent(handle.as_ref()),
                     bounces && !claimed_around,
@@ -958,18 +958,23 @@ impl Element for ScrollBounce {
                 let Some(start) = take_scroll(hitbox, event, cx) else {
                     return;
                 };
-                let mut delta = event.delta.pixel_delta(window.line_height());
+                let mut delta =
+                    crate::event::wheel_pixels(event.delta, window.line_height(), bounds.size);
+                let precise = event.delta.precise();
                 let mut state = state.borrow_mut();
                 // This selected consumer applies the original phase and delta.
                 let _ = state.wheel_hold.take_end();
-                if start {
+                // Page steps are independent of any preceding trackpad gesture.
+                if precise || matches!(event.delta, ScrollDelta::Lines(_)) {
+                    if start {
+                        state
+                            .ongoing_scroll
+                            .lock_axis(&mut delta, TouchPhase::Started);
+                    }
                     state
                         .ongoing_scroll
-                        .lock_axis(&mut delta, TouchPhase::Started);
+                        .lock_axis(&mut delta, event.touch_phase);
                 }
-                state
-                    .ongoing_scroll
-                    .lock_axis(&mut delta, event.touch_phase);
                 let max = max_scroll_extent(handle.as_ref());
                 if max <= px(0.) {
                     state.overscroll.reset();
@@ -987,7 +992,6 @@ impl Element for ScrollBounce {
                 }
                 let now = cx.background_executor().now();
                 let before = handle.offset();
-                let precise = matches!(event.delta, ScrollDelta::Pixels(_));
                 let changed = if !bounces || !precise {
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
@@ -1453,6 +1457,32 @@ mod tests {
         scroll_at(cx, 150., 0., TouchPhase::Ended);
         scroll_at(cx, 20., -50., TouchPhase::Moved);
         assert_eq!(areas.outer.offset().y, px(-50.));
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn page_wheel_uses_the_viewport_of_each_nested_scroll_owner(cx: &mut TestAppContext) {
+        let (areas, cx) = nested(cx, true);
+        let inner_origin = areas.inner.bounds().origin;
+        let page_down = |cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(100.), px(150.)),
+                delta: ScrollDelta::Pages(point(0., -1.)),
+                ..Default::default()
+            });
+            draw(cx);
+        };
+
+        for offset in [-100., -200., -300.] {
+            page_down(cx);
+            assert_eq!(areas.inner.offset().y, px(offset));
+            assert_eq!(areas.outer.offset().y, px(0.));
+            assert_eq!(areas.inner.bounds().origin, inner_origin);
+        }
+
+        page_down(cx);
+        assert_eq!(areas.inner.offset().y, px(-300.));
+        assert_eq!(areas.outer.offset().y, px(-300.));
     }
 
     #[gpui::test]

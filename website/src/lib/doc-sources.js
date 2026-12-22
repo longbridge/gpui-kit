@@ -39,13 +39,18 @@ export function contentFiles(root) {
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter).use(remarkMath);
 
+/** Parse a Markdown source into an mdast tree using the docs grammar. */
+export function parseMarkdown(source) {
+  return parser.parse(source);
+}
+
 /**
  * Link destinations in a Markdown source, with the source offsets of the node
  * that holds each one. Code blocks and inline code are not links.
  */
 export function markdownLinks(source) {
   const links = [];
-  visit(parser.parse(source), (node) => {
+  visit(parseMarkdown(source), (node) => {
     if ((node.type === 'link' || node.type === 'definition') && node.url) {
       links.push({
         url: node.url,
