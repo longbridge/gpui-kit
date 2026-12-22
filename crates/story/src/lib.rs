@@ -262,6 +262,52 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-o", Open, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-o", Open, None),
+        KeyBinding::new(
+            "alt-up",
+            gpui_kit::component::input::MoveLineUp,
+            Some("Input && mode == editor"),
+        ),
+        KeyBinding::new(
+            "alt-down",
+            gpui_kit::component::input::MoveLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-alt-up",
+            gpui_kit::component::input::CopyLineUp,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-alt-up",
+            gpui_kit::component::input::CopyLineUp,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-alt-down",
+            gpui_kit::component::input::CopyLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-alt-down",
+            gpui_kit::component::input::CopyLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-k",
+            gpui_kit::component::input::DeleteLine,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-k",
+            gpui_kit::component::input::DeleteLine,
+            Some("Input && mode == editor"),
+        ),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-q", Quit, None),
         #[cfg(not(target_os = "macos"))]

@@ -344,6 +344,11 @@ impl InputModeKind for EditorMode {
                 window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
             )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_move_line_up))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_move_line_down))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_copy_line_up))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_copy_line_down))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_delete_line))
     }
 }
 
