@@ -285,13 +285,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         let direction = matcher
             .has_next_without_wrap()
             .then_some(MoveDirection::Down);
-        if direction.is_none() {
-            matcher.set_current_match_index(0);
-        }
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), replacement, window, cx);
+        // The replacement can match the query itself, as `Foo` for `foo`
+        // does, and is not to be replaced again.
+        self.sync_search_matcher();
+        self.search_session
+            .matcher
+            .move_to_match_from(range.start + replacement.len());
         true
     }
 
@@ -482,8 +485,19 @@ impl SearchMatcher {
         self.replacing = true;
     }
 
+    #[cfg(test)]
     fn set_current_match_index(&mut self, index: usize) {
         self.current_match_ix = index.min(self.matched_ranges.len().saturating_sub(1));
+    }
+
+    /// Make the first match at or after `offset` the current one, wrapping to
+    /// the first match when there is none.
+    fn move_to_match_from(&mut self, offset: usize) {
+        self.current_match_ix = self
+            .matched_ranges
+            .iter()
+            .position(|range| range.start >= offset)
+            .unwrap_or(0);
     }
 
     fn next_index(&self) -> Option<usize> {

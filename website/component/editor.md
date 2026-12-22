@@ -292,8 +292,11 @@ without a provider, and IME preedit issue no request.
 The answer's active signature is shown, with its active parameter highlighted
 for both simple and offset labels, and the parameter's and the signature's
 documentation drawn as Markdown, as hover content is. An active parameter past
-the last parameter highlights nothing. Stepping through the other signatures of
-an answer is not supported.
+the last parameter highlights nothing. When an answer has several signatures,
+Up/Down while the help is open switch between them, as do Alt+Up/Alt+Down or the
+`SignatureHelpPrevious` / `SignatureHelpNext` actions that the
+popover arrows dispatch. Switching is local and does not ask the provider
+again.
 
 ## Keyboard shortcuts and column selection
 

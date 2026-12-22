@@ -4,21 +4,23 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    App, AppContext as _, Context, Empty, Entity, FontWeight, HighlightStyle,
+    App, AppContext as _, Context, Empty, Entity, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     StyledText, WeakEntity, Window, deferred, div, prelude::FluentBuilder as _, rems,
 };
 use lsp_types::{
     Documentation, ParameterInformation, ParameterLabel, SignatureHelp, SignatureInformation,
 };
+use rust_i18n::t;
 
 use gpui_base::TestSupportExt as _;
 
 use crate::{
-    ActiveTheme as _,
+    ActiveTheme as _, IconName, Sizable as _,
     beyond_window::ExtendBeyondWindow as _,
+    button::{Button, ButtonVariants as _},
     input::{
-        EditorState,
+        EditorState, SignatureHelpNext, SignatureHelpPrevious,
         popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
     },
     scroll::ScrollableElement as _,
@@ -46,6 +48,10 @@ impl Render for SignatureHelpPopover {
         let Some(signature) = active_signature(&self.help) else {
             return Empty.into_any_element();
         };
+        let signature_count = self.help.signatures.len();
+        let signature_index = active_signature_index(&self.help).unwrap_or(0);
+        let previous_editor = self.editor.clone();
+        let next_editor = self.editor.clone();
         let parameter = active_parameter(&self.help, signature);
         let label = SharedString::from(signature.label.clone());
         let highlight = parameter.and_then(|ix| parameter_label_range(signature, ix));
@@ -97,6 +103,69 @@ impl Render for SignatureHelpPopover {
                                         StyledText::new(label.clone()).with_highlights(highlights),
                                     ),
                             )
+                            .when(signature_count > 1, |this| {
+                                let previous_editor = previous_editor.clone();
+                                let next_editor = next_editor.clone();
+                                this.child(
+                                    div()
+                                        .id("signature-help-navigation")
+                                        .mt_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        // The buttons act on the editor without taking
+                                        // focus from the call being typed.
+                                        .capture_any_mouse_down(|_, window, _| {
+                                            window.prevent_default();
+                                        })
+                                        .child(
+                                            Button::new("signature-help-previous")
+                                                .ghost()
+                                                .xsmall()
+                                                .tab_stop(false)
+                                                .icon(IconName::ChevronUp)
+                                                .accessibility_label(
+                                                    t!("SignatureHelp.Previous").to_string(),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    dispatch_signature_help_action(
+                                                        &previous_editor,
+                                                        &SignatureHelpPrevious,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "{}/{}",
+                                                    signature_index + 1,
+                                                    signature_count
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("signature-help-next")
+                                                .ghost()
+                                                .xsmall()
+                                                .tab_stop(false)
+                                                .icon(IconName::ChevronDown)
+                                                .accessibility_label(
+                                                    t!("SignatureHelp.Next").to_string(),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    dispatch_signature_help_action(
+                                                        &next_editor,
+                                                        &SignatureHelpNext,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                        ),
+                                )
+                            })
                             .when(!documentation.is_empty(), |this| {
                                 this.child(
                                     div()
@@ -127,11 +196,40 @@ impl Render for SignatureHelpPopover {
     }
 }
 
+/// Runs a signature navigation action on the editor that owns the help, so
+/// the popover buttons share the keyboard actions and do not need a public
+/// index setter on the editor state.
+fn dispatch_signature_help_action(
+    editor: &WeakEntity<EditorState>,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(editor) = editor.upgrade() else {
+        return;
+    };
+    let focus_handle = editor.read(cx).focus_handle(cx);
+    focus_handle.dispatch_action(action, window, cx);
+}
+
+/// The selected signature index, falling back to the first signature when the
+/// index is missing or out of range, as the protocol says.
+fn active_signature_index(help: &SignatureHelp) -> Option<usize> {
+    let requested = help.active_signature.unwrap_or(0) as usize;
+    if requested < help.signatures.len() {
+        Some(requested)
+    } else if help.signatures.is_empty() {
+        None
+    } else {
+        Some(0)
+    }
+}
+
 /// The signature to show: the answer's active one, or its first when the
 /// index is missing or out of range, as the protocol says.
 fn active_signature(help: &SignatureHelp) -> Option<&SignatureInformation> {
-    let ix = help.active_signature.unwrap_or(0) as usize;
-    help.signatures.get(ix).or_else(|| help.signatures.first())
+    let ix = active_signature_index(help)?;
+    help.signatures.get(ix)
 }
 
 /// The index of the parameter being typed.
