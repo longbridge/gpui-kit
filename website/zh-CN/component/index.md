@@ -17,6 +17,7 @@ collapsed: false
 - [Bubble](bubble) - 支持对齐与 reaction 的聊天消息表面
 - [Button](button) - 支持多种样式的按钮
 - [Checkbox](checkbox) - 二元选择控件
+- [KeybindingRecorder](keybinding-recorder) - 记录快捷键
 - [Icon](icon) - 图标展示组件
 - [Image](image) - 带回退能力的图片展示
 - [Marker](marker) - 会话状态与分隔标记

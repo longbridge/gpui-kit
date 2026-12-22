@@ -22,6 +22,7 @@ collapsed: false
 - [Icon](icon) - Icon display component
 - [Image](image) - Image display with fallbacks
 - [Kbd](kbd) - Keyboard shortcut display
+- [KeybindingRecorder](keybinding-recorder) - Record a key combination
 - [Label](label) - Text labels for form elements
 - [Marker](marker) - Conversation status and separator marker
 - [Message](message) - Composable chat message structure
