@@ -872,13 +872,16 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| NamedHarness);
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            let buttons: Vec<_> = gpui_base::test_support::snapshots(window)
+            let mut buttons: Vec<_> = gpui_base::test_support::snapshots(window)
                 .into_iter()
                 .filter(|node| node.role() == Some(gpui::Role::Button))
                 .collect();
+            // Snapshots come in hash map order; sort them into the order on screen.
+            buttons.sort_by_key(|node| node.bounds().origin.y);
             assert_eq!(buttons.len(), 2, "one header button per item");
             assert_eq!(buttons[0].label(), Some("Security"));
             assert_eq!(buttons[0].author_id(), Some("settings.security"));
+            assert_eq!(buttons[1].label(), None);
         });
     }
 }
