@@ -51,7 +51,7 @@ impl PathInput {
         }
     }
 
-    /// Replace the visually hidden browse button label.
+    /// Set the browse button text.
     pub fn browse_label(mut self, label: impl Into<SharedString>) -> Self {
         self.browse_label = Some(label.into());
         self
