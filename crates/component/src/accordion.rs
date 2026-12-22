@@ -877,8 +877,18 @@ mod tests {
                 .filter(|node| node.role() == Some(gpui::Role::Button))
                 .collect();
             assert_eq!(buttons.len(), 2, "one header button per item");
-            assert_eq!(buttons[0].label(), Some("Security"));
-            assert_eq!(buttons[0].author_id(), Some("settings.security"));
+            // `snapshots` has no defined order, so find the header by its id.
+            let named = buttons
+                .iter()
+                .find(|node| node.author_id() == Some("settings.security"))
+                .expect("the first header carries its accessibility id");
+            assert_eq!(named.label(), Some("Security"));
+            assert!(
+                buttons
+                    .iter()
+                    .any(|node| node.author_id().is_none() && node.label().is_none()),
+                "the unnamed header keeps no label or id"
+            );
         });
     }
 }
