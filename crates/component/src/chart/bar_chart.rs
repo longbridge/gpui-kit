@@ -1350,6 +1350,12 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
 fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
     let steps = count.saturating_sub(1).max(1) as f32;
     let span = hi - lo;
+    // Every value is the same (zero, since the extent always holds zero), so
+    // there is no span to scale: give each tick a step of one instead of an
+    // empty domain that places no bar at all.
+    if span == 0. && lo.is_finite() {
+        return (lo, lo + steps);
+    }
     // `is_finite` also rejects NaN, which `<=` lets through.
     if !span.is_finite() || span <= 0. {
         return (lo, hi);
@@ -1377,6 +1383,7 @@ mod tests {
     #[test]
     fn nice_extent_rounds_the_axis() {
         use super::nice_extent;
+        assert_eq!(nice_extent(0., 0., 5), (0., 4.));
         assert_eq!(nice_extent(0., 9834., 3), (0., 10000.));
         assert_eq!(nice_extent(0., 9834., 5), (0., 10000.));
         assert_eq!(nice_extent(0., 87., 5), (0., 100.));
@@ -1561,6 +1568,21 @@ mod tests {
         assert!((down.size.height - 2. * up.size.height).abs() < 0.01);
         assert!(up.origin.x < down.origin.x);
         assert_eq!(up.size.width, band_scale.band_width());
+    }
+
+    #[test]
+    fn all_zero_values_still_draw_their_min_length_stubs() {
+        let bars = BarChart::new([0., 0.])
+            .band(|d: &f64| SharedString::from(format!("{d}")))
+            .value(|d: &f64| *d)
+            .min_length(2.);
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
+        let band_scale = bars.band_scale(bounds).expect("bars have a band scale");
+        let frame = bars
+            .bar_frame(&0., &band_scale, bounds)
+            .expect("a zero bar still has a frame");
+
+        assert_eq!(frame.size.height, 2.);
     }
 
     /// The value-axis tick labels are centred on their ticks, so the one at

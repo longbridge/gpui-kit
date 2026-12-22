@@ -52,7 +52,7 @@ features to skip the styled layers:
 
 ```toml
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre"] }
 ```
 
 With default features off, enable one GPUI engine: `gpui-pre` (upstream GPUI)

@@ -1,8 +1,8 @@
 use crate::{ActiveTheme, Sizable, Size, StyledExt};
 use gpui::{
     Animation, AnimationExt as _, App, Background, ElementId, Hsla, IntoElement, IsZero as _,
-    ParentElement, RenderOnce, SharedString, StyleRefinement, Styled, Window, ease_in_out,
-    prelude::FluentBuilder, px, relative,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, ease_in_out, prelude::FluentBuilder, px, relative,
 };
 use gpui_base::{
     LayoutDirection, LogicalStyledExt as _, Progress as BaseProgress, ProgressIndicator,
@@ -18,6 +18,7 @@ pub struct Progress {
     color: Option<Hsla>,
     value: f32,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     size: Size,
     loading: bool,
 }
@@ -30,6 +31,7 @@ impl Progress {
             value: Default::default(),
             color: None,
             accessibility_label: None,
+            accessibility_id: None,
             style: StyleRefinement::default(),
             size: Size::default(),
             loading: false,
@@ -67,6 +69,12 @@ impl Progress {
     /// Set the accessible name exposed by the progress indicator.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -130,6 +138,7 @@ impl RenderOnce for Progress {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .w_full()
             .relative()
             .h(height)

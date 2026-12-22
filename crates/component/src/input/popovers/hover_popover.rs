@@ -139,7 +139,7 @@ impl Element for Popover {
             content_builder: self.content_builder.clone(),
             content: None,
         })
-        .with_priority(gpui_base::POPUP_PRIORITY)
+        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
         .extend_beyond_window(cx)
         .into_any_element();
         (layer.request_layout(window, cx), Some(layer))
@@ -224,13 +224,31 @@ impl Element for PopoverSurface {
             .unwrap_or_else(|| Bounds::new(Point::default(), window.bounds().size));
 
         // Resolve both constraints against the room before measuring Markdown.
-        // A fixed readable width makes prose wrap, while the single scroll owner
+        // A readable maximum width makes prose wrap, while the single scroll owner
         // bounds long signatures and documentation without shrinking their rows.
         let inset = window.rem_size() * 0.5;
         let max_width = (window.rem_size() * 32.).min((room.size.width - inset * 2).max(px(0.)));
         let top_space = (trigger_bounds.top() - room.top() - inset).max(px(0.));
         let bottom_space = (room.bottom() - trigger_bounds.bottom() - inset).max(px(0.));
         let max_height = (window.rem_size() * 20.).min(top_space.max(bottom_space));
+
+        // Shrink a short hover to its text (#4857): measure the body's natural
+        // width once, then lay the popover out at no more than the readable width.
+        let natural_width = div()
+            .p_2()
+            .font_family(cx.theme().font_family.clone())
+            .text_sm()
+            .child((self.content_builder)(window, cx))
+            .into_any_element()
+            .layout_as_root(
+                gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            )
+            .width;
+        let width = natural_width
+            .ceil()
+            .clamp((window.rem_size() * 4.).min(max_width), max_width);
 
         let editor = self.editor.clone();
         let mut content = div()
@@ -241,7 +259,7 @@ impl Element for PopoverSurface {
             .font_family(cx.theme().font_family.clone())
             .text_sm()
             .popover_style(cx)
-            .w(max_width)
+            .w(width)
             .max_h(max_height)
             .refine_style(&self.style)
             .on_scroll(|_, _, cx| cx.stop_propagation())

@@ -64,6 +64,7 @@ pub struct TabGroupConstraints {
     dock_locked: bool,
     collapsed: bool,
     closable: bool,
+    emptiable: bool,
 }
 
 impl TabGroupConstraints {
@@ -75,6 +76,7 @@ impl TabGroupConstraints {
             dock_locked: true,
             collapsed: false,
             closable: false,
+            emptiable: false,
         }
     }
 
@@ -87,6 +89,7 @@ impl TabGroupConstraints {
             dock_locked: false,
             collapsed: false,
             closable: true,
+            emptiable: false,
         }
     }
 
@@ -106,6 +109,13 @@ impl TabGroupConstraints {
     /// A dock's last group sets this `false` so the dock cannot be emptied.
     pub fn closable(mut self, closable: bool) -> Self {
         self.closable = closable;
+        self
+    }
+
+    /// Whether the region may be left empty, so its last panel can be closed
+    /// even though it still cannot be dragged out.
+    pub fn emptiable(mut self, emptiable: bool) -> Self {
+        self.emptiable = emptiable;
         self
     }
 
@@ -130,6 +140,11 @@ impl TabGroupConstraints {
 
     pub fn is_closable(&self) -> bool {
         self.closable
+    }
+
+    /// Whether the group's last panel may be closed, leaving the region empty.
+    pub fn is_emptiable(&self) -> bool {
+        self.emptiable
     }
 }
 
@@ -217,12 +232,11 @@ impl TabGroup {
 
     /// Whether closing this group's displayed panel is allowed at all.
     ///
-    /// Mirrors the old `TabPanel::closable`: the container must permit it, the
-    /// group must have somewhere to go, and the displayed panel must itself be
-    /// closable.
+    /// The container must permit it, the group must be able to lose a panel,
+    /// and the displayed panel must itself be closable.
     pub fn is_closable(&self, cx: &App) -> bool {
         self.constraints.is_closable()
-            && self.draggable(cx)
+            && self.is_removable(cx)
             && self
                 .active_panel(cx)
                 .is_some_and(|panel| panel.closable(cx))
@@ -247,8 +261,7 @@ impl TabGroup {
         if !self.constraints.is_closable() {
             return;
         }
-        // A dock's last group has nowhere to go and must stay.
-        if !self.draggable(cx) {
+        if !self.is_removable(cx) {
             return;
         }
 
@@ -280,6 +293,7 @@ impl TabGroup {
             zoomed: self.zoomed,
             constraints: self.constraints,
             active_panel_closable: self.is_closable(cx),
+            removable: self.is_removable(cx),
             draggable: self.draggable(cx),
             droppable: self.droppable(),
             // A stale indicator would otherwise outlive a drag that was
@@ -457,6 +471,12 @@ impl TabGroup {
 
     fn draggable(&self, cx: &App) -> bool {
         !self.is_locked() && !self.is_last_panel(cx)
+    }
+
+    /// Whether closing may take a panel away. Same as dragging, except an
+    /// emptiable region also lets its last panel go.
+    fn is_removable(&self, cx: &App) -> bool {
+        !self.is_locked() && (self.constraints.is_emptiable() || !self.is_last_panel(cx))
     }
 
     fn droppable(&self) -> bool {
@@ -783,6 +803,7 @@ pub struct TabGroupContext {
     draggable: bool,
     droppable: bool,
     active_panel_closable: bool,
+    removable: bool,
     drop_indicator: Option<DropIndicator>,
     on_select_tab: SelectTabHandler,
     on_close: ClosePanelHandler,
@@ -835,7 +856,7 @@ impl TabGroupContext {
     /// as [`TabGroup::close_panel`], including the panel's own `closable` flag.
     pub fn is_panel_closable(&self, panel: PanelId, cx: &App) -> bool {
         self.constraints.is_closable()
-            && self.draggable
+            && self.removable
             && self
                 .panels
                 .iter()
@@ -1609,6 +1630,42 @@ mod tests {
 
         assert!(!alone);
         assert!(beside_a_sibling);
+    }
+
+    /// A region that may be left empty lets its last panel be closed, but
+    /// still not dragged out, and a lock still forbids both.
+    #[gpui::test]
+    fn an_emptiable_group_can_close_its_last_panel(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, panels, cx) = build_group(&log, &["a"], cx);
+        let panel = PanelId::from(panels[0].entity_id());
+
+        let read = |constraints: TabGroupConstraints, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                group.update(cx, |group, cx| {
+                    group.set_constraints(constraints, window, cx)
+                })
+            });
+            cx.update(|_, cx| {
+                let context = group.read(cx).context(cx);
+                (
+                    context.is_closable(),
+                    context.is_panel_closable(panel, cx),
+                    context.is_draggable(),
+                )
+            })
+        };
+
+        let emptiable = read(TabGroupConstraints::in_split(true).emptiable(true), cx);
+        let locked = read(
+            TabGroupConstraints::in_split(true)
+                .emptiable(true)
+                .dock_locked(true),
+            cx,
+        );
+
+        assert_eq!(emptiable, (true, true, false));
+        assert_eq!(locked, (false, false, false));
     }
 
     /// Collapsing takes the displayed panel off screen, and the active-state

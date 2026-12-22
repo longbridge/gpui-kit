@@ -28,6 +28,7 @@ pub struct NumberInput {
     focus_ring_enabled: bool,
     disabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     stepper: bool,
     style: StyleRefinement,
 }
@@ -45,6 +46,7 @@ impl NumberInput {
             focus_ring_enabled: true,
             disabled: false,
             accessibility_label: None,
+            accessibility_id: None,
             stepper: true,
             style: StyleRefinement::default(),
         }
@@ -81,6 +83,12 @@ impl NumberInput {
     /// label. This does not change what is displayed.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -164,6 +172,7 @@ impl RenderOnce for NumberInput {
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .size_full()
             .when(self.stepper, |this| {
                 this.decrement_button(move |this| {

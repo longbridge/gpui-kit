@@ -87,7 +87,8 @@ impl ResizablePanelGroup {
     where
         I: Into<ResizablePanel>,
     {
-        self.children = panels.into_iter().map(|panel| panel.into()).collect();
+        self.children
+            .extend(panels.into_iter().map(|panel| panel.into()));
         self
     }
 

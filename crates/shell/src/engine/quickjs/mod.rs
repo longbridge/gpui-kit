@@ -4404,10 +4404,16 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        #[cfg(feature = "gpui-fast")]
+        let pixels = event.delta.pixel_delta_for_viewport(
+            line_height,
+            bounds.map_or_else(|| window.viewport_size(), |bounds| bounds.size),
+        );
+        #[cfg(not(feature = "gpui-fast"))]
         let pixels = event.delta.pixel_delta(line_height);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(lines) => Some(lines),
-            gpui::ScrollDelta::Pixels(_) => None,
+            _ => None,
         };
         let position = event.position;
         let modifiers = event.modifiers;
@@ -6331,8 +6337,11 @@ globalThis.__gpui = (() => {
     values: Object.freeze(values),
     opacityFactor,
     colorSpace,
+    // As GPUI's `Background::opacity`: each call scales the alpha by its factor,
+    // clamped to 0..1, so a second call fades further instead of replacing the first.
     opacity(factor) {
-      return background(kind, values, finiteNonNegative(factor, "background opacity"), colorSpace);
+      const scale = Math.min(finiteNonNegative(factor, "background opacity"), 1);
+      return background(kind, values, opacityFactor * scale, colorSpace);
     },
     color_space(space) {
       space = String(space).toLowerCase();

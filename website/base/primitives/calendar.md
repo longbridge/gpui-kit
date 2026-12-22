@@ -46,7 +46,7 @@ The command above supplies application initialization, window creation, and shar
 
 ## Accessibility
 
-Label dates and selected, disabled, and today states; retain arrow-key navigation.
+Label dates and selected, disabled, and today states; retain arrow-key navigation. In a right-to-left layout the week rows run right to left, and Left and Right swap with them.
 
 ## Notes
 

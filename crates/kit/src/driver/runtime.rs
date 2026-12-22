@@ -2,7 +2,7 @@
 use super::{
     activation,
     command::{VideoFormat, is_blank, parse_line},
-    launch::{FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
+    launch::{Build, FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
     record::{FfmpegEncoder, Recording, RecordingSummary},
     reply::{Reply, error_line, is_error_line},
     session::{After, Session, pump_window},
@@ -65,15 +65,12 @@ pub(crate) fn start_once(cx: &mut App) {
         return;
     }
     let mode = std::env::var(MODE_VARIABLE).ok();
-    match launch(
-        cfg!(feature = "driver"),
-        cfg!(debug_assertions),
-        mode.as_deref(),
-    ) {
+    match launch(Build::CURRENT, mode.as_deref()) {
         Launch::Disabled => {}
-        Launch::Refused => {
-            eprintln!("gpui-kit driver: {MODE_VARIABLE} is ignored outside debug builds")
-        }
+        Launch::Refused => eprintln!(
+            "gpui-kit driver: {MODE_VARIABLE} is ignored outside debug builds; \
+             the `driver-in-release` feature lets a release build start it"
+        ),
         Launch::Invalid(message) => eprintln!("gpui-kit driver: {message}"),
         Launch::Start(transport) => {
             if let Err(error) = start(transport, cx) {
@@ -101,14 +98,18 @@ fn start(transport: Transport, cx: &mut App) -> Result<(), String> {
         Transport::Stdin => spawn_stdin(requests),
         Transport::Socket(path) => {
             spawn_socket(path, requests)?;
-            let path = path.clone();
-            cx.on_app_quit(move |_| {
+            // A named pipe leaves no path behind: it ends with its handle.
+            #[cfg(unix)]
+            {
                 let path = path.clone();
-                async move {
-                    std::fs::remove_file(path).ok();
-                }
-            })
-            .detach();
+                cx.on_app_quit(move |_| {
+                    let path = path.clone();
+                    async move {
+                        std::fs::remove_file(path).ok();
+                    }
+                })
+                .detach();
+            }
         }
     }
     if !is_set(std::env::var(FOREGROUND_VARIABLE).ok().as_deref()) {
@@ -220,9 +221,37 @@ fn bind_private(path: &std::path::Path) -> std::io::Result<std::os::unix::net::U
     result
 }
 
-#[cfg(not(unix))]
-fn spawn_socket(_: &std::path::Path, _: Sender<Request>) -> Result<(), String> {
-    Err("the socket transport needs a Unix platform; use GPUI_KIT_DRIVER=stdin".into())
+#[cfg(windows)]
+fn spawn_socket(path: &std::path::Path, requests: Sender<Request>) -> Result<(), String> {
+    let mut pipe = super::pipe::Pipe::listen(path)?;
+    thread::Builder::new()
+        .name("gpui-kit-driver".into())
+        .spawn(move || {
+            loop {
+                if !pipe.accept() {
+                    continue;
+                }
+                let Ok(reader) = pipe.reader() else {
+                    pipe.disconnect();
+                    continue;
+                };
+                for line in reader.lines() {
+                    let Ok(line) = line else { break };
+                    if is_blank(&line) {
+                        continue;
+                    }
+                    let Some(reply) = request(&requests, line) else {
+                        return;
+                    };
+                    if pipe.reply(&reply).is_err() {
+                        break;
+                    }
+                }
+                pipe.disconnect();
+            }
+        })
+        .expect("spawn the driver thread");
+    Ok(())
 }
 
 impl Runtime {

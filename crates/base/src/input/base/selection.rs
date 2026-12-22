@@ -110,12 +110,16 @@ impl TextSelector {
     ///
     /// The offset is the UTF-8 offset.
     ///
-    /// Returns the start and end offsets of the selected line.
+    /// Returns the start and end offsets of the selected line. A CRLF line
+    /// ends before its `\r`, so the selection never splits the newline.
     pub(crate) fn line_range(text: &Rope, offset: usize) -> Range<usize> {
         let offset = text.clip_offset(offset, Bias::Left);
         let row = text.offset_to_point(offset).row;
         let start = text.line_start_offset(row);
-        let end = text.line_end_offset(row);
+        let mut end = text.line_end_offset(row);
+        if end > start && text.char_at(end - 1) == Some('\r') && text.char_at(end) == Some('\n') {
+            end -= 1;
+        }
 
         start..end
     }
@@ -228,5 +232,17 @@ mod tests {
             let actual = rope.slice(range).to_string();
             assert_eq!(actual, expected, "line {}, column {}", line, column);
         }
+    }
+
+    #[test]
+    fn test_line_range_leaves_the_crlf_out() {
+        let rope = Rope::from("first\r\nsecond\r\nthird");
+        assert_eq!(TextSelector::line_range(&rope, 2), 0..5);
+        assert_eq!(TextSelector::line_range(&rope, 9), 7..13);
+        assert_eq!(TextSelector::line_range(&rope, 16), 15..20);
+        // A lone `\r` is not a line break, so it stays in the line.
+        let rope = Rope::from("a\rb\nc\r");
+        assert_eq!(TextSelector::line_range(&rope, 0), 0..3);
+        assert_eq!(TextSelector::line_range(&rope, 5), 4..6);
     }
 }

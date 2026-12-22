@@ -351,7 +351,8 @@ impl RenderOnce for AccordionTrigger {
             .when_some(
                 (!self.disabled).then_some(self.on_change).flatten(),
                 move |this, on_change| {
-                    this.on_click(move |event, window, cx| on_change(next_open, event, window, cx))
+                    this.on_key_down(crate::actions::claim_enter)
+                        .on_click(move |event, window, cx| on_change(next_open, event, window, cx))
                 },
             )
             .children(self.children)

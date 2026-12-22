@@ -131,6 +131,7 @@ pub struct NumberInput {
     input: Option<AnyElement>,
     controls_right: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 }
 
 /// The built-in text region of a [`NumberInput`].
@@ -194,6 +195,7 @@ impl NumberInput {
             input: None,
             controls_right: false,
             accessibility_label: None,
+            accessibility_id: None,
         }
     }
 
@@ -243,6 +245,12 @@ impl NumberInput {
         self
     }
 
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
+    }
+
     /// Sets the name exposed to accessibility clients.
     ///
     /// A number input has no visible text of its own to be named by, so set
@@ -288,7 +296,8 @@ impl RenderOnce for NumberInput {
                 _ => None,
             };
             (
-                state.value().parse::<f64>().ok(),
+                // Read past a thousands-separator mask, as stepping does.
+                state.unmask_value().trim().parse::<f64>().ok(),
                 state.number_min,
                 state.number_max,
                 step,
@@ -397,6 +406,7 @@ impl RenderOnce for NumberInput {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(value, |this, value| this.aria_numeric_value(value))
             .when_some(min, |this, min| this.aria_min_numeric_value(min))
             .when_some(max, |this, max| this.aria_max_numeric_value(max))
@@ -437,8 +447,12 @@ pub fn step_value(
     min: Option<f64>,
     max: Option<f64>,
 ) -> Option<String> {
+    /// The digits after the decimal point; the spaces around a typed value
+    /// are not digits.
     fn fraction_digits(value: &str) -> usize {
-        value.split('.').nth(1).map_or(0, |fraction| fraction.len())
+        value.split('.').nth(1).map_or(0, |fraction| {
+            fraction.chars().take_while(char::is_ascii_digit).count()
+        })
     }
 
     let current = value.trim().parse::<f64>().ok();
@@ -582,6 +596,7 @@ mod tests {
             let render_node = |state: &Entity<InputState>, window: &mut Window, cx: &mut App| {
                 let mut node = accesskit::Node::new(Role::SpinButton);
                 NumberInput::new(state)
+                    .accessibility_id("cart.quantity")
                     .render(window, cx)
                     .into_element()
                     .write_a11y_info(&mut node);
@@ -595,6 +610,7 @@ mod tests {
             assert_eq!(node.min_numeric_value(), Some(0.));
             assert_eq!(node.max_numeric_value(), Some(10.));
             assert_eq!(node.numeric_value_step(), Some(2.));
+            assert_eq!(node.author_id(), Some("cart.quantity"));
 
             // No bounds are reported where none are set, and no step where it
             // depends on the value.
@@ -614,6 +630,18 @@ mod tests {
             });
             let node = render_node(&state, window, cx);
             assert_eq!(node.numeric_value_step(), Some(0.5));
+
+            // A thousands-separator mask still reports the number it shows.
+            let state = cx.new(|cx| {
+                InputState::new(window, cx).mask_pattern(crate::input::MaskPattern::Number {
+                    separator: Some(','),
+                    fraction: Some(2),
+                })
+            });
+            state.update(cx, |state, cx| state.set_value("1234.56", window, cx));
+            assert_eq!(state.read(cx).value(), "1,234.56");
+            let node = render_node(&state, window, cx);
+            assert_eq!(node.numeric_value(), Some(1234.56));
         });
     }
 
@@ -638,6 +666,11 @@ mod tests {
         assert_eq!(
             step_value("5", StepAction::Decrement, 10., Some(0.), None).as_deref(),
             Some("0")
+        );
+        // Spaces around the typed value do not add fraction digits.
+        assert_eq!(
+            step_value(" 1.5 ", StepAction::Increment, 1., None, None).as_deref(),
+            Some("2.5")
         );
     }
 

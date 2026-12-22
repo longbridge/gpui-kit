@@ -11,6 +11,10 @@ Tooltip 用于在鼠标悬停或元素获得焦点时显示补充信息。它支
 
 iOS 和 Android 上会禁用由 GPUI Base overlay 管理的 tooltip。共享组件可以保留 tooltip 配置，但移动端操作仍应提供可见或可访问的标签。直接使用 GPUI `.tooltip()` 的调用（包括下方的基础 `div()` 示例）不经过此 overlay，因此不受该策略限制。集成方式请参阅[移动端](../docs/mobile.md)。
 
+## 需要 Root
+
+GPUI Kit 组件（Button、Switch、Checkbox、Radio 等）的 `tooltip(...)` 和 `managed_tooltip` 由窗口的 [`Root`](../docs/window.md) 绘制。如果窗口的根视图不是 `Root`，例如直接打开视图的测试窗口，这些 tooltip 永远不会出现，也不会有任何报错。请按 [Test](../docs/test.md) 中的做法用 `Root` 包裹视图。直接使用 GPUI `.tooltip()` 的调用不需要 `Root`。
+
 ## 导入
 
 ```rust

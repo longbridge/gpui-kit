@@ -93,6 +93,13 @@ const NOT_MIRRORED = new Map([
       "editor route already mirrors the component, and the diff adds no " +
       "constructor of its own.",
   ],
+  [
+    "reveal_tab_focus",
+    "RevealTabFocusStory shows that scroll areas keep the focused control " +
+      "in view during Tab navigation. That is Root's default, so every " +
+      "scrolling route here already shows it, and the story adds no " +
+      "constructor of its own.",
+  ],
 ]);
 const inventoryNameFor = (rustStory) => {
   const name = rustStory.replace(/Story$/, "");

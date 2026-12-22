@@ -6,6 +6,10 @@
 //! directories, what its probes observed) is still its own: a `static` in a
 //! module is that module's, and the directories carry the file's prefix.
 
+// GPUI's derive macros name `::gpui`, which only a crate-root alias redirects.
+#[cfg(feature = "gpui-fast")]
+extern crate gpui_fast as gpui;
+
 // Loaded once for the binary, which every file that used to load its own copy
 // now `use`s: clippy refuses a file loaded as a module twice.
 #[path = "../../src/components/shell/support.rs"]
@@ -26,6 +30,7 @@ mod data_table_host;
 mod delegate_collections_host;
 mod delegate_combobox_host;
 mod delegate_select_host;
+mod disabled_host;
 mod empty_host;
 mod inline_tokens_host;
 mod input_group_host;

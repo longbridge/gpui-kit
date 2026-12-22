@@ -989,9 +989,9 @@ fn decoded_entity(source: &str) -> Option<(String, usize)> {
     let name = &source[1..=semicolon];
     let decoded = if let Some(number) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
     {
-        char::from_u32(u32::from_str_radix(number.strip_suffix(';')?, 16).ok()?)?.to_string()
+        decoded_number(number.strip_suffix(';')?, 16)?
     } else if let Some(number) = name.strip_prefix('#') {
-        char::from_u32(number.strip_suffix(';')?.parse().ok()?)?.to_string()
+        decoded_number(number.strip_suffix(';')?, 10)?
     } else {
         let &(first, second) = html5ever::data::NAMED_ENTITIES.get(name)?;
         let mut decoded = char::from_u32(first)?.to_string();
@@ -1001,6 +1001,22 @@ fn decoded_entity(source: &str) -> Option<(String, usize)> {
         decoded
     };
     Some((decoded, semicolon + 1))
+}
+
+/// A numeric character reference as the parser renders it: a code point that
+/// cannot stand in text (NUL, other C0 and C1 controls, a surrogate, or one past
+/// U+10FFFF) becomes U+FFFD.
+fn decoded_number(number: &str, radix: u32) -> Option<String> {
+    let code = u32::from_str_radix(number, radix).ok()?;
+    let character = char::from_u32(code)
+        .filter(|character| {
+            !matches!(
+                character,
+                '\0'..='\u{08}' | '\u{0B}' | '\u{0E}'..='\u{1F}' | '\u{7F}'..='\u{9F}'
+            )
+        })
+        .unwrap_or(char::REPLACEMENT_CHARACTER);
+    Some(character.to_string())
 }
 
 fn code_source_segments(
@@ -1221,7 +1237,11 @@ fn parse_paragraph(
             });
         }
         Node::ImageReference(raw) => {
-            if let Some(definition) = cx.link_refs.get(raw.identifier.as_str()) {
+            if let Some(definition) = cx
+                .link_refs
+                .as_ref()
+                .and_then(|refs| refs.get(raw.identifier.as_str()))
+            {
                 paragraph.push_image(ImageNode {
                     url: definition.url.clone().into(),
                     title: definition.title.clone(),
@@ -2988,6 +3008,16 @@ mod tests {
         assert_eq!(selected_rendered_range(source, 18..20), Some(27..33));
         assert_eq!(selected_rendered_range(source, 21..25), Some(34..38));
         assert_eq!(selected_rendered_range(source, 8..22), Some(8..35));
+    }
+
+    #[test]
+    fn selected_source_range_maps_numeric_entities_rendered_as_replacement_characters() {
+        // `&#0;`, `&#xD800;` and `&#x110000;` render as U+FFFD, three bytes long.
+        let source = "a &#0; &#xD800; &#x110000; b";
+        assert_eq!(selected_rendered_range(source, 2..5), Some(2..6));
+        assert_eq!(selected_rendered_range(source, 6..9), Some(7..15));
+        assert_eq!(selected_rendered_range(source, 10..13), Some(16..26));
+        assert_eq!(selected_rendered_range(source, 14..15), Some(27..28));
     }
 
     #[test]

@@ -189,11 +189,43 @@ impl InputBaseState<EditorMode> {
             new_text.clone_from(insert_text);
             range = range.end..range.end;
         }
+        let additional = self.additional_completion_edits(item, &range);
         self.completion_inserting = true;
-        let range = self.range_to_utf16(&range);
-        self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
+        if additional.is_empty() {
+            let range = self.range_to_utf16(&range);
+            self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
+        } else {
+            self.replace_completion(range, new_text, additional, window, cx);
+        }
         self.completion_inserting = false;
         self.focus(window, cx);
+    }
+
+    /// [`CompletionItem::additional_text_edits`] in byte offsets.
+    ///
+    /// The protocol forbids them to overlap `main` or each other. An item that
+    /// breaks the rule only inserts its text.
+    fn additional_completion_edits(
+        &self,
+        item: &CompletionItem,
+        main: &Range<usize>,
+    ) -> Vec<(Range<usize>, String)> {
+        let edits: Vec<_> = item
+            .additional_text_edits
+            .iter()
+            .flatten()
+            .map(|edit| {
+                let start = self.text.position_to_offset(&edit.range.start);
+                let end = self.text.position_to_offset(&edit.range.end);
+                (start..end.max(start), edit.new_text.clone())
+            })
+            .collect();
+        let mut ranges: Vec<_> = edits.iter().map(|(range, _)| range).chain([main]).collect();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+            return Vec::new();
+        }
+        edits
     }
 
     #[doc(hidden)]
@@ -213,5 +245,112 @@ impl InputBaseState<EditorMode> {
     pub fn dismiss_lsp_overlays(&mut self, cx: &mut Context<Self>) {
         self.hide_context_menu(cx);
         self.clear_hover_state(cx);
+        self.dismiss_signature_help(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{EditorState, Undo};
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+    use lsp_types::{CompletionTextEdit, Position, TextEdit};
+
+    fn edit(start: (u32, u32), end: (u32, u32), text: &str) -> TextEdit {
+        TextEdit::new(
+            lsp_types::Range::new(Position::new(start.0, start.1), Position::new(end.0, end.1)),
+            text.into(),
+        )
+    }
+
+    fn accept(
+        cx: &mut TestAppContext,
+        text: &str,
+        cursor: usize,
+        main: TextEdit,
+        additional: Vec<TextEdit>,
+        check: impl FnOnce(&mut EditorState, &mut Window, &mut Context<EditorState>),
+    ) {
+        cx.update(crate::init);
+        let mut editor = None;
+        let window = cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            editor = Some(cx.new(|cx| EditorState::new(window, cx).default_value(text)));
+            gpui::EmptyView
+        });
+        let editor = editor.unwrap();
+        let item = CompletionItem {
+            label: "Invoice".into(),
+            text_edit: Some(CompletionTextEdit::Edit(main)),
+            additional_text_edits: Some(additional),
+            ..Default::default()
+        };
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_selected_range(cursor..cursor, cx);
+            editor.insert_completion(&item, cursor..cursor, window, cx);
+            check(editor, window, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn completion_applies_additional_edits_as_one_undo_step(cx: &mut TestAppContext) {
+        let text = "<?php\n\nuse A\\Z;\n\nnew Invo;\n";
+        let cursor = text.find("Invo").unwrap() + 4;
+        accept(
+            cx,
+            text,
+            cursor,
+            edit((4, 4), (4, 8), "Invoice"),
+            vec![edit((2, 0), (2, 0), "use A\\Invoice;\n")],
+            |editor, window, cx| {
+                let accepted = "<?php\n\nuse A\\Invoice;\nuse A\\Z;\n\nnew Invoice;\n";
+                assert_eq!(editor.value(), accepted);
+                let end = accepted.rfind("Invoice").unwrap() + "Invoice".len();
+                assert_eq!(editor.selected_range(), end..end);
+                assert!(editor.selections.is_single());
+
+                editor.undo(&Undo, window, cx);
+                assert_eq!(editor.value(), text);
+                assert_eq!(editor.selected_range(), cursor..cursor);
+                assert!(editor.selections.is_single());
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn additional_edits_keep_their_order_around_the_completed_word(cx: &mut TestAppContext) {
+        accept(
+            cx,
+            "ç Invo z",
+            7,
+            edit((0, 2), (0, 6), "Invoice"),
+            vec![
+                edit((0, 2), (0, 2), "a"),
+                edit((0, 2), (0, 2), "b"),
+                edit((0, 7), (0, 8), "end"),
+            ],
+            |editor, _, _| {
+                assert_eq!(editor.value(), "ç abInvoice end");
+                assert_eq!(editor.cursor(), "ç abInvoice".len());
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn additional_edits_over_the_completed_word_are_ignored(cx: &mut TestAppContext) {
+        accept(
+            cx,
+            "new Invo;",
+            8,
+            edit((0, 4), (0, 8), "Invoice"),
+            vec![
+                edit((0, 0), (0, 5), "broken"),
+                edit((0, 9), (0, 9), " // ok"),
+            ],
+            |editor, _, _| {
+                assert_eq!(editor.value(), "new Invoice;");
+                assert_eq!(editor.cursor(), "new Invoice".len());
+            },
+        );
     }
 }

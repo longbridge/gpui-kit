@@ -13,6 +13,7 @@ mod inline_object;
 #[cfg(test)]
 mod inline_virtual_tests;
 mod markdown_ext;
+mod measurement;
 mod node;
 mod range_highlight;
 pub(crate) mod selection;

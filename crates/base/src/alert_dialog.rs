@@ -318,8 +318,18 @@ impl AlertDialog {
         self
     }
     #[doc(hidden)]
+    pub fn stacked_layer(mut self, id: usize, index: usize, topmost: bool) -> Self {
+        self.0 = self.0.stacked_layer(id, index, topmost);
+        self
+    }
+    #[doc(hidden)]
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.0 = self.0.accessibility_label(label);
+        self
+    }
+    #[doc(hidden)]
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.0 = self.0.accessibility_id(id);
         self
     }
     #[doc(hidden)]

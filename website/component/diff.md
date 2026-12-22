@@ -306,7 +306,8 @@ Diff::new(&self.diff)
 ```
 
 - `hunk_separator` marks each hunk with its `@@` header (`Metadata`), the count
-  of lines the patch does not supply (`LineInfo`), or a thin divider (`Simple`).
+  of lines the patch does not supply (`LineInfo`), a thin divider (`Simple`) or
+  nothing (`None`).
 - `change_indicator` marks changed lines with `+` and `−` signs (`Signs`), a
   colored bar (`Bars`) or nothing (`None`); `change_background(false)` removes
   the line tint while keeping inline emphasis.

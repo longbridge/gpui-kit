@@ -310,9 +310,11 @@ impl RenderOnce for Button {
             .when_some(
                 (!disabled).then_some(on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| {
-                        on_click(event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_click(event, window, cx);
+                        },
+                    )
                 },
             )
             .when_some(self.hover_style, |this, style| {
@@ -776,6 +778,7 @@ mod tests {
                         let enabled = info(
                             Button::new("enabled")
                                 .accessibility_label("Save")
+                                .accessibility_id("doc.save")
                                 .on_click(|_, _, _| {}),
                         );
                         let disabled = info(
@@ -800,6 +803,7 @@ mod tests {
         let (enabled, disabled) = result.lock().unwrap().take().unwrap();
         assert_eq!(enabled.role(), Role::Button);
         assert_eq!(enabled.label(), Some("Save"));
+        assert_eq!(enabled.author_id(), Some("doc.save"));
         assert!(enabled.supports_action(accesskit::Action::Click));
 
         assert_eq!(disabled.role(), Role::Button);

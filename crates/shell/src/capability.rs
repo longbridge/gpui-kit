@@ -126,6 +126,7 @@ impl HttpRequestGrant {
                 .methods
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(method))
+            && !has_ambiguous_segments(path)
             && (self.paths.iter().any(|allowed| allowed == path)
                 || self.path_prefixes.iter().any(|allowed| {
                     path == allowed
@@ -134,6 +135,28 @@ impl HttpRequestGrant {
                             .is_some_and(|suffix| allowed.ends_with('/') || suffix.starts_with('/'))
                 }))
     }
+}
+
+/// Whether a request path could reach a different path once a server decodes
+/// it: a backslash, or a percent escape for `/`, `\\`, `.` or `%`.
+///
+/// Grants are compared against the path as sent. A parsed URL already resolves
+/// literal and simple encoded dot segments, but `%2e%2e%2f`, `%5c` or a double
+/// encoding like `%252e` survive as text that still starts with a granted prefix
+/// while many servers decode them to a path outside it. Such a path matches no
+/// grant; a legitimate API has no reason to send one.
+fn has_ambiguous_segments(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.iter().enumerate().any(|(index, &byte)| match byte {
+        b'\\' => true,
+        b'%' => bytes.get(index + 1..index + 3).is_some_and(|hex| {
+            matches!(
+                hex.to_ascii_uppercase().as_slice(),
+                b"2F" | b"5C" | b"2E" | b"25"
+            )
+        }),
+        _ => false,
+    })
 }
 
 fn effective_port(scheme: &str, port: Option<u16>) -> Option<u16> {
@@ -779,6 +802,41 @@ mod tests {
             "http://127.0.0.1/",
             "file:///etc/passwd",
             "gpui-kit.com",
+        ] {
+            assert!(!capabilities.may_get(denied), "accepted {denied}");
+        }
+    }
+
+    #[test]
+    fn an_encoded_separator_or_dot_segment_cannot_leave_a_path_grant() {
+        let capabilities = Capabilities::new().http_requests([HttpRequestGrant::new(
+            "api.example.com",
+            ["GET"],
+            ["/v1/status"],
+            ["/v1/quotes/", "/v2"],
+        )]);
+        for allowed in [
+            "https://api.example.com/v1/quotes/AAPL",
+            "https://api.example.com/v1/quotes/A%20B",
+            "https://api.example.com/v1/quotes/a.b",
+            "https://api.example.com/v2/x",
+            "https://api.example.com/v1/status",
+        ] {
+            assert!(capabilities.may_get(allowed), "refused {allowed}");
+        }
+        for denied in [
+            "https://api.example.com/v1/quotes/%2e%2e/admin",
+            "https://api.example.com/v1/quotes/.%2E/admin",
+            "https://api.example.com/v1/quotes/%2E%2E%2fadmin",
+            "https://api.example.com/v1/quotes/..%2fadmin",
+            "https://api.example.com/v1/quotes/..%2Fadmin",
+            "https://api.example.com/v1/quotes/..%5cadmin",
+            "https://api.example.com/v1/quotes/..%5Cadmin",
+            "https://api.example.com/v1/quotes/..\\admin",
+            "https://api.example.com/v1/quotes/%252e%252e/admin",
+            "https://api.example.com/v1/quotes/..%252fadmin",
+            "https://api.example.com/v2%2f..%2fadmin",
+            "https://api.example.com/v1/status%2f..%2fadmin",
         ] {
             assert!(!capabilities.may_get(denied), "accepted {denied}");
         }

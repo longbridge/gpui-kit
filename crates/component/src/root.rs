@@ -49,9 +49,18 @@ impl WindowStateHost {
         cx.default_global::<WindowStates>()
             .0
             .insert(window_id, state.downgrade());
-        let _release = cx.on_release(move |_, cx| {
+        // A window whose root is replaced builds the new host before the old
+        // one is released: remove the entry only while it is still this
+        // host's own, or the new root is left without its window state.
+        let _release = cx.on_release(move |this, cx| {
             if cx.has_global::<WindowStates>() {
-                cx.global_mut::<WindowStates>().0.remove(&window_id);
+                let states = &mut cx.global_mut::<WindowStates>().0;
+                if states
+                    .get(&window_id)
+                    .is_some_and(|state| state.entity_id() == this.state.entity_id())
+                {
+                    states.remove(&window_id);
+                }
             }
         });
         Self {
@@ -77,6 +86,10 @@ impl Render for WindowStateHost {
     }
 }
 
+/// Held by a tooltip trigger's element state. The entity is created on hover,
+/// and its release tells [`WindowState`] that the trigger is gone.
+pub(crate) type TooltipTriggerLifetime = std::cell::RefCell<Option<Entity<()>>>;
+
 /// Component-owned window state and presentation; Base owns the actual root.
 pub(crate) struct WindowState {
     pub(crate) active_sheet: Option<ActiveSheet>,
@@ -85,7 +98,11 @@ pub(crate) struct WindowState {
     pub notification: Entity<NotificationList>,
     pub(crate) tooltip_overlay: Entity<gpui_base::TooltipOverlay>,
     tooltip_hovered_trigger: Option<GlobalElementId>,
-    tooltip_trigger_lifetime: std::rc::Weak<()>,
+    /// Bounds of the hovered trigger, for Escape to keep its tooltip
+    /// dismissed as a press does.
+    tooltip_hovered_bounds: Option<Bounds<Pixels>>,
+    /// Hides the tooltip when the hovered trigger's element state is dropped.
+    tooltip_trigger_released: Option<Subscription>,
     /// Bounds of the tooltip trigger last pressed, whose tooltip stays
     /// dismissed until the pointer moves outside them.
     tooltip_pressed_trigger: Option<Bounds<Pixels>>,
@@ -96,6 +113,7 @@ pub(crate) struct WindowState {
     /// Source of stable dialog identities, including their rendered subtrees.
     next_dialog_id: usize,
     _focus_lost: Subscription,
+    _escape: Subscription,
 }
 
 #[derive(Clone)]
@@ -177,7 +195,8 @@ impl WindowState {
             tooltip_overlay: cx
                 .new(|_| gpui_base::TooltipOverlay::new().render_with(tooltip_renderer())),
             tooltip_hovered_trigger: None,
-            tooltip_trigger_lifetime: std::rc::Weak::new(),
+            tooltip_hovered_bounds: None,
+            tooltip_trigger_released: None,
             tooltip_pressed_trigger: None,
             native_menu_overlay: cx.new(|_| FallbackMenuOverlay::new()),
             touch_selection_overlay: cx.new(|cx| WindowTouchSelectionOverlay::new(window, cx)),
@@ -185,7 +204,30 @@ impl WindowState {
             pending_focus_restore: None,
             next_dialog_id: 0,
             _focus_lost: cx.on_focus_lost(window, Self::restore_modal_focus),
+            _escape: {
+                let handle = window.window_handle();
+                cx.observe_keystrokes(move |state, event, window, cx| {
+                    let keystroke = &event.keystroke;
+                    if window.window_handle() == handle
+                        && keystroke.key == "escape"
+                        && !keystroke.modifiers.modified()
+                    {
+                        state.dismiss_tooltip_from_keyboard(cx);
+                    }
+                })
+            },
         }
+    }
+
+    /// Escape dismisses the tooltip, as WCAG asks of content shown on hover,
+    /// and keeps the hovered trigger's tooltip away until the pointer leaves
+    /// it, as a press does. The key still goes on to whatever handles it.
+    fn dismiss_tooltip_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(bounds) = self.tooltip_hovered_bounds {
+            self.tooltip_pressed_trigger = Some(bounds);
+        }
+        self.tooltip_overlay
+            .update(cx, |overlay, cx| overlay.hide(cx));
     }
 
     /// Keeps focus inside the topmost open dialog, or the open sheet when no
@@ -295,9 +337,9 @@ impl WindowState {
             _ => (None, None, None, None),
         };
 
-        // Base dialogs are deferred at 10 + their layer index. Defer the whole
-        // notification stack after every dialog, including embedded Base forms.
-        let priority = 11 + root.read(cx).active_dialogs.len();
+        // Defer the whole notification stack after every dialog and its
+        // popups, including embedded Base forms.
+        let priority = gpui_base::TOP_PRIORITY;
         // Keep toasts out from under the system bars and the on-screen keyboard.
         let safe_insets = window_border::window_safe_insets(window);
 
@@ -846,18 +888,21 @@ impl WindowState {
     /// reverse paint order, so a new trigger can enter before the old one leaves.
     pub(crate) fn tooltip_overlay_for_trigger(
         trigger: &GlobalElementId,
-        lifetime: std::rc::Weak<()>,
+        bounds: Bounds<Pixels>,
+        lifetime: &std::rc::Weak<TooltipTriggerLifetime>,
         hovered: bool,
         window: &Window,
         cx: &mut App,
     ) -> Option<Entity<gpui_base::TooltipOverlay>> {
-        Self::entity(window, cx)?.update(cx, |state, _| {
+        Self::entity(window, cx)?.update(cx, |state, cx| {
             if hovered {
                 state.tooltip_hovered_trigger = Some(trigger.clone());
-                state.tooltip_trigger_lifetime = lifetime;
+                state.tooltip_hovered_bounds = Some(bounds);
+                state.tooltip_trigger_released = Some(Self::hide_tooltip_on_release(lifetime, cx));
             } else if state.tooltip_hovered_trigger.as_ref() == Some(trigger) {
                 state.tooltip_hovered_trigger = None;
-                state.tooltip_trigger_lifetime = std::rc::Weak::new();
+                state.tooltip_hovered_bounds = None;
+                state.tooltip_trigger_released = None;
             } else {
                 return None;
             }
@@ -867,35 +912,29 @@ impl WindowState {
 
     /// Hides the tooltip once its hovered trigger has left the tree.
     ///
-    /// Only reads the window state unless the tooltip has to be hidden:
-    /// this runs on every Root render while a trigger is hovered.
-    fn dismiss_removed_tooltip(state: &Entity<Self>, window: &mut Window, cx: &mut App) {
-        let Some(trigger) = state.read(cx).tooltip_hovered_trigger.clone() else {
-            return;
-        };
-        let state = state.downgrade();
-        // Defer until GPUI has retained this frame's element states and dropped
-        // absent ones. A reused cached subtree keeps its trigger alive.
-        window.defer(cx, move |_, cx| {
-            let Some(state) = state.upgrade() else {
-                return;
-            };
-            let removed = {
-                let state = state.read(cx);
-                state.tooltip_hovered_trigger.as_ref() == Some(&trigger)
-                    && state.tooltip_trigger_lifetime.upgrade().is_none()
-            };
-            if !removed {
-                return;
-            }
-            state.update(cx, |state, cx| {
-                state.tooltip_hovered_trigger = None;
-                state.tooltip_trigger_lifetime = std::rc::Weak::new();
-                state
-                    .tooltip_overlay
-                    .update(cx, |overlay, cx| overlay.hide(cx));
-            });
+    /// The trigger's element state owns the entity observed here, and GPUI
+    /// drops that state after the first frame without the trigger. A reused
+    /// cached subtree keeps it. This cannot be checked while Root renders:
+    /// GPUI Fast can draw a changed view without rendering Root around it.
+    fn hide_tooltip_on_release(
+        lifetime: &std::rc::Weak<TooltipTriggerLifetime>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let guard = cx.new(|_| ());
+        let released = cx.observe_release(&guard, |state, _, cx| {
+            state.tooltip_hovered_trigger = None;
+            state.tooltip_hovered_bounds = None;
+            state.tooltip_trigger_released = None;
+            state
+                .tooltip_overlay
+                .update(cx, |overlay, cx| overlay.hide(cx));
         });
+        // If the trigger is already gone, the guard drops here and the
+        // tooltip hides at the next flush.
+        if let Some(lifetime) = lifetime.upgrade() {
+            lifetime.replace(Some(guard));
+        }
+        released
     }
 
     /// Keeps the tooltip of the trigger at `bounds` dismissed until the
@@ -977,7 +1016,6 @@ impl WindowState {
 
 impl gpui_base::RootPlugin for WindowStateHost {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        WindowState::dismiss_removed_tooltip(&self.state, window, cx);
         window.set_rem_size(cx.theme().font_size);
         let scope = self.state.read(cx).active_text_selection_scope();
         TextSelection::activate_scope(scope, window, cx);
@@ -1129,6 +1167,133 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[derive(Clone, Default)]
+    struct PaintOrder(Rc<std::cell::RefCell<Vec<&'static str>>>);
+
+    impl PaintOrder {
+        fn mark(&self, name: &'static str) -> impl IntoElement + use<> {
+            let order = self.clone();
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| order.0.borrow_mut().push(name),
+            )
+            .size(px(16.))
+        }
+
+        fn notify(&self, cx: &mut VisualTestContext) {
+            let order = self.clone();
+            cx.update(|window, cx| {
+                window.push_notification(
+                    crate::notification::Notification::new()
+                        .autohide(false)
+                        .content(move |_, _, _| order.mark("notification").into_any_element()),
+                    cx,
+                );
+            });
+        }
+
+        fn draw(&self, cx: &mut VisualTestContext) -> Vec<&'static str> {
+            cx.update(|window, cx| {
+                self.0.borrow_mut().clear();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                self.0.take()
+            })
+        }
+    }
+
+    fn after_closed_dialogs(cx: &mut TestAppContext, count: usize) -> &mut VisualTestContext {
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| FocusHost {
+                base: cx.focus_handle(),
+            });
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            for _ in 0..count {
+                window.open_dialog(cx, |dialog, _, _| dialog);
+                window.close_dialog(cx);
+            }
+        });
+        cx
+    }
+
+    #[gpui::test]
+    fn notifications_paint_above_the_fifth_dialog(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 4);
+        let order = PaintOrder::default();
+        cx.update(|window, cx| {
+            let dialog_order = order.clone();
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                dialog.child(dialog_order.mark("dialog"))
+            });
+        });
+        order.notify(cx);
+        settle(cx);
+        assert_eq!(order.draw(cx), ["dialog", "notification"]);
+    }
+
+    fn open_select_dialog(cx: &mut VisualTestContext, order: &PaintOrder) {
+        use crate::select::{SearchableVec, Select, SelectState};
+
+        let state = cx.update(|window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx)
+            });
+            let select = state.clone();
+            let order = order.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let popup = order.clone();
+                dialog
+                    .child(order.mark("dialog"))
+                    .child(Select::new(&select).empty(move |_, _| popup.mark("popup")))
+            });
+            state
+        });
+        settle(cx);
+        cx.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
+        cx.simulate_keystrokes("down");
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn a_select_popup_paints_above_its_dialog_after_many_opens(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 201);
+        let order = PaintOrder::default();
+        open_select_dialog(cx, &order);
+        assert_eq!(order.draw(cx), ["dialog", "popup"]);
+    }
+
+    #[gpui::test]
+    fn a_deep_stack_preserves_paint_order_below_popups_and_notifications(cx: &mut TestAppContext) {
+        let cx = after_closed_dialogs(cx, 0);
+        let order = PaintOrder::default();
+        cx.update(|window, cx| {
+            for _ in 0..gpui_base::POPUP_PRIORITY {
+                window.open_dialog(cx, |dialog, _, _| dialog);
+            }
+            let lower = order.clone();
+            window.open_dialog(cx, move |dialog, _, _| dialog.child(lower.mark("lower")));
+        });
+        open_select_dialog(cx, &order);
+        order.notify(cx);
+        settle(cx);
+        assert_eq!(order.draw(cx), ["lower", "dialog", "popup", "notification"]);
+    }
+
+    #[derive(IntoElement)]
+    struct DialogField(Rc<Cell<Option<gpui::EntityId>>>);
+
+    impl gpui::RenderOnce for DialogField {
+        fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+            let state = window.use_keyed_state("field", cx, |_, _| ());
+            self.0.set(Some(state.entity_id()));
+            div()
+        }
+    }
+
     /// Two dialogs over a base element. Closing the buried one keeps focus on the top
     /// one; closing the top one then returns focus to the base element, not to the
     /// buried dialog's trigger (its `previous_focused_handle` was handed up).
@@ -1151,11 +1316,16 @@ mod tests {
         settle(cx);
 
         let mut ids = Vec::new();
-        for inner in [a, b.clone()] {
+        let upper = Rc::new(Cell::new(None));
+        for (inner, field) in [(a, Rc::default()), (b.clone(), upper.clone())] {
             let content = inner.clone();
             ids.push(cx.update(|window, cx| {
                 window.open_dialog(cx, move |dialog, _, _| {
-                    dialog.child(div().track_focus(&content))
+                    dialog.child(
+                        div()
+                            .track_focus(&content)
+                            .child(DialogField(field.clone())),
+                    )
                 })
             }));
             settle(cx);
@@ -1169,8 +1339,10 @@ mod tests {
         });
 
         // Buried dialog A closes; the top one keeps focus.
+        let field = upper.take().expect("upper dialog rendered");
         cx.update(|window, cx| window.close_dialog_by_id(id_a, cx));
         settle(cx);
+        assert_eq!(upper.get(), Some(field));
         cx.update(|window, cx| {
             let state = WindowState::read(window, cx);
             assert_eq!(state.active_dialogs.len(), 1);
@@ -1192,6 +1364,36 @@ mod tests {
         cx.update(|window, cx| {
             assert!(WindowState::read(window, cx).active_dialogs.is_empty());
             assert!(base.is_focused(window));
+        });
+    }
+
+    /// A window whose root is replaced by another root keeps a window state:
+    /// the old root is released after the new one is built, and must not
+    /// take the new root's state with it.
+    #[gpui::test]
+    fn a_replaced_root_keeps_its_window_state(cx: &mut TestAppContext) {
+        use gpui::VisualContext as _;
+
+        cx.update(crate::init);
+        let (first, second) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| FocusHost { base: first });
+            crate::Root::new(view, window, cx)
+        });
+        settle(cx);
+
+        cx.replace_root_view(move |window, cx| {
+            let view = cx.new(|_| FocusHost { base: second });
+            crate::Root::new(view, window, cx)
+        });
+        settle(cx);
+
+        cx.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.child("Dialog"));
+        });
+        settle(cx);
+        cx.update(|window, cx| {
+            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 1);
         });
     }
 

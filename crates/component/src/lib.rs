@@ -25,6 +25,21 @@ mod window_ext;
 
 pub(crate) mod actions {
     pub use gpui_base::actions::*;
+
+    /// Key-down listener that keeps an unmodified Enter for the element it is
+    /// on, so an enclosing dialog does not also confirm on it.
+    ///
+    /// Mirrors the Base helper for elements built on a bare `on_click`, which
+    /// GPUI clicks when Enter is released.
+    pub(crate) fn claim_enter(
+        event: &gpui::KeyDownEvent,
+        window: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) {
+        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+            window.prevent_default();
+        }
+    }
 }
 
 pub mod accordion;
@@ -105,7 +120,7 @@ pub use gpui_base::Root;
 pub use gpui_base::animation;
 pub use gpui_base::{
     AxisExt, Edges, FocusTrapElement, InteractiveElementExt, LengthExt, Measure, OngoingScrollExt,
-    Placement, Side, measure, measure_if,
+    Placement, SelectionChange, SelectionEvents, SelectionKey, Side, measure, measure_if,
 };
 pub use gpui_component_macros::icon_named;
 pub use icon::*;
@@ -142,6 +157,7 @@ pub fn init(cx: &mut App) {
     date_picker::init(cx);
     dock::init(cx);
     sheet::init(cx);
+    dialog::init(cx);
     list::init(cx);
     command::init(cx);
     carousel::init(cx);

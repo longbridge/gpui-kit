@@ -125,6 +125,7 @@ pub struct Notification {
     placement: Option<Anchor>,
     delivery: Option<NotificationDelivery>,
     autohide: bool,
+    closable: bool,
     action_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button>>,
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -185,6 +186,7 @@ impl Notification {
             placement: None,
             delivery: None,
             autohide: true,
+            closable: true,
             action_builder: None,
             content_builder: None,
             on_click: None,
@@ -260,6 +262,13 @@ impl Notification {
         self
     }
 
+    /// The icon set on the notification, or else the one of its type.
+    fn shown_icon(&self, cx: &App) -> Option<Icon> {
+        self.icon
+            .clone()
+            .or_else(|| self.type_.map(|type_| type_.icon(cx)))
+    }
+
     /// Set the type of the notification, default is NotificationType::Info.
     pub fn with_type(mut self, type_: NotificationType) -> Self {
         self.type_ = Some(type_);
@@ -320,6 +329,17 @@ impl Notification {
     /// Set the auto hide of the notification, default is true.
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide = autohide;
+        self
+    }
+
+    /// Set whether the user can dismiss the in-app toast, default is true.
+    ///
+    /// When false, the close button is hidden and middle-click is ignored. An
+    /// [`Notification::on_click`] handler, autohide and programmatic close still
+    /// dismiss it. It has no effect on the system notification, which the OS
+    /// notification center lets the user clear.
+    pub fn closable(mut self, closable: bool) -> Self {
+        self.closable = closable;
         self
     }
 
@@ -419,10 +439,7 @@ impl Render for Notification {
 
         let transition_status = self.transition_status;
         let closing = transition_status == ToastTransitionStatus::Ending;
-        let icon = match self.type_ {
-            None => self.icon.clone(),
-            Some(type_) => Some(type_.icon(cx)),
-        };
+        let icon = self.shown_icon(cx);
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
 
         BaseToast::new("notification")
@@ -477,25 +494,27 @@ impl Render for Notification {
                     .when_some(content, |this, content| this.child(content)),
             )
             .when_some(action, |this, action| this.child(action))
-            .child(
-                div()
-                    .absolute()
-                    .top_1()
-                    .inset_e(rems(0.25), cx)
-                    .invisible()
-                    .group_hover("", |this| this.visible())
-                    .child(
-                        Button::new("close")
-                            .icon(IconName::Close)
-                            .accessibility_label("Close")
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.dismiss(window, cx);
-                            })),
-                    ),
-            )
+            .when(self.closable, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_1()
+                        .inset_e(rems(0.25), cx)
+                        .invisible()
+                        .group_hover("", |this| this.visible())
+                        .child(
+                            Button::new("close")
+                                .icon(IconName::Close)
+                                .accessibility_label("Close")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dismiss(window, cx);
+                                })),
+                        ),
+                )
+            })
             .when_some(self.on_click.clone(), |this, on_click| {
                 this.on_click(cx.listener(move |view, event, window, cx| {
                     view.dismiss(window, cx);
@@ -503,7 +522,7 @@ impl Render for Notification {
                 }))
             })
             .on_aux_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                if event.is_middle_click() {
+                if view.closable && event.is_middle_click() {
                     view.dismiss(window, cx);
                 }
             }))
@@ -1156,14 +1175,17 @@ mod tests {
             .with_type(NotificationType::Success)
             .placement(Anchor::BottomLeft)
             .delivery(NotificationDelivery::System)
-            .autohide(false);
+            .autohide(false)
+            .closable(false);
         assert_eq!(note.title, Some("title".into()));
         assert_eq!(note.message, Some("message".into()));
         assert!(matches!(note.type_, Some(NotificationType::Success)));
         assert_eq!(note.placement, Some(Anchor::BottomLeft));
         assert_eq!(note.delivery, Some(NotificationDelivery::System));
         assert!(!note.autohide);
+        assert!(!note.closable);
 
+        assert!(Notification::new().closable);
         assert_eq!(Notification::new().delivery, None);
         assert_eq!(
             Notification::new().system().delivery,
@@ -1173,6 +1195,37 @@ mod tests {
             Notification::new().in_app_and_system().delivery,
             Some(NotificationDelivery::InAppAndSystem)
         );
+    }
+
+    #[gpui::test]
+    fn an_icon_replaces_the_one_of_the_type(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            let shown = |note: Notification, cx: &App| {
+                note.shown_icon(cx).map(|icon| match icon.source_ref() {
+                    crate::icon::IconSource::Path(path) => path.clone(),
+                    crate::icon::IconSource::Data(_) => panic!("expected a path"),
+                })
+            };
+            let star = shown(Notification::new().icon(IconName::Star), cx);
+            assert!(star.is_some());
+            assert_eq!(
+                shown(Notification::success("Saved").icon(IconName::Star), cx),
+                star
+            );
+            assert_eq!(
+                shown(
+                    Notification::new()
+                        .icon(IconName::Star)
+                        .with_type(NotificationType::Error),
+                    cx
+                ),
+                star
+            );
+
+            assert_ne!(shown(Notification::success("Saved"), cx), star);
+            assert_eq!(shown(Notification::new(), cx), None);
+        });
     }
 
     #[test]

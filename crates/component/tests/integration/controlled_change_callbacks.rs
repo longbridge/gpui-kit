@@ -123,6 +123,12 @@ fn controlled_change_callbacks_preserve_activation_and_replace_aliases(cx: &mut 
                     }
                 });
                 visual.update(|window, cx| window.draw(cx).clear(cx));
+                // A radio group picks its tab stop after its first layout and
+                // installs it on the next frame, as a running app draws it.
+                visual.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
                 let target = visual.debug_bounds("control-target").unwrap();
                 // Click inside the leading control, not the full-width wrapper.
                 visual.simulate_click(

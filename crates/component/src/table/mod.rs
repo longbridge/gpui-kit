@@ -5,6 +5,7 @@ mod data_table;
 mod delegate;
 mod loading;
 mod state;
+mod stripe_fill;
 mod table;
 
 pub use column::*;

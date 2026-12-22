@@ -684,6 +684,33 @@ mod tests {
         assert_eq!(followup_frame, settled_frame);
     }
 
+    #[gpui::test]
+    fn panels_added_together_join_the_ones_before(cx: &mut TestAppContext) {
+        struct Panels;
+        impl Render for Panels {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let panel = |name: &'static str| {
+                    resizable_panel()
+                        .child(div().size_full().debug_selector(move || name.to_string()))
+                };
+                div().w(px(600.)).h(px(100.)).child(
+                    h_resizable("panels")
+                        .child(panel("sidebar"))
+                        .children(["content", "details"].map(panel)),
+                )
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Panels);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for name in ["sidebar", "content", "details"] {
+            assert!(
+                cx.debug_bounds(name).is_some(),
+                "{name} is not in the group"
+            );
+        }
+    }
+
     struct FixedPanelHarness {
         width: Pixels,
         fixed: bool,

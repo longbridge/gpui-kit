@@ -342,8 +342,16 @@ mod tests {
         let owner = cx.update(|cx| cx.new(|_| ()).entity_id());
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, cx| {
-            let default_frame = InputBase::new("default").render(window, cx).into_element();
+            let default_frame = InputBase::new("default")
+                .accessibility_label("Email")
+                .accessibility_id("login.email")
+                .render(window, cx)
+                .into_element();
             assert_eq!(default_frame.a11y_role(), Some(Role::TextInput));
+            let mut node = gpui::accesskit::Node::new(Role::TextInput);
+            default_frame.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Email"));
+            assert_eq!(node.author_id(), Some("login.email"));
 
             let delegated = InputBase::new("delegated")
                 .semantic_owner(owner)

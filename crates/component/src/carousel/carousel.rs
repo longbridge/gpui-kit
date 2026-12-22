@@ -30,6 +30,7 @@ pub struct Carousel {
     state: Entity<CarouselState>,
     style: StyleRefinement,
     accessibility_label: SharedString,
+    accessibility_id: Option<SharedString>,
     focus_ring_enabled: bool,
     children: Vec<AnyElement>,
 }
@@ -52,6 +53,7 @@ impl Carousel {
             state: state.clone(),
             style: StyleRefinement::default(),
             accessibility_label: t!("Carousel.label").into(),
+            accessibility_id: None,
             focus_ring_enabled: true,
             children: Vec::new(),
         }
@@ -60,6 +62,12 @@ impl Carousel {
     /// Sets the name announced for the carousel region.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = label.into();
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -127,6 +135,7 @@ impl RenderOnce for Carousel {
             .gap_4()
             .role(Role::Region)
             .aria_label(self.accessibility_label)
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .key_context(CONTEXT)
             .on_mouse_down(MouseButton::Left, {
                 let state = self.state.clone();
@@ -533,6 +542,7 @@ pub struct CarouselItem {
     state: Entity<CarouselState>,
     style: StyleRefinement,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
@@ -545,6 +555,7 @@ impl CarouselItem {
             state: state.clone(),
             style: StyleRefinement::default(),
             accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
         }
     }
@@ -552,6 +563,12 @@ impl CarouselItem {
     /// Replaces the generated "Slide N of M" accessibility label.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -586,7 +603,8 @@ impl RenderOnce for CarouselItem {
             .id(self.id)
             .role(Role::Group)
             .aria_label(label)
-            .aria_position_in_set(self.index.saturating_add(1))
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
+            .aria_position_in_set(self.index)
             .aria_size_of_set(count)
             .min_w_0()
             .min_h_0()
@@ -605,6 +623,7 @@ pub struct CarouselPrevious {
     size: Size,
     style: StyleRefinement,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
@@ -616,6 +635,7 @@ impl CarouselPrevious {
             size: Size::Medium,
             style: StyleRefinement::default(),
             accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
         }
     }
@@ -623,6 +643,12 @@ impl CarouselPrevious {
     /// Replaces the generated previous-slide accessibility label and tooltip.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -653,6 +679,7 @@ impl RenderOnce for CarouselPrevious {
             self.size,
             self.style,
             self.accessibility_label,
+            self.accessibility_id,
             self.children,
             false,
             cx,
@@ -667,6 +694,7 @@ pub struct CarouselNext {
     size: Size,
     style: StyleRefinement,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
@@ -678,6 +706,7 @@ impl CarouselNext {
             size: Size::Medium,
             style: StyleRefinement::default(),
             accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
         }
     }
@@ -685,6 +714,12 @@ impl CarouselNext {
     /// Replaces the generated next-slide accessibility label and tooltip.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -715,6 +750,7 @@ impl RenderOnce for CarouselNext {
             self.size,
             self.style,
             self.accessibility_label,
+            self.accessibility_id,
             self.children,
             true,
             cx,
@@ -722,11 +758,13 @@ impl RenderOnce for CarouselNext {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn carousel_control(
     state: Entity<CarouselState>,
     size: Size,
     style: StyleRefinement,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
     next: bool,
     cx: &mut App,
@@ -765,6 +803,7 @@ fn carousel_control(
                 .with_size(size)
                 .when(!has_custom_content, |this| this.icon(icon))
                 .accessibility_label(label.clone())
+                .when_some(accessibility_id, |this, id| this.accessibility_id(id))
                 .tooltip(label)
                 .disabled(disabled)
                 .absolute()
@@ -804,6 +843,7 @@ pub struct CarouselPagination {
     id: ElementId,
     style: StyleRefinement,
     accessibility_label: SharedString,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
@@ -815,6 +855,7 @@ impl CarouselPagination {
             id: ElementId::CodeLocation(*Location::caller()),
             style: StyleRefinement::default(),
             accessibility_label: t!("Carousel.pagination").into(),
+            accessibility_id: None,
             children: Vec::new(),
         }
     }
@@ -822,6 +863,12 @@ impl CarouselPagination {
     /// Sets the name announced for the pagination group.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = label.into();
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -844,6 +891,7 @@ impl RenderOnce for CarouselPagination {
             .id(self.id)
             .role(Role::Group)
             .aria_label(self.accessibility_label)
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .flex()
             .items_center()
             .justify_center()
@@ -862,6 +910,7 @@ pub struct CarouselPaginationItem {
     size: Size,
     style: StyleRefinement,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
@@ -875,6 +924,7 @@ impl CarouselPaginationItem {
             size: Size::XSmall,
             style: StyleRefinement::default(),
             accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
         }
     }
@@ -882,6 +932,12 @@ impl CarouselPaginationItem {
     /// Replaces the generated "Go to slide N" accessibility label.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 }
@@ -925,6 +981,7 @@ impl RenderOnce for CarouselPaginationItem {
             .with_size(self.size)
             .selected(selected)
             .accessibility_label(label)
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .disabled(disabled)
             .children(self.children)
             .when(!disabled, |this| {
@@ -1015,6 +1072,23 @@ mod tests {
                 .size,
             Size::Small
         );
+    }
+
+    #[gpui::test]
+    fn a_slide_reports_its_position_from_zero(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|_| CarouselState::new(3)));
+        cx.add_empty_window().update(|window, cx| {
+            for index in 0..3 {
+                let slide = CarouselItem::new(("slide", index), index, &state)
+                    .render(window, cx)
+                    .into_element();
+                let mut node = gpui::accesskit::Node::new(Role::Group);
+                gpui::Element::write_a11y_info(&slide, &mut node);
+                assert_eq!(node.position_in_set(), Some(index));
+                assert_eq!(node.size_of_set(), Some(3));
+            }
+        });
     }
 
     #[gpui::test]
