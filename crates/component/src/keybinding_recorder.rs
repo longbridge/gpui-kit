@@ -25,9 +25,11 @@ pub enum KeybindingRecorderEvent {
 /// application listens for [`KeybindingRecorderEvent::Change`] and renders the
 /// view with [`KeybindingRecorder::new`].
 ///
-/// A recorder holds a single [`Keystroke`], not a multi-stroke sequence. While
-/// recording, every non-modifier key — including Tab — is captured; Escape,
-/// clicking the field again or losing focus cancels.
+/// A recorder holds a single [`Keystroke`], not a multi-stroke sequence. The
+/// recorded value carries the modifiers and key with `key_char` cleared, so it
+/// names the key combination rather than the character the key would type.
+/// While recording, every non-modifier key — including Tab — is captured;
+/// Escape, clicking the field again or losing focus cancels.
 pub struct KeybindingRecorderState {
     focus_handle: FocusHandle,
     binding: Option<gpui::Keystroke>,
@@ -198,7 +200,7 @@ pub struct KeybindingRecorder {
     state: Entity<KeybindingRecorderState>,
     size: Size,
     disabled: bool,
-    clearable: bool,
+    cleanable: bool,
     placeholder: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     accessibility_id: Option<SharedString>,
@@ -214,7 +216,7 @@ impl KeybindingRecorder {
             state: state.clone(),
             size: Size::Medium,
             disabled: false,
-            clearable: true,
+            cleanable: true,
             placeholder: None,
             accessibility_label: None,
             accessibility_id: None,
@@ -241,8 +243,8 @@ impl KeybindingRecorder {
     }
 
     /// Set whether a clear button is shown for a bound shortcut, default is true.
-    pub fn clearable(mut self, clearable: bool) -> Self {
-        self.clearable = clearable;
+    pub fn cleanable(mut self, cleanable: bool) -> Self {
+        self.cleanable = cleanable;
         self
     }
 }
@@ -287,7 +289,7 @@ impl RenderOnce for KeybindingRecorder {
         let focused = focus_handle.is_focused(window) && !self.disabled;
         let disabled = self.disabled;
         let size = self.size;
-        let clearable = self.clearable;
+        let cleanable = self.cleanable;
 
         let text_color = if disabled {
             cx.theme().muted_foreground.opacity(0.5)
@@ -327,7 +329,7 @@ impl RenderOnce for KeybindingRecorder {
         });
         let clear_state = self.state.clone();
         let muted = cx.theme().tokens.muted;
-        let clear_button = (clearable && !disabled && !recording && binding.is_some()).then(|| {
+        let clear_button = (cleanable && !disabled && !recording && binding.is_some()).then(|| {
             div()
                 .id("keybinding-recorder-clear")
                 .debug_selector(|| "keybinding-recorder-clear".into())

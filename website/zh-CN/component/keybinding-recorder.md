@@ -81,10 +81,10 @@ KeybindingRecorder::new(&state).disabled(true)
 ```rust
 KeybindingRecorder::new(&state)
     .placeholder("未设置快捷键")
-    .clearable(false)
+    .cleanable(false)
 ```
 
-`clearable(true)` 是默认值：当已绑定快捷键且控件未禁用时显示清除按钮。使用 `KeybindingRecorderState::set_value` 可以在不发出变更事件的情况下替换快捷键。
+`cleanable(true)` 是默认值：当已绑定快捷键且控件未禁用时显示清除按钮。使用 `KeybindingRecorderState::set_value` 可以在不发出变更事件的情况下替换快捷键。
 
 ## API 参考
 
@@ -108,7 +108,7 @@ KeybindingRecorder::new(&state)
 - `placeholder(text)`：未绑定快捷键时显示的文本。
 - `accessibility_label(label)`：控件的无障碍名称。
 - `accessibility_id(id)`：提供给无障碍客户端的标识符。
-- `clearable(bool)`：已绑定时是否显示清除按钮（默认 `true`）。
+- `cleanable(bool)`：已绑定时是否显示清除按钮（默认 `true`）。
 
 [KeybindingRecorder]: https://docs.rs/gpui-component/latest/gpui_component/keybinding_recorder/struct.KeybindingRecorder.html
 [KeybindingRecorderState]: https://docs.rs/gpui-component/latest/gpui_component/keybinding_recorder/struct.KeybindingRecorderState.html

@@ -81,10 +81,10 @@ KeybindingRecorder::new(&state).disabled(true)
 ```rust
 KeybindingRecorder::new(&state)
     .placeholder("No shortcut")
-    .clearable(false)
+    .cleanable(false)
 ```
 
-`clearable(true)` is the default and shows a clear button when a shortcut is bound and the recorder is enabled. Use `KeybindingRecorderState::set_value` to replace the shortcut without emitting a change event.
+`cleanable(true)` is the default and shows a clear button when a shortcut is bound and the recorder is enabled. Use `KeybindingRecorderState::set_value` to replace the shortcut without emitting a change event.
 
 ## API Reference
 
@@ -108,7 +108,7 @@ Implements `Sizable`, `Disableable`, `FocusableExt`, `Styled`, and `RenderOnce`:
 - `placeholder(text)` - Text shown when no shortcut is bound.
 - `accessibility_label(label)` - Accessible name for the control.
 - `accessibility_id(id)` - Author-provided identifier for accessibility clients.
-- `clearable(bool)` - Show the clear button when bound (default `true`).
+- `cleanable(bool)` - Show the clear button when bound (default `true`).
 
 [KeybindingRecorder]: https://docs.rs/gpui-component/latest/gpui_component/keybinding_recorder/struct.KeybindingRecorder.html
 [KeybindingRecorderState]: https://docs.rs/gpui-component/latest/gpui_component/keybinding_recorder/struct.KeybindingRecorderState.html
