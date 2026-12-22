@@ -123,6 +123,32 @@ fn nested_json_pairs_skip_their_generated_closers(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn toggle_comment_uses_the_syntax_of_the_language(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyBinding, component::input::ToggleComment};
+
+    for (language, value, commented) in [
+        ("rust", "  a();\n", "  // a();\n"),
+        ("py", "  a()\n", "  # a()\n"),
+        ("html", "  <a>\n", "  <!-- <a> -->\n"),
+        ("text", "  a\n", "  a\n"),
+    ] {
+        let (handle, state) = editor(cx, language, value);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let context = Some("Input && mode == editor");
+            let shortcut = platform_shortcut("cmd-/", "ctrl-/");
+            cx.bind_keys([KeyBinding::new(shortcut, ToggleComment, context)]);
+            window.click(("input", state.entity_id()), cx);
+            window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+            window.press(shortcut, cx);
+            assert_eq!(state.read(cx).value(), commented, "{language}");
+            window.press(shortcut, cx);
+            assert_eq!(state.read(cx).value(), value, "{language}");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn quoted_unicode_text_keeps_one_closer_and_a_collapsed_caret(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "json", "");
     cx.update_window(handle.into(), |_, window, cx| {

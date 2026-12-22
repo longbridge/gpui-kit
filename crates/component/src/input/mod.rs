@@ -44,8 +44,8 @@ pub use gpui_base::input::{
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
     ShowHover, ShowSignatureHelp, SignatureHelpNext, SignatureHelpPrevious, SignatureHelpProvider,
     Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection, TextareaState,
-    ToggleCodeActions, Undo, WrappingIndent, highlight_characters, highlight_contains,
-    highlight_prefix,
+    ToggleCodeActions, ToggleComment, Undo, WrappingIndent, highlight_characters,
+    highlight_contains, highlight_prefix,
 };
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};

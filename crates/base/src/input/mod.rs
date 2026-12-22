@@ -17,6 +17,8 @@ mod base;
 pub(crate) mod blink_cursor;
 #[path = "base/change.rs"]
 mod change;
+#[path = "editor/comment.rs"]
+mod comment;
 #[path = "base/cursor.rs"]
 mod cursor;
 #[path = "editor/decorations.rs"]

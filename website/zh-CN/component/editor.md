@@ -70,6 +70,38 @@ Enter 时分别匹配光标前、后的文本；未配置增加缩进模式时�
 这是 Monaco 风格语言配置的已支持子集，不直接加载 Monaco JSON 或 `.scm`。
 包围选区、自定义 `onEnterRules` 留待后续实现。
 
+### 注释
+
+`ToggleComment` 把选区覆盖的行变成注释；如果这些行已经全是注释，则恢复原样。同一个选区里的注释符号对齐到最小的缩进，空行保持不变。每个选区各自切换，撤销一次即可全部还原。
+
+注释语法由 `line_comment` 和 `block_comment` 给出。内置语言已经配置好；CSS、HTML 这类只有块注释的语言，会用一个块注释包住这些行：
+
+```rust
+let rules = LanguageConfig::default().line_comment(";");
+set_language_config("ini", rules, cx);
+
+let rules = LanguageConfig::default().block_comment("(*", "*)");
+set_language_config("ocaml", rules, cx);
+```
+
+注册自己的规则会替换该语言内置的整套规则，注释语法也包括在内。
+
+这个 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::ToggleComment;
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-/", ToggleComment, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-/", ToggleComment, EDITOR),
+]);
+```
+
+只读的编辑器和没有注释语法的语言不处理这个 action，交给外层的视图。嵌在其他语言里的代码（例如 HTML 里的脚本）使用外层语言的注释语法。
 
 ## 基础用法
 

@@ -82,6 +82,47 @@ This is the supported subset of Monaco-style language configuration, not a
 loader for Monaco JSON or Tree-sitter `.scm` files. Selection-surrounding and
 custom `onEnterRules` are not part of this interface yet.
 
+### Comments
+
+`ToggleComment` comments out the lines the selections cover, or brings them back
+when all of them are comments. The comments of a selection line up at its
+smallest indentation, and its blank lines stay blank. Each selection is toggled
+on its own, and one undo takes them all back.
+
+`line_comment` and `block_comment` give the syntax. The built-in languages have
+theirs, and a language with only a block comment, such as CSS or HTML, wraps the
+lines in one:
+
+```rust
+let rules = LanguageConfig::default().line_comment(";");
+set_language_config("ini", rules, cx);
+
+let rules = LanguageConfig::default().block_comment("(*", "*)");
+set_language_config("ocaml", rules, cx);
+```
+
+Registering rules replaces the built-in ones of that language, its comments
+included.
+
+The action has **no default shortcut**. Bind it for the editor alone, or dispatch
+it to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::ToggleComment;
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-/", ToggleComment, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-/", ToggleComment, EDITOR),
+]);
+```
+
+A readonly editor, and a language without comments, leave the action to the
+views around the editor. Code embedded in another language, such as a script in
+HTML, is commented with the syntax of the outer one.
 
 ## Basic usage
 

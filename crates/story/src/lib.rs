@@ -259,6 +259,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("/", ToggleSearch, None),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-/",
+            gpui_kit::component::input::ToggleComment,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-/",
+            gpui_kit::component::input::ToggleComment,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-o", Open, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-o", Open, None),
