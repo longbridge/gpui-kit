@@ -1,12 +1,30 @@
 // @reference: https://d3js.org/d3-shape/arc
 
-use std::{f32::consts::PI, fmt::Debug};
+use std::{
+    f32::consts::{PI, TAU},
+    fmt::Debug,
+};
 
 use gpui::{Background, Bounds, Path, PathBuilder, Pixels, Point, Window, point, px};
 
 use crate::plot::{PathCache, ShapeKey};
 
 const EPSILON: f32 = 1e-12;
+
+/// The pad angle a full circle is drawn with, whatever its own: a sliver, so
+/// the path does not start and end on the same point.
+const FULL_CIRCLE_PAD_ANGLE: f32 = 0.0001;
+
+/// The pad angle to draw a slice spanning `span` radians with: its own, or
+/// [`FULL_CIRCLE_PAD_ANGLE`] when the slice is the whole circle.
+fn slice_pad_angle(span: f32, pad_angle: f32) -> f32 {
+    if span >= TAU - FULL_CIRCLE_PAD_ANGLE {
+        FULL_CIRCLE_PAD_ANGLE
+    } else {
+        pad_angle
+    }
+}
+
 const HALF_PI: f32 = PI / 2.;
 
 /// One slice of a [`Pie`](super::Pie): its datum and the angles it spans, in
@@ -91,13 +109,7 @@ impl Arc {
         let start_angle = arc.start_angle - HALF_PI;
         let end_angle = arc.end_angle - HALF_PI;
         let da = end_angle - start_angle;
-        let pad_angle = if da >= PI {
-            // Leave some pad angle for full circle.
-            // If not, the path start and end will be the same point.
-            0.0001
-        } else {
-            arc.pad_angle
-        };
+        let pad_angle = slice_pad_angle(da, arc.pad_angle);
         let r0 = self.inner_radius.max(0.);
         let r1 = self.outer_radius.max(0.);
 
@@ -293,6 +305,20 @@ mod tests {
 
         assert_eq!(centroid.x, expected_radius * expected_angle.cos());
         assert_eq!(centroid.y, expected_radius * expected_angle.sin());
+    }
+
+    #[test]
+    fn a_slice_keeps_its_pad_angle_unless_it_is_the_whole_circle() {
+        use std::f32::consts::TAU;
+
+        // Half the circle or more is still a slice with neighbours to clear.
+        assert_eq!(slice_pad_angle(PI, 0.04), 0.04);
+        assert_eq!(slice_pad_angle(PI * 1.5, 0.04), 0.04);
+        assert_eq!(slice_pad_angle(PI * 0.5, 0.04), 0.04);
+        // Only a full circle swaps its pad for a sliver, so its path does not
+        // start and end on the same point.
+        assert_eq!(slice_pad_angle(TAU, 0.04), FULL_CIRCLE_PAD_ANGLE);
+        assert_eq!(slice_pad_angle(TAU, 0.), FULL_CIRCLE_PAD_ANGLE);
     }
 
     #[test]
