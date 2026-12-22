@@ -135,6 +135,9 @@ pub enum DiffHunkSeparator {
     LineInfo,
     /// A thin divider.
     Simple,
+    /// No marker: hunks follow each other directly, for callers that mark
+    /// them in their own content, such as annotations.
+    None,
 }
 
 /// How changed lines are marked beside the code.
@@ -1251,6 +1254,7 @@ fn render_hunk_separator(
                 .into_any_element()
         }
         DiffHunkSeparator::Simple => row.h_1().into_any_element(),
+        DiffHunkSeparator::None => div().into_any_element(),
     }
 }
 
