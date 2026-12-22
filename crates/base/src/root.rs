@@ -204,9 +204,15 @@ impl Root {
         let window_handle = window.window_handle();
         let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
             // Only a key no binding took, in this window, with nothing focused.
+            // Focus left on an element that is no longer rendered counts as
+            // nothing: its handle can outlive the element, by a frame or for
+            // as long as its owner keeps it.
+            let focused = window.focused(cx);
             if event.action.is_some()
                 || window.window_handle() != window_handle
-                || window.focused(cx).is_some()
+                || focused
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_rendered(window))
             {
                 return;
             }
@@ -219,11 +225,18 @@ impl Root {
                             == Some(false)
                     })
             };
-            if bound_to(&Tab, cx) {
-                advance_focus(window, cx, Window::focus_next);
+            let advance: fn(&mut Window, &mut App) = if bound_to(&Tab, cx) {
+                Window::focus_next
             } else if bound_to(&TabPrev, cx) {
-                advance_focus(window, cx, Window::focus_prev);
+                Window::focus_prev
+            } else {
+                return;
+            };
+            // The tab order has no stop after an element it no longer holds.
+            if focused.is_some() {
+                window.blur(cx);
             }
+            advance_focus(window, cx, advance);
         });
         Self {
             view: view.into(),
