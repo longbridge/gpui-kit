@@ -206,13 +206,18 @@ impl DiagnosticSet {
         let start = self.text.position_to_offset(&diagnostic.range.start);
         let end = self.text.position_to_offset(&diagnostic.range.end);
 
-        self.diagnostics.push(
-            DiagnosticEntry {
-                range: start..end,
-                diagnostic,
-            },
-            &(),
-        );
+        let entry = DiagnosticEntry {
+            range: start..end,
+            diagnostic,
+        };
+        // A lookup seeks by offset, so the entries stay in document order,
+        // which a language server does not promise to report them in.
+        let mut cursor = self.diagnostics.cursor::<DiagnosticSummary>(&());
+        let mut diagnostics = cursor.slice(&start, Bias::Right);
+        diagnostics.push(entry, &());
+        diagnostics.append(cursor.suffix(), &());
+        drop(cursor);
+        self.diagnostics = diagnostics;
     }
 
     pub fn extend<D, I>(&mut self, diagnostics: D)
@@ -313,6 +318,35 @@ mod tests {
         );
         assert_eq!(diagnostics.len(), 3);
 
+        // Pushed last, but found where it stands in the text.
+        let item = diagnostics.for_offset(26).unwrap();
+        assert_eq!(item.message.as_str(), "Info message");
+        let messages = |range| {
+            diagnostics
+                .range(range)
+                .map(|entry| entry.message.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(messages(20..44), ["Info message"]);
+        assert_eq!(
+            messages(0..text.len()),
+            ["Spelling mistake", "Info message", "Syntax error"]
+        );
+
+        // Pushed backwards, in a set too large for one leaf of the tree.
+        let text = Rope::from("abcdefgh\n".repeat(200));
+        let mut diagnostics = DiagnosticSet::new(&text);
+        for line in (0..200).rev() {
+            diagnostics.push(Diagnostic::new(
+                Position::new(line, 2)..Position::new(line, 5),
+                format!("{line}"),
+            ));
+        }
+        for line in 0..200 {
+            let item = diagnostics.for_offset(line * 9 + 3).unwrap();
+            assert_eq!(item.message.as_str(), format!("{line}"));
+            assert!(diagnostics.for_offset(line * 9 + 7).is_none());
+        }
         diagnostics.clear();
         assert_eq!(diagnostics.len(), 0);
     }
