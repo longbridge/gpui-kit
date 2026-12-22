@@ -89,6 +89,8 @@ pub struct ThemeRegistry {
     themes: HashMap<SharedString, Rc<ThemeConfig>>,
     /// The file in `themes_dir` each theme loaded from it came from.
     theme_paths: HashMap<SharedString, PathBuf>,
+    /// The themes loaded from a string, which a reload of `themes_dir` keeps.
+    string_themes: Vec<Rc<ThemeConfig>>,
     /// The files in `themes_dir` that did not load, with why.
     failed_files: Vec<ThemeLoadError>,
     has_custom_themes: bool,
@@ -179,8 +181,9 @@ impl ThemeRegistry {
         let theme_set = serde_json::from_str::<ThemeSet>(content)?;
         for theme in theme_set.themes {
             if !self.themes.contains_key(&theme.name) {
-                let theme_name = theme.name.clone();
-                self.themes.insert(theme_name, Rc::new(theme));
+                let theme = Rc::new(theme);
+                self.string_themes.push(theme.clone());
+                self.themes.insert(theme.name.clone(), theme);
                 self.has_custom_themes = true;
             }
         }
@@ -328,6 +331,13 @@ impl ThemeRegistry {
                 .insert(theme.name.clone(), Rc::new(theme.clone()));
         }
 
+        // A file with a theme of the same name takes its place.
+        for theme in &self.string_themes {
+            self.themes
+                .entry(theme.name.clone())
+                .or_insert_with(|| theme.clone());
+        }
+
         Ok(())
     }
 }
@@ -363,6 +373,44 @@ mod tests {
         std::fs::remove_file(&bad).unwrap();
         registry.reload().unwrap();
         assert!(registry.failed_files().is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reload_keeps_the_themes_loaded_from_a_string() {
+        let dir =
+            std::env::temp_dir().join(format!("gpui-kit-string-themes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let theme = |name: &str, mode: &str| {
+            format!(
+                r#"{{"name": "Set", "themes": [{{"name": "{name}", "mode": "{mode}", "colors": {{}}}}]}}"#
+            )
+        };
+        let file = dir.join("ocean.json");
+        std::fs::write(&file, theme("Ocean", "dark")).unwrap();
+
+        let mut registry = ThemeRegistry::default();
+        registry.init_default_themes();
+        registry.themes_dir = dir.clone();
+        registry
+            .load_themes_from_str(&theme("Built In", "dark"))
+            .unwrap();
+        registry
+            .load_themes_from_str(&theme("Ocean", "light"))
+            .unwrap();
+        registry.reload().unwrap();
+
+        assert!(registry.themes().contains_key("Built In"));
+        assert_eq!(registry.theme_path("Built In"), None);
+        // The file wins over a string theme of the same name while it is there.
+        assert_eq!(registry.theme_path("Ocean"), Some(file.as_path()));
+        assert_eq!(registry.themes()["Ocean"].mode, ThemeMode::Dark);
+
+        std::fs::remove_file(&file).unwrap();
+        registry.reload().unwrap();
+        assert!(registry.themes().contains_key("Built In"));
+        assert_eq!(registry.themes()["Ocean"].mode, ThemeMode::Light);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
