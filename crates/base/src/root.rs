@@ -205,8 +205,7 @@ impl Root {
         let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
             // Only a key no binding took, in this window, with nothing focused.
             // Focus left on an element that is no longer rendered counts as
-            // nothing: its handle can outlive the element, by a frame or for
-            // as long as its owner keeps it.
+            // nothing: an app that keeps the handle keeps it focused.
             let focused = window.focused(cx);
             if event.action.is_some()
                 || window.window_handle() != window_handle

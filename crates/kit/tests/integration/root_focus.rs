@@ -76,15 +76,13 @@ fn tab_reaches_the_controls_again_after_the_focused_one_goes_away(cx: &mut TestA
         controls.show_middle = false;
         cx.notify();
     });
+    // The draw above drops the button's state; the next flush releases the
+    // focus handle in it.
+    cx.update(|_| {});
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        // GPUI Fast can release the removed control's handle a frame later.
-        assert!(
-            !window
-                .focused(cx)
-                .is_some_and(|focus| focus.is_rendered(window))
-        );
+        assert!(window.focused(cx).is_none());
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(window.find_by_label("First").focused(), Some(true));
