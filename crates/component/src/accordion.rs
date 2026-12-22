@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder as _,
-    rems,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    percentage, prelude::FluentBuilder as _, rems,
 };
 
 use crate::{
@@ -176,6 +176,8 @@ pub struct AccordionItem {
     content_style: StyleRefinement,
     icon: Option<Icon>,
     title: AnyElement,
+    accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
     open: bool,
     size: Size,
@@ -195,6 +197,8 @@ impl AccordionItem {
             content_style: StyleRefinement::default(),
             icon: None,
             title: SharedString::default().into_any_element(),
+            accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
             open: false,
             disabled: false,
@@ -212,6 +216,21 @@ impl AccordionItem {
     /// Set the title for the accordion item.
     pub fn title(mut self, title: impl IntoElement) -> Self {
         self.title = title.into_any_element();
+        self
+    }
+
+    /// Sets the name accessibility clients announce for the item's header button.
+    ///
+    /// The title can be any element, so the header takes no name from it; set
+    /// this to the title's text, or a fuller name, on every item.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -312,6 +331,10 @@ impl RenderOnce for AccordionItem {
         let trigger = AccordionTrigger::new(("trigger", self.index))
             .open(self.open)
             .disabled(self.disabled)
+            .when_some(self.accessibility_label, |this, label| {
+                this.aria_label(label)
+            })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // Keep a focused trigger in the dispatch tree when it becomes
             // disabled, so Tab can still leave it in either direction.
             .when(!self.disabled || focus_handle.is_focused(window), |this| {
@@ -827,5 +850,35 @@ mod tests {
             "the focus ring ({left},{top})-({right},{bottom}) is clipped to \
              ({clip_left},{clip_top})-({clip_right},{clip_bottom})"
         );
+    }
+
+    struct NamedHarness;
+
+    impl Render for NamedHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new("accordion-named")
+                .item(|item| {
+                    item.title(div().child("Security"))
+                        .accessibility_label("Security")
+                        .accessibility_id("settings.security")
+                })
+                .item(|item| item.title(div().child("SSH tunnel")))
+        }
+    }
+
+    #[gpui::test]
+    fn accessibility_label_names_the_header_button(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| NamedHarness);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let buttons: Vec<_> = gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui::Role::Button))
+                .collect();
+            assert_eq!(buttons.len(), 2, "one header button per item");
+            assert_eq!(buttons[0].label(), Some("Security"));
+            assert_eq!(buttons[0].author_id(), Some("settings.security"));
+        });
     }
 }
