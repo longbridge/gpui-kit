@@ -317,6 +317,7 @@ Calendar:
   year_first:
     en: "false"
     ja: "true"
+    ko: "true"
     zh-CN: "true"
     zh-HK: "true"
     zh-TW: "true"
@@ -349,6 +350,7 @@ DatePicker:
     uk: "Час"
     zh-CN: 时间
     zh-HK: 時間
+    zh-TW: 時間
 Select:
   placeholder:
     en: "Please select"
@@ -775,9 +777,13 @@ Input:
     zh-TW: 全部取代
   Whole Word:
     en: Whole Word
+    ar: "مطابقة الكلمة كاملة"
+    fr: "Mot entier"
     ko: "단어 단위로 일치"
+    pt-BR: "Palavra inteira"
     zh-CN: 全字匹配
     zh-HK: 全字匹配
+    zh-TW: 全字相符
   Clear:
     en: Clear
     ar: "مسح"
@@ -932,6 +938,34 @@ Input:
     zh-CN: 隐藏密码
     zh-HK: 隱藏密碼
     zh-TW: 隱藏密碼
+  Fold:
+    en: Fold
+    ar: "طي"
+    da: "Fold sammen"
+    es: "Contraer"
+    fr: "Replier"
+    ja: "折りたたむ"
+    ko: "접기"
+    pt-BR: "Recolher"
+    ru: "Свернуть"
+    uk: "Згорнути"
+    zh-CN: 折叠
+    zh-HK: 摺疊
+    zh-TW: 摺疊
+  Unfold:
+    en: Unfold
+    ar: "توسيع"
+    da: "Fold ud"
+    es: "Expandir"
+    fr: "Déplier"
+    ja: "展開"
+    ko: "펼치기"
+    pt-BR: "Expandir"
+    ru: "Развернуть"
+    uk: "Розгорнути"
+    zh-CN: 展开
+    zh-HK: 展開
+    zh-TW: 展開
 Settings:
   search_placeholder:
     en: Search...
@@ -1024,6 +1058,7 @@ Pagination:
     zh-TW: 下一頁
   more_pages:
     en: More pages
+    ar: "مزيد من الصفحات"
     es: "Más páginas"
     fr: "Plus de pages"
     ja: "その他のページ"
@@ -1155,9 +1190,11 @@ Table:
     es: "Ordenar por %{column}, prioridad %{priority}"
     fr: "Trier par %{column}, priorité %{priority}"
     ko: "%{column} 기준으로 정렬, 우선순위 %{priority}"
+    pt-BR: "Ordenar por %{column}, prioridade %{priority}"
     uk: "Сортувати за: %{column}, пріоритет %{priority}"
     zh-CN: "按 %{column} 排序，优先级 %{priority}"
     zh-HK: "按 %{column} 排序，優先級 %{priority}"
+    zh-TW: "依 %{column} 排序，優先順序 %{priority}"
 Chart:
   open:
     en: Open
@@ -1371,6 +1408,7 @@ Diff:
     uk: "Двійковий файл змінено"
     zh-CN: 二进制文件已变更
     zh-HK: 二進位檔案已變更
+    zh-TW: 二進位檔案已變更
   NoTextChanges:
     en: No text changes in this patch
     ar: "لا توجد تغييرات نصية في هذا الفرق"
@@ -1384,6 +1422,7 @@ Diff:
     uk: "У цьому патчі немає змін тексту"
     zh-CN: 此 patch 没有文本变更
     zh-HK: 此 patch 沒有文字變更
+    zh-TW: 此 patch 沒有文字變更
   NoChanges:
     en: No changes
     ar: "لا توجد تغييرات"
@@ -1397,6 +1436,7 @@ Diff:
     uk: "Змін немає"
     zh-CN: 没有变更
     zh-HK: 沒有變更
+    zh-TW: 沒有變更
   EmptyFile:
     en: Empty file
     ar: "ملف فارغ"
@@ -1410,6 +1450,7 @@ Diff:
     uk: "Порожній файл"
     zh-CN: 空文件
     zh-HK: 空檔案
+    zh-TW: 空白檔案
   AddedFile:
     en: Added file
     ar: "ملف مضاف"
@@ -1423,6 +1464,7 @@ Diff:
     uk: "Файл додано"
     zh-CN: 新增文件
     zh-HK: 新增檔案
+    zh-TW: 新增的檔案
   DeletedFile:
     en: Deleted file
     ar: "ملف محذوف"
@@ -1436,6 +1478,7 @@ Diff:
     uk: "Файл видалено"
     zh-CN: 已删除文件
     zh-HK: 已刪除檔案
+    zh-TW: 刪除的檔案
   RenamedFile:
     en: Renamed
     ar: "معاد تسميته"
@@ -1449,6 +1492,7 @@ Diff:
     uk: "Перейменовано"
     zh-CN: 已重命名
     zh-HK: 已重新命名
+    zh-TW: 已重新命名
   CopiedFile:
     en: Copied
     ar: "منسوخ"
@@ -1462,6 +1506,7 @@ Diff:
     uk: "Скопійовано"
     zh-CN: 已复制
     zh-HK: 已複製
+    zh-TW: 已複製
   HiddenLines:
     en: "%{count} lines not in patch"
     ar: "أسطر خارج الفرق: %{count}"
@@ -1475,6 +1520,7 @@ Diff:
     uk: "Рядків поза патчем: %{count}"
     zh-CN: "patch 中未包含 %{count} 行"
     zh-HK: "patch 中未包含 %{count} 行"
+    zh-TW: "patch 中未包含 %{count} 行"
   ExpandAbove:
     en: Show %{count} lines above
     ar: "إظهار الأسطر أعلاه (%{count})"
@@ -1488,6 +1534,7 @@ Diff:
     uk: "Показати рядки вище: %{count}"
     zh-CN: 显示上方 %{count} 行
     zh-HK: 顯示上方 %{count} 行
+    zh-TW: 顯示上方 %{count} 行
   ExpandBelow:
     en: Show %{count} lines below
     ar: "إظهار الأسطر أدناه (%{count})"
@@ -1501,6 +1548,7 @@ Diff:
     uk: "Показати рядки нижче: %{count}"
     zh-CN: 显示下方 %{count} 行
     zh-HK: 顯示下方 %{count} 行
+    zh-TW: 顯示下方 %{count} 行
   CollapseFile:
     en: Collapse %{name}
     ar: "طي %{name}"
@@ -1514,6 +1562,7 @@ Diff:
     uk: "Згорнути %{name}"
     zh-CN: 收起 %{name}
     zh-HK: 收起 %{name}
+    zh-TW: 收合 %{name}
   ExpandFile:
     en: Expand %{name}
     ar: "توسيع %{name}"
@@ -1527,6 +1576,7 @@ Diff:
     uk: "Розгорнути %{name}"
     zh-CN: 展开 %{name}
     zh-HK: 展開 %{name}
+    zh-TW: 展開 %{name}
   AddAnnotation:
     en: Add annotation to line %{line}
     ar: "إضافة ملاحظة إلى السطر %{line}"
@@ -1540,6 +1590,7 @@ Diff:
     uk: "Додати анотацію до рядка %{line}"
     zh-CN: 为第 %{line} 行添加批注
     zh-HK: 為第 %{line} 行新增批註
+    zh-TW: 為第 %{line} 行新增註解
   ConflictedFile:
     en: Conflicts
     ar: "تعارضات"
@@ -1553,6 +1604,7 @@ Diff:
     uk: "Конфлікти"
     zh-CN: 有冲突
     zh-HK: 有衝突
+    zh-TW: 有衝突
   CurrentChange:
     en: Current change
     ar: "التغيير الحالي"
@@ -1566,6 +1618,7 @@ Diff:
     uk: "Поточна зміна"
     zh-CN: 当前更改
     zh-HK: 目前變更
+    zh-TW: 目前的變更
   IncomingChange:
     en: Incoming change
     ar: "التغيير الوارد"
@@ -1579,6 +1632,7 @@ Diff:
     uk: "Вхідна зміна"
     zh-CN: 传入的更改
     zh-HK: 傳入的變更
+    zh-TW: 傳入的變更
   BaseChange:
     en: Common ancestor
     ar: "السلف المشترك"
@@ -1592,6 +1646,7 @@ Diff:
     uk: "Спільний предок"
     zh-CN: 共同祖先
     zh-HK: 共同祖先
+    zh-TW: 共同祖先
   AcceptCurrent:
     en: Accept Current
     ar: "قبول الحالي"
@@ -1605,6 +1660,7 @@ Diff:
     uk: "Прийняти поточну"
     zh-CN: 采用当前更改
     zh-HK: 採用目前變更
+    zh-TW: 接受目前變更
   AcceptIncoming:
     en: Accept Incoming
     ar: "قبول الوارد"
@@ -1618,6 +1674,7 @@ Diff:
     uk: "Прийняти вхідну"
     zh-CN: 采用传入的更改
     zh-HK: 採用傳入的變更
+    zh-TW: 接受傳入變更
   AcceptBoth:
     en: Accept Both
     ar: "قبول كليهما"
@@ -1631,6 +1688,7 @@ Diff:
     uk: "Прийняти обидві"
     zh-CN: 保留双方更改
     zh-HK: 保留雙方變更
+    zh-TW: 接受兩者變更
   AcceptedCurrent:
     en: Accepted current change
     ar: "تم قبول التغيير الحالي"
@@ -1644,6 +1702,7 @@ Diff:
     uk: "Прийнято поточну зміну"
     zh-CN: 已采用当前更改
     zh-HK: 已採用目前變更
+    zh-TW: 已接受目前變更
   AcceptedIncoming:
     en: Accepted incoming change
     ar: "تم قبول التغيير الوارد"
@@ -1657,6 +1716,7 @@ Diff:
     uk: "Прийнято вхідну зміну"
     zh-CN: 已采用传入的更改
     zh-HK: 已採用傳入的變更
+    zh-TW: 已接受傳入變更
   AcceptedBoth:
     en: Accepted both changes
     ar: "تم قبول التغييرين"
@@ -1670,6 +1730,7 @@ Diff:
     uk: "Прийнято обидві зміни"
     zh-CN: 已保留双方更改
     zh-HK: 已保留雙方變更
+    zh-TW: 已接受兩者變更
   UndoResolution:
     en: Undo
     ar: "تراجع"
@@ -1683,6 +1744,7 @@ Diff:
     uk: "Скасувати"
     zh-CN: 撤销
     zh-HK: 復原
+    zh-TW: 復原
   Original:
     en: Original
     ar: "الأصلي"
@@ -1696,6 +1758,7 @@ Diff:
     uk: "Початковий"
     zh-CN: 原版
     zh-HK: 原版
+    zh-TW: 原始版本
   Modified:
     en: Modified
     ar: "المعدل"
@@ -1709,6 +1772,7 @@ Diff:
     uk: "Змінений"
     zh-CN: 新版
     zh-HK: 新版
+    zh-TW: 修改版本
   ExpandLines:
     en: Expand %{count} unchanged lines
     ar: "توسيع الأسطر غير المتغيرة (%{count})"
@@ -1722,6 +1786,7 @@ Diff:
     uk: "Розгорнути незмінені рядки: %{count}"
     zh-CN: 展开 %{count} 行未变更内容
     zh-HK: 展開 %{count} 行未變更內容
+    zh-TW: 展開 %{count} 行未變更的內容
   SourceLine:
     en: "%{side} line %{line}"
     ar: "السطر %{line} (%{side})"
@@ -1735,6 +1800,7 @@ Diff:
     uk: "%{side} рядок %{line}"
     zh-CN: "%{side}第 %{line} 行"
     zh-HK: "%{side}第 %{line} 行"
+    zh-TW: "%{side}第 %{line} 行"
   AddedLine:
     en: "%{side} line %{line}, added"
     ar: "السطر %{line} (%{side})، مضاف"
@@ -1748,6 +1814,7 @@ Diff:
     uk: "%{side} рядок %{line}, доданий"
     zh-CN: "%{side}第 %{line} 行，新增"
     zh-HK: "%{side}第 %{line} 行，新增"
+    zh-TW: "%{side}第 %{line} 行，新增"
   RemovedLine:
     en: "%{side} line %{line}, removed"
     ar: "السطر %{line} (%{side})، محذوف"
@@ -1761,6 +1828,7 @@ Diff:
     uk: "%{side} рядок %{line}, видалений"
     zh-CN: "%{side}第 %{line} 行，删除"
     zh-HK: "%{side}第 %{line} 行，刪除"
+    zh-TW: "%{side}第 %{line} 行，刪除"
   UnchangedLines:
     en: "%{count} unchanged lines"
     ar: "أسطر غير متغيرة: %{count}"
@@ -1774,6 +1842,7 @@ Diff:
     uk: "Незмінених рядків: %{count}"
     zh-CN: "%{count} 行未变更内容"
     zh-HK: "%{count} 行未變更內容"
+    zh-TW: "%{count} 行未變更的內容"
   SelectLine:
     en: Select %{side} line %{line}
     ar: "تحديد السطر %{line} (%{side})"
@@ -1787,6 +1856,7 @@ Diff:
     uk: "Вибрати %{side} рядок %{line}"
     zh-CN: 选择%{side}第 %{line} 行
     zh-HK: 選擇%{side}第 %{line} 行
+    zh-TW: 選取%{side}第 %{line} 行
   NoNewline:
     en: No newline at end of file
     ar: "لا يوجد سطر جديد في نهاية الملف"
@@ -1800,6 +1870,7 @@ Diff:
     uk: "Немає символу нового рядка в кінці файлу"
     zh-CN: 文件末尾没有换行
     zh-HK: 檔案末尾沒有換行
+    zh-TW: 檔案結尾沒有換行字元
   Viewer:
     en: Diff for %{name}
     ar: "الفروق في %{name}"
@@ -1813,6 +1884,7 @@ Diff:
     uk: "Різниця в %{name}"
     zh-CN: "%{name} 的差异"
     zh-HK: "%{name} 的差異"
+    zh-TW: "%{name} 的差異"
   ViewerFiles:
     en: Diff for %{count} files
     ar: "الفروق في الملفات (%{count})"
@@ -1826,6 +1898,7 @@ Diff:
     uk: "Різниця у файлах: %{count}"
     zh-CN: "%{count} 个文件的差异"
     zh-HK: "%{count} 個檔案的差異"
+    zh-TW: "%{count} 個檔案的差異"
 TitleBar:
   minimize:
     en: Minimize
@@ -1883,3 +1956,219 @@ TitleBar:
     zh-CN: 关闭
     zh-HK: 關閉
     zh-TW: 關閉
+Inspector:
+  styles:
+    en: Styles
+    ar: "الأنماط"
+    fr: "Styles"
+    pt-BR: "Estilos"
+    zh-CN: 样式
+    zh-HK: 樣式
+    zh-TW: 樣式
+  accessibility:
+    en: Accessibility
+    ar: "إمكانية الوصول"
+    fr: "Accessibilité"
+    pt-BR: "Acessibilidade"
+    zh-CN: 无障碍
+    zh-HK: 無障礙
+    zh-TW: 無障礙
+  role:
+    en: Role
+    ar: "الدور"
+    fr: "Rôle"
+    pt-BR: "Função"
+    zh-CN: 角色
+    zh-HK: 角色
+    zh-TW: 角色
+  name:
+    en: Name
+    ar: "الاسم"
+    fr: "Nom"
+    pt-BR: "Nome"
+    zh-CN: 名称
+    zh-HK: 名稱
+    zh-TW: 名稱
+  unlabeled:
+    en: No explicit label
+    ar: "بلا تسمية صريحة"
+    fr: "Aucun libellé explicite"
+    pt-BR: "Sem rótulo explícito"
+    zh-CN: 未设置标签
+    zh-HK: 未設定標籤
+    zh-TW: 未設定明確的標籤
+  focusable:
+    en: Focusable
+    ar: "قابل للتركيز"
+    fr: "Peut recevoir le focus"
+    pt-BR: "Pode receber foco"
+    zh-CN: 可获取焦点
+    zh-HK: 可取得焦點
+    zh-TW: 可取得焦點
+  focused:
+    en: Focused
+    ar: "مركّز عليه"
+    fr: "A le focus"
+    pt-BR: "Com foco"
+    zh-CN: 已聚焦
+    zh-HK: 已聚焦
+    zh-TW: 已取得焦點
+  "yes":
+    en: "Yes"
+    ar: "نعم"
+    fr: "Oui"
+    pt-BR: "Sim"
+    zh-CN: 是
+    zh-HK: 是
+    zh-TW: 是
+  "no":
+    en: "No"
+    ar: "لا"
+    fr: "Non"
+    pt-BR: "Não"
+    zh-CN: 否
+    zh-HK: 否
+    zh-TW: 否
+  inactive:
+    en: Connect assistive technology to inspect the accessibility tree.
+    ar: "وصّل تقنية مساعدة لفحص شجرة إمكانية الوصول."
+    fr: "Activez une technologie d’assistance pour inspecter l’arbre d’accessibilité."
+    pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade."
+    zh-CN: 请连接辅助技术以检查无障碍树。
+    zh-HK: 請連接輔助技術以檢查無障礙樹。
+    zh-TW: 請連接輔助技術以檢視無障礙樹。
+  unmatched:
+    en: No accessibility node matches this element.
+    ar: "لا توجد عقدة في شجرة إمكانية الوصول تطابق هذا العنصر."
+    fr: "Aucun nœud de l’arbre d’accessibilité ne correspond à cet élément."
+    pt-BR: "Nenhum nó da árvore de acessibilidade corresponde a este elemento."
+    zh-CN: 无法找到与此元素匹配的无障碍节点。
+    zh-HK: 無法找到與此元素相符的無障礙節點。
+    zh-TW: 沒有與此元素相符的無障礙節點。
+  tree:
+    en: Tree
+    ar: "الشجرة"
+    zh-CN: 节点树
+    zh-HK: 節點樹
+    zh-TW: 節點樹
+  focus_order:
+    en: Focus order
+    ar: "ترتيب التركيز"
+    zh-CN: 焦点顺序
+    zh-HK: 焦點順序
+    zh-TW: 焦點順序
+  active_descendant:
+    en: Active descendant
+    ar: "سليل نشط"
+    zh-CN: 活动后代
+    zh-HK: 活動後代
+    zh-TW: 作用中後代
+  active:
+    en: Active
+    ar: "نشط"
+    zh-CN: 活动
+    zh-HK: 活動
+    zh-TW: 作用中
+  picked:
+    en: Picked
+    ar: "منتقى"
+    zh-CN: 已选取
+    zh-HK: 已選取
+    zh-TW: 已選取
+  empty_selection:
+    en: Pick an element or select a node below.
+    ar: "انتقِ عنصرًا أو حدد عقدة أدناه."
+    zh-CN: 请选取一个元素或在下方选择一个节点。
+    zh-HK: 請選取一個元素或在下方選擇一個節點。
+    zh-TW: 請選取一個元素或在下方選擇一個節點。
+  no_nodes:
+    en: No accessibility nodes in this window.
+    ar: "لا توجد عُقد في شجرة إمكانية الوصول لهذه النافذة."
+    zh-CN: 此窗口中没有无障碍节点。
+    zh-HK: 此視窗中沒有無障礙節點。
+    zh-TW: 此視窗中沒有無障礙節點。
+  no_focusable_nodes:
+    en: No focusable nodes in this window.
+    ar: "لا توجد عُقد قابلة للتركيز في هذه النافذة."
+    zh-CN: 此窗口中没有可获取焦点的节点。
+    zh-HK: 此視窗中沒有可取得焦點的節點。
+    zh-TW: 此視窗中沒有可取得焦點的節點。
+  nodes_summary:
+    en: "%{count} nodes · %{focusable} focusable"
+    ar: "العُقد: %{count} · القابلة للتركيز: %{focusable}"
+    zh-CN: "%{count} 个节点 · %{focusable} 个可聚焦"
+    zh-HK: "%{count} 個節點 · %{focusable} 個可聚焦"
+    zh-TW: "%{count} 個節點 · %{focusable} 個可聚焦"
+  unlabeled_count:
+    en: "%{count} unlabeled"
+    ar: "بلا تسمية: %{count}"
+    zh-CN: "%{count} 个未标注"
+    zh-HK: "%{count} 個未標註"
+    zh-TW: "%{count} 個未標註"
+  value:
+    en: Value
+    ar: "القيمة"
+    zh-CN: 值
+    zh-HK: 值
+    zh-TW: 值
+  description:
+    en: Description
+    ar: "الوصف"
+    zh-CN: 描述
+    zh-HK: 描述
+    zh-TW: 描述
+  placeholder:
+    en: Placeholder
+    ar: "النص الإرشادي"
+    zh-CN: 占位符
+    zh-HK: 佔位符
+    zh-TW: 預留位置
+  shortcut:
+    en: Shortcut
+    ar: "الاختصار"
+    zh-CN: 快捷键
+    zh-HK: 快速鍵
+    zh-TW: 快速鍵
+  expanded:
+    en: Expanded
+    ar: "موسّع"
+    zh-CN: 已展开
+    zh-HK: 已展開
+    zh-TW: 已展開
+  selected:
+    en: Selected
+    ar: "محدد"
+    zh-CN: 已选中
+    zh-HK: 已選取
+    zh-TW: 已選取
+  toggled:
+    en: Toggled
+    ar: "حالة التبديل"
+    zh-CN: 切换状态
+    zh-HK: 切換狀態
+    zh-TW: 切換狀態
+  actions:
+    en: Actions
+    ar: "الإجراءات"
+    zh-CN: 操作
+    zh-HK: 操作
+    zh-TW: 操作
+  element_id:
+    en: Element ID
+    ar: "معرّف العنصر"
+    zh-CN: 元素 ID
+    zh-HK: 元素 ID
+    zh-TW: 元素 ID
+SignatureHelp:
+  Previous:
+    en: Previous signature
+    ar: "التوقيع السابق"
+    zh-CN: 上一个签名
+    zh-HK: 上一個簽名
+    zh-TW: 上一個簽名
+  Next:
+    en: Next signature
+    ar: "التوقيع التالي"
+    zh-CN: 下一个签名
+    zh-HK: 下一個簽名
+    zh-TW: 下一個簽名

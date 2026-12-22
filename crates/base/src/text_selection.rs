@@ -315,9 +315,11 @@ impl TextSelectionRegistration {
         self
     }
 
-    /// Uses the order of the TextViews in a complete painted frame. A cached
-    /// view keeps that order while only some of its siblings paint again.
-    pub(crate) fn in_paint_order(mut self) -> Self {
+    /// Uses the order the participants registered in during a complete
+    /// painted frame, as the TextViews do, instead of a document order. A
+    /// cached view keeps that order while only some of its siblings paint
+    /// again. Register from `paint` so the order is the paint order.
+    pub fn in_paint_order(mut self) -> Self {
         self.paint_order = true;
         self
     }
@@ -391,7 +393,9 @@ pub struct TextSelectionRun {
 enum TripleClickSelection {
     LogicalLine,
     Paragraph,
-    Row(Bounds<Pixels>),
+    /// A piece of an inline flow: the rows of the line between hard breaks
+    /// it is laid out on, across the flow's other pieces on them.
+    Rows(crate::text::ParagraphRows),
 }
 
 impl TextSelectionRun {
@@ -412,11 +416,12 @@ impl TextSelectionRun {
         self
     }
 
-    /// Uses TextView's triple-click boundary: the whole paragraph, or the
-    /// laid-out row when this run is one piece of an inline flow.
-    pub(crate) const fn with_paragraph(mut self, row: Option<Bounds<Pixels>>) -> Self {
-        self.triple_click = match row {
-            Some(row) => TripleClickSelection::Row(row),
+    /// Uses TextView's triple-click boundary: the line between hard breaks
+    /// in the paragraph, or, when this run is one piece of an inline flow,
+    /// the rows of the line it is laid out on.
+    pub(crate) const fn with_paragraph(mut self, rows: Option<crate::text::ParagraphRows>) -> Self {
+        self.triple_click = match rows {
+            Some(rows) => TripleClickSelection::Rows(rows),
             None => TripleClickSelection::Paragraph,
         };
         self
@@ -1103,21 +1108,45 @@ pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) ->
 }
 
 /// The carets at the two ends of what `click_count` clicks at `position`
-/// select: the word under it for two, its line or paragraph for three.
+/// select: the word under it for two, its line or paragraph for three. A
+/// click beside the text, as past a line's end, in a block's padding or
+/// between paragraphs, selects the nearest word or line, as a browser does.
 fn carets_for_multi_click(
     runs: &[TextSelectionRun],
     position: Point<Pixels>,
     click_count: usize,
 ) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
-    let run = runs.iter().find(|run| run.bounds.contains(&position))?;
+    let distance = |run: &&TextSelectionRun| {
+        let gap = |at: Pixels, from: Pixels, to: Pixels| {
+            f32::from((from - at).max(at - to).max(Pixels::ZERO))
+        };
+        let bounds = run.bounds;
+        (
+            gap(position.y, bounds.top(), bounds.bottom()),
+            gap(position.x, bounds.left(), bounds.right()),
+        )
+    };
+    let run = runs
+        .iter()
+        .find(|run| run.bounds.contains(&position))
+        .or_else(|| {
+            runs.iter().min_by(|a, b| {
+                distance(a)
+                    .partial_cmp(&distance(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })?;
     if run.text.len() != run.layout.len() {
         return None;
     }
-    let offset = match run.layout.index_for_position(position) {
-        Ok(offset) => offset,
-        // Beside a line, as after a short last one: three clicks still mean that line.
-        Err(nearest) if click_count >= 3 => nearest,
-        Err(_) => return None,
+    let bounds = run.bounds;
+    let inside = point(
+        position.x.clamp(bounds.left(), bounds.right()),
+        position.y.clamp(bounds.top(), bounds.bottom() - px(1.)),
+    );
+    let offset = match run.layout.index_for_position(inside) {
+        Ok(offset) if inside == position => offset,
+        Ok(offset) | Err(offset) => crate::text_boundary::offset_beside_text(&run.text, offset),
     };
     unit_carets(run, offset, click_count)
 }
@@ -1133,11 +1162,18 @@ fn unit_carets(
         2 => word_range_at(&run.text, offset)?,
         3.. => match run.triple_click {
             TripleClickSelection::LogicalLine => line_range_at(&run.text, offset),
-            TripleClickSelection::Paragraph => 0..run.text.len(),
-            TripleClickSelection::Row(row) => {
+            // The line between hard line breaks: all of a paragraph
+            // without them.
+            TripleClickSelection::Paragraph => line_range_at(&run.text, offset),
+            // From the start of the line's first row to the end of its last.
+            TripleClickSelection::Rows(rows) => {
+                let bounds = rows.bounds;
                 return Some((
-                    caret_line_box(row.origin, row.size.height),
-                    caret_line_box(row.top_right(), row.size.height),
+                    caret_line_box(bounds.origin, rows.first_row_height),
+                    caret_line_box(
+                        point(bounds.right(), bounds.bottom() - rows.last_row_height),
+                        rows.last_row_height,
+                    ),
                 ));
             }
         },
@@ -2778,8 +2814,10 @@ impl WindowSelectionState {
         if GlobalState::is_text_selection_suppressed(cx) {
             return None;
         }
+        // Beside a participant's text, as on its blank space, the clicks
+        // still select its nearest word or line.
         let hit = self.endpoint(position, Some(window), None, cx);
-        if !hit.inside_text {
+        if !hit.inside {
             return None;
         }
         let participant = hit.participant?.upgrade()?;
@@ -4968,7 +5006,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn triple_click_beside_a_short_line_selects_that_line(cx: &mut TestAppContext) {
+    fn multi_clicks_beside_a_short_line_select_its_last_word_or_the_line(cx: &mut TestAppContext) {
         let (text, layout) = laid_out_runs(&["a long first line\nend"], cx)
             .pop()
             .unwrap();
@@ -4985,8 +5023,18 @@ mod tests {
             std::slice::from_ref(&run),
         );
         assert_eq!(states.ranges(), &[Some(18..21)]);
-        // Two clicks beside the text still select nothing.
-        assert!(carets_for_multi_click(&[run], beside, 2).is_none());
+        // Two clicks beside the text select the word that ends its line, as
+        // in a browser; so do two below the run, beside its last line.
+        let below = point(beside.x, run.bounds.bottom() + px(12.));
+        for at in [beside, below] {
+            let (anchor, cursor) =
+                carets_for_multi_click(std::slice::from_ref(&run), at, 2).unwrap();
+            let states = project_ranges(
+                Some(plain_snapshot(anchor.origin, cursor.origin)),
+                std::slice::from_ref(&run),
+            );
+            assert_eq!(states.ranges(), &[Some(18..21)], "{at:?}");
+        }
     }
 
     #[gpui::test]

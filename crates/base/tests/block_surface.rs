@@ -14,8 +14,8 @@ use gpui::{prelude::*, *};
 use gpui_base::{
     TextSelection, TextSelectionLayer,
     text::{
-        MarkdownExtensions, MarkdownNode, RangeHighlight, SelectionFormat, TextView, TextViewState,
-        markdown_ast::Node,
+        MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+        SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
     },
 };
 use std::ops::Range;
@@ -82,6 +82,7 @@ struct Root {
     scrollable: bool,
     format: SelectionFormat,
     extensions: MarkdownExtensions,
+    style: Option<TextViewStyle>,
 }
 
 impl Render for Root {
@@ -96,7 +97,8 @@ impl Render for Root {
                 TextView::new(&self.view)
                     .scrollable(self.scrollable)
                     .selection_format(self.format)
-                    .markdown_extensions(self.extensions.clone()),
+                    .markdown_extensions(self.extensions.clone())
+                    .when_some(self.style.clone(), |view, style| view.style(style)),
             )
     }
 }
@@ -128,6 +130,28 @@ fn open<'a>(
         scrollable,
         format,
         extensions,
+        style: None,
+    });
+    let view = root.read_with(cx, |root, _| root.view.clone());
+    settle(cx);
+    Doc { root, view, cx }
+}
+
+fn open_styled<'a>(
+    source: &str,
+    extensions: MarkdownExtensions,
+    style: TextViewStyle,
+    cx: &'a mut TestAppContext,
+) -> Doc<'a> {
+    cx.update(gpui_base::init);
+    let (root, cx) = cx.add_window_view(|_, cx| Root {
+        view: cx.new(|cx| TextViewState::markdown(source, cx).selectable(true)),
+        width: WIDTH,
+        height: 600.,
+        scrollable: true,
+        format: SelectionFormat::Plain,
+        extensions,
+        style: Some(style),
     });
     let view = root.read_with(cx, |root, _| root.view.clone());
     settle(cx);
@@ -380,13 +404,17 @@ fn a_source_copy_quotes_the_selection_under_the_marker(cx: &mut TestAppContext) 
             };
             for (from, to, copied) in [
                 ("mid", "mid", in_one_block),
-                ("first", "last", "> [!summary]\n> first *em*\n> mid\n> last"),
+                (
+                    "first",
+                    "last",
+                    "> [!summary]\n> first *em*\n>\n> mid\n>\n> last",
+                ),
                 (
                     "before",
                     "last",
-                    "before\n\n> [!summary]\n> first *em*\n> mid\n> last",
+                    "before\n\n> [!summary]\n> first *em*\n>\n> mid\n>\n> last",
                 ),
-                ("mid", "after", "> [!summary]\n> mid\n> last\n\nafter"),
+                ("mid", "after", "> [!summary]\n> mid\n>\n> last\n\nafter"),
                 ("before", "after", &source),
             ] {
                 assert_eq!(
@@ -543,6 +571,77 @@ fn a_reveal_shows_a_custom_block_inside_a_surface_and_settles(cx: &mut TestAppCo
         assert!(shown, "{card:?} in {viewport:?}");
         drop(doc);
     }
+}
+
+fn empty_block(node: &Node) -> Option<MarkdownNode> {
+    let Node::Html(html) = node else {
+        return None;
+    };
+    (html.value.as_str() == "<Empty />").then(|| MarkdownNode::new("empty", ()))
+}
+
+/// Renders `<Empty />` as nothing and `<Box />` as a 40px box.
+struct BlocksPlugin;
+
+impl MarkdownPlugin for BlocksPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "empty"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        empty_block(node).or_else(|| {
+            let Node::Html(html) = node else {
+                return None;
+            };
+            (html.value.as_str() == "<Box />").then(|| MarkdownNode::new("empty", 40.0f32))
+        })
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let height = node.data::<f32>().copied().unwrap_or(0.);
+        div().h(px(height))
+    }
+}
+
+#[gpui::test]
+fn a_custom_block_that_draws_nothing_takes_no_gap(cx: &mut TestAppContext) {
+    let mut doc = open(
+        "before\n\n<Empty />\n\nafter",
+        tall(true, SelectionFormat::Plain),
+        MarkdownExtensions::default().plugin(BlocksPlugin),
+        cx,
+    );
+    assert_eq!(doc.row_height(1), px(0.));
+}
+
+#[gpui::test]
+fn a_block_style_sets_the_space_around_a_custom_block(cx: &mut TestAppContext) {
+    let source = "before\n\n<Box />\n\nafter";
+    let mut doc = open(
+        source,
+        tall(true, SelectionFormat::Plain),
+        MarkdownExtensions::default().plugin(BlocksPlugin),
+        cx,
+    );
+    assert_eq!(
+        doc.row_height(1),
+        px(52.),
+        "40px box and the 12px paragraph gap"
+    );
+    drop(doc);
+
+    let mut doc = open_styled(
+        source,
+        MarkdownExtensions::default().plugin(BlocksPlugin),
+        TextViewStyle::default()
+            .with_block_style("empty", StyleRefinement::default().pb_0().pt(px(4.))),
+        cx,
+    );
+    assert_eq!(doc.row_height(1), px(44.));
 }
 
 // Height.

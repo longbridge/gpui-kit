@@ -152,6 +152,21 @@ impl WrapMap {
         self.wrapper.set_wrap_width(wrap_width, cx);
     }
 
+    /// See [`TextWrapper::begin_wrap_width`].
+    pub(super) fn begin_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
+        self.wrapper.begin_wrap_width(wrap_width, cx);
+    }
+
+    /// See [`TextWrapper::wrap_stale_rows`].
+    pub(super) fn wrap_stale_rows(
+        &mut self,
+        rows: Range<usize>,
+        deadline: Option<web_time::Instant>,
+        cx: &mut App,
+    ) -> usize {
+        self.wrapper.wrap_stale_rows(rows, deadline, cx)
+    }
+
     /// Set the wrapping indent mode for continuation lines.
     pub(super) fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
         self.wrapper.set_wrapping_indent(wrapping_indent, cx);
@@ -190,7 +205,7 @@ impl WrapMap {
 
     /// Get the line item by buffer row index.
     #[inline]
-    pub(crate) fn line(&self, row: usize) -> Option<&LineItem> {
+    pub(crate) fn line(&self, row: usize) -> Option<std::borrow::Cow<'_, LineItem>> {
         self.wrapper.line(row)
     }
 

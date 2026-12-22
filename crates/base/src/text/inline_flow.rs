@@ -26,7 +26,7 @@ use super::{
     },
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
-    range_highlight::RevealAt,
+    range_highlight::{RangePaint, RevealAt},
 };
 
 const IMAGE_LEN: usize = 1;
@@ -68,7 +68,7 @@ pub(super) enum InlineFlowItem {
         highlights: Arc<[(Range<usize>, InlineHighlight)]>,
         /// Range highlight backgrounds, in this item's byte space. They are
         /// only painted, so unlike `highlights` they take no part in layout.
-        backgrounds: Vec<(Range<usize>, Hsla)>,
+        backgrounds: Vec<(Range<usize>, RangePaint)>,
         /// The start of a pending reveal, when it is in this item.
         reveal: Option<RevealAt>,
     },
@@ -237,10 +237,13 @@ enum PositionedFragment {
     },
 }
 
-/// The union of the flow's rows, in window coordinates, spanning the flow's
-/// width, with the heights of its first and last rows.
-fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> ParagraphRows {
-    let rows = fragments.iter().filter_map(|fragment| match fragment {
+/// The union of the rows of `fragments`, in window coordinates, spanning
+/// the flow's width, with the heights of the first and last rows.
+fn paragraph_rows<'a>(
+    fragments: impl IntoIterator<Item = &'a PositionedFragment>,
+    bounds: Bounds<Pixels>,
+) -> ParagraphRows {
+    let rows = fragments.into_iter().filter_map(|fragment| match fragment {
         PositionedFragment::Object {
             selection_bounds, ..
         }
@@ -270,6 +273,64 @@ fn paragraph_rows(fragments: &[PositionedFragment], bounds: Bounds<Pixels>) -> P
         first_row_height: first.size.height,
         last_row_height: last.size.height,
     }
+}
+
+/// The rows a triple click selects for each of `fragments`: those of the
+/// line between hard breaks it is laid out on, across every piece (text,
+/// code, links, emphasis, objects) on them, as a browser selects a line
+/// that ends at a `<br>`.
+fn line_rows_of_fragments(
+    items: &[InlineFlowItem],
+    fragments: &[PositionedFragment],
+    bounds: Bounds<Pixels>,
+) -> Vec<ParagraphRows> {
+    let mut starts = Vec::with_capacity(items.len());
+    let mut breaks = Vec::new();
+    let mut at = 0;
+    for item in items {
+        starts.push(at);
+        match item {
+            InlineFlowItem::Text { text, .. } => {
+                breaks.extend(text.match_indices('\n').map(|(ix, _)| at + ix));
+                at += text.len();
+            }
+            InlineFlowItem::Object { .. } | InlineFlowItem::Image { .. } => at += IMAGE_LEN,
+        }
+    }
+    let lines = fragments
+        .iter()
+        .map(|fragment| {
+            let offset = match fragment {
+                PositionedFragment::Text {
+                    item_ix,
+                    source_range,
+                    ..
+                } => starts[*item_ix] + source_range.start,
+                PositionedFragment::Object { item_ix, .. }
+                | PositionedFragment::Image { item_ix, .. } => starts[*item_ix],
+            };
+            breaks.partition_point(|newline| *newline < offset)
+        })
+        .collect::<Vec<_>>();
+    if breaks.is_empty() {
+        return vec![paragraph_rows(fragments, bounds); fragments.len()];
+    }
+    let mut rows_of_line = vec![None; breaks.len() + 1];
+    lines
+        .iter()
+        .map(|&line| {
+            *rows_of_line[line].get_or_insert_with(|| {
+                paragraph_rows(
+                    fragments
+                        .iter()
+                        .zip(&lines)
+                        .filter(|(_, other)| **other == line)
+                        .map(|(fragment, _)| fragment),
+                    bounds,
+                )
+            })
+        })
+        .collect()
 }
 
 enum MeasureItem {
@@ -631,9 +692,10 @@ impl Element for InlineFlow {
             overlays
         };
 
-        // A triple click anywhere in the flow selects the whole paragraph,
-        // every row of it, as it does in a paragraph of plain text.
-        let paragraph_rows = paragraph_rows(&layout.fragments, bounds);
+        // A triple click anywhere in the flow selects the line between hard
+        // breaks it lands on, every row of it, as it does in a paragraph of
+        // plain text: the whole paragraph when it has no hard break.
+        let line_rows = line_rows_of_fragments(&self.items, &layout.fragments, bounds);
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
             let flow_origin = bounds.origin
@@ -669,7 +731,7 @@ impl Element for InlineFlow {
                         (**object).clone(),
                         selected.clone(),
                         Bounds::new(flow_origin + selection_bounds.origin, selection_bounds.size),
-                        paragraph_rows,
+                        line_rows[fragment_ix],
                     )
                     .link(link.clone(), self.link_click_handler.clone())
                     .into_any_element();
@@ -760,7 +822,7 @@ impl Element for InlineFlow {
                             point(bounds.left(), bounds.top() + selection_bounds.top()),
                             size(bounds.size.width, selection_bounds.size.height),
                         ))
-                        .paragraph_rows(paragraph_rows)
+                        .paragraph_rows(line_rows[fragment_ix])
                         .paint_origin(flow_origin + origin + point(insets.left, insets.top))
                         .into_any_element();
                     // The `Inline` is its own layout root, with no box around
@@ -1064,12 +1126,7 @@ fn prepare_objects(
                 style,
             } => {
                 let style = text_style.clone().highlight(*style);
-                let context = super::InlineRenderContext::new(
-                    style.clone(),
-                    style.font_size.to_pixels(window.rem_size()),
-                    style.line_height_in_pixels(window.rem_size()),
-                    window.rem_size(),
-                );
+                let context = super::InlineRenderContext::new(style.clone(), window.rem_size());
                 // Must be the id `InlineObject` paints under: GPUI asserts a
                 // stateful child (a plugin's HoverCard) sees the same id path
                 // in request_layout as in prepaint, and the element is laid
@@ -1197,6 +1254,9 @@ fn layout_measured_flow(
     for line_range in line_ranges {
         let mut line_fragments = Vec::new();
         let mut line_width = Pixels::ZERO;
+        // The width of the line's trailing spaces, left out of `line_width`
+        // so that `text_align` places the line by its visible text.
+        let mut trailing_width = Pixels::ZERO;
         let mut line_ascent = body_baseline;
         let mut line_descent = line_height - body_baseline;
         // `top` and `bottom` images align with the whole line box, which is
@@ -1265,13 +1325,15 @@ fn layout_measured_flow(
                         line_descent =
                             line_descent.max(glyph_size.height - baseline - body_overflow_below);
                         let trailing = subtext.len() - subtext.trim_end_matches(' ').len();
-                        line_width += if trailing > 0 && item_start + end == line_range.end {
-                            shaped_line.x_for_index(subtext.len() - trailing)
+                        if trailing > 0 && item_start + end == line_range.end {
+                            let visible = shaped_line.x_for_index(subtext.len() - trailing)
                                 + insets.left
-                                + insets.right
+                                + insets.right;
+                            line_width += visible;
+                            trailing_width = width - visible;
                         } else {
-                            width
-                        };
+                            line_width += width;
+                        }
                         line_fragments.push(LineFragmentLayout {
                             item_ix,
                             kind: LineFragmentKind::Text {
@@ -1434,7 +1496,13 @@ fn layout_measured_flow(
             fragments.push(positioned);
         }
 
-        max_width = max_width.max(line_width);
+        // `line_ranges` counts trailing spaces when it fits a line, so the flow
+        // keeps room for them: laid out again at the width it measured, it
+        // wraps the same. Spaces that hang past the wrap width take no room.
+        let full_width = line_width + trailing_width;
+        max_width = max_width
+            .max(line_width)
+            .max(wrap_width.map_or(full_width, |wrap_width| full_width.min(wrap_width)));
         y += line_ascent + line_descent;
     }
 
@@ -3454,6 +3522,50 @@ mod tests {
             assert_eq!(rows.pop().as_deref(), Some("▣"), "at {width:?}");
             if rows != plain {
                 differ.push((width, rows, plain));
+            }
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
+    }
+
+    /// A box that shrinks to its text lays the flow out again at the width it
+    /// measured, which has to wrap the same way.
+    #[test]
+    fn a_flow_wraps_the_same_at_the_width_it_measured() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
+        use gpui::{Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(10.)),
+            ..Default::default()
+        };
+        let mut differ = Vec::new();
+        for text in ["aaaa bbbb cc", "aaaa bbbb  cc", "aaaa bbbb \ncc"] {
+            let items = vec![MeasureItem::Text {
+                text: SharedString::from(text),
+                links: Arc::default(),
+                highlights: Arc::default(),
+            }];
+            let widths = (20..=80).map(|width| Some(px(width as f32)));
+            for width in widths.chain([None]) {
+                let (first, again) = with_kerning(0., || {
+                    window.update(|_, window, cx| {
+                        let first = layout_flow(&items, &[None], &style, width, window, cx);
+                        let shrunk = Some(first.size.width);
+                        let again = layout_flow(&items, &[None], &style, shrunk, window, cx);
+                        (first, again)
+                    })
+                });
+                if row_texts(&first) != row_texts(&again) {
+                    differ.push((
+                        width,
+                        first.size.width,
+                        row_texts(&first),
+                        row_texts(&again),
+                    ));
+                }
             }
         }
         assert!(differ.is_empty(), "{differ:#?}");

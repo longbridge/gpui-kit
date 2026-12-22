@@ -210,19 +210,27 @@ impl WebView {
             match NativeWebViewSurface::new(window, cx) {
                 Ok(surface) => {
                     let webview = builder.build_as_child(&surface.parent()?)?;
+                    linux::disable_feedback_sounds(&webview);
                     let mut this = Self::new(webview, window, cx);
+                    linux::detach_when_window_closes(&this.webview, window, cx);
                     this.composition = Some(surface);
                     return Ok(this);
                 }
                 Err(error) => log::warn!("WebView composition unavailable: {error:#}"),
             }
 
-            builder.build_as_child(&parent)?
+            let webview = builder.build_as_child(&parent)?;
+            linux::disable_feedback_sounds(&webview);
+            webview
         };
         #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(&*window)?;
 
-        Ok(Self::new(webview, window, cx))
+        let this = Self::new(webview, window, cx);
+        // Without a composition surface the view is a direct child of the GPUI window.
+        #[cfg(all(feature = "gpui-fast", target_os = "linux"))]
+        linux::detach_when_window_closes(&this.webview, window, cx);
+        Ok(this)
     }
 
     /// Set window-relative bounds, including offscreen loading bounds.

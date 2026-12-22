@@ -82,7 +82,12 @@ impl<'a> Context<'a> {
                 siblings
                     .iter()
                     .rev()
-                    .find_map(Self::is_block_element)
+                    .find_map(|node| match &node.data {
+                        // A space the text ends with is already accounted
+                        // for by `preceding_whitespace`.
+                        NodeData::Text { contents } => (!is_whitespace(contents)).then_some(false),
+                        _ => Self::is_block_element(node),
+                    })
                     .unwrap_or_else(|| self.parent_trim_left())
             },
         )
@@ -93,12 +98,23 @@ impl<'a> Context<'a> {
     }
 
     fn trim_right(&self) -> bool {
-        self.right.map_or(true, |siblings| {
-            siblings
-                .iter()
-                .find_map(Self::is_block_element)
-                .unwrap_or(true)
-        })
+        self.right
+            .into_iter()
+            .flatten()
+            .find_map(|node| match &node.data {
+                // Of two spaces in a row, the later one stays.
+                NodeData::Text { contents } => contents
+                    .borrow()
+                    .chars()
+                    .next()
+                    .map(|first| first.is_ascii_whitespace()),
+                _ => Self::is_block_element(node),
+            })
+            .unwrap_or_else(|| {
+                // The last text of an inline element goes on into what
+                // follows the element.
+                is_block_element(self.parent) || self.parent_context.is_none_or(Context::trim_right)
+            })
     }
 
     fn is_block_element(node: &Rc<Node>) -> Option<bool> {

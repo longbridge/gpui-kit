@@ -645,7 +645,7 @@ impl CarouselState {
         self.schedule_ignored_scroll_recovery(cx);
     }
 
-    /// Applies one mouse-wheel notch.  Line deltas carry no touch phases, so
+    /// Applies one discrete wheel step. These events carry no touch phases, so
     /// the events within one quiet period form a burst that the first event
     /// assigns: a step keeps the whole burst here, while a burst that cannot
     /// step belongs to an ancestor scroller.

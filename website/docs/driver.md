@@ -118,6 +118,23 @@ The socket is created with mode `0600`. An existing socket at the path is
 replaced; any other file there stops the driver from starting. The socket is
 removed when the application quits.
 
+On Windows the same variable serves a named pipe instead: `socket:C:\tmp\app.sock`
+listens on `\\.\pipe\C:/tmp/app.sock`, the path with every `\` replaced by `/`.
+The pipe grants the current user and nobody else, refuses a name another
+process already serves, rejects remote clients, and leaves no file at the
+path. One connection is served at a time, as on Unix. Unlike a Unix socket, the pipe
+has a single instance: a second client is refused with a busy error until the
+first connection ends, so it has to wait and retry. Connect with any named
+pipe client, for example:
+
+```powershell
+$pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "C:/tmp/app.sock", "InOut")
+$pipe.Connect()
+$out = [System.IO.StreamWriter]::new($pipe); $out.AutoFlush = $true
+$out.WriteLine("windows")
+[System.IO.StreamReader]::new($pipe).ReadLine()
+```
+
 ## Commands
 
 The command set is unstable: commands and replies may change in any release
@@ -239,8 +256,8 @@ windows that call it, but they can still be queried and captured.
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | Input, `find`, windows | Yes | Yes | Yes |
-| Screenshots and recordings | Yes (Metal) | Yes (WGPU) | No |
-| `socket:` transport | Yes | Yes | No; use `stdin` |
+| Screenshots and recordings | Yes (Metal) | Yes (WGPU) | Yes (Direct3D 11) |
+| `socket:` transport | Yes | Yes | Yes (named pipe) |
 | Keeping the application in the background | Yes | No | No |
 
 ## Limitations

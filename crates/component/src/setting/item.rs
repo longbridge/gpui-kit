@@ -230,6 +230,9 @@ impl SettingItem {
     }
 
     pub(crate) fn is_match(&self, query: &str, cx: &App) -> bool {
+        // Spaces around the query are not part of what is searched for, as
+        // in the list and command searches.
+        let query = query.trim();
         match self {
             SettingItem::Item {
                 title,

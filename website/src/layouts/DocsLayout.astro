@@ -6,7 +6,7 @@ import SiteFooter from '../components/SiteFooter.astro';
 import DocsLicense from '../components/DocsLicense.astro';
 import Toc from '../components/Toc.astro';
 import type { Heading } from '../components/Toc.astro';
-import type { SidebarItem } from '../lib/sidebar';
+import { adjacentSidebarItems, type SidebarItem } from '../lib/sidebar';
 import { fetchStarCount } from '../lib/github';
 import { SITE_URL } from '../lib/site';
 import { currentVersionPath } from '../lib/versions';
@@ -24,6 +24,7 @@ const { title, description, lang = 'en', sidebar = [], headings = [], frontmatte
 const hasSidebar = sidebar.length > 0;
 const pathname = Astro.url.pathname;
 const base = import.meta.env.BASE_URL;
+const { prev, next } = hasSidebar ? adjacentSidebarItems(sidebar, pathname) : {};
 
 const canonical = `${SITE_URL}${pathname}`;
 const contentPath = currentVersionPath(pathname, base);
@@ -73,6 +74,22 @@ const structuredData = [
       <article class="doc-content" data-pagefind-body>
         <slot />
       </article>
+      {hasSidebar && (prev || next) && (
+        <nav class="doc-prev-next" aria-label={isZh ? '页面导航' : 'Page navigation'}>
+          {prev && prev.link && (
+            <a class="doc-pager doc-pager--prev" href={prev.link}>
+              <span class="doc-pager__label">{isZh ? '上一篇' : 'Previous'}</span>
+              <span class="doc-pager__title">{prev.text}</span>
+            </a>
+          )}
+          {next && next.link && (
+            <a class="doc-pager doc-pager--next" href={next.link}>
+              <span class="doc-pager__label">{isZh ? '下一篇' : 'Next'}</span>
+              <span class="doc-pager__title">{next.text}</span>
+            </a>
+          )}
+        </nav>
+      )}
       {isDocumentationPage && <DocsLicense lang={lang} sourceUrl={canonical} />}
     </main>
 

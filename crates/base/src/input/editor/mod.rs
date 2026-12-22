@@ -131,6 +131,7 @@ impl InputModeKind for EditorMode {
 
     fn reset_annotations(state: &mut InputBaseState<Self>) {
         state.extras.hover_popover = None;
+        state.reset_signature_help();
         state.extras.decorations.clear();
         state.extras.range_decorations.clear();
         state.extras.gutter_decorations.clear();
@@ -185,6 +186,14 @@ impl InputModeKind for EditorMode {
         state.extras.lsp.update(&text, window, cx);
     }
 
+    fn accept_completion_menu(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.accept_completion_menu(window, cx)
+    }
+
     fn accept_inline_completion(
         state: &mut InputBaseState<Self>,
         window: &mut Window,
@@ -222,6 +231,7 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.handle_completion_trigger(range, text, window, cx);
+        state.handle_signature_help_trigger(text, window, cx);
     }
 
     fn clear_inline_completion(
@@ -239,6 +249,10 @@ impl InputModeKind for EditorMode {
         // The popover belongs to the text and caret it was asked about, so the
         // edits, caret moves and blur that close the menus close it too.
         state.dismiss_hover_popover(cx);
+        // Signature help belongs to the call being typed instead: it asks the
+        // provider again once the change is done, and closes when the answer
+        // is empty or the editor lost focus.
+        state.schedule_signature_help_refresh(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -251,7 +265,19 @@ impl InputModeKind for EditorMode {
         window: &mut Window,
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) -> bool {
-        state.handle_action_for_context_menu(action, window, cx)
+        if state.handle_action_for_context_menu(action.boxed_clone(), window, cx) {
+            return true;
+        }
+        // With no menu to take it, Up/Down and the signature navigation actions
+        // switch overloads while the help offers more than one.
+        if action.partial_eq(&super::MoveUp) || action.partial_eq(&super::SignatureHelpPrevious) {
+            return state.signature_help_previous(cx);
+        }
+        if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SignatureHelpNext) {
+            return state.signature_help_next(cx);
+        }
+        // With no menu or overloads to take it, Escape closes signature help.
+        action.partial_eq(&super::Escape) && state.escape_signature_help(cx)
     }
 
     fn on_hover_definition(
@@ -312,6 +338,11 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_show_signature_help))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_signature_help_next))
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
+            )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
     }
 }

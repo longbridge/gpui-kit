@@ -217,6 +217,8 @@ Input::new(&input).context_menu(|menu, window, cx| {
 })
 ```
 
+按 Shift+F10 也会从键盘打开同一个菜单，位置在光标下方，并保留选区。
+
 在选区外右键会把光标移到点击位置；在选区内右键会保留选区和光标。要处理指针下的文字（例如拼写建议菜单），读取 `context_menu_offset()`：
 
 ```rust

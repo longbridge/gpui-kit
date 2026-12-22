@@ -63,8 +63,11 @@ impl NativePath {
         commands: Vec<SpecOp>,
         style: StyleRefinement,
     ) -> Self {
+        // Each `dash_array` call replaces the one before, as on GPUI's
+        // `PathBuilder`, so the last call decides the pattern.
         let dash_array = commands
             .iter()
+            .rev()
             .find_map(|op| match op {
                 SpecOp::Method("dash_array", args) => Some(
                     args.iter()
@@ -183,5 +186,50 @@ impl Element for NativePath {
                 window.paint_path(path, background);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::px;
+    use smallvec::SmallVec;
+
+    use super::NativePath;
+    use crate::{
+        spec::{BackgroundKind, BackgroundSpec, SpecOp},
+        value::Bridged,
+    };
+
+    fn dash_array(values: &[f64]) -> SpecOp {
+        SpecOp::Method(
+            "dash_array",
+            values
+                .iter()
+                .copied()
+                .map(Bridged::Number)
+                .collect::<SmallVec<_>>(),
+        )
+    }
+
+    fn stroke(commands: Vec<SpecOp>) -> NativePath {
+        let background = BackgroundSpec {
+            kind: BackgroundKind::Solid {
+                color: "#000000".into(),
+            },
+            opacity: 1.,
+        };
+        NativePath::new(false, background, 1., commands, Default::default())
+    }
+
+    #[test]
+    fn the_last_dash_array_call_wins() {
+        let path = stroke(vec![dash_array(&[1., 1.]), dash_array(&[8., 4.])]);
+        assert_eq!(path.dash_array, vec![px(8.), px(4.)]);
+
+        // An empty array after a dash makes the stroke solid again.
+        let path = stroke(vec![dash_array(&[4., 2.]), dash_array(&[])]);
+        assert!(path.dash_array.is_empty());
+
+        assert!(stroke(vec![]).dash_array.is_empty());
     }
 }

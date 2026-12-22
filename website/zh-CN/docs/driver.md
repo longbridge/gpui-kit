@@ -82,6 +82,18 @@ printf 'windows\nscreenshot /tmp/now.png\n' | nc -U /tmp/app.sock
 
 socket 文件权限为 `0600`。路径上已有 socket 时会被替换；若是其他文件，driver 不会启动。应用退出时删除 socket。
 
+在 Windows 上，同一个变量改为监听 named pipe：`socket:C:\tmp\app.sock` 监听 `\\.\pipe\C:/tmp/app.sock`，
+即把路径中每个 `\` 换成 `/`。该管道只授权当前用户，拒绝其他进程已占用的名字，拒绝远程客户端，也不在该路径上创建或删除文件。
+与 Unix 一样，同一时间只服务一个连接。不同于 Unix socket，管道只有一个实例：第一个连接结束前，第二个客户端会被拒绝（busy），需要等待后重试。用任意 named pipe 客户端连接即可，例如：
+
+```powershell
+$pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "C:/tmp/app.sock", "InOut")
+$pipe.Connect()
+$out = [System.IO.StreamWriter]::new($pipe); $out.AutoFlush = $true
+$out.WriteLine("windows")
+[System.IO.StreamReader]::new($pipe).ReadLine()
+```
+
 ## 命令
 
 命令集尚不稳定：driver 成熟之前，命令和回复格式可能在任何版本中变化。
@@ -162,8 +174,8 @@ gpui_kit::open_window(options, cx, |window, cx| {
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | 输入、`find`、窗口 | 支持 | 支持 | 支持 |
-| 截图和录像 | 支持（Metal） | 支持（WGPU） | 不支持 |
-| `socket:` 传输 | 支持 | 支持 | 不支持，请用 `stdin` |
+| 截图和录像 | 支持（Metal） | 支持（WGPU） | 支持（Direct3D 11） |
+| `socket:` 传输 | 支持 | 支持 | 支持（named pipe） |
 | 让应用保持在后台 | 支持 | 不支持 | 不支持 |
 
 ## 已知局限

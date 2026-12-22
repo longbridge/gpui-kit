@@ -277,6 +277,7 @@ pub struct ToggleGroup {
     segmented: bool,
     single: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     items: Vec<Toggle>,
     on_click: Option<Rc<dyn Fn(&Vec<bool>, &mut Window, &mut App) + 'static>>,
 }
@@ -293,6 +294,7 @@ impl ToggleGroup {
             segmented: false,
             single: false,
             accessibility_label: None,
+            accessibility_id: None,
             items: Vec::new(),
             on_click: None,
         }
@@ -352,6 +354,12 @@ impl ToggleGroup {
         self.accessibility_label = Some(label.into());
         self
     }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
+    }
 }
 
 impl Sizable for ToggleGroup {
@@ -405,6 +413,7 @@ impl RenderOnce for ToggleGroup {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // Each item owns its click, so the group itself listens for none.
             .child(
                 crate::h_flex()

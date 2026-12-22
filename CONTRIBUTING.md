@@ -55,6 +55,13 @@ the docs. Say what each item is for in one line; a name alone is not enough.
 The reviewer should be able to judge the API from the description without
 reading the diff.
 
+For each new item, also say which existing API it extends or why none can, the
+words it shares with sibling components, and two or three mature projects that
+do the same. Reviewers judge the shape first, against
+[Public API design](website/docs/coding-guides.md#public-api-design): an API
+that adds several concepts for one need, or a mode enum for a one-bit behavior,
+is sent back even when it works.
+
 Changes to existing public items go under `## Breaking Changes` with a `diff`
 block showing the old and the new usage, even when the old form still
 compiles. Additive changes are not breaking, but they are still listed.
@@ -163,6 +170,7 @@ fixed or, for the exceptions above, documented in the release notes.
 Before you start to write code, please read the existing code to follow the same coding style and code organization.
 
 - Inspired by existing code or refer to macOS/Windows controls API design to name your functions, properties, structs etc.
+- When writing or revising documentation in `website/`, follow the [Documentation Guide](docs/DOCUMENTATION.md) so pages stay scannable for humans and structured for AI agents, and update both `en` and `zh-CN` versions together.
 
 ## Development and Testing
 

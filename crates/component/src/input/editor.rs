@@ -28,6 +28,7 @@ pub struct Editor {
     tab_index: isize,
     role: RoleOverride,
     aria_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 
     /// An optional context menu builder to allow a custom context menu.
     ///
@@ -52,6 +53,7 @@ impl Editor {
             tab_index: 0,
             role: RoleOverride::default(),
             aria_label: None,
+            accessibility_id: None,
             context_menu_builder: None,
             paste_handler: None,
         }
@@ -107,6 +109,12 @@ impl Editor {
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -178,6 +186,7 @@ impl RenderOnce for Editor {
             .role(self.role)
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.context_menu_builder, |this, build| {
                 this.context_menu(move |menu, window, cx| build(menu, window, cx))
             })
@@ -944,6 +953,92 @@ mod tests {
         on_line_number.extend(defaults.iter().cloned());
         assert_eq!(opened[0], on_line_number);
         assert_eq!(opened[1], defaults);
+    }
+
+    #[gpui::test]
+    fn shift_f10_opens_the_context_menu_at_the_caret(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let opened: Rc<std::cell::RefCell<Vec<_>>> = Default::default();
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value("one\ntwo\nthree"));
+            editor = Some(state.clone());
+            MenuHarness {
+                state,
+                opened: opened.clone(),
+            }
+        });
+        let editor = editor.unwrap();
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.set_selected_range(4..7, cx);
+            })
+        });
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+
+        let opened = opened.borrow();
+        assert_eq!(opened.len(), 1, "Shift+F10 opens the editor's own menu");
+        assert!(opened[0].contains(&Some("Copy".into())), "{:?}", opened[0]);
+        cx.read(|cx| {
+            let state = editor.read(cx);
+            assert_eq!(
+                state.selected_range(),
+                4..7,
+                "the selection stays for Cut and Copy"
+            );
+            assert_eq!(state.context_menu_offset(), Some(7));
+        });
+    }
+
+    struct OuterMenuHarness {
+        state: Entity<EditorState>,
+        outer: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for OuterMenuHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::menu::ContextMenuExt as _;
+            let outer = self.outer.clone();
+            div()
+                .id("outer")
+                .size_full()
+                .context_menu(move |menu, _, _| {
+                    outer.set(outer.get() + 1);
+                    menu.menu("Outer", Box::new(SelectAll))
+                })
+                .child(Editor::new(&self.state))
+        }
+    }
+
+    #[gpui::test]
+    fn shift_f10_reaches_an_enclosing_menu_when_the_editor_has_none(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let outer: Rc<std::cell::Cell<usize>> = Default::default();
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .default_value("one")
+                    .context_menu(false)
+            });
+            editor = Some(state.clone());
+            OuterMenuHarness {
+                state,
+                outer: outer.clone(),
+            }
+        });
+        let editor = editor.unwrap();
+        cx.update(|window, cx| editor.update(cx, |state, cx| state.focus(window, cx)));
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+
+        assert_eq!(outer.get(), 1);
     }
 
     #[gpui::test]

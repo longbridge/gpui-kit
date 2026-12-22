@@ -19,6 +19,7 @@ pub(crate) struct CommandOptions {
     pub(crate) style: StyleRefinement,
     pub(crate) placeholder: Option<SharedString>,
     pub(crate) aria_label: Option<SharedString>,
+    pub(crate) accessibility_id: Option<SharedString>,
     pub(crate) empty: Option<Rc<CommandSlot>>,
     pub(crate) max_h: DefiniteLength,
     pub(crate) scroll_bounce: Option<bool>,
@@ -34,6 +35,7 @@ impl Default for CommandOptions {
             style: StyleRefinement::default(),
             placeholder: None,
             aria_label: None,
+            accessibility_id: None,
             empty: None,
             max_h: rems(18.75).into(),
             scroll_bounce: None,
@@ -201,6 +203,12 @@ impl Command {
     /// Has no effect when [`Self::searchable`] is `false`.
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.options.aria_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.options.accessibility_id = Some(id.into());
         self
     }
 

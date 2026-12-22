@@ -343,11 +343,13 @@ mod tests {
             let mut node = accesskit::Node::new(Role::Table);
             Table::new("positions")
                 .accessibility_label("Open positions")
+                .accessibility_id("portfolio.positions")
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut node);
 
             assert_eq!(node.label(), Some("Open positions"));
+            assert_eq!(node.author_id(), Some("portfolio.positions"));
         });
     }
 

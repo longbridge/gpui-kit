@@ -9,7 +9,7 @@ exclude = ["examples/"]
 repository = "https://github.com/longbridge/gpui-kit"
 homepage = "https://gpui-kit.com"
 documentation = "https://docs.rs/gpui-base"
-version = "1.0.0"
+version = "1.1.0"
 publish = true
 edition.workspace = true
 
@@ -22,6 +22,10 @@ harness = false
 
 [[bench]]
 name = "text_view_scroll"
+harness = false
+
+[[bench]]
+name = "selection"
 harness = false
 
 [features]
@@ -54,6 +58,7 @@ markup5ever_rcdom = "0.3.0"
 num-traits = "0.2"
 ropey.workspace = true
 regex = "1"
+rustc-hash = "2"
 rust_decimal = { version = "1.37.0", optional = true }
 schemars.workspace = true
 serde.workspace = true
@@ -86,9 +91,11 @@ objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The reduced-motion preference, through the XDG desktop portal's Settings
-# interface. The same version and features `gpui-pre-linux` already pulls in.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+# Read reduced motion through the XDG Settings portal. Match GPUI main and
+# gpui-fast-linux so Fast builds need only one ashpd. On gpui-pre, oo7 0.7.3
+# already pulls in 0.14 and gpui_platform_linux 0.3.0 still needs 0.13.
+# Both engines still use zbus 5 through accesskit_unix and atspi.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings"] }
 
 [dev-dependencies]
 criterion = "0.8"

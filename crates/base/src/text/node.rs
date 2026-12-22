@@ -27,14 +27,14 @@ use crate::{
             foreground_highlights, point_in_text_selection, text_runs, text_size_ranges,
         },
         inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
-        range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
+        range_highlight::{RangeHighlightFrame, RangePaint, RevealAt, RevealRequest},
         stream_fade::{StreamFadeFrame, TextLeafKey},
     },
     theme::ActiveTheme as _,
 };
 
 use super::{
-    SelectionFormat, TextViewStyle,
+    ImageSourceFn, SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -132,6 +132,9 @@ pub enum BlockNode {
 pub struct BlockState {
     // None is unobserved, allowing virtualized copy to include enclosed blocks.
     selection: Arc<Mutex<Option<BlockSelection>>>,
+    /// Whether the plugin drew nothing (zero height) when last laid out. An
+    /// empty block takes no gap below it, like `display: none` in a browser.
+    empty: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,15 @@ enum BlockSelection {
 }
 
 impl BlockState {
+    fn is_empty(&self) -> bool {
+        self.empty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records whether the block drew nothing; returns `true` when that changed.
+    fn set_empty(&self, empty: bool) -> bool {
+        self.empty.swap(empty, std::sync::atomic::Ordering::Relaxed) != empty
+    }
+
     fn selection(&self) -> Option<BlockSelection> {
         self.selection.lock().ok().and_then(|selection| *selection)
     }
@@ -291,6 +303,9 @@ struct CustomBlockElement {
     /// A pending reveal of this block, when it is inside a block surface and
     /// so has no row of its own to scroll to.
     reveal: Option<RevealAt>,
+    /// Records this block's layout so synchronous measurement can tell whether
+    /// a zero-height block has to drop its gap below.
+    measure_sink: Option<Arc<MeasurementSink>>,
 }
 
 impl Element for CustomBlockElement {
@@ -312,7 +327,11 @@ impl Element for CustomBlockElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.content.request_layout(window, cx), ())
+        let layout_id = self.content.request_layout(window, cx);
+        if let Some(sink) = &self.measure_sink {
+            sink.record_layout(self.state.clone(), layout_id);
+        }
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -325,6 +344,11 @@ impl Element for CustomBlockElement {
         cx: &mut App,
     ) {
         self.content.prepaint(window, cx);
+        // The gap below the block is chosen when it renders, so a change in
+        // emptiness is applied on the next frame.
+        if self.state.set_empty(bounds.size.height <= Pixels::ZERO) {
+            window.refresh();
+        }
         if let Some(reveal) = &self.reveal {
             // A list scrolls to its edge, which layout may miss by a fraction of
             // a pixel.
@@ -454,6 +478,41 @@ enum BlockTextKind {
     /// Like `Selected`, but reconstructs Markdown source for the selection
     /// instead of the rendered plain text.
     SelectedSource,
+}
+
+struct MeasuredBlock {
+    layout_id: LayoutId,
+    state: BlockState,
+}
+
+/// Records the custom block layouts of one measurement pass; see
+/// [`MeasurementSink::update_emptiness`].
+#[derive(Default)]
+pub(crate) struct MeasurementSink {
+    layouts: Mutex<Vec<MeasuredBlock>>,
+}
+
+impl MeasurementSink {
+    fn record_layout(&self, state: BlockState, layout_id: LayoutId) {
+        if let Ok(mut layouts) = self.layouts.lock() {
+            layouts.push(MeasuredBlock { layout_id, state });
+        }
+    }
+
+    /// Records on each laid-out block's state whether it drew nothing, and
+    /// answers whether any block's emptiness changed — the next pass lays out
+    /// again with the gaps those blocks now choose.
+    pub(crate) fn update_emptiness(&self, window: &mut Window) -> bool {
+        let Ok(layouts) = self.layouts.lock() else {
+            return false;
+        };
+        let mut changed = false;
+        for block in layouts.iter() {
+            let is_empty = window.layout_bounds(block.layout_id).size.height <= Pixels::ZERO;
+            changed |= block.state.set_empty(is_empty);
+        }
+        changed
+    }
 }
 
 impl BlockNode {
@@ -661,7 +720,7 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -673,7 +732,7 @@ impl BlockNode {
                 }
             }
             BlockNode::Surface { name, children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Quoted under its marker, as a blockquote's selection is
                     // quoted, so that it round-trips as the same surface.
@@ -761,6 +820,21 @@ impl BlockNode {
         }
 
         text
+    }
+
+    /// The text of the blocks inside a quote. Selected source keeps the blank
+    /// line between blocks, without which Markdown joins two paragraphs.
+    fn quoted_children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
+        if !matches!(kind, BlockTextKind::SelectedSource) {
+            return Self::children_text(children, kind);
+        }
+        children
+            .iter()
+            .map(|child| child.text_by_kind(kind))
+            .map(|text| text.trim_end_matches('\n').to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Synchronously clear the selection stored in every inline state.
@@ -1156,16 +1230,11 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
         .lock()
         .map(|state| state.text.clone())
         .unwrap_or_default();
-    // Rekeying creates a new rendered identity. Do not mutate the state of
-    // another AST clone (or carry its transient selection into this instance).
-    *state = Arc::new(Mutex::new(InlineState {
-        text,
-        editor_key: Some(key),
-        selection_rows: None,
-        cleanup_senders: Vec::new(),
-        hovered_link: None,
-        ..Default::default()
-    }));
+    // Rekeying gives this clone a fresh identity without mutating other clones.
+    let mut fresh = InlineState::default();
+    fresh.text = text;
+    fresh.editor_key = Some(key);
+    *state = Arc::new(Mutex::new(fresh));
 }
 
 /// Wrap `text` with the Markdown syntax implied by `mark`.
@@ -1736,11 +1805,6 @@ impl InlineNode {
 pub struct Paragraph {
     pub(super) span: Option<Span>,
     pub(super) children: Vec<InlineNode>,
-    /// The link references in this paragraph, used for reference links.
-    ///
-    /// The key is the identifier, the value is the url.
-    pub(super) link_refs: HashMap<SharedString, SharedString>,
-
     pub(crate) state: Arc<Mutex<InlineState>>,
     /// What the render paths derive from `children`, kept between frames;
     /// see [`ParagraphRender`] and [`FlowRender`].
@@ -1867,8 +1931,8 @@ impl RenderStyle {
     fn new(node_cx: &NodeContext, cx: &App) -> Self {
         let theme = cx.theme();
         Self {
-            style: node_cx.style.clone(),
-            mono_font: theme.tokens.typography.mono,
+            style: node_cx.render.style.clone(),
+            mono_font: theme.tokens.typography.mono.clone(),
             background: theme.tokens.colors.background,
         }
     }
@@ -1877,7 +1941,7 @@ impl RenderStyle {
     /// `node_cx` as it is.
     fn is_current(&self, node_cx: &NodeContext, cx: &App) -> bool {
         let theme = cx.theme();
-        (Arc::ptr_eq(&self.style, &node_cx.style) || *self.style == *node_cx.style)
+        (Arc::ptr_eq(&self.style, &node_cx.render.style) || *self.style == *node_cx.render.style)
             && self.mono_font == theme.tokens.typography.mono
             && self.background == theme.tokens.colors.background
     }
@@ -1885,9 +1949,7 @@ impl RenderStyle {
 
 impl PartialEq for Paragraph {
     fn eq(&self, other: &Self) -> bool {
-        self.span == other.span
-            && self.children == other.children
-            && self.link_refs == other.link_refs
+        self.span == other.span && self.children == other.children
     }
 }
 
@@ -1896,7 +1958,6 @@ impl Paragraph {
         Self {
             span: None,
             children: vec![InlineNode::new(&text)],
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -1949,8 +2010,8 @@ impl Paragraph {
                 if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
                     if link.is_some() {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        highlight.style.color = Some(node_cx.render.style.link());
+                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
                     }
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
@@ -2338,6 +2399,7 @@ struct TableColumnWidths {
     rem_size: Pixels,
     mono_family: SharedString,
     inline_code: HighlightStyle,
+    strong: HighlightStyle,
     /// Maxima from ordinary text only. Custom cells may shrink after an update.
     widths: Vec<f32>,
     custom_cells: Vec<(usize, usize)>,
@@ -2563,7 +2625,6 @@ impl Paragraph {
             Paragraph {
                 span: None,
                 children: vec![],
-                link_refs: Default::default(),
                 state: Arc::new(Mutex::new(InlineState::default())),
                 render_cache: ParagraphRenderCache::default(),
             },
@@ -2649,6 +2710,8 @@ pub struct CodeBlock {
     pub span: Option<Span>,
 }
 
+/// Cached highlight styles for a code block, keyed by the highlighter that
+/// produced them.
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
@@ -2848,7 +2911,7 @@ impl CodeBlock {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
         // The language sits quietly in the top-right corner, where custom
         // actions go instead when the caller provides them; the top padding
@@ -2856,19 +2919,45 @@ impl CodeBlock {
         // the scrolled content so it holds its corner.
         let lang_label = self
             .lang()
-            .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
+            .filter(|lang| !lang.is_empty() && node_cx.render.code_block_actions.is_none())
             .map(|lang| {
                 div()
                     .absolute()
                     .top(px(7.))
                     .right_3()
-                    .font_family(cx.theme().tokens.typography.sans)
+                    .font_family(cx.theme().tokens.typography.sans.clone())
                     .text_size(cx.theme().tokens.typography.xs.size)
                     .line_height(px(16.))
                     .text_color(style.muted_foreground())
                     .child(lang)
             });
 
+        let scroll_x = matches!(style.code_block().overflow.x, Some(Overflow::Scroll));
+        let scroll_y = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
+        let code = Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(
+                node_cx
+                    .render
+                    .code_block_highlighter
+                    .as_ref()
+                    .map(|highlighter| self.highlighted_styles(highlighter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+                    .collect(),
+                node_cx.stream_fades(leaf_key),
+            ),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()));
+        // In a block the code is only ever as wide as the block, so lines
+        // that don't wrap would paint past its edge with nothing to scroll.
+        // As the only item of a flex row, the code is at least as wide as its
+        // longest line and still fills the block.
+        let unwrapped = scroll_x && style.code_block().text.white_space == Some(WhiteSpace::Nowrap);
         let block = div()
             .w_full()
             .min_w_0()
@@ -2882,32 +2971,18 @@ impl CodeBlock {
             .bg(style.code_background())
             .border_1()
             .border_color(style.border())
-            .font_family(cx.theme().tokens.typography.mono)
+            .font_family(cx.theme().tokens.typography.mono.clone())
             .text_size(cx.theme().tokens.typography.mono_md.size)
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
-        let actions = node_cx.code_block_actions.clone().map(|actions| {
+            .when(unwrapped, |this| this.flex())
+            .child(if unwrapped {
+                div().flex_grow_1().child(code).into_any_element()
+            } else {
+                code.into_any_element()
+            });
+        let actions = node_cx.render.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
                 .absolute()
@@ -2920,34 +2995,53 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
-            let scroll_handle = window
-                .use_keyed_state(
-                    block_element_id("codeblock-scroll", self.span, options.ix),
-                    cx,
-                    |_, _| ScrollHandle::default(),
-                )
-                .read(cx)
-                .clone();
+        let block = if scroll_x || scroll_y {
+            let scroll_handle = scroll_handle_for(
+                block_element_id("codeblock-scroll", self.span, options.ix),
+                node_cx,
+                window,
+                cx,
+            );
             // Scroll mode is opted in by setting `style.code_block`'s
-            // `overflow.y` to `Overflow::Scroll`.
-            // The mask consumes the wheel in the capture phase, so an ancestor
-            // `gpui::list` doesn't scroll on the same event. Mask, scrollbar
+            // `overflow.x` or `overflow.y` to `Overflow::Scroll`.
+            // The masks consume the wheel in the capture phase, so an ancestor
+            // `gpui::list` doesn't scroll on the same event. Masks, scrollbar
             // and actions are siblings of the scrolled block, so they stay
-            // pinned to the viewport instead of moving with the code.
+            // pinned to the viewport instead of moving with the code, and
+            // stay out of the content size: absolute children count toward
+            // it, and actions inset less than the padding would make every
+            // block scroll sideways by the difference.
+            //
+            // Sideways the block clips instead of scrolling: gpui turns a
+            // plain wheel's vertical lines into horizontal scrolling of an
+            // `overflow_x_scroll` element, taking the wheel from the view
+            // around it. The horizontal mask scrolls it on horizontal deltas
+            // only (shift and a wheel give those), as it does a table.
+            let block = block.id("scroll").track_scroll(&scroll_handle);
             div()
                 .id(id.clone())
                 .w_full()
                 .min_w_0()
                 .relative()
-                .child(block.id("scroll").track_scroll(&scroll_handle))
-                .child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&scroll_handle)),
-                )
+                .child(if scroll_x {
+                    block.overflow_x_hidden()
+                } else {
+                    block
+                })
+                .when(scroll_x, |this| {
+                    this.child(ScrollableMask::new(Axis::Horizontal, &scroll_handle).id(
+                        block_element_id("codeblock-scroll-x", self.span, options.ix),
+                    ))
+                })
+                .when(scroll_y, |this| {
+                    this.child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(Scrollbar::vertical(&scroll_handle)),
+                        )
+                })
                 .children(actions)
                 .children(lang_label)
                 .into_any_element()
@@ -2970,26 +3064,59 @@ impl CodeBlock {
     }
 }
 
+/// Render configuration that decides how a document lays out, shared by the
+/// live view and synchronous measurement so a new layout-affecting setting has
+/// one definition.
+#[derive(Default, Clone)]
+pub(crate) struct DocumentRenderConfig {
+    pub(crate) style: Arc<TextViewStyle>,
+    /// Draws each code block's corner actions; `None` shows the language there.
+    /// Measurement substitutes a hook that draws nothing, keeping the corner
+    /// reserved without running the application's renderer.
+    pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    /// Draws the action row below each table. That row is part of the
+    /// layout, so synchronous measurement runs it too.
+    pub(crate) table_actions: Option<Arc<TableActionsFn>>,
+    pub(crate) image_source: Option<Arc<ImageSourceFn>>,
+}
+
+impl DocumentRenderConfig {
+    /// The render context for this configuration, with the per-frame fields
+    /// left at their defaults.
+    pub(super) fn to_node_context(
+        &self,
+        markdown_extensions: Arc<MarkdownExtensions>,
+    ) -> NodeContext {
+        NodeContext {
+            markdown_extensions,
+            render: self.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// A context for rendering nodes, contains link references.
 #[derive(Default, Clone)]
 pub(crate) struct NodeContext {
     /// The byte offset of the node in the original markdown text.
     /// Used for incremental updates.
     pub(crate) offset: usize,
-    pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    /// The document's link definitions, shared with the parsed document that
+    /// holds them; `None` when it defines none, so building a context every
+    /// frame does not allocate.
+    pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
     /// The footnotes of the Markdown document being parsed; empty otherwise.
     pub(crate) footnotes: super::format::markdown::Footnotes,
-    pub(crate) style: Arc<TextViewStyle>,
-    pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
-    pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
-    pub(crate) table_actions: Option<Arc<TableActionsFn>>,
-    pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
+    pub(crate) render: DocumentRenderConfig,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     /// Replaces each link before it is drawn; links are kept as written when
     /// `None`.
     pub(crate) link_hook: Option<Arc<LinkFn>>,
     pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
+    /// Custom blocks of a synchronous measurement; see [`MeasurementSink`].
+    pub(crate) measure: Option<Arc<MeasurementSink>>,
     /// This frame's streamed fade-in, when any text is still fading.
     pub(crate) stream_fade: Option<Arc<StreamFadeFrame>>,
     /// The application's range highlights, when there are any.
@@ -3011,7 +3138,7 @@ impl NodeContext {
         let resolved = link
             .identifier
             .as_ref()
-            .and_then(|identifier| self.link_refs.get(identifier))
+            .and_then(|identifier| self.link_refs.as_ref()?.get(identifier))
             .unwrap_or(link);
         let Some(hook) = &self.link_hook else {
             return Some(resolved.clone());
@@ -3036,14 +3163,15 @@ impl NodeContext {
     }
 
     fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.image_source {
+        match &self.render.image_source {
             Some(resolve) => resolve(&image.url),
             None => image.source(),
         }
     }
 
+    /// Records a reference-link definition for [`Self::link`] to resolve.
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
-        self.link_refs.insert(identifier, link);
+        Arc::make_mut(self.link_refs.get_or_insert_with(Default::default)).insert(identifier, link);
     }
 
     /// The fade ranges of the text leaf `key`, in its rendered byte space.
@@ -3056,7 +3184,7 @@ impl NodeContext {
 
     /// The range highlight backgrounds of the text leaf `key`, in its
     /// rendered byte space.
-    fn range_backgrounds(&self, key: Option<TextLeafKey>) -> &[(Range<usize>, Hsla)] {
+    fn range_backgrounds(&self, key: Option<TextLeafKey>) -> &[(Range<usize>, RangePaint)] {
         match (&self.range_highlights, key) {
             (Some(frame), Some(key)) => frame.backgrounds(key),
             _ => &[],
@@ -3072,9 +3200,10 @@ impl NodeContext {
 
 impl PartialEq for NodeContext {
     fn eq(&self, other: &Self) -> bool {
-        self.link_refs == other.link_refs && self.style == other.style
-        // Note: code_block_actions, table_actions and markdown_extensions are
-        // intentionally not compared (closures can't be compared)
+        self.link_refs == other.link_refs && self.render.style == other.render.style
+        // Note: render.code_block_actions, render.table_actions,
+        // render.image_source, markdown_extensions and the measurement fields
+        // are intentionally not compared (closures can't be compared)
     }
 }
 
@@ -3105,6 +3234,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
+        highlight = highlight.highlight(node_cx.render.style.strong_highlight());
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3123,8 +3253,8 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     }
     let mut font_family = None;
     if mark.code {
-        highlight = highlight.highlight(node_cx.style.inline_code_highlight());
-        let style = node_cx.style.inline_code_style();
+        highlight = highlight.highlight(node_cx.render.style.inline_code_highlight());
+        let style = node_cx.render.style.inline_code_style();
         highlight = highlight.highlight(HighlightStyle {
             color: style.text.color,
             font_weight: style.text.font_weight,
@@ -3138,7 +3268,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
                 .text
                 .font_family
                 .clone()
-                .unwrap_or_else(|| cx.theme().tokens.typography.mono),
+                .unwrap_or_else(|| cx.theme().tokens.typography.mono.clone()),
         );
     }
     if let Some(color) = mark.highlight {
@@ -3167,7 +3297,9 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
         style: highlight,
         font_family,
         font_size_scale,
-        code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
+        code_style: mark
+            .code
+            .then(|| node_cx.render.style.inline_code_style().clone()),
         baseline_shift_em,
     }
 }
@@ -3314,7 +3446,7 @@ impl Paragraph {
         &self,
         leaf_key: Option<TextLeafKey>,
         fades: &[(Range<usize>, f32)],
-        backgrounds: &[(Range<usize>, Hsla)],
+        backgrounds: &[(Range<usize>, RangePaint)],
         node_cx: &NodeContext,
         cx: &mut App,
     ) -> Vec<InlineFlowItem> {
@@ -3360,8 +3492,8 @@ impl Paragraph {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
                         object_link = Some(link);
-                        object_style.color = Some(node_cx.style.link());
-                        object_style.underline = Some(link_underline(&node_cx.style));
+                        object_style.color = Some(node_cx.render.style.link());
+                        object_style.underline = Some(link_underline(&node_cx.render.style));
                     }
                 }
                 let rendered_node = node.clone();
@@ -3482,8 +3614,8 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        highlight.style.color = Some(node_cx.render.style.link());
+                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3518,6 +3650,25 @@ impl Paragraph {
 /// their siblings: unique among them, though not across nesting levels.
 fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
+}
+
+/// The scroll handle of a block that scrolls its overflow.
+///
+/// Measurement never paints or scrolls, so it gets a handle of its own rather
+/// than registering keyed window state and an observer on the measuring view.
+fn scroll_handle_for(
+    key: ElementId,
+    node_cx: &NodeContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollHandle {
+    if node_cx.measure.is_some() {
+        return ScrollHandle::default();
+    }
+    window
+        .use_keyed_state(key, cx, |_, _| ScrollHandle::default())
+        .read(cx)
+        .clone()
 }
 
 /// A link's underline: a hairline in a translucent link color, so a run of
@@ -3565,10 +3716,16 @@ const HEADING_BOTTOM_GAP: f32 = 0.35;
 /// The size a heading renders at, including one a caller's heading
 /// refinement pins, which its gaps follow.
 fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
-    node_cx.style.heading(level).text.font_size.map_or_else(
-        || body_font_size(node_cx, window) * heading_metrics(level).0,
-        |size| size.to_pixels(window.rem_size()),
-    )
+    node_cx
+        .render
+        .style
+        .heading(level)
+        .text
+        .font_size
+        .map_or_else(
+            || body_font_size(node_cx, window) * heading_metrics(level).0,
+            |size| size.to_pixels(window.rem_size()),
+        )
 }
 
 /// The room above and below a horizontal rule.
@@ -3607,11 +3764,11 @@ fn slice_fades(
 /// The range highlight backgrounds overlapping `start..end`, rebased to
 /// start at `start`.
 fn slice_backgrounds(
-    backgrounds: &[(Range<usize>, Hsla)],
+    backgrounds: &[(Range<usize>, RangePaint)],
     start: usize,
     end: usize,
-) -> Vec<(Range<usize>, Hsla)> {
-    slice_ranges(backgrounds, start, end, |range, color| (range, *color))
+) -> Vec<(Range<usize>, RangePaint)> {
+    slice_ranges(backgrounds, start, end, |range, paint| (range, *paint))
 }
 
 /// A table column's cell widths for layout, excluding the divider after it.
@@ -3649,10 +3806,11 @@ fn measure_table_columns(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<f32> {
-    let text_styles = TableTextStyles::new(&node_cx.style, window);
+    let text_styles = TableTextStyles::new(&node_cx.render.style, window);
     let rem_size = window.rem_size();
-    let mono_family = cx.theme().tokens.typography.mono;
-    let inline_code = node_cx.style.inline_code_highlight();
+    let mono_family = cx.theme().tokens.typography.mono.clone();
+    let inline_code = node_cx.render.style.inline_code_highlight();
+    let strong = node_cx.render.style.strong_highlight();
     let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
         cache
             .as_ref()
@@ -3662,6 +3820,7 @@ fn measure_table_columns(
                     && cached.rem_size == rem_size
                     && cached.mono_family == mono_family
                     && cached.inline_code == inline_code
+                    && cached.strong == strong
                     && cached.text_system == text_system_id(window)
             })
             .cloned()
@@ -3675,6 +3834,7 @@ fn measure_table_columns(
             rem_size,
             mono_family,
             inline_code,
+            strong,
             widths,
             custom_cells,
         });
@@ -4120,6 +4280,20 @@ impl BlockNode {
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
 
+                        // An item without content still shows its marker.
+                        if children.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle.clone(),
+                                &node_cx.render.style,
+                                window.line_height(),
+                                indent,
+                            ));
+                        }
+
                         for (child_ix, child) in children.iter().enumerate() {
                             match child {
                                 BlockNode::Paragraph { .. } => {
@@ -4181,7 +4355,7 @@ impl BlockNode {
                                         options,
                                         *checked,
                                         task_toggle.clone(),
-                                        &node_cx.style,
+                                        &node_cx.render.style,
                                         window.line_height(),
                                         indent,
                                     ));
@@ -4226,7 +4400,7 @@ impl BlockNode {
                                             options,
                                             *checked,
                                             task_toggle.clone(),
-                                            &node_cx.style,
+                                            &node_cx.render.style,
                                             window.line_height(),
                                             indent,
                                         ));
@@ -4302,7 +4476,7 @@ impl BlockNode {
             _ => return div().into_any_element(),
         };
 
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let col_count = table
             .children
             .iter()
@@ -4359,14 +4533,12 @@ impl BlockNode {
             .border_color(style.border())
             .refine_style(style.table());
         let body = if scroll {
-            let scroll_handle = window
-                .use_keyed_state(
-                    block_element_id("table-scroll", table.span, options.ix),
-                    cx,
-                    |_, _| ScrollHandle::default(),
-                )
-                .read(cx)
-                .clone();
+            let scroll_handle = scroll_handle_for(
+                block_element_id("table-scroll", table.span, options.ix),
+                node_cx,
+                window,
+                cx,
+            );
             let min_total_w = columns
                 .iter()
                 .map(|column| column.min + column.divider)
@@ -4415,7 +4587,7 @@ impl BlockNode {
             // backgrounds of the action buttons off the table border, and the
             // id scopes the caller's element ids per table, so plain ids like
             // `"copy"` don't collide across tables (same as code blocks).
-            .children(node_cx.table_actions.clone().map(|f| {
+            .children(node_cx.render.table_actions.clone().map(|f| {
                 div()
                     .id(block_element_id("table-actions", table.span, options.ix))
                     .mt_1()
@@ -4477,7 +4649,7 @@ impl BlockNode {
         const CELL_GROW: f32 = 1e6;
         const SLACK_GROW: f32 = 1.0;
 
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let col_count = columns.len();
         let total_w = columns.iter().map(|column| column.max).sum::<f32>().max(1.);
         // The slack is part of the column, so it carries the cell's fill and
@@ -4600,7 +4772,7 @@ impl BlockNode {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let mb = block_gap(&options, &node_cx.style);
+        let mb = block_gap(&options, &node_cx.render.style);
 
         match self {
             BlockNode::Root {
@@ -4650,7 +4822,7 @@ impl BlockNode {
                 span,
             } => {
                 let (_, line_height, section_gap) = heading_metrics(*level);
-                let refinement = node_cx.style.heading(*level);
+                let refinement = node_cx.render.style.heading(*level);
                 let text_size = heading_size(*level, node_cx, window);
                 // The previous block already leaves a gap below itself, so
                 // only the rest of the section gap is added here -- the two
@@ -4666,7 +4838,11 @@ impl BlockNode {
                             - rule_space(body_font_size(node_cx, window)))
                         .max(px(0.)),
                         PrevBlock::Other => (text_size * section_gap
-                            - node_cx.style.paragraph_gap().to_pixels(window.rem_size()))
+                            - node_cx
+                                .render
+                                .style
+                                .paragraph_gap()
+                                .to_pixels(window.rem_size()))
                         .max(px(0.)),
                     }
                 };
@@ -4684,7 +4860,7 @@ impl BlockNode {
                     .line_height(relative(line_height))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(*level >= 6, |this| {
-                        this.text_color(node_cx.style.muted_foreground())
+                        this.text_color(node_cx.render.style.muted_foreground())
                     })
                     .refine_style(&refinement)
                     .child(children.render(
@@ -4698,11 +4874,11 @@ impl BlockNode {
             BlockNode::Blockquote { children, .. } => gapped(
                 div()
                     .w_full()
-                    .text_color(node_cx.style.muted_foreground())
+                    .text_color(node_cx.render.style.muted_foreground())
                     .border_l_2()
-                    .border_color(node_cx.style.border())
+                    .border_color(node_cx.render.style.border())
                     .pl(body_font_size(node_cx, window) * 0.9)
-                    .refine_style(node_cx.style.blockquote_style())
+                    .refine_style(node_cx.render.style.blockquote_style())
                     // Nested tables measure while rendering, before this div applies its text style.
                     .children({
                         let children_len = children.len();
@@ -4710,7 +4886,7 @@ impl BlockNode {
                             let is_last = index == children_len - 1;
                             let (is_first, prev) = flow_position(children, index);
                             window.with_text_style(
-                                Some(node_cx.style.blockquote_style().text.clone()),
+                                Some(node_cx.render.style.blockquote_style().text.clone()),
                                 |window| {
                                     c.render_block(
                                         NodeRenderOptions {
@@ -4816,8 +4992,13 @@ impl BlockNode {
                     None => div().child(node.as_text().to_string()).into_any_element(),
                 };
 
-                div()
-                    .pb(mb)
+                let mb = if state.is_empty() { rems(0.) } else { mb };
+                let mut block = div().pb(mb);
+                if let Some(style) = node_cx.render.style.block_style(node.name()) {
+                    block = block.refine_style(style);
+                }
+                let measure_sink = node_cx.measure.clone();
+                block
                     .child(CustomBlockElement {
                         content: inner,
                         state: state.clone(),
@@ -4826,6 +5007,7 @@ impl BlockNode {
                             0,
                             1,
                         ),
+                        measure_sink,
                     })
                     .into_any_element()
             }
@@ -4859,16 +5041,18 @@ impl BlockNode {
                         PrevBlock::Heading(level) => {
                             heading_size(level, node_cx, window) * HEADING_BOTTOM_GAP
                         }
-                        PrevBlock::Other => {
-                            node_cx.style.paragraph_gap().to_pixels(window.rem_size())
-                        }
+                        PrevBlock::Other => node_cx
+                            .render
+                            .style
+                            .paragraph_gap()
+                            .to_pixels(window.rem_size()),
                     };
                     (space - above).max(px(0.))
                 };
                 div()
                     .pt(top)
                     .when(!options.is_last, |this| this.pb(space))
-                    .child(div().bg(node_cx.style.border()).h(px(1.)))
+                    .child(div().bg(node_cx.render.style.border()).h(px(1.)))
                     .into_any_element()
             }
             BlockNode::Break { .. } => div().into_any_element(),
@@ -4887,6 +5071,48 @@ impl BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strong_highlight_follows_the_style() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, _| gpui::Empty);
+        window.update(|_, _, cx| {
+            cx.set_global(crate::Theme::default());
+            let strong = gpui::red();
+            let link = LinkMark {
+                url: "https://example.com".into(),
+                ..Default::default()
+            };
+            let paragraph = Paragraph {
+                children: vec![InlineNode::new("ab").marks(vec![
+                    (0..1, TextMark::default().bold()),
+                    (1..2, TextMark::default().bold().link(link)),
+                ])],
+                ..Default::default()
+            };
+
+            let style = TextViewStyle::default().with_strong(HighlightStyle {
+                color: Some(strong),
+                ..Default::default()
+            });
+            let link_color = style.link();
+            let styled = NodeContext {
+                render: DocumentRenderConfig {
+                    style: Arc::new(style),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (_, highlights, _) = paragraph.plain_render(&styled, cx);
+            assert_eq!(highlights[0].1.style.color, Some(strong));
+            // Bold link keeps the link color.
+            assert_eq!(highlights[1].1.style.color, Some(link_color));
+
+            // Unset, strong text keeps the surrounding color.
+            let (_, highlights, _) = paragraph.plain_render(&NodeContext::default(), cx);
+            assert_eq!(highlights[0].1.style.color, None);
+        });
+    }
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {
@@ -4937,7 +5163,7 @@ mod tests {
                 assert_eq!(spans[4].1.style.font_weight, None);
             }
             assert!(highlights[3..].iter().all(|(_, highlight)| {
-                highlight.style.color == Some(context.style.link())
+                highlight.style.color == Some(context.render.style.link())
                     && highlight.style.underline.is_some()
             }));
             let items = paragraph.inline_flow_items(None, &[], &[], &context, cx);
@@ -5454,7 +5680,7 @@ mod tests {
                 ..Default::default()
             };
             let mut node_cx = NodeContext::default();
-            node_cx.link_refs.insert(
+            node_cx.add_ref(
                 "ref".into(),
                 LinkMark {
                     url: "https://cited.example".into(),
@@ -5714,7 +5940,7 @@ mod tests {
             assert_eq!(at(&highlights, 21).color, Some(gpui::black()));
 
             // A definition arriving later in the document resolves the link.
-            node_cx.link_refs.insert(
+            node_cx.add_ref(
                 "ref".into(),
                 LinkMark {
                     url: "https://cited.example".into(),
@@ -5730,7 +5956,7 @@ mod tests {
             assert_eq!(at(&highlights, 21).color, Some(gpui::white()));
 
             // Link colors follow the style.
-            node_cx.style = Arc::new(TextViewStyle::default().with_link(gpui::red()));
+            node_cx.render.style = Arc::new(TextViewStyle::default().with_link(gpui::red()));
             let (highlights, _) = render(&node_cx, cx);
             assert_eq!(at(&highlights, 5).color, Some(gpui::red()));
 
@@ -5766,7 +5992,7 @@ mod tests {
                 identifier: Some("ref".into()),
                 ..Default::default()
             });
-            node_cx.link_refs.insert(
+            node_cx.add_ref(
                 "ref".into(),
                 LinkMark {
                     url: "https://example.com".into(),
@@ -5889,9 +6115,12 @@ mod tests {
                         ),
                     ] {
                         let node_cx = NodeContext {
-                            style: Arc::new(
-                                TextViewStyle::default().with_blockquote_style(refinement),
-                            ),
+                            render: DocumentRenderConfig {
+                                style: Arc::new(
+                                    TextViewStyle::default().with_blockquote_style(refinement),
+                                ),
+                                ..Default::default()
+                            },
                             body_font_size: px(15.),
                             ..Default::default()
                         };
@@ -6097,7 +6326,10 @@ mod tests {
                 cx.set_global(theme);
                 window.set_rem_size(px(rem_size));
                 let node_cx = NodeContext {
-                    style: Arc::new(TextViewStyle::default().with_inline_code(inline_code)),
+                    render: DocumentRenderConfig {
+                        style: Arc::new(TextViewStyle::default().with_inline_code(inline_code)),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 window.with_text_style(Some(style.subtract(&Default::default())), |window| {
@@ -6378,7 +6610,6 @@ mod tests {
         let paragraph = Paragraph {
             span: None,
             children,
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         };
@@ -6814,6 +7045,21 @@ mod tests {
     }
 
     #[test]
+    fn blockquote_selected_source_keeps_paragraphs_apart() {
+        let quote = BlockNode::Blockquote {
+            span: None,
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("first paragraph")),
+                BlockNode::Paragraph(selected_paragraph("second paragraph")),
+            ],
+        };
+        assert_eq!(
+            quote.selected_text(SelectionFormat::Source),
+            "> first paragraph\n>\n> second paragraph\n"
+        );
+    }
+
+    #[test]
     fn table_selected_source_pipes_cells_with_alignment_row() {
         let cell = |text: &str| TableCell {
             children: selected_paragraph(text),
@@ -7091,7 +7337,6 @@ mod tests {
         Paragraph {
             span: None,
             children: vec![InlineNode::image(image)],
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -7125,7 +7370,7 @@ mod tests {
                             ..Default::default()
                         };
                         let mut node_cx = NodeContext::default();
-                        node_cx.image_source = Some(Arc::new(|_: &gpui::SharedUri| {
+                        node_cx.render.image_source = Some(Arc::new(|_: &gpui::SharedUri| {
                             ImageSource::from(|_: &mut Window, _: &mut App| {
                                 Some(Err(gpui::ImageCacheError::Asset("not found".into())))
                             })

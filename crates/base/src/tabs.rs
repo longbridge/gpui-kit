@@ -211,7 +211,8 @@ impl RenderOnce for Tab {
             .when_some(
                 (!disabled).then_some(self.on_click).flatten(),
                 |this, on_click| {
-                    this.on_click(move |event, window, cx| on_click(event, window, cx))
+                    this.on_key_down(crate::actions::claim_enter)
+                        .on_click(move |event, window, cx| on_click(event, window, cx))
                 },
             )
             .children(self.children)
@@ -697,6 +698,7 @@ mod tests {
                                 .selected(true)
                                 .set_position(1, 3)
                                 .accessibility_label("Account")
+                                .accessibility_id("settings.account")
                                 .on_click(|_, _, _| {}),
                         );
                         let disabled =
@@ -716,6 +718,7 @@ mod tests {
 
         assert_eq!(selected.role(), Role::Tab);
         assert_eq!(selected.label(), Some("Account"));
+        assert_eq!(selected.author_id(), Some("settings.account"));
         assert_eq!(selected.position_in_set(), Some(0));
         assert_eq!(selected.is_selected(), Some(true));
         assert!(selected.supports_action(accesskit::Action::Click));

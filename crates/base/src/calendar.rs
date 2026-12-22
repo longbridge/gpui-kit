@@ -1,7 +1,7 @@
 use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
-use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
+use crate::{LayoutDirection, LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
 use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
@@ -329,11 +329,14 @@ impl CalendarState {
             .chunks(20)
             .map(<[_]>::to_vec)
             .collect();
-        self.year_page = self
-            .years
+        self.year_page = self.current_year_page().unwrap_or(0);
+    }
+    /// The page of `years` that holds the year being shown, if any does.
+    fn current_year_page(&self) -> Option<i32> {
+        self.years
             .iter()
             .position(|v| v.contains(&self.current_year))
-            .unwrap_or(0) as i32;
+            .map(|page| page as i32)
     }
     pub fn offset_year_month(&self, offset: usize) -> (i32, u32) {
         let n = self.current_month as i64 - 1 + offset as i64;
@@ -400,6 +403,13 @@ impl CalendarState {
         self.view
     }
     pub fn set_view(&mut self, view: CalendarView) {
+        // Open the year grid on the page of the year being shown, which may
+        // have moved since the range was set.
+        if view == CalendarView::Year
+            && let Some(page) = self.current_year_page()
+        {
+            self.year_page = page;
+        }
         self.view = view;
     }
     pub fn current_year(&self) -> i32 {
@@ -442,10 +452,12 @@ impl CalendarState {
                 - self.current_month as i32;
             n >= 0 && (n as usize) < self.number_of_months.max(1)
         };
+        // Each candidate has to be on the visible page, so a moved-to day the
+        // view has since paged away from gives way to the selected day.
         self.focused_day
-            .or(self.date.start())
-            .or_else(|| Some(self.today()))
             .filter(visible)
+            .or_else(|| self.date.start().filter(visible))
+            .or_else(|| Some(self.today()).filter(visible))
             .unwrap_or(first)
     }
 
@@ -474,8 +486,12 @@ impl CalendarState {
         }
         let day = self.keyboard_day();
         let months = |n: i32| jiff::Span::new().months(n);
+        // The week rows run right to left in RTL, so the next day is on the left.
+        let rtl = LayoutDirection::global(cx).is_rtl();
         let target = match key {
+            "left" if rtl => day.tomorrow().ok(),
             "left" => day.yesterday().ok(),
+            "right" if rtl => day.yesterday().ok(),
             "right" => day.tomorrow().ok(),
             "up" => day.checked_sub(jiff::Span::new().days(7)).ok(),
             "down" => day.checked_add(jiff::Span::new().days(7)).ok(),
@@ -1068,6 +1084,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn calendar_keyboard_starts_from_the_selected_day_after_the_view_moves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                let first = Weekday::Sunday;
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+
+                // The app selects a day in another month: the view follows it,
+                // and the keyboard starts from it, not from the 1st.
+                s.apply_date(Date::Single(Some(civil::date(2026, 3, 10))));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 10));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 11));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn calendar_arrow_keys_follow_the_mirrored_week_in_rtl(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            LayoutDirection::Rtl.set_global(cx);
+            state.update(cx, |s, cx| {
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                let first = Weekday::Sunday;
+                // The week runs right to left, so the next day is on the left.
+                assert!(s.handle_key("left", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 16));
+                assert!(s.handle_key("right", false, first, cx));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 14));
+                // Home and End still go to the week's first and last day.
+                assert!(s.handle_key("home", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Sunday);
+                assert!(s.handle_key("end", false, first, cx));
+                assert_eq!(s.keyboard_day().weekday(), Weekday::Saturday);
+            })
+        });
+    }
+
+    #[gpui::test]
     fn calendar_items_expose_names_in_every_view(cx: &mut gpui::TestAppContext) {
         use gpui::accesskit;
         struct Names {
@@ -1382,6 +1443,23 @@ mod tests {
         assert_eq!(picker_grid_layout(CalendarView::Month), Some((3, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Year), Some((5, 4.)));
         assert_eq!(picker_grid_layout(CalendarView::Day), None);
+    }
+
+    #[gpui::test]
+    fn year_view_opens_on_the_page_of_the_shown_year(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_year_range((1976, 2076));
+            s.apply_date(Date::Single(Some(civil::date(1990, 6, 1))));
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+
+            // Paging the year grid away and reopening it comes back too.
+            s.next_year_page();
+            s.set_view(CalendarView::Day);
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&1990));
+        });
     }
 
     #[gpui::test]

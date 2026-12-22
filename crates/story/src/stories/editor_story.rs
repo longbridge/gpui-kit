@@ -102,6 +102,7 @@ pub struct EditorStory {
     editor_state: Entity<EditorState>,
     decorations_state: Entity<EditorState>,
     completions_state: Entity<EditorState>,
+    signature_help_state: Entity<EditorState>,
     _decorations: TextDecorationCollection,
     _range_decorations: RangeDecorationCollection,
     _gutter_decorations: GutterDecorationCollection,
@@ -294,10 +295,19 @@ impl EditorStory {
             state
         });
 
+        let signature_help_state = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language("text")
+                .default_value(SIGNATURE_HELP_TEXT);
+            state.lsp_mut().signature_help_provider = Some(Rc::new(StorySignatures));
+            state
+        });
+
         Self {
             editor_state,
             decorations_state,
             completions_state,
+            signature_help_state,
             _decorations: decorations,
             _range_decorations: range_decorations,
             _gutter_decorations: gutter_decorations,
@@ -468,7 +478,7 @@ impl Render for EditorStory {
                     .justify_between()
                     .child(
                         TabBar::new("editor-story-tabs")
-                            .w(px(420.))
+                            .w(px(540.))
                             .underline()
                             .selected_index(self.active_tab)
                             .on_click(cx.listener(|this, selected: &usize, _, cx| {
@@ -477,7 +487,8 @@ impl Render for EditorStory {
                             }))
                             .child("Code")
                             .child("Decorations")
-                            .child("Completions"),
+                            .child("Completions")
+                            .child("Signature Help"),
                     )
                     .child(self.render_toolbar(cx)),
             )
@@ -493,6 +504,22 @@ impl Render for EditorStory {
                                 .with_line_number_font_size(rems(0.75))
                                 .with_line_number_color(cx.theme().muted_foreground)
                                 .with_active_line_number_color(cx.theme().foreground),
+                        )
+                        .into_any_element(),
+                    3 => v_flex()
+                        .size_full()
+                        .gap_2()
+                        .child(
+                            Label::new(
+                                "Type ( after clamp or format_price, and a comma for the next argument.",
+                            )
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            self.styled_editor(&self.signature_help_state)
+                                .flex_1()
+                                .min_h_0(),
                         )
                         .into_any_element(),
                     _ => v_flex()
@@ -534,6 +561,99 @@ impl CompletionProvider for StoryCompletions {
 
     fn is_completion_trigger(&self, _offset: usize, _new_text: &str, _cx: &mut App) -> bool {
         true
+    }
+}
+
+const SIGNATURE_HELP_TEXT: &str = "let value = clamp\nlet price = format_price\n";
+
+/// The functions the Signature Help tab knows: a label and its parameters,
+/// each with a line of documentation.
+const STORY_SIGNATURES: [(&str, &str, &[(&str, &str)]); 2] = [
+    (
+        "clamp",
+        "fn clamp(value: f32, min: f32, max: f32) -> f32",
+        &[
+            ("value: f32", "The number to restrict."),
+            ("min: f32", "The lower bound."),
+            ("max: f32", "The upper bound, at least `min`."),
+        ],
+    ),
+    (
+        "format_price",
+        "fn format_price(amount: f64, currency: &str, decimals: usize) -> String",
+        &[
+            ("amount: f64", "The price in the currency's major unit."),
+            ("currency: &str", "An ISO 4217 code, such as `USD`."),
+            ("decimals: usize", "Digits after the decimal point."),
+        ],
+    ),
+];
+
+/// Answers for the caret inside the parentheses of a known function, with
+/// the argument the caret is in as the active parameter.
+struct StorySignatures;
+
+impl SignatureHelpProvider for StorySignatures {
+    fn signature_help(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _context: lsp_types::SignatureHelpContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Option<lsp_types::SignatureHelp>>> {
+        let before = text.slice(..offset).to_string();
+        let mut depth = 0;
+        let mut commas = 0;
+        for (ix, ch) in before.char_indices().rev() {
+            match ch {
+                ')' => depth += 1,
+                '(' if depth > 0 => depth -= 1,
+                '(' => {
+                    let name = before[..ix]
+                        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .next()
+                        .unwrap_or_default();
+                    let help = STORY_SIGNATURES
+                        .iter()
+                        .find(|(known, _, _)| *known == name)
+                        .map(|(_, label, parameters)| lsp_types::SignatureHelp {
+                            signatures: vec![lsp_types::SignatureInformation {
+                                label: (*label).into(),
+                                documentation: None,
+                                parameters: Some(
+                                    parameters
+                                        .iter()
+                                        .map(|(label, documentation)| {
+                                            lsp_types::ParameterInformation {
+                                                label: lsp_types::ParameterLabel::Simple(
+                                                    (*label).into(),
+                                                ),
+                                                documentation: Some(
+                                                    lsp_types::Documentation::String(
+                                                        (*documentation).into(),
+                                                    ),
+                                                ),
+                                            }
+                                        })
+                                        .collect(),
+                                ),
+                                active_parameter: None,
+                            }],
+                            active_signature: None,
+                            active_parameter: Some(commas),
+                        });
+                    return Task::ready(Ok(help));
+                }
+                ',' if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        Task::ready(Ok(None))
+    }
+
+    fn is_signature_help_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        new_text == "(" || new_text == ","
     }
 }
 

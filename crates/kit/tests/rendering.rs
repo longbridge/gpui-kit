@@ -1048,6 +1048,54 @@ mod rendering {
         }
     }
 
+    /// A menu separator is a 2px row with a 1px line along its bottom, at any
+    /// theme radius, scale factor, and in a scrolling menu: the menu radius
+    /// reaches the row, and a border as tall as its row draws whole when the
+    /// row is square but only its lower half when the row is rounded.
+    fn menu_separator_is_one_line_at_any_radius() {
+        for radius in [0., 4., 6.] {
+            for scale in [1., 2.] {
+                for scrollable in [false, true] {
+                    let mut cx = context(Arc::new(Assets));
+                    cx.update(|cx| {
+                        Theme::change(ThemeMode::Light, None, cx);
+                        Theme::global_mut(cx).radius = px(radius);
+                    });
+                    let handle = open_window(&mut cx, (320., 240.), move |window, cx| {
+                        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+                            menu.item(PopupMenuItem::new("Alpha").on_click(|_, _, _| {}))
+                                .separator()
+                                .item(PopupMenuItem::new("Beta").on_click(|_, _, _| {}))
+                                .when(scrollable, |menu| menu.max_h(px(120.)).scrollable(true))
+                        });
+                        Menu { menu }
+                    });
+                    cx.simulate_window_scale_factor_change(handle, scale);
+                    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    let capture = Capture::take(&mut cx, handle);
+                    let row = cx
+                        .update_window(handle, |_, window, _| {
+                            window.within("popup-menu").find(1usize).bounds()
+                        })
+                        .unwrap();
+                    let case = format!("radius {radius}, scale {scale}, scrollable {scrollable}");
+                    assert_eq!(row.size.height, px(2.), "{case}: separator row height");
+
+                    let x = capture.device(row.center().x);
+                    let top = capture.device(row.top());
+                    let bottom = capture.device(row.bottom());
+                    let background = capture.get_pixel(x, top - 2);
+                    let line = (top..bottom)
+                        .filter(|&y| capture.get_pixel(x, y) != background)
+                        .collect::<Vec<_>>();
+                    let lower_half = (top + (bottom - top) / 2..bottom).collect::<Vec<_>>();
+                    assert_eq!(line, lower_half, "{case}: separator line device rows");
+                }
+            }
+        }
+    }
+
     /// A menu has one highlight, and it is the keyboard cursor: the pointer
     /// moves it on hover, and keys move it from wherever it is. A key press
     /// under a still pointer must neither leave the hovered item lit next to
@@ -1557,6 +1605,9 @@ mod rendering {
         println!("running clicking_a_button_draws_no_focus_line");
         clicking_a_button_draws_no_focus_line();
         println!("passed clicking_a_button_draws_no_focus_line");
+        println!("running menu_separator_is_one_line_at_any_radius");
+        menu_separator_is_one_line_at_any_radius();
+        println!("passed menu_separator_is_one_line_at_any_radius");
         println!("running menu_highlight_is_the_keyboard_cursor");
         menu_highlight_is_the_keyboard_cursor();
         println!("passed menu_highlight_is_the_keyboard_cursor");

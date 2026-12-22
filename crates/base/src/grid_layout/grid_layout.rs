@@ -60,6 +60,7 @@ pub struct GridLayout {
     id: ElementId,
     state: Entity<GridLayoutState>,
     accessibility_label: SharedString,
+    accessibility_id: Option<SharedString>,
     items: Vec<GridItem>,
     style: StyleRefinement,
     row_height: Rems,
@@ -78,6 +79,7 @@ impl GridLayout {
             id: id.into(),
             state: state.clone(),
             accessibility_label: "Grid layout".into(),
+            accessibility_id: None,
             items: Vec::new(),
             style: StyleRefinement::default(),
             row_height: rems(2.5),
@@ -89,6 +91,12 @@ impl GridLayout {
             placeholder: None,
             resize_handle: None,
         }
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
     }
 
     /// Name the grid for assistive technology. Defaults to "Grid layout".
@@ -198,6 +206,7 @@ impl Styled for GridLayout {
 pub struct GridItem {
     id: SharedString,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     handle_only: bool,
     style: StyleRefinement,
     children: SmallVec<[AnyElement; 2]>,
@@ -208,10 +217,17 @@ impl GridItem {
         Self {
             id: id.into(),
             accessibility_label: None,
+            accessibility_id: None,
             handle_only: false,
             style: StyleRefinement::default(),
             children: SmallVec::new(),
         }
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
     }
 
     /// Name the item for assistive technology — usually its visible title.
@@ -469,6 +485,7 @@ impl RenderOnce for GridLayout {
                 .id("grid-layout-surface")
                 .role(Role::Group)
                 .aria_label(self.accessibility_label)
+                .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
                 .key_context(CONTEXT)
                 .relative()
                 .w_full()
@@ -697,6 +714,7 @@ impl ItemParts<'_> {
             .when_some(item.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(item.accessibility_id, |this, id| this.accessibility_id(id))
             .aria_selected(selected)
             .on_mouse_down(MouseButton::Left, {
                 let state = state.clone();

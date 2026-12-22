@@ -1302,3 +1302,21 @@ fn without_the_search_field_the_state_focuses_the_pages(cx: &mut TestAppContext)
     assert_eq!(page_after("down enter", cx), 1);
     assert_eq!(page_after("down enter", cx), 2);
 }
+
+#[gpui::test]
+fn search_ignores_spaces_around_the_query(cx: &mut TestAppContext) {
+    let (host, cx) = setup(cx);
+    // A space typed after the word still finds the setting the word finds.
+    search(&host, "font ", cx);
+    assert!(cx.debug_bounds("setting-1-2-1").is_some());
+    assert!(cx.debug_bounds("settings-no-results").is_none());
+
+    search(&host, "  theme", cx);
+    assert!(cx.debug_bounds("setting-1-1-0").is_some());
+    assert!(cx.debug_bounds("setting-1-2-1").is_some());
+
+    // Spaces alone are no query: every setting shows.
+    search(&host, "   ", cx);
+    assert!(cx.debug_bounds("setting-1-0-0").is_some());
+    assert!(cx.debug_bounds("settings-no-results").is_none());
+}

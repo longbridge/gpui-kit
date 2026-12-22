@@ -579,6 +579,7 @@ pub struct DatePicker {
     cleanable: bool,
     placeholder: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     size: Size,
     number_of_months: Option<usize>,
     presets: Option<Vec<DateRangePreset>>,
@@ -638,6 +639,7 @@ impl DatePicker {
             cleanable: false,
             placeholder: None,
             accessibility_label: None,
+            accessibility_id: None,
             size: Size::default(),
             style: StyleRefinement::default(),
             number_of_months: None,
@@ -659,6 +661,12 @@ impl DatePicker {
     /// The placeholder and the selected date are not used as the name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -749,6 +757,7 @@ impl RenderOnce for DatePicker {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .disabled(self.disabled)
             .on_open_change(move |open, window, cx| {
                 picker_state.update(cx, |state, cx| state.set_open(open, window, cx));
@@ -901,7 +910,7 @@ impl RenderOnce for DatePicker {
                             ),
                         cx,
                     ))
-                    .with_priority(gpui_base::POPUP_PRIORITY)
+                    .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
                     .extend_beyond_window(cx),
                 )
             })
@@ -1086,7 +1095,9 @@ mod tests {
 
     impl Render for NamedHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            DatePicker::new(&self.state).accessibility_label("Due date")
+            DatePicker::new(&self.state)
+                .accessibility_label("Due date")
+                .accessibility_id("task.due-date")
         }
     }
 
@@ -1105,6 +1116,7 @@ mod tests {
                 .find(|node| node.role() == Some(gpui::Role::ComboBox))
                 .expect("a date picker node");
             assert_eq!(picker.label(), Some("Due date"));
+            assert_eq!(picker.author_id(), Some("task.due-date"));
             assert_eq!(picker.value(), Some("2025/03/04"));
         });
     }

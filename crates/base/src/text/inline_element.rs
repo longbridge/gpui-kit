@@ -20,6 +20,8 @@ impl InlineElement {
 
     /// Distance from the top edge to the alphabetic baseline, in logical pixels.
     /// By default the box aligns its bottom with the surrounding text's descent.
+    /// A non-finite, negative or below-the-box baseline draws only the line's
+    /// plain-text fallback.
     pub fn with_baseline(mut self, baseline: Pixels) -> Self {
         self.baseline = Some(baseline);
         self
@@ -32,22 +34,13 @@ impl InlineElement {
 #[derive(Clone)]
 pub struct InlineRenderContext {
     text_style: TextStyle,
-    font_size: Pixels,
-    line_height: Pixels,
     rem_size: Pixels,
 }
 
 impl InlineRenderContext {
-    pub(crate) fn new(
-        text_style: TextStyle,
-        font_size: Pixels,
-        line_height: Pixels,
-        rem_size: Pixels,
-    ) -> Self {
+    pub(crate) fn new(text_style: TextStyle, rem_size: Pixels) -> Self {
         Self {
             text_style,
-            font_size,
-            line_height,
             rem_size,
         }
     }
@@ -59,12 +52,12 @@ impl InlineRenderContext {
 
     /// Font size of the surrounding text, in logical pixels.
     pub fn font_size(&self) -> Pixels {
-        self.font_size
+        self.text_style.font_size.to_pixels(self.rem_size)
     }
 
     /// Line height of the surrounding text, in logical pixels.
     pub fn line_height(&self) -> Pixels {
-        self.line_height
+        self.text_style.line_height_in_pixels(self.rem_size)
     }
 
     /// Root font size, for resolving rem-relative lengths.

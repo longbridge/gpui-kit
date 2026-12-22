@@ -114,6 +114,13 @@ impl TextInputState {
             .update(cx, |state, cx| state.focus(window, cx)))
     }
 
+    /// Opens the input's context menu at its caret. Returns `false` when the
+    /// input has no menu to show, so the key can reach an enclosing one.
+    pub(crate) fn show_context_menu(&self, window: &mut Window, cx: &mut App) -> bool {
+        dispatch!(self, |state| state
+            .update(cx, |state, cx| state.show_context_menu(window, cx)))
+    }
+
     pub(crate) fn clean(&self, window: &mut Window, cx: &mut App) {
         dispatch!(self, |state| state
             .update(cx, |state, cx| state.clean(window, cx)))

@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{Placement, Positioner, beyond_window::ExtendBeyondWindow as _};
 
-const TOOLTIP_PRIORITY: usize = 200;
+const TOOLTIP_PRIORITY: usize = crate::TOP_PRIORITY + 1;
 const WINDOW_MARGIN: Pixels = px(4.);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;

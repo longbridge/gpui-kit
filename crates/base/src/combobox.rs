@@ -46,6 +46,7 @@ pub struct Combobox {
     focus_handle: Option<FocusHandle>,
     content_focus_handle: Option<FocusHandle>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     accessibility_value: Option<SharedString>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -63,6 +64,7 @@ impl Combobox {
             focus_handle: None,
             content_focus_handle: None,
             accessibility_label: None,
+            accessibility_id: None,
             accessibility_value: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
@@ -89,6 +91,12 @@ impl Combobox {
 
     pub fn content_focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
         self.content_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -156,6 +164,7 @@ impl RenderOnce for Combobox {
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.accessibility_value, |this, value| {
                 this.accessibility_value(value)
             })
@@ -216,6 +225,7 @@ mod tests {
             Combobox::new("combobox")
                 .open(self.open)
                 .accessibility_label("Fruit")
+                .accessibility_id("order.fruit")
                 .accessibility_value("Apple")
                 .focus_handle(&self.trigger_focus)
                 .content_focus_handle(&self.content_focus)
@@ -283,6 +293,7 @@ mod tests {
                 .find(|node| node.role() == Some(gpui::Role::ComboBox))
                 .expect("a combobox node");
             assert_eq!(combobox.label(), Some("Fruit"));
+            assert_eq!(combobox.author_id(), Some("order.fruit"));
             assert_eq!(combobox.value(), Some("Apple"));
         });
     }
