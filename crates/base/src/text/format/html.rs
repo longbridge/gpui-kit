@@ -889,11 +889,18 @@ fn consume_children_nodes(
     let mut children = vec![];
     consume_paragraph(&mut children, paragraph);
     for child in node.children.borrow().iter() {
+        // Text and inline elements next to each other make one paragraph,
+        // which ends where a block starts.
+        if matches!(&child.data, NodeData::Element { name, .. }
+            if BLOCK_ELEMENTS.contains(&name.local.as_ref()))
+        {
+            consume_paragraph(&mut children, paragraph);
+        }
         if let Some(child_node) = parse_node(child, paragraph, cx) {
             children.push(child_node);
         }
-        consume_paragraph(&mut children, paragraph);
     }
+    consume_paragraph(&mut children, paragraph);
 
     children
 }
@@ -1328,6 +1335,36 @@ mod tests {
         assert_eq!(paragraph_text("<p>one<br><br></p>"), "one\n");
         // Markdown parses inline HTML one tag at a time and needs the break.
         assert_eq!(paragraph_text("<br>"), "\n");
+    }
+
+    #[test]
+    fn test_inline_content_of_a_blockquote_is_one_paragraph() {
+        for (html, markdown) in [
+            (
+                "<blockquote>Stay <b>hungry</b>, stay foolish.</blockquote>",
+                "> Stay **hungry**, stay foolish.",
+            ),
+            (
+                "<blockquote>One <i>two</i><p>Three</p>Four <b>five</b></blockquote>",
+                "> One *two*\n> \n> Three\n> \n> Four **five**",
+            ),
+            (
+                "<blockquote>To <b>do</b>:<ul><li>Rest</li></ul></blockquote>",
+                "> To **do**:\n> \n> - Rest",
+            ),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+
+        let mut cx = NodeContext::default();
+        let document = super::parse("<blockquote>one<br>two</blockquote>", &mut cx).unwrap();
+        let BlockNode::Blockquote { children, .. } = &document.blocks[0] else {
+            panic!("expected one quote, got {:?}", document.blocks);
+        };
+        let texts: Vec<_> = children.iter().map(|child| child.text()).collect();
+        assert_eq!(texts.concat().trim_end(), "one\ntwo");
+        assert_eq!(children.len(), 1);
     }
 
     #[test]
