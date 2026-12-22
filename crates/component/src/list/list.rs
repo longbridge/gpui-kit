@@ -1196,7 +1196,7 @@ where
             Some(target) => heights.measure_around(target, extent, &mut measure),
             None => {
                 // The view may start far inside a tall item.
-                let hidden = (-offset.y - anchor_top).max(px(0.));
+                let hidden = (-offset.y - anchor_top).clamp(px(0.), before[anchor]);
                 heights.measure_around(anchor, extent + hidden, &mut measure)
             }
         };

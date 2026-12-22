@@ -1361,6 +1361,40 @@ mod tests {
         assert_eq!(offset, gpui::px(-top), "row 100 stays at the top");
     }
 
+    #[gpui::test]
+    fn variable_item_height_spreads_measuring_when_items_are_removed(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let rendered = std::rc::Rc::default();
+        let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
+            state: cx
+                .new(|cx| SelectState::new(tall_items(&[2; 1000], &rendered), None, window, cx)),
+            variable: true,
+            nowrap: false,
+            top: gpui::px(0.),
+            width: gpui::px(200.),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+        draw(cx);
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        settle(45, cx);
+        let bottom = item_heights(&state, cx).iter().sum::<f32>();
+        scroll_to(&list, bottom - 300., cx);
+
+        let removed = std::rc::Rc::<std::cell::Cell<usize>>::default();
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_items(tall_items(&[2; 500], &removed), window, cx)
+            });
+        });
+        draw(cx);
+        assert!(
+            removed.get() < 100,
+            "one frame rendered {} of 500 items",
+            removed.get()
+        );
+    }
+
     /// With the view far inside a tall item, the items after it are in view
     /// although they are further from its top than the view is tall.
     #[gpui::test]
