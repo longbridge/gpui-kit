@@ -11049,6 +11049,99 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn aligned_input_paints_at_the_scrolled_text_origin(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| crate::LayoutDirection::Rtl.set_global(cx));
+        let window = cx.open_window(size(px(240.), px(60.)), |window, cx| {
+            // Twenty characters fit exactly in the headless font.
+            window.set_rem_size(px(20.));
+            TestRoot(cx.new(|cx| crate::input::InputState::new(window, cx)))
+        });
+        let input = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |view, _| view.0.clone());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let mut check = |text: &str, align, target| {
+            let (click, index) = cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_text_align(align, cx);
+                    let all = 0..state.text.len_utf16();
+                    state.replace_and_mark_text_in_range(Some(all), text, None, window, cx);
+                    state.set_scroll_offset(point(target, px(0.)), cx);
+                });
+                window.draw(cx).clear(cx);
+
+                // The IME underline is painted with the glyphs, even in a headless window.
+                let painted = window.painted_underlines();
+                assert_eq!(painted.len(), 1, "{text} {align:?} {target:?}");
+                let left = px(painted[0].bounds.left().0 / window.scale_factor());
+                let state = input.read(cx);
+                let layout = state.last_layout.as_ref().unwrap();
+                let row = &layout.lines[0].wrapped_lines[0];
+                let space = (layout.content_width - row.width).max(px(0.));
+                if target == px(0.) {
+                    assert_eq!(state.scroll_offset().x, px(0.));
+                } else {
+                    assert!(left + row.width <= state.input_bounds.right() + px(1.));
+                }
+                let inset = match align {
+                    TextAlign::Left => px(0.),
+                    TextAlign::Center => space / 2.,
+                    TextAlign::Right => space,
+                };
+                let expected = state.input_bounds.left() + state.scroll_offset().x + inset;
+                assert!(
+                    (left - expected).abs() <= px(1.),
+                    "{text} {align:?} {target:?}: painted at {left:?}, expected {expected:?}"
+                );
+
+                // Select up to a visible character and hit its edge in the painted line.
+                let center = state.input_bounds.center();
+                let index = row.closest_index_for_x(center.x - left);
+                let x = left + row.x_for_index(index);
+                let range = state.previous_boundary(index)..index;
+                input.update(cx, |state, cx| {
+                    state.unmark_text(window, cx);
+                    state.set_selected_range(range.clone(), cx);
+                    state.set_scroll_offset(point(target, px(0.)), cx);
+                });
+                window.draw(cx).clear(cx);
+                input.update(cx, |state, cx| {
+                    let caret = state.last_layout.as_ref().unwrap().cursor_bounds.unwrap();
+                    let selection = state.range_to_bounds(&range).unwrap();
+                    let offset = text[..index].encode_utf16().count();
+                    let bounds = state.last_bounds.unwrap();
+                    let ime = state
+                        .bounds_for_range(offset..offset, bounds, window, cx)
+                        .unwrap();
+                    assert!((caret.left() - x).abs() <= px(1.));
+                    assert_eq!(selection.right(), caret.left());
+                    assert_eq!(ime.left(), caret.left());
+                });
+                (point(x - px(1.), center.y), index)
+            });
+            cx.simulate_click(click, gpui::Modifiers::default());
+            input.read_with(&cx, |state, _| {
+                assert_eq!(state.selected_range(), index..index)
+            });
+        };
+
+        for text in [
+            "folder/file.txt",
+            "01234567890123456789",
+            "/documents/quarterly/report.pdf",
+            "هذا نص عربي طويل يتجاوز عرض الحقل",
+        ] {
+            for align in [TextAlign::Right, TextAlign::Center, TextAlign::Left] {
+                for target in [px(0.), px(-1000.)] {
+                    check(text, align, target);
+                }
+            }
+        }
+    }
+
     /// Pasting past the right edge of a single-line input scrolls the caret
     /// into view in the paint that lays the pasted text out.
     #[gpui::test]
