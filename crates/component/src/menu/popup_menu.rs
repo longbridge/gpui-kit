@@ -1,5 +1,5 @@
 use crate::ThemeStyled as _;
-use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
+use crate::actions::{Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
@@ -43,6 +43,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         KeyBinding::new("up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
+        KeyBinding::new("home", SelectFirst, Some(CONTEXT)),
+        KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
     ]);
@@ -1226,6 +1228,24 @@ impl PopupMenu {
         }
     }
 
+    /// Home: the first item that can be chosen, as in native menus.
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let first = self.clickable_menu_items().next().map(|(ix, _)| ix);
+        if let Some(ix) = first {
+            self.set_selected_index(ix, cx);
+        }
+    }
+
+    /// End: the last item that can be chosen.
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let last = self.clickable_menu_items().last().map(|(ix, _)| ix);
+        if let Some(ix) = last {
+            self.set_selected_index(ix, cx);
+        }
+    }
+
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         let handled = if self.submenu_side(cx).is_right() {
             self._unselect_submenu(window, cx)
@@ -1889,6 +1909,8 @@ impl Render for PopupMenu {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::confirm))
@@ -2057,6 +2079,41 @@ mod tests {
             panic!("expected the original mouse click");
         };
         assert_eq!(event.up.click_count, 2);
+    }
+
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_items_that_can_be_chosen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::new(cx)
+                .label("Recent")
+                .item(PopupMenuItem::new("Off").disabled(true))
+                .menu("Open", Box::new(CheckItem))
+                .separator()
+                .menu("Save", Box::new(CheckItem))
+                .menu("Close", Box::new(CheckItem))
+                .item(PopupMenuItem::new("Quit").disabled(true))
+                .separator();
+            menu.focus_handle.focus(window, cx);
+            menu
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let menu = menu.read(cx);
+                menu.selected_index
+                    .and_then(|ix| menu.menu_items[ix].a11y_label())
+            })
+        };
+
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx), Some("Close".into()));
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx), Some("Open".into()));
+        cx.simulate_keystrokes("down end");
+        assert_eq!(selected(cx), Some("Close".into()));
     }
 
     #[gpui::test]

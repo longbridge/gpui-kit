@@ -534,6 +534,7 @@ Button::new("settings")
 | Key               | Action                            |
 | ----------------- | --------------------------------- |
 | `↑` / `↓`         | Navigate menu items               |
+| `Home` / `End`    | Go to the first or last menu item |
 | `←` / `→`         | Navigate submenus                 |
 | `Enter` / `Space` | Activate menu item                |
 | `Escape`          | Close menu                        |
