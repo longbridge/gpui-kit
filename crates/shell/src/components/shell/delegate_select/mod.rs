@@ -28,7 +28,6 @@ struct Payload {
 enum Op {
     Placeholder(String),
     MenuWidth(f32),
-    Disabled(bool),
     AccessibilityLabel(String),
 }
 
@@ -138,6 +137,7 @@ struct BoundSelect {
     rows: ComponentDataCallback,
     renderer: ComponentElementCallback,
     on_select: ComponentCallback,
+    disabled: bool,
     ops: Vec<Op>,
     style: gpui::StyleRefinement,
 }
@@ -206,12 +206,11 @@ impl RenderOnce for BoundSelect {
                 state.set_selected_value(&selected, window, cx);
             }
         });
-        let mut select = Select::new(&state);
+        let mut select = Select::new(&state).disabled(self.disabled);
         for op in self.ops {
             select = match op {
                 Op::Placeholder(value) => select.placeholder(value),
                 Op::MenuWidth(value) => select.menu_width(gpui::px(value)),
-                Op::Disabled(value) => select.disabled(value),
                 Op::AccessibilityLabel(value) => select.accessibility_label(value),
             };
         }
@@ -257,6 +256,7 @@ impl ComponentMaterializer for Materializer {
             rows,
             renderer,
             on_select,
+            disabled: request.disabled(),
             ops,
             style: request.take_style(),
         }
@@ -297,7 +297,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
 .with_methods(vec![
             method("placeholder", "Sets the text shown while nothing is selected.", ArgumentSchema::String, |arg| match arg { ComponentArgument::String(value) => Some(Op::Placeholder(value.clone())), _ => None }),
             method("menu_width", "Sets the popup menu width in pixels.", ArgumentSchema::Number, |arg| match arg { ComponentArgument::Number(value) if value.is_finite() && *value > 0.0 && *value <= f32::MAX as f64 => Some(Op::MenuWidth(*value as f32)), _ => None }),
-            method("disabled", "Disables the select.", ArgumentSchema::Boolean, |arg| match arg { ComponentArgument::Boolean(value) => Some(Op::Disabled(*value)), _ => None }),
+            super::support::disabled_method("Select").with_documentation("Disables the select."),
             method("accessibility_label", "Names the select for assistive technology; the placeholder and selected value describe its value, not the control.", ArgumentSchema::String, |arg| match arg { ComponentArgument::String(value) => Some(Op::AccessibilityLabel(value.clone())), _ => None }),
         ])
 .with_documentation("Native retained single-value Select backed by immutable `{id,label,disabled?}` snapshots and a lazy row renderer."))?;
