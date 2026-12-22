@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, FocusHandle,
-    Focusable as _, Length, Pixels, StyleRefinement, Subscription, Window,
+    AnyElement, App, AppContext as _, Bounds, Context, DefiniteLength, Div, ElementId, Entity,
+    FocusHandle, Focusable as _, Length, Pixels, StyleRefinement, Subscription, Window,
     prelude::FluentBuilder as _, px,
 };
 
@@ -13,6 +13,7 @@ use crate::{
     list::{ItemsHeight, ListState},
     popover::DROPDOWN_OFFSET,
     searchable_list::adapter::SearchableListAdapter,
+    sizing::DROPDOWN_LIST_PADDING,
 };
 
 use super::delegate::{SearchableListDelegate, SearchableListItem};
@@ -126,6 +127,7 @@ where
     pub(crate) placeholder: Option<gpui::SharedString>,
     pub(crate) search_placeholder: Option<gpui::SharedString>,
     pub(crate) highlight_matches: bool,
+    pub(crate) variable_item_height: bool,
     pub(crate) menu_width: Length,
     pub(crate) menu_max_h: Length,
     pub(crate) menu_side: MenuSide,
@@ -216,6 +218,7 @@ where
             placeholder: None,
             search_placeholder: None,
             highlight_matches: false,
+            variable_item_height: false,
             menu_width: Length::Auto,
             menu_max_h: gpui::rems(20.).into(),
             menu_side: MenuSide::default(),
@@ -267,6 +270,20 @@ where
                 list.set_query("", window, cx);
             }
         });
+    }
+
+    /// The width to measure each item at, or `None` to size every item like the
+    /// first. A fraction of the window is not known before layout, so it starts
+    /// from the trigger's width and the list corrects it once drawn.
+    pub(crate) fn variable_item_width(&self, window: &Window) -> Option<Pixels> {
+        if !self.variable_item_height {
+            return None;
+        }
+        let menu_width = match self.menu_width {
+            Length::Definite(DefiniteLength::Absolute(width)) => width.to_pixels(window.rem_size()),
+            _ => self.bounds.size.width,
+        };
+        Some((menu_width - DROPDOWN_LIST_PADDING * 2.).max(px(0.)))
     }
 
     // MARK: Mutation (no cx — callers emit events and notify)
@@ -339,6 +356,7 @@ where
         let snapshot = self.selection.clone();
         self.list.update(cx, |l, _| {
             l.delegate_mut().update_selection_snapshot(snapshot);
+            l.invalidate_item_heights();
         });
     }
 
@@ -373,6 +391,7 @@ where
             list.set_selected_index(cursor, window, cx);
             list.delegate_mut()
                 .update_selection_snapshot(selection.clone());
+            list.invalidate_item_heights();
             cx.notify();
         });
         self.selection = selection;

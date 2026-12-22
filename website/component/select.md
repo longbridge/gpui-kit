@@ -200,6 +200,24 @@ Select::new(&state)
     .title_prefix("Country: ")      // Add prefix to selected title
 ```
 
+### Variable Item Height
+
+```rust
+Select::new(&state).variable_item_height(true)
+```
+
+Every option takes the height of the first one by default. With
+`variable_item_height(true)` each option is as tall as its own content, and text
+that does not fit the menu's width wraps instead of being truncated.
+
+Options are measured when the menu opens, after a search, and when the items,
+selection, or menu width change. Those in view are measured first and the rest
+over the next frames, so a long list opens without a pause; its scrollbar may
+adjust briefly until every option is measured.
+
+If an option's content depends on state outside the items, call `set_items` when
+that state changes so an open menu measures it again.
+
 ### Empty State
 
 ```rust

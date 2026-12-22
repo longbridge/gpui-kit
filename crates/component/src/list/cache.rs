@@ -62,6 +62,105 @@ impl RowEntry {
     }
 }
 
+/// The heights of items sized one by one, across the sections in display order.
+///
+/// Items near the view are measured before they are drawn and the rest a few
+/// per frame, so a long list opens as fast as a short one. An item not measured
+/// yet has the height it had before, or that of the first one measured.
+pub(crate) struct ItemHeights {
+    heights: Rc<Vec<Pixels>>,
+    measured: Vec<bool>,
+    /// Every item before this one is measured.
+    next: usize,
+}
+
+impl ItemHeights {
+    pub(crate) fn new(count: usize, estimate: Pixels) -> Self {
+        Self {
+            heights: Rc::new(vec![estimate; count]),
+            measured: vec![false; count],
+            next: 0,
+        }
+    }
+
+    pub(crate) fn heights(&self) -> Rc<Vec<Pixels>> {
+        self.heights.clone()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.heights.len()
+    }
+
+    /// Measure every item again, keeping the heights as estimates.
+    pub(crate) fn invalidate(&mut self) {
+        self.measured.fill(false);
+        self.next = 0;
+    }
+
+    pub(crate) fn is_complete(&self) -> bool {
+        self.next == self.len()
+    }
+
+    fn measure(&mut self, row: usize, measure: &mut impl FnMut(usize) -> Pixels) -> bool {
+        if self.measured[row] {
+            return false;
+        }
+        let height = measure(row);
+        self.measured[row] = true;
+        if self.heights[row] != height {
+            Rc::make_mut(&mut self.heights)[row] = height;
+        }
+        true
+    }
+
+    /// Measure the items within `extent` before and after the top of `row`,
+    /// and return how many were not measured yet.
+    pub(crate) fn measure_around(
+        &mut self,
+        row: usize,
+        extent: Pixels,
+        measure: &mut impl FnMut(usize) -> Pixels,
+    ) -> usize {
+        let mut count = 0;
+        let mut covered = Pixels::ZERO;
+        for row in row..self.len() {
+            count += self.measure(row, measure) as usize;
+            covered += self.heights[row];
+            // The list prepares one row past the view.
+            if covered - self.heights[row] > extent {
+                break;
+            }
+        }
+        covered = Pixels::ZERO;
+        for row in (0..row.min(self.len())).rev() {
+            if covered > extent {
+                break;
+            }
+            count += self.measure(row, measure) as usize;
+            covered += self.heights[row];
+        }
+        count
+    }
+
+    /// Measure up to `count` of the remaining items, from the first one.
+    pub(crate) fn measure_next(
+        &mut self,
+        mut count: usize,
+        measure: &mut impl FnMut(usize) -> Pixels,
+    ) {
+        while self.next < self.len() {
+            if !self.measured[self.next] {
+                if count == 0 {
+                    return;
+                }
+                count -= 1;
+                self.measure(self.next, measure);
+            }
+            self.next += 1;
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct RowsCache {
     /// Only have section's that have rows.
@@ -71,6 +170,9 @@ pub(crate) struct RowsCache {
     pub(crate) sections: Rc<Vec<usize>>,
     pub(crate) entries_sizes: Rc<Vec<Size<Pixels>>>,
     measured_size: MeasuredEntrySize,
+    /// The height of each item across the sections, when items are measured
+    /// one by one; `measured_size.item_size` applies to all of them otherwise.
+    item_heights: Option<Rc<Vec<Pixels>>>,
 }
 
 impl RowsCache {
@@ -190,6 +292,7 @@ impl RowsCache {
         &mut self,
         sections_count: usize,
         measured_size: MeasuredEntrySize,
+        item_heights: Option<Rc<Vec<Pixels>>>,
         cx: &App,
         rows_count_f: F,
     ) where
@@ -200,7 +303,9 @@ impl RowsCache {
             new_sections.push(rows_count_f(section_ix, cx));
         }
 
-        let need_update = new_sections != *self.sections || self.measured_size != measured_size;
+        let need_update = new_sections != *self.sections
+            || self.measured_size != measured_size
+            || self.item_heights != item_heights;
 
         if !need_update {
             return;
@@ -209,12 +314,15 @@ impl RowsCache {
         let mut entries_sizes = vec![];
         let mut total_items_count = 0;
         self.measured_size = measured_size;
+        self.item_heights = item_heights;
+        let item_heights = self.item_heights.clone();
         self.sections = Rc::new(new_sections);
         self.entities = Rc::new(
             self.sections
                 .iter()
                 .enumerate()
                 .flat_map(|(section, items_count)| {
+                    let section_start = total_items_count;
                     total_items_count += items_count;
                     let mut children = vec![];
                     if *items_count == 0 {
@@ -229,7 +337,14 @@ impl RowsCache {
                             row,
                             ..Default::default()
                         }));
-                        entries_sizes.push(measured_size.item_size);
+                        let mut item_size = measured_size.item_size;
+                        if let Some(height) = item_heights
+                            .as_ref()
+                            .and_then(|heights| heights.get(section_start + row))
+                        {
+                            item_size.height = *height;
+                        }
+                        entries_sizes.push(item_size);
                     }
                     children.push(RowEntry::SectionFooter(section));
                     entries_sizes.push(measured_size.section_footer_size);
