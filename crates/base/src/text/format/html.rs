@@ -890,9 +890,10 @@ fn consume_children_nodes(
     consume_paragraph(&mut children, paragraph);
     for child in node.children.borrow().iter() {
         // Text and inline elements next to each other make one paragraph,
-        // which ends where a block starts.
+        // which ends where a block or a list item starts.
         if matches!(&child.data, NodeData::Element { name, .. }
-            if BLOCK_ELEMENTS.contains(&name.local.as_ref()))
+            if name.local == local_name!("li")
+                || BLOCK_ELEMENTS.contains(&name.local.as_ref()))
         {
             consume_paragraph(&mut children, paragraph);
         }
@@ -1351,6 +1352,11 @@ mod tests {
             (
                 "<blockquote>To <b>do</b>:<ul><li>Rest</li></ul></blockquote>",
                 "> To **do**:\n> \n> - Rest",
+            ),
+            // Text in front of a list item does not run into it.
+            (
+                "<ul>Fresh <b>fruit</b><li>Apple</li><li>Pear</li></ul>",
+                "- Fresh **fruit**\n- Apple\n- Pear",
             ),
         ] {
             let document = super::parse(html, &mut NodeContext::default()).unwrap();
