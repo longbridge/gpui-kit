@@ -1652,8 +1652,9 @@ fn file_annotations(
         .cloned()
         .unwrap_or_default();
     // No placement: file cards already sit inside the pinned header bar,
-    // which takes the viewport's width and cancels the offset itself.
-    annotation_elements(&ixs, code, None, window, cx)
+    // which takes the viewport's width and cancels the offset itself. The
+    // bar's bottom border also closes the last card.
+    annotation_elements(&ixs, code, None, code.header_visible, window, cx)
 }
 
 /// The change statistics shown in a file header, or `None` when there is
@@ -2354,7 +2355,14 @@ fn line_annotations(
         .get(&position)
         .cloned()
         .unwrap_or_default();
-    annotation_elements(&ixs, code, CardPlacement::resolve(code, cx), window, cx)
+    annotation_elements(
+        &ixs,
+        code,
+        CardPlacement::resolve(code, cx),
+        false,
+        window,
+        cx,
+    )
 }
 
 /// Keeps a line's annotation cards in the viewport, as [`HeaderPlacement`]
@@ -2383,18 +2391,25 @@ impl CardPlacement {
     }
 }
 
+/// The annotation cards for `ixs`, stacked. Like the items of an accordion,
+/// each card draws its bottom border and the first also its top one, so
+/// neighbors share one line; the last card leaves its bottom border out when
+/// `closed_below`, as the element around the cards already draws it.
 fn annotation_elements(
     ixs: &[usize],
     code: &CodePresentation,
     placement: Option<CardPlacement>,
+    closed_below: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let Some(render) = &code.annotation_content else {
         return Vec::new();
     };
+    let last = ixs.len().saturating_sub(1);
     ixs.iter()
-        .map(|ix| {
+        .enumerate()
+        .map(|(position, ix)| {
             let annotation = &code.annotations.items[*ix];
             div()
                 .id(annotation.id.clone())
@@ -2404,8 +2419,8 @@ fn annotation_elements(
                 })
                 .px_3()
                 .py_3()
-                .border_t_1()
-                .border_b_1()
+                .when(position == 0, |this| this.border_t_1())
+                .when(position != last || !closed_below, |this| this.border_b_1())
                 .border_color(cx.theme().border)
                 .bg(cx.theme().muted.opacity(0.18))
                 .child(render(annotation, window, cx))
