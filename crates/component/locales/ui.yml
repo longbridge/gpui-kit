@@ -2127,3 +2127,14 @@ Inspector:
     zh-CN: 元素 ID
     zh-HK: 元素 ID
     zh-TW: 元素 ID
+SignatureHelp:
+  Previous:
+    en: Previous signature
+    zh-CN: 上一个签名
+    zh-HK: 上一個簽名
+    zh-TW: 上一個簽名
+  Next:
+    en: Next signature
+    zh-CN: 下一个签名
+    zh-HK: 下一個簽名
+    zh-TW: 下一個簽名
