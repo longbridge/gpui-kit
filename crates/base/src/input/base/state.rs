@@ -11123,7 +11123,7 @@ mod tests {
         for text in [
             "folder/file.txt",
             "01234567890123456789",
-            "/documents/reports/quarterly/summary.pdf",
+            "/documents/quarterly/report.pdf",
             "هذا نص عربي طويل يتجاوز عرض الحقل",
         ] {
             for align in [TextAlign::Right, TextAlign::Center, TextAlign::Left] {
