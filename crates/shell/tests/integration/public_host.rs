@@ -275,7 +275,7 @@ export default class InvalidOtpState extends View {
     let error = context
         .update(|window, cx| runtime.mount_application(&loaded, window, cx))
         .expect_err("rounded usize overflow must reject state construction");
-    assert!(error.to_string().contains("positive integer"), "{error}");
+    assert!(error.to_string().contains("whole number between 1 and 64"), "{error}");
 }
 
 #[shell_gpui::test]
