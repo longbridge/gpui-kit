@@ -29,7 +29,8 @@ use ropey::Rope;
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
 use super::lsp::{
-    ContextMenuContent, HoverDefinition, Inlay, InlineCompletion, SignatureHelpSession,
+    ActiveSnippet, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion,
+    SignatureHelpSession,
 };
 use super::spacers::SpacerProvider;
 use crate::input::{
@@ -333,6 +334,24 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
         false
     }
 
+    /// Goes to the next or previous tab stop of an accepted snippet, when Tab
+    /// or Shift-Tab should.
+    fn move_to_snippet_stop(
+        _state: &mut InputBaseState<Self>,
+        _forward: bool,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        false
+    }
+
+    /// Ends the tab stops of an accepted snippet, when Escape should.
+    fn leave_snippets(
+        _state: &mut InputBaseState<Self>,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        false
+    }
+
     /// Whether an inline completion is waiting to be accepted.
     fn has_inline_completion(_state: &InputBaseState<Self>) -> bool {
         false
@@ -522,6 +541,8 @@ pub struct EditorExtras {
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
     pub(crate) signature_help: SignatureHelpSession,
+    /// The snippets being filled in, each inside a stop of the one before it.
+    pub(crate) snippets: Vec<ActiveSnippet>,
     pub(crate) hover_definition: HoverDefinition,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
@@ -541,6 +562,7 @@ impl Default for EditorExtras {
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
             signature_help: SignatureHelpSession::default(),
+            snippets: Vec::new(),
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
         }

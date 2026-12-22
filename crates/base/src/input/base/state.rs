@@ -2795,6 +2795,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        if M::leave_snippets(self, cx) {
+            return;
+        }
+
         // Collapse extra cursors back to the active one first.
         if !self.selections.is_single() {
             self.undo_manager.break_transaction_coalescing();

@@ -167,6 +167,26 @@ editor.update(cx, |state, cx| state.show_completions(window, cx));
 
 补全菜单已打开时，命令保留当前选择。否则，它会取消上一轮浮层请求和 inline suggestion，并关闭 code action 菜单，再请求补全。编辑、移动光标、关闭菜单或失去焦点后，迟到的结果不会重新打开补全。
 
+## 补全中的代码片段
+
+`insert_text_format` 为 `InsertTextFormat::SNIPPET` 的补全项，会按 [LSP 代码片段](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#snippet_syntax)插入：
+
+```rust
+CompletionItem {
+    label: "clamp".into(),
+    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+        range, // 光标前的单词
+        new_text: "clamp(${1:min}, ${2:max})$0".into(),
+    })),
+    insert_text_format: Some(InsertTextFormat::SNIPPET),
+    ..Default::default()
+}
+```
+
+选中后插入的是 `clamp(min, max)`，并选中 `min`。按 Tab 跳到下一个位置，按 Shift+Tab 回到上一个，`$0` 是最后一个；同一个编号出现在多处时，各处一起编辑。到达最后一个位置、按 Escape，或把光标移出这些位置，代码片段就结束，Tab 恢复为缩进。补全菜单打开时，或有行内建议时，Tab 先交给它们。
+
+在某个位置里又选中一个代码片段，填完里面的会回到外面的。从第二行起，各行沿用当前行的缩进，除非 `insert_text_mode` 是 `AS_IS`。`${1|one,two|}` 直接插入第一个选项，不弹出菜单；变换（transform）不会生效。这类补全项里要写普通的美元符号，请写成 `\$`。
+
 ## 用键盘打开悬停提示
 
 `ShowHover` 向 `HoverProvider` 查询光标处的信息，打开与鼠标悬停时相同的悬停浮层，让键盘和读屏用户也能看到。和 `ShowCompletions` 一样，它**没有默认快捷键**。

@@ -221,6 +221,34 @@ Otherwise it cancels the previous overlay request and inline suggestion and
 closes code actions before requesting completions. Late results cannot reopen
 suggestions after editing, moving the caret, dismissing, or losing focus.
 
+## Snippets in completions
+
+A completion item with `insert_text_format` set to `InsertTextFormat::SNIPPET`
+is inserted as an [LSP snippet](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#snippet_syntax):
+
+```rust
+CompletionItem {
+    label: "clamp".into(),
+    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+        range, // The word before the caret.
+        new_text: "clamp(${1:min}, ${2:max})$0".into(),
+    })),
+    insert_text_format: Some(InsertTextFormat::SNIPPET),
+    ..Default::default()
+}
+```
+
+Accepting it inserts `clamp(min, max)` with `min` selected. Tab goes to the next
+stop and Shift+Tab back to the previous one, `$0` is the last, and a number used
+in several places is edited in all of them at once. Reaching the last stop,
+pressing Escape, or moving the caret out of the stops ends the snippet, and Tab
+indents again. An open completion menu and an inline suggestion take Tab first.
+
+A snippet accepted inside a stop goes back to the outer one when it is done.
+Further lines take the indent of the current line, unless `insert_text_mode` is
+`AS_IS`. `${1|one,two|}` inserts its first choice without a menu, and transforms
+are not applied. In such an item, write `\$` for a plain dollar sign.
+
 ## Hover from the keyboard
 
 `ShowHover` asks the `HoverProvider` about the caret and opens the same hover
