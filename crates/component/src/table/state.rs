@@ -5,9 +5,10 @@ use crate::{
     ActiveTheme, ElementExt, Icon, IconName, SelectionKey, StyleSized as _, StyledExt,
     VirtualListScrollHandle,
     actions::{
-        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
-        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionLeft, ExtendSelectionPageDown,
+        ExtendSelectionPageUp, ExtendSelectionRight, ExtendSelectionToFirst, ExtendSelectionToLast,
+        ExtendSelectionUp, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
+        SelectPageUp, SelectPrevColumn, SelectUp,
     },
     h_flex,
     input::SelectAll,
@@ -514,7 +515,10 @@ pub struct TableState<D: TableDelegate> {
     row_menu_row: Option<usize>,
     right_clicked_cell: Option<(usize, usize)>,
     selected_col: Option<usize>,
+    /// The selected cell; with [`Self::multiple`] the lead of the range.
     selected_cell: Option<(usize, usize)>,
+    /// The cell opposite `selected_cell` in the range, where the range started.
+    cell_anchor: Option<(usize, usize)>,
 
     /// The column index that is being resized.
     resizing_col: Option<usize>,
@@ -575,6 +579,7 @@ where
             right_clicked_cell: None,
             selected_col: None,
             selected_cell: None,
+            cell_anchor: None,
             resizing_col: None,
             resize_origin: None,
             fitted_col: None,
@@ -671,13 +676,16 @@ where
         self
     }
 
-    /// Allows more than one selected row, default is `false`. Columns and
-    /// cells stay single-selection.
+    /// Allows more than one selected row, and with [`Self::cell_selectable`] a
+    /// range of cells, default is `false`. Columns stay single-selection.
     ///
     /// A secondary-click (⌘ on macOS, Ctrl elsewhere) adds or removes a row,
     /// Shift-click and Shift with the arrow, Home, End and Page keys select a
     /// range, ⌘A / Ctrl+A selects every row, and Escape clears the
     /// selection. [`Self::select_on_modifier_click`] is ignored.
+    ///
+    /// While a cell is selected, the same Shift keys, the arrow keys to the
+    /// sides, and ⌘A / Ctrl+A select cells; see [`Self::selected_cells`].
     ///
     /// Implement [`TableDelegate::row_key`] to keep the selection on its rows
     /// when they are sorted or filtered.
@@ -806,6 +814,13 @@ where
         }
         let rows_count = self.delegate.rows_count(cx);
         self.selection_rows_count = rows_count;
+        // A range that reaches past the last row is no longer what was selected.
+        if self
+            .cell_anchor
+            .is_some_and(|(row_ix, _)| row_ix >= rows_count)
+        {
+            self.cell_anchor = self.selected_cell;
+        }
         let changed = self.selection.invalidate_rows(rows_count);
         self.sync_lead(cx);
         if changed {
@@ -872,12 +887,18 @@ where
         self.selection_changed(changed, mode_changed || right_clicked, cx);
     }
 
-    /// Empties a multiple selection, as selecting a column or a cell does.
-    fn clear_rows(&mut self, cx: &mut Context<Self>) {
-        if self.is_multiple() && self.selection.clear(&TableRows::new(&self.delegate, cx)) {
+    /// Tells listeners that a multiple selection is gone, as selecting a column does.
+    fn clear_multiple(&mut self, cx: &mut Context<Self>) {
+        let had_cells = self.is_multiple() && self.selected_cell().is_some();
+        if self.clear_rows(cx) || had_cells {
             self.selection_events
                 .update(cx, SelectionEvents::emit_change);
         }
+    }
+
+    /// Empties a multiple row selection. Returns whether there was one.
+    fn clear_rows(&mut self, cx: &App) -> bool {
+        self.is_multiple() && self.selection.clear(&TableRows::new(&self.delegate, cx))
     }
 
     /// A click on a row or its header cell.
@@ -901,18 +922,24 @@ where
         });
     }
 
-    /// Moves the lead of a multiple row selection to the row `target` picks
-    /// from the lead and the row count, selecting the range from the anchor.
+    /// Moves the lead of a multiple selection to the row `target` picks from the
+    /// lead and the row count, selecting the range from the anchor: of cells
+    /// while a cell is selected, and of rows otherwise.
     fn extend_selection(
         &mut self,
         cx: &mut Context<Self>,
         target: impl FnOnce(&Self, usize, usize, &App) -> usize,
     ) {
-        if !self.row_selectable || !self.selection_mode.is_row() {
-            return;
-        }
         let rows_count = self.delegate.rows_count(cx);
         if rows_count == 0 {
+            return;
+        }
+        if let Some((row_ix, col_ix)) = self.selected_cell() {
+            let row_ix = target(self, row_ix.min(rows_count - 1), rows_count, cx);
+            self.extend_cells(row_ix, col_ix, cx);
+            return;
+        }
+        if !self.row_selectable || !self.selection_mode.is_row() {
             return;
         }
         self.sync_lead(cx);
@@ -943,12 +970,43 @@ where
         self.extend_selection(cx, |_, lead, rows_count, _| (lead + 1).min(rows_count - 1));
     }
 
+    pub(super) fn action_extend_left(
+        &mut self,
+        _: &ExtendSelectionLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((row_ix, col_ix)) = self.selected_cell() {
+            let col_ix = self.nearest_selectable_col(col_ix, false).unwrap_or(col_ix);
+            self.extend_cells(row_ix, col_ix, cx);
+        }
+    }
+
+    pub(super) fn action_extend_right(
+        &mut self,
+        _: &ExtendSelectionRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((row_ix, col_ix)) = self.selected_cell() {
+            let col_ix = self.nearest_selectable_col(col_ix, true).unwrap_or(col_ix);
+            self.extend_cells(row_ix, col_ix, cx);
+        }
+    }
+
     pub(super) fn action_extend_to_first(
         &mut self,
         _: &ExtendSelectionToFirst,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As Home does, to the first column of a cell and to the first row.
+        if let Some((row_ix, _)) = self.selected_cell() {
+            if let Some(col_ix) = self.first_selectable_col() {
+                self.extend_cells(row_ix, col_ix, cx);
+            }
+            return;
+        }
         self.extend_selection(cx, |_, _, _, _| 0);
     }
 
@@ -958,6 +1016,12 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((row_ix, _)) = self.selected_cell() {
+            if let Some(col_ix) = self.last_selectable_col() {
+                self.extend_cells(row_ix, col_ix, cx);
+            }
+            return;
+        }
         self.extend_selection(cx, |_, _, rows_count, _| rows_count - 1);
     }
 
@@ -989,6 +1053,17 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.selected_cell().is_some() {
+            let last_row = self.delegate.rows_count(cx).checked_sub(1);
+            if let (Some(row_ix), Some(first), Some(last)) = (
+                last_row,
+                self.first_selectable_col(),
+                self.last_selectable_col(),
+            ) {
+                self.change_cells((0, first), (row_ix, last), cx);
+            }
+            return;
+        }
         if !self.row_selectable {
             cx.propagate();
             return;
@@ -1360,7 +1435,7 @@ where
     }
 
     fn select_col(&mut self, col_ix: usize, scroll: bool, cx: &mut Context<Self>) {
-        self.clear_rows(cx);
+        self.clear_multiple(cx);
         self.selection_mode = SelectionMode::Column;
         self.selected_col = Some(col_ix);
         if scroll {
@@ -1385,6 +1460,38 @@ where
         self.selected_cell.filter(|_| self.selection_mode.is_cell())
     }
 
+    /// The rows and the columns of the selected cells, or `None` when no cell is
+    /// selected.
+    ///
+    /// With [`Self::multiple`], Shift selects every cell between the one last
+    /// selected without it and [`Self::selected_cell`]. Otherwise this is one cell.
+    /// A column in between that is not [`selectable`](Column::selectable) is part of
+    /// the range, though its cells are not selected.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// if let Some((rows, cols)) = table_state.read(cx).selected_cells() {
+    ///     println!("{} cells", rows.len() * cols.len());
+    /// }
+    /// ```
+    pub fn selected_cells(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let lead = self.selected_cell()?;
+        let anchor = self.cell_anchor.unwrap_or(lead);
+        Some((
+            lead.0.min(anchor.0)..lead.0.max(anchor.0) + 1,
+            lead.1.min(anchor.1)..lead.1.max(anchor.1) + 1,
+        ))
+    }
+
+    fn is_cell_selected(&self, row_ix: usize, col_ix: usize) -> bool {
+        self.selected_cell() == Some((row_ix, col_ix))
+            || self.is_col_selectable(col_ix)
+                && self
+                    .selected_cells()
+                    .is_some_and(|(rows, cols)| rows.contains(&row_ix) && cols.contains(&col_ix))
+    }
+
     /// Sets the selected cell to the given row and column indices.
     ///
     /// This method:
@@ -1406,18 +1513,41 @@ where
     }
 
     fn select_cell(&mut self, row_ix: usize, col_ix: usize, scroll: bool, cx: &mut Context<Self>) {
-        self.clear_rows(cx);
+        if scroll {
+            self.scroll_to_cell(row_ix, col_ix, cx);
+        }
+        self.change_cells((row_ix, col_ix), (row_ix, col_ix), cx);
+    }
+
+    /// Moves the lead of a range of cells, keeping its anchor.
+    fn extend_cells(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
+        let anchor = self.cell_anchor.or(self.selected_cell);
+        self.scroll_to_cell(row_ix, col_ix, cx);
+        self.change_cells(anchor.unwrap_or((row_ix, col_ix)), (row_ix, col_ix), cx);
+    }
+
+    fn scroll_to_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
+        self.scroll_body_to_row(row_ix, ScrollStrategy::Center, cx);
+        self.scroll_to_col(col_ix, cx);
+    }
+
+    /// Selects the cells between `anchor` and `lead`.
+    fn change_cells(
+        &mut self,
+        anchor: (usize, usize),
+        lead: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let rows_cleared = self.clear_rows(cx);
+        let before = self.selected_cell().zip(self.cell_anchor);
         self.selection_mode = SelectionMode::Cell;
-        self.selected_cell = Some((row_ix, col_ix));
+        self.selected_cell = Some(lead);
+        self.cell_anchor = Some(anchor);
         self.right_clicked_cell = None;
 
-        if scroll {
-            self.scroll_body_to_row(row_ix, ScrollStrategy::Center, cx);
-            self.scroll_to_col(col_ix, cx);
-        }
-
-        cx.emit(TableEvent::SelectCell(row_ix, col_ix));
-        cx.notify();
+        cx.emit(TableEvent::SelectCell(lead.0, lead.1));
+        let cells_changed = self.is_multiple() && before != Some((lead, anchor));
+        self.selection_changed(rows_cleared || cells_changed, true, cx);
     }
 
     /// Sets the selection as one value; [`TableSelection::None`] clears it.
@@ -1435,12 +1565,13 @@ where
 
     /// Clear the selection of the table.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.clear_rows(cx);
+        self.clear_multiple(cx);
         self.selection_mode = SelectionMode::Row;
         self.selected_row = None;
         self.selected_row_key = None;
         self.selected_col = None;
         self.selected_cell = None;
+        self.cell_anchor = None;
         cx.emit(TableEvent::ClearSelection);
         cx.notify();
     }
@@ -1749,6 +1880,11 @@ where
             return;
         }
 
+        if e.modifiers().shift && self.is_multiple() && self.selected_cell().is_some() {
+            self.extend_cells(row_ix, col_ix, cx);
+            return;
+        }
+
         let is_double_click = e.click_count() == 2;
 
         // When the row header column is hidden, a single click on the
@@ -1756,7 +1892,8 @@ where
         // giving users a way to pick rows without the dedicated header column.
         // Double-clicks are passed through to `DoubleClickedCell` and never
         // trigger the escalation.
-        let is_reselect = self.selected_cell() == Some((row_ix, col_ix));
+        let cell = Some((row_ix, col_ix));
+        let is_reselect = self.selected_cell() == cell && self.cell_anchor == cell;
         let should_escalate_to_row = !self.row_header
             && self.row_selectable
             && is_reselect
@@ -1798,6 +1935,16 @@ where
             .find(|ix| self.is_col_selectable(*ix))
     }
 
+    /// The next column from `current` in direction `next` that participates in
+    /// selection, without wrapping around.
+    fn nearest_selectable_col(&self, current: usize, next: bool) -> Option<usize> {
+        if next {
+            (current + 1..self.col_groups.len()).find(|ix| self.is_col_selectable(*ix))
+        } else {
+            (0..current).rev().find(|ix| self.is_col_selectable(*ix))
+        }
+    }
+
     /// The column to move to from `current` in direction `next`, skipping the
     /// columns that opt out of selection. Wraps around once when
     /// `loop_selection` is on, and returns `None` when no column can be
@@ -1808,12 +1955,7 @@ where
             return None;
         }
         let current = current.min(count - 1);
-        let found = if next {
-            ((current + 1)..count).find(|ix| self.is_col_selectable(*ix))
-        } else {
-            (0..current).rev().find(|ix| self.is_col_selectable(*ix))
-        };
-        found.or_else(|| {
+        self.nearest_selectable_col(current, next).or_else(|| {
             if !self.loop_selection {
                 return None;
             }
@@ -2517,15 +2659,14 @@ where
         E: gpui::StatefulInteractiveElement + FluentBuilder,
     {
         let cell = if self.cell_selectable {
-            let is_selected = self.selected_cell() == Some((row_ix, col_ix));
+            let is_lead = self.selected_cell() == Some((row_ix, col_ix));
             cell.role(gpui::Role::GridCell)
-                .aria_selected(is_selected)
-                // While the table has focus, the selected cell is the
-                // focused node for assistive technology.
-                .when(
-                    is_selected && self.focus_handle.is_focused(window),
-                    |this| this.aria_active_descendant(),
-                )
+                .aria_selected(self.is_cell_selected(row_ix, col_ix))
+                // While the table has focus, the selected cell (the lead of a
+                // range) is the focused node for assistive technology.
+                .when(is_lead && self.focus_handle.is_focused(window), |this| {
+                    this.aria_active_descendant()
+                })
         } else {
             cell.role(gpui::Role::Cell)
         };
@@ -3484,6 +3625,22 @@ where
         }
     }
 
+    /// The fill over a selected cell, with a border around the lead and along the
+    /// edges of the range.
+    fn render_cell_selection(&self, row_ix: usize, col_ix: usize, cx: &App) -> Div {
+        let is_lead = self.selected_cell() == Some((row_ix, col_ix));
+        let (rows, cols) = self.selected_cells().unwrap_or_default();
+        div()
+            .absolute()
+            .inset_0()
+            .bg(cx.theme().tokens.table_active)
+            .border_color(cx.theme().table_active_border)
+            .when(is_lead || row_ix == rows.start, |this| this.border_t_1())
+            .when(is_lead || row_ix + 1 == rows.end, |this| this.border_b_1())
+            .when(is_lead || col_ix == cols.start, |this| this.border_l_1())
+            .when(is_lead || col_ix + 1 == cols.end, |this| this.border_r_1())
+    }
+
     fn render_scrollable_cell(
         &mut self,
         row_ix: usize,
@@ -3491,7 +3648,7 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_cell_selected = self.selected_cell() == Some((row_ix, col_ix));
+        let is_cell_selected = self.is_cell_selected(row_ix, col_ix);
         let is_cell_right_clicked = self.right_clicked_cell == Some((row_ix, col_ix));
 
         self.render_col_wrap(Some(row_ix), col_ix, window, cx)
@@ -3508,14 +3665,7 @@ where
                 .relative()
                 .child(self.measure_render_td(row_ix, col_ix, window, cx))
                 .when(is_cell_selected, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(cx.theme().tokens.table_active)
-                            .border_1()
-                            .border_color(cx.theme().table_active_border),
-                    )
+                    this.child(self.render_cell_selection(row_ix, col_ix, cx))
                 })
                 .when(is_cell_right_clicked && !is_cell_selected, |this| {
                     this.child(
@@ -3705,7 +3855,7 @@ where
     ) -> impl IntoElement {
         let items: Vec<_> = cols
             .map(|col_ix| {
-                let is_cell_selected = self.selected_cell() == Some((row_ix, col_ix));
+                let is_cell_selected = self.is_cell_selected(row_ix, col_ix);
                 let is_cell_right_clicked = self.right_clicked_cell == Some((row_ix, col_ix));
 
                 self.render_col_wrap(Some(row_ix), col_ix, window, cx)
@@ -3722,14 +3872,7 @@ where
                         .relative()
                         .child(self.measure_render_td(row_ix, col_ix, window, cx))
                         .when(is_cell_selected, |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .bg(cx.theme().tokens.table_active)
-                                    .border_1()
-                                    .border_color(cx.theme().table_active_border),
-                            )
+                            this.child(self.render_cell_selection(row_ix, col_ix, cx))
                         })
                         .when(is_cell_right_clicked && !is_cell_selected, |this| {
                             this.child(
@@ -6090,6 +6233,228 @@ mod tests {
                 table.read_with(cx, |table, _| table.selected_row()),
                 Some(7)
             );
+        }
+    }
+
+    mod cell_ranges {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui::{
+            Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window, div,
+        };
+
+        use super::*;
+        use crate::{
+            SelectionChange,
+            table::{Column, DataTable},
+        };
+
+        /// Five columns, of which the second does not take part in selection.
+        struct CellsDelegate {
+            rows: usize,
+        }
+
+        impl TableDelegate for CellsDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                5
+            }
+            fn rows_count(&self, _: &App) -> usize {
+                self.rows
+            }
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                Column::new(format!("col-{col_ix}"), "")
+                    .width(60.)
+                    .selectable(col_ix != 1)
+            }
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        struct CellsTable {
+            table: Entity<TableState<CellsDelegate>>,
+            changes: Rc<Cell<usize>>,
+            _subscription: gpui::Subscription,
+        }
+
+        impl Render for CellsTable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(400.))
+                    .h(px(300.))
+                    .child(DataTable::new(&self.table))
+            }
+        }
+
+        /// Opens a painted, focused table with the cell at row 2, column 2 selected,
+        /// and returns it with a count of its selection change events.
+        fn open_table(
+            cx: &mut TestAppContext,
+            multiple: bool,
+        ) -> (
+            Entity<TableState<CellsDelegate>>,
+            Rc<Cell<usize>>,
+            &mut VisualTestContext,
+        ) {
+            cx.update(crate::init);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let table = cx.new(|cx| {
+                    TableState::new(CellsDelegate { rows: 6 }, window, cx)
+                        .multiple(multiple)
+                        .cell_selectable(true)
+                });
+                let changes = Rc::new(Cell::new(0));
+                let selection_events = table.read(cx).selection_events().clone();
+                let _subscription = cx.subscribe(&selection_events, {
+                    let changes = changes.clone();
+                    move |_, _, _: &SelectionChange, _| changes.set(changes.get() + 1)
+                });
+                CellsTable {
+                    table,
+                    changes,
+                    _subscription,
+                }
+            });
+            let (table, changes) =
+                view.read_with(cx, |view, _| (view.table.clone(), view.changes.clone()));
+            cx.update(|window, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_selected_cell(2, 2, cx);
+                    table.focus_handle.focus(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            changes.set(0);
+            (table, changes, cx)
+        }
+
+        #[track_caller]
+        fn check(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            rows: Range<usize>,
+            cols: Range<usize>,
+            lead: (usize, usize),
+        ) {
+            table.read_with(cx, |table, _| {
+                assert_eq!(table.selected_cells(), Some((rows, cols)));
+                assert_eq!(table.selected_cell(), Some(lead));
+                assert_eq!(table.selection(), TableSelection::Cell(lead.0, lead.1));
+            });
+        }
+
+        #[gpui::test]
+        fn shift_keys_select_from_the_anchor(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, true);
+
+            cx.simulate_keystrokes("shift-right shift-down");
+            check(cx, &table, 2..4, 2..4, (3, 3));
+            assert_eq!(changes.get(), 2);
+            // The lead turns over the anchor, past the column that is not selectable.
+            cx.simulate_keystrokes("shift-up shift-up shift-left shift-left");
+            check(cx, &table, 1..3, 0..3, (1, 0));
+            table.read_with(cx, |table, _| {
+                assert!(table.is_cell_selected(2, 2));
+                assert!(!table.is_cell_selected(2, 1), "column 1 opts out");
+                assert!(!table.is_cell_selected(3, 2));
+            });
+
+            // Unlike without Shift, the ends do not wrap around.
+            let before = changes.get();
+            cx.simulate_keystrokes("shift-left");
+            check(cx, &table, 1..3, 0..3, (1, 0));
+            assert_eq!(changes.get(), before, "nothing changed");
+
+            cx.simulate_keystrokes("shift-end shift-pagedown");
+            check(cx, &table, 2..6, 2..5, (5, 4));
+            cx.simulate_keystrokes("shift-home shift-pageup");
+            check(cx, &table, 0..3, 0..3, (0, 0));
+
+            // Without Shift the next cell is selected alone, from the lead.
+            cx.simulate_keystrokes("down");
+            check(cx, &table, 1..2, 0..1, (1, 0));
+            cx.simulate_keystrokes("shift-down escape");
+            table.read_with(cx, |table, _| assert_eq!(table.selected_cells(), None));
+        }
+
+        #[gpui::test]
+        fn select_all_selects_every_cell_while_one_is_selected(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let select_all = if cx.update(|_, cx| cx.platform_info().is_mac()) {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            };
+            cx.simulate_keystrokes(select_all);
+            check(cx, &table, 0..6, 0..5, (5, 4));
+
+            // Selecting rows drops the cells, and tells listeners once.
+            table.update(cx, |table, cx| table.set_selected_row(1, cx));
+            table.read_with(cx, |table, cx| {
+                assert_eq!(table.selected_cells(), None);
+                assert_eq!(table.selected_rows(cx), [1]);
+            });
+            cx.simulate_keystrokes(select_all);
+            table.read_with(cx, |table, cx| assert_eq!(table.selected_row_count(cx), 6));
+        }
+
+        #[gpui::test]
+        fn one_cell_at_a_time_without_multiple(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, false);
+            cx.simulate_keystrokes("shift-down shift-right");
+            check(cx, &table, 2..3, 2..3, (2, 2));
+            assert_eq!(changes.get(), 0);
+        }
+
+        #[gpui::test]
+        fn a_range_past_the_last_row_shrinks_to_its_lead(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            table.update(cx, |table, cx| {
+                table.set_selected_cell(5, 2, cx);
+                table.extend_cells(1, 3, cx);
+                table.delegate_mut().rows = 3;
+                table.refresh(cx);
+            });
+            check(cx, &table, 1..2, 3..4, (1, 3));
+        }
+
+        #[cfg(feature = "test-support")]
+        #[gpui::test]
+        fn shift_click_selects_a_range(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let click = |row_ix, col_ix, modifiers, cx: &mut VisualTestContext| {
+                let center = cx
+                    .update(|window, _| {
+                        gpui_base::test_support::find(window, &[], &table_cell_id(row_ix, col_ix))
+                    })
+                    .expect("the cell is painted")
+                    .bounds()
+                    .center();
+                cx.simulate_click(center, modifiers);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+
+            click(4, 3, Modifiers::shift(), cx);
+            check(cx, &table, 2..5, 2..4, (4, 3));
+            click(1, 0, Modifiers::shift(), cx);
+            check(cx, &table, 1..3, 0..3, (1, 0));
+            click(3, 1, Modifiers::shift(), cx);
+            check(cx, &table, 1..3, 0..3, (1, 0));
+
+            // A click on the lead selects it alone before it can select its row.
+            table.update(cx, |table, cx| {
+                table.row_header = false;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            click(1, 0, Modifiers::default(), cx);
+            check(cx, &table, 1..2, 0..1, (1, 0));
         }
     }
 }

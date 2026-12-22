@@ -388,7 +388,8 @@ itself and ignores `select_on_modifier_click`.
 
 ### Multiple Selection
 
-`multiple(true)` lets users select more than one row. Columns and cells stay
+`multiple(true)` lets users select more than one row, and a
+[range of cells](#cell-ranges) with `cell_selectable(true)`. Columns stay
 single-selection.
 
 ```rust
@@ -745,6 +746,36 @@ When cell selection is enabled:
 - **Double-click support**: Trigger actions like editing by double-clicking cells
 - **Right-click support**: Show context menus specific to cell content
 - **Visual feedback**: Selected cells show highlight with border
+
+#### Cell Ranges
+
+With `multiple(true)` as well, users can select a rectangle of cells:
+
+```rust
+let state = cx.new(|cx| {
+    TableState::new(delegate, window, cx)
+        .multiple(true)
+        .cell_selectable(true)
+});
+```
+
+| Gesture | Result |
+| --- | --- |
+| Shift-click, `Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | Selects the cells from the anchor, the cell last selected without Shift |
+| ⌘A / Ctrl+A | Selects every cell while a cell is selected |
+| Click, or an arrow key | Selects one cell again |
+| `Escape` | Clears the selection |
+
+`selected_cells()` returns the rows and columns of the range, and
+`selected_cell()` the cell the keyboard is on, one of its corners.
+`selection_events()` emits `SelectionChange` when either changes. The cells of a
+column with `selectable(false)` inside the range are not selected.
+
+```rust
+if let Some((rows, cols)) = state.read(cx).selected_cells() {
+    println!("{} × {} cells", rows.len(), cols.len());
+}
+```
 
 #### Programmatic Cell Selection
 

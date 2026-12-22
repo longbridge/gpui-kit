@@ -26,6 +26,8 @@ actions!(
         SelectPageDown,
         ExtendSelectionUp,
         ExtendSelectionDown,
+        ExtendSelectionLeft,
+        ExtendSelectionRight,
         ExtendSelectionToFirst,
         ExtendSelectionToLast,
         ExtendSelectionPageUp,
