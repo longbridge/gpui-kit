@@ -212,11 +212,7 @@ impl WindowExt for Window {
     #[inline]
     fn active_dialog(&mut self, cx: &mut App) -> Option<DialogId> {
         let window_id = self.window_handle().window_id();
-        WindowState::read(self, cx)
-            .active_dialogs
-            .iter()
-            .rfind(|dialog| !dialog.closing)
-            .map(|dialog| DialogId(window_id, dialog.id))
+        WindowState::read(self, cx).active_dialog(window_id)
     }
 
     #[inline]

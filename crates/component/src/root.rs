@@ -668,6 +668,12 @@ impl WindowState {
         cx.notify();
     }
 
+    /// The newest dialog that is not already closing. `window_id` is the window this state belongs to.
+    pub(crate) fn active_dialog(&self, window_id: gpui::WindowId) -> Option<DialogId> {
+        let dialog = self.active_dialogs.iter().rfind(|dialog| !dialog.closing)?;
+        Some(DialogId(window_id, dialog.id))
+    }
+
     /// Closes the dialog `id` returned by [`WindowState::open_dialog`]. Does nothing
     /// when that dialog is already closed or closing.
     ///
