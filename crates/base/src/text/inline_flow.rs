@@ -1254,6 +1254,9 @@ fn layout_measured_flow(
     for line_range in line_ranges {
         let mut line_fragments = Vec::new();
         let mut line_width = Pixels::ZERO;
+        // The width of the line's trailing spaces, left out of `line_width`
+        // so that `text_align` places the line by its visible text.
+        let mut trailing_width = Pixels::ZERO;
         let mut line_ascent = body_baseline;
         let mut line_descent = line_height - body_baseline;
         // `top` and `bottom` images align with the whole line box, which is
@@ -1322,13 +1325,15 @@ fn layout_measured_flow(
                         line_descent =
                             line_descent.max(glyph_size.height - baseline - body_overflow_below);
                         let trailing = subtext.len() - subtext.trim_end_matches(' ').len();
-                        line_width += if trailing > 0 && item_start + end == line_range.end {
-                            shaped_line.x_for_index(subtext.len() - trailing)
+                        if trailing > 0 && item_start + end == line_range.end {
+                            let visible = shaped_line.x_for_index(subtext.len() - trailing)
                                 + insets.left
-                                + insets.right
+                                + insets.right;
+                            line_width += visible;
+                            trailing_width = width - visible;
                         } else {
-                            width
-                        };
+                            line_width += width;
+                        }
                         line_fragments.push(LineFragmentLayout {
                             item_ix,
                             kind: LineFragmentKind::Text {
@@ -1491,7 +1496,13 @@ fn layout_measured_flow(
             fragments.push(positioned);
         }
 
-        max_width = max_width.max(line_width);
+        // `line_ranges` counts trailing spaces when it fits a line, so the flow
+        // keeps room for them: laid out again at the width it measured, it
+        // wraps the same. Spaces that hang past the wrap width take no room.
+        let full_width = line_width + trailing_width;
+        max_width = max_width
+            .max(line_width)
+            .max(wrap_width.map_or(full_width, |wrap_width| full_width.min(wrap_width)));
         y += line_ascent + line_descent;
     }
 
@@ -3511,6 +3522,50 @@ mod tests {
             assert_eq!(rows.pop().as_deref(), Some("▣"), "at {width:?}");
             if rows != plain {
                 differ.push((width, rows, plain));
+            }
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
+    }
+
+    /// A box that shrinks to its text lays the flow out again at the width it
+    /// measured, which has to wrap the same way.
+    #[test]
+    fn a_flow_wraps_the_same_at_the_width_it_measured() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
+        use gpui::{Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(10.)),
+            ..Default::default()
+        };
+        let mut differ = Vec::new();
+        for text in ["aaaa bbbb cc", "aaaa bbbb  cc", "aaaa bbbb \ncc"] {
+            let items = vec![MeasureItem::Text {
+                text: SharedString::from(text),
+                links: Arc::default(),
+                highlights: Arc::default(),
+            }];
+            let widths = (20..=80).map(|width| Some(px(width as f32)));
+            for width in widths.chain([None]) {
+                let (first, again) = with_kerning(0., || {
+                    window.update(|_, window, cx| {
+                        let first = layout_flow(&items, &[None], &style, width, window, cx);
+                        let shrunk = Some(first.size.width);
+                        let again = layout_flow(&items, &[None], &style, shrunk, window, cx);
+                        (first, again)
+                    })
+                });
+                if row_texts(&first) != row_texts(&again) {
+                    differ.push((
+                        width,
+                        first.size.width,
+                        row_texts(&first),
+                        row_texts(&again),
+                    ));
+                }
             }
         }
         assert!(differ.is_empty(), "{differ:#?}");
