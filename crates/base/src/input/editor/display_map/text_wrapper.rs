@@ -3320,6 +3320,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            masked: false,
         }
     }
 
@@ -3670,6 +3671,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            masked: false,
         };
 
         assert_eq!(
