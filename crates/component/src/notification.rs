@@ -262,6 +262,13 @@ impl Notification {
         self
     }
 
+    /// The icon set on the notification, or else the one of its type.
+    fn shown_icon(&self, cx: &App) -> Option<Icon> {
+        self.icon
+            .clone()
+            .or_else(|| self.type_.map(|type_| type_.icon(cx)))
+    }
+
     /// Set the type of the notification, default is NotificationType::Info.
     pub fn with_type(mut self, type_: NotificationType) -> Self {
         self.type_ = Some(type_);
@@ -432,10 +439,7 @@ impl Render for Notification {
 
         let transition_status = self.transition_status;
         let closing = transition_status == ToastTransitionStatus::Ending;
-        let icon = match self.type_ {
-            None => self.icon.clone(),
-            Some(type_) => Some(type_.icon(cx)),
-        };
+        let icon = self.shown_icon(cx);
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
 
         BaseToast::new("notification")
@@ -1191,6 +1195,37 @@ mod tests {
             Notification::new().in_app_and_system().delivery,
             Some(NotificationDelivery::InAppAndSystem)
         );
+    }
+
+    #[gpui::test]
+    fn an_icon_replaces_the_one_of_the_type(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            let shown = |note: Notification, cx: &App| {
+                note.shown_icon(cx).map(|icon| match icon.source_ref() {
+                    crate::icon::IconSource::Path(path) => path.clone(),
+                    crate::icon::IconSource::Data(_) => panic!("expected a path"),
+                })
+            };
+            let star = shown(Notification::new().icon(IconName::Star), cx);
+            assert!(star.is_some());
+            assert_eq!(
+                shown(Notification::success("Saved").icon(IconName::Star), cx),
+                star
+            );
+            assert_eq!(
+                shown(
+                    Notification::new()
+                        .icon(IconName::Star)
+                        .with_type(NotificationType::Error),
+                    cx
+                ),
+                star
+            );
+
+            assert_ne!(shown(Notification::success("Saved"), cx), star);
+            assert_eq!(shown(Notification::new(), cx), None);
+        });
     }
 
     #[test]
