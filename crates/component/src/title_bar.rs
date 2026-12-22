@@ -594,6 +594,9 @@ impl RenderOnce for TitleBar {
                         .justify_between()
                         .flex_shrink_0()
                         .flex_1()
+                        // Without it the bar is never narrower than its content,
+                        // and wide content pushes the window controls off the window.
+                        .min_w_0()
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(is_linux && window.is_fullscreen(), |this| {
@@ -749,6 +752,51 @@ mod tests {
     }
 
     const CONTENT: &str = "title-bar-content";
+
+    const WIDE_CONTENT_END: &str = "title-bar-wide-content-end";
+
+    struct WideBar;
+
+    impl Render for WideBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TitleBar::new().child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().w(px(5000.)).child("Tabs")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(10.))
+                            .debug_selector(|| WIDE_CONTENT_END.to_string()),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn wide_content_stays_inside_the_window(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = cx.new(|_| WideBar);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = cx.debug_bounds(WIDE_CONTENT_END).expect("the end is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(end.right() <= width, "{:?} > {:?}", end.right(), width);
+    }
 
     struct Bar {
         window_controls: bool,
