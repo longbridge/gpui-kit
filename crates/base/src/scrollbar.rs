@@ -1452,7 +1452,8 @@ impl Element for Scrollbar {
             window.request_animation_frame();
         }
 
-        if !is_hovered && !is_dragging {
+        // Only a scrollbar that hides has to draw again when the hold ends.
+        if !mode.is_always() && !is_hovered && !is_dragging {
             if let Some(last_time) = inner.last_scroll_time {
                 let elapsed = now.saturating_duration_since(last_time);
                 if elapsed < motion.idle() && !inner.idle_timer_scheduled {
@@ -3219,6 +3220,79 @@ mod tests {
             vec![px(-30.), px(-50.)],
             "release must not leave a stale trailing notification"
         );
+    }
+
+    #[gpui::test]
+    fn only_a_scrollbar_that_hides_asks_for_a_redraw_after_the_idle_hold(cx: &mut TestAppContext) {
+        for mode in [
+            ScrollbarMode::Always,
+            ScrollbarMode::Hover,
+            ScrollbarMode::Scrolling,
+        ] {
+            for axis in [Axis::Vertical, Axis::Horizontal] {
+                for drags in [false, true] {
+                    let handle = TestHandle::new(size(px(500.), px(500.)));
+                    let (view, cx) = cx.add_window_view({
+                        let handle = handle.clone();
+                        move |_, _| ScrollbarHarness {
+                            handle,
+                            axis: axis.into(),
+                            placement: ScrollbarPlacement::default(),
+                            mode,
+                            scroll_viewport_size: None,
+                        }
+                    });
+                    let redraw = |cx: &mut VisualTestContext| {
+                        cx.update(|window, cx| {
+                            view.update(cx, |_, cx| cx.notify());
+                            window.draw(cx).clear(cx);
+                        });
+                    };
+                    redraw(cx);
+
+                    cx.simulate_event(ScrollEvent {
+                        position: point(px(50.), px(50.)),
+                        ..Default::default()
+                    });
+                    handle.set_offset(point(px(-40.), px(-40.)));
+                    redraw(cx);
+                    if drags {
+                        let thumb = if axis.is_vertical() {
+                            point(px(95.), px(30.))
+                        } else {
+                            point(px(30.), px(95.))
+                        };
+                        cx.simulate_click(thumb, Modifiers::default());
+                        assert_eq!(handle.drag_ends.get(), 1, "{mode:?} {axis:?}");
+                        cx.simulate_mouse_move(point(px(50.), px(50.)), None, Modifiers::default());
+                        redraw(cx);
+                    }
+
+                    let notified = Rc::new(Cell::new(0));
+                    let _subscription = cx.update(|_, cx| {
+                        let notified = notified.clone();
+                        cx.observe(&view, move |_, _| notified.set(notified.get() + 1))
+                    });
+                    cx.executor().advance_clock(DEFAULT_IDLE);
+                    cx.run_until_parked();
+                    assert_eq!(
+                        notified.get() == 0,
+                        mode.is_always(),
+                        "{mode:?} {axis:?} drags={drags}"
+                    );
+
+                    // One that starts hiding within the hold still waits for its end.
+                    if mode.is_always() {
+                        view.update(cx, |view, _| view.mode = ScrollbarMode::Scrolling);
+                        redraw(cx);
+                        notified.set(0);
+                        cx.executor().advance_clock(DEFAULT_IDLE);
+                        cx.run_until_parked();
+                        assert!(notified.get() > 0, "{axis:?} drags={drags}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
