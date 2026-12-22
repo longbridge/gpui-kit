@@ -270,14 +270,11 @@ impl InputModeKind for EditorMode {
         }
         // With no menu to take it, Up/Down and the signature navigation actions
         // switch overloads while the help offers more than one.
-        if action.partial_eq(&super::MoveUp)
-            || action.partial_eq(&super::SelectPreviousSignatureHelp)
-        {
-            return state.select_previous_signature_help(cx);
+        if action.partial_eq(&super::MoveUp) || action.partial_eq(&super::SignatureHelpPrevious) {
+            return state.signature_help_previous(cx);
         }
-        if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SelectNextSignatureHelp)
-        {
-            return state.select_next_signature_help(cx);
+        if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SignatureHelpNext) {
+            return state.signature_help_next(cx);
         }
         // With no menu or overloads to take it, Escape closes signature help.
         action.partial_eq(&super::Escape) && state.escape_signature_help(cx)
@@ -342,13 +339,10 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_signature_help))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_signature_help_next))
             .on_action(
-                window.listener_for(entity, InputBaseState::on_action_select_next_signature_help),
+                window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
             )
-            .on_action(window.listener_for(
-                entity,
-                InputBaseState::on_action_select_previous_signature_help,
-            ))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
     }
 }

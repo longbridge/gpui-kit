@@ -6,8 +6,7 @@ use lsp_types::{SignatureHelp, SignatureHelpContext, SignatureHelpTriggerKind};
 use ropey::Rope;
 
 use crate::input::{
-    EditorMode, InputBaseState, SelectNextSignatureHelp, SelectPreviousSignatureHelp,
-    ShowSignatureHelp,
+    EditorMode, InputBaseState, ShowSignatureHelp, SignatureHelpNext, SignatureHelpPrevious,
 };
 
 /// A provider of signature help: the signature of the call the caret is in,
@@ -24,8 +23,8 @@ use crate::input::{
 ///
 /// The active signature is shown with its active parameter highlighted. When
 /// an answer has several signatures, Down/Up while the help is open or
-/// [`SelectNextSignatureHelp`] / [`SelectPreviousSignatureHelp`] switch
-/// between them without asking the provider again.
+/// [`SignatureHelpNext`] / [`SignatureHelpPrevious`] switch between them
+/// without asking the provider again.
 pub trait SignatureHelpProvider {
     /// Fetches the signatures of the call around the byte `offset`.
     ///
@@ -131,7 +130,7 @@ impl InputBaseState<EditorMode> {
     ///
     /// Returns `false` while no help is open or when the answer has fewer than
     /// two signatures.
-    pub(crate) fn select_next_signature_help(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn signature_help_next(&mut self, cx: &mut Context<Self>) -> bool {
         self.cycle_signature_help(true, cx)
     }
 
@@ -140,7 +139,7 @@ impl InputBaseState<EditorMode> {
     ///
     /// Returns `false` while no help is open or when the answer has fewer than
     /// two signatures.
-    pub(crate) fn select_previous_signature_help(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn signature_help_previous(&mut self, cx: &mut Context<Self>) -> bool {
         self.cycle_signature_help(false, cx)
     }
 
@@ -166,24 +165,24 @@ impl InputBaseState<EditorMode> {
         true
     }
 
-    pub(crate) fn on_action_select_next_signature_help(
+    pub(crate) fn on_action_signature_help_next(
         &mut self,
-        _: &SelectNextSignatureHelp,
+        _: &SignatureHelpNext,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.select_next_signature_help(cx) {
+        if !self.signature_help_next(cx) {
             cx.propagate();
         }
     }
 
-    pub(crate) fn on_action_select_previous_signature_help(
+    pub(crate) fn on_action_signature_help_previous(
         &mut self,
-        _: &SelectPreviousSignatureHelp,
+        _: &SignatureHelpPrevious,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.select_previous_signature_help(cx) {
+        if !self.signature_help_previous(cx) {
             cx.propagate();
         }
     }

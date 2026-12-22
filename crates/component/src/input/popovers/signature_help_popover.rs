@@ -20,7 +20,7 @@ use crate::{
     beyond_window::ExtendBeyondWindow as _,
     button::{Button, ButtonVariants as _},
     input::{
-        EditorState, SelectNextSignatureHelp, SelectPreviousSignatureHelp,
+        EditorState, SignatureHelpNext, SignatureHelpPrevious,
         popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
     },
     scroll::ScrollableElement as _,
@@ -130,7 +130,7 @@ impl Render for SignatureHelpPopover {
                                                 .on_click(move |_, window, cx| {
                                                     dispatch_signature_help_action(
                                                         &previous_editor,
-                                                        &SelectPreviousSignatureHelp,
+                                                        &SignatureHelpPrevious,
                                                         window,
                                                         cx,
                                                     );
@@ -158,7 +158,7 @@ impl Render for SignatureHelpPopover {
                                                 .on_click(move |_, window, cx| {
                                                     dispatch_signature_help_action(
                                                         &next_editor,
-                                                        &SelectNextSignatureHelp,
+                                                        &SignatureHelpNext,
                                                         window,
                                                         cx,
                                                     );

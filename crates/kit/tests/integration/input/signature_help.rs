@@ -589,6 +589,15 @@ fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppCont
     assert!(fixture.popover_painted(cx));
     let cursor = fixture.cursor(cx);
 
+    // Cycling wraps at both ends, locally, without moving the caret.
+    fixture.press("up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    fixture.press("down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    assert!(fixture.provider.take_requests().is_empty());
+
     // Down/Up switch locally without moving the caret or asking the provider.
     fixture.press("down", cx);
     assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
@@ -601,7 +610,11 @@ fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppCont
     assert_eq!(fixture.cursor(cx), cursor);
     assert!(fixture.provider.take_requests().is_empty());
 
-    // Alt+Down and Alt+Up dispatch the same next/previous actions.
+    // Alt+Up/Alt+Down dispatch the same actions and also wrap at both ends.
+    fixture.press("alt-up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
     fixture.press("alt-down", cx);
     assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
     fixture.press("alt-up", cx);
