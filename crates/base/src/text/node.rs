@@ -4265,6 +4265,20 @@ impl BlockNode {
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
 
+                        // An item without content still shows its marker.
+                        if children.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle.clone(),
+                                &node_cx.render.style,
+                                window.line_height(),
+                                indent,
+                            ));
+                        }
+
                         for (child_ix, child) in children.iter().enumerate() {
                             match child {
                                 BlockNode::Paragraph { .. } => {

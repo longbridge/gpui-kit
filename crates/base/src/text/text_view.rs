@@ -4163,6 +4163,16 @@ mod tests {
             ["3.", "4."]
         );
 
+        // An item without content keeps its number.
+        assert_eq!(
+            shaped_markers(Format::Markdown, "1. one\n2.\n3. three"),
+            ["1.", "2.", "3."]
+        );
+        assert_eq!(
+            shaped_markers(Format::Html, "<ol><li>one</li><li></li><li>three</li></ol>"),
+            ["1.", "2.", "3."]
+        );
+
         let nested_starts_at_four = "1. outer\n\n   4. nested\n   5. again";
         assert_eq!(
             shaped_markers(Format::Markdown, nested_starts_at_four),
