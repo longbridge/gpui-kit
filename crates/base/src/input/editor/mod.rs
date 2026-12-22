@@ -268,7 +268,15 @@ impl InputModeKind for EditorMode {
         if state.handle_action_for_context_menu(action.boxed_clone(), window, cx) {
             return true;
         }
-        // With no menu to take it, Escape closes signature help.
+        // With no menu to take it, Up/Down and the signature navigation actions
+        // switch overloads while the help offers more than one.
+        if action.partial_eq(&super::MoveUp) || action.partial_eq(&super::SignatureHelpPrevious) {
+            return state.signature_help_previous(cx);
+        }
+        if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SignatureHelpNext) {
+            return state.signature_help_next(cx);
+        }
+        // With no menu or overloads to take it, Escape closes signature help.
         action.partial_eq(&super::Escape) && state.escape_signature_help(cx)
     }
 
@@ -331,6 +339,10 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_signature_help))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_signature_help_next))
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
+            )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
     }
 }

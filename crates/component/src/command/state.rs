@@ -860,7 +860,8 @@ impl CommandState {
         size(
             self.list_measurement_key
                 .as_ref()
-                .map_or(AvailableSpace::MinContent, |key| {
+                // Like the templates: one unwrapped line until the width is known.
+                .map_or(AvailableSpace::MaxContent, |key| {
                     AvailableSpace::Definite(key.content_width)
                 }),
             AvailableSpace::MinContent,
@@ -1039,13 +1040,24 @@ impl CommandState {
                     }
                 }
                 Some(&CommandRow::Item(matched_ix)) => {
-                    // Before the list width is known, every row keeps its
-                    // template height; prepaint measures the visible ones at
-                    // the real width, so measuring custom rows here would
-                    // build their content twice.
-                    if known_width {
+                    // Before the list width is known, a standard item keeps
+                    // its template height, but a custom one has a height of its
+                    // own: without it the list opens at the wrong height and
+                    // visibly resizes on the next frame. Prepaint measures the
+                    // row again at the real width, so it stays unmeasured here.
+                    let is_custom = self
+                        .item_at(matched_ix)
+                        .is_some_and(|item| item.content.is_some());
+                    if known_width || is_custom {
                         let binding = self.item_binding(matched_ix, window, cx);
-                        self.update_measured_row(row_ix, binding, available, true, window, cx);
+                        self.update_measured_row(
+                            row_ix,
+                            binding,
+                            available,
+                            known_width,
+                            window,
+                            cx,
+                        );
                     }
                 }
             }
@@ -2993,6 +3005,73 @@ mod tests {
         assert_eq!(row_sizes[2].height, px(SEPARATOR_ROW_HEIGHT));
         assert!(row_sizes[3].height > px(0.));
         assert_eq!(row_sizes[4].height, px(84.));
+    }
+
+    struct OpeningHarness {
+        state: Entity<CommandState>,
+        open: bool,
+        heights: Rc<RefCell<Vec<Pixels>>>,
+    }
+
+    impl Render for OpeningHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let heights = self.heights.clone();
+            div().size_full().when(self.open, |this| {
+                this.child(
+                    div()
+                        .w(px(300.))
+                        .on_prepaint(move |bounds, _, _| {
+                            heights.borrow_mut().push(bounds.size.height);
+                        })
+                        .child(
+                            Command::new(&self.state)
+                                .items((0..4).map(|ix| {
+                                    CommandItem::new()
+                                        .label(format!("Item {ix}"))
+                                        .child(|_, _| div().h(px(16.)).child("Item"))
+                                }))
+                                .max_h(px(200.)),
+                        ),
+                )
+            })
+        }
+    }
+
+    /// A popup sized by its command must not change height right after it
+    /// opens, so custom rows need their own height from the first frame.
+    #[gpui::test]
+    fn custom_rows_open_at_their_settled_height(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let heights = Rc::new(RefCell::new(Vec::new()));
+        let (harness, cx) = cx.add_window_view({
+            let heights = heights.clone();
+            move |window, cx| OpeningHarness {
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                open: false,
+                heights,
+            }
+        });
+
+        for open_ix in 0..2 {
+            heights.borrow_mut().clear();
+            for open in [true, true, true, false] {
+                cx.update(|window, cx| {
+                    harness.update(cx, |harness, cx| {
+                        harness.open = open;
+                        cx.notify();
+                    });
+                    _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+
+            let heights = heights.borrow();
+            assert!(heights.len() >= 3, "open {open_ix}: {heights:?}");
+            assert!(
+                heights.iter().all(|height| Some(height) == heights.last()),
+                "open {open_ix} changed height between frames: {heights:?}",
+            );
+        }
     }
 
     #[gpui::test]

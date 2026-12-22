@@ -133,6 +133,8 @@ actions!(
         ShowCompletions,
         ShowHover,
         ShowSignatureHelp,
+        SignatureHelpPrevious,
+        SignatureHelpNext,
         Search,
         Replace,
         GoToDefinition,
@@ -230,6 +232,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
+        KeyBinding::new("alt-up", SignatureHelpPrevious, Some(CONTEXT)),
+        KeyBinding::new("alt-down", SignatureHelpNext, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-b", MoveLeft, Some(CONTEXT)),
         KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
@@ -9350,6 +9354,39 @@ mod tests {
             assert!(state.search_session().open);
             assert!(state.search_session().is_active());
         });
+    }
+
+    #[gpui::test]
+    fn test_replace_moves_past_a_replacement_that_matches(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        for (replacement, steps) in [
+            ("Foo", ["Foo foo foo", "Foo Foo foo", "Foo Foo Foo"]),
+            (
+                "foobar",
+                [
+                    "foobar foo foo",
+                    "foobar foobar foo",
+                    "foobar foobar foobar",
+                ],
+            ),
+        ] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value("foo foo foo", window, cx);
+                    state.set_search_query("foo", true, cx);
+                    for (ix, step) in steps.into_iter().enumerate() {
+                        assert_eq!(state.search_session().matcher.current(), Some(ix));
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.text().to_string(), step);
+                    }
+                    // Past the last match, the search is back at the first.
+                    assert_eq!(state.search_session().matcher.current(), Some(0));
+                });
+            });
+        }
     }
 
     #[gpui::test]

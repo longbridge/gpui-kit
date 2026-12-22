@@ -3,9 +3,9 @@ use crate::{
     ThemeStyled as _, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
-    App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    AbsoluteLength, App, Background, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring,
@@ -211,21 +211,20 @@ impl RenderOnce for Switch {
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
         let disabled_label_color = cx.theme().muted_foreground;
 
-        let (bg_width, bg_height) = match self.size {
-            Size::XSmall | Size::Small => (px(28.), px(16.)),
-            Size::Large => (px(44.), px(24.)),
-            _ => (px(36.), px(20.)),
+        // In rems, like the label beside the track and the checkbox and radio
+        // indicators, so the control follows the window's rem size. At the
+        // default 16px rem: 28x16, 36x20 and 44x24 tracks, 12, 16 and 20px
+        // thumbs, and a 2px inset.
+        let (bg_width, bg_height, bar_width) = match self.size {
+            Size::XSmall | Size::Small => (1.75, 1., 0.75),
+            Size::Large => (2.75, 1.5, 1.25),
+            _ => (2.25, 1.25, 1.),
         };
-        let bar_width = match self.size {
-            Size::XSmall | Size::Small => px(12.),
-            Size::Large => px(20.),
-            _ => px(16.),
-        };
-        let inset = px(2.);
-        let radius = if cx.theme().radius >= px(4.) {
-            bg_height
+        let inset = 0.125;
+        let radius: AbsoluteLength = if cx.theme().radius >= px(4.) {
+            rems(bg_height).into()
         } else {
-            cx.theme().radius
+            cx.theme().radius.into()
         };
 
         // The thumb's position is geometry, not a semantic state style: a
@@ -233,16 +232,20 @@ impl RenderOnce for Switch {
         // documented precedence, which left the travel visible in one direction
         // only. The spring owns it end to end and reverses from wherever the
         // thumb is when the switch is toggled again mid-travel.
+        //
+        // The travel is in rems, and `spring_move` settles within a tolerance
+        // in pixels, so the tolerance is converted along with it.
+        let spring_move = cx.theme().motion_tokens().spring_move;
+        let settle_epsilon = spring_move.epsilon() / window.rem_size().as_f32();
         let thumb_x = spring(
             (self.id.clone(), "thumb"),
-            if checked {
-                bg_width - bar_width - inset * 2
+            rems(if checked {
+                bg_width - bar_width - inset * 2.
             } else {
-                px(0.)
-            },
-            cx.theme()
-                .motion_tokens()
-                .spring_move
+                0.
+            }),
+            spring_move
+                .with_epsilon(settle_epsilon)
                 .with_travel(!self.disabled),
             window,
             cx,
@@ -287,8 +290,8 @@ impl RenderOnce for Switch {
                         .when(cfg!(test), |this| {
                             this.debug_selector(|| "switch-bar".into())
                         })
-                        .w(bg_width)
-                        .h(bg_height)
+                        .w(rems(bg_width))
+                        .h(rems(bg_height))
                         .flex_shrink_0()
                         .rounded(radius)
                         // The thumb rests on the start edge and travels to the end.
@@ -302,7 +305,7 @@ impl RenderOnce for Switch {
                         // in both default modes.
                         .border_1()
                         .border_color(cx.theme().transparent)
-                        .p(inset - px(1.))
+                        .p(rems(inset).to_pixels(window.rem_size()) - px(1.))
                         .when(!checked, |this| this.bg(unchecked_bg))
                         .styles(|styles| {
                             styles
@@ -318,7 +321,7 @@ impl RenderOnce for Switch {
                             // Switch Toggle
                             SwitchThumb::new(checked)
                                 .rounded(radius)
-                                .size(bar_width)
+                                .size(rems(bar_width))
                                 .inset_s(thumb_x, cx)
                                 .bg(toggle_bg)
                                 .when(cfg!(test), |this| {
@@ -335,7 +338,7 @@ impl RenderOnce for Switch {
                                 this.debug_selector(|| "switch-label".into())
                             })
                             .min_w_0()
-                            .line_height(bg_height)
+                            .line_height(rems(bg_height))
                             .child(label)
                             .map(|this| match self.size {
                                 Size::Size(_) => this.input_text_size(Size::Medium),
@@ -745,6 +748,43 @@ mod tests {
                     "an enabled switch must still animate toward the new position"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_thumb_eases_all_the_way_to_its_resting_place(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for rem_size in [px(16.), px(24.)] {
+            let (entity, cx) = cx.add_window_view(|window, _| {
+                window.set_rem_size(rem_size);
+                DisabledMotionHarness {
+                    disabled: false,
+                    checked: false,
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            entity.update(cx, |this, cx| {
+                this.checked = true;
+                cx.notify();
+            });
+
+            let mut lefts = Vec::new();
+            for _ in 0..240 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                lefts.push(cx.debug_bounds("switch-thumb").unwrap().left());
+                cx.executor().advance_clock(Duration::from_millis(4));
+            }
+
+            let rest = rem_size * 1.125;
+            assert_eq!(*lefts.last().unwrap(), rest);
+            let before_rest = *lefts.iter().rev().find(|left| **left != rest).unwrap();
+            assert!(
+                (rest - before_rest).abs() <= px(0.5),
+                "the thumb must not jump to its resting place: {before_rest} -> {rest}"
+            );
         }
     }
 

@@ -23,6 +23,7 @@ use crate::{
     scroll::ScrollableMask,
     shimmer::{ShimmerStyle, ShimmerText},
     spinner::Spinner,
+    styled::is_focus_visible,
     tooltip::Tooltip,
     v_flex,
 };
@@ -403,7 +404,7 @@ impl Attachment {
 }
 
 impl RenderOnce for Attachment {
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.theme().semantic_tokens();
         let size = self.size;
         let axis = self.axis;
@@ -419,6 +420,17 @@ impl RenderOnce for Attachment {
         let metrics = card_metrics(size);
         let radius = card_radius(size, cx);
         let flush = axis == Axis::Vertical && !has_content;
+        // A clickable card is a tab stop, so Enter and Space open it too.
+        let click_focus = self.id.clone().filter(|_| clickable).map(|id| {
+            window
+                .use_keyed_state((id, "click-focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+                .tab_stop(true)
+        });
+        let focus_visible = click_focus
+            .as_ref()
+            .is_some_and(|handle| is_focus_visible(handle, window));
 
         self.layout_slots();
 
@@ -487,11 +499,14 @@ impl RenderOnce for Attachment {
                         .id(id)
                         .absolute()
                         .inset_0()
+                        .when_some(click_focus, |this, handle| this.track_focus(&handle))
                         .on_click(move |event, window, cx| on_click(event, window, cx)),
                 )
             })
             .when_some(self.actions, |this, actions| this.child(actions))
-            .refine_style(&self.style);
+            .refine_style(&self.style)
+            // After the caller's style, which may set its own border color.
+            .when(focus_visible, |this| this.border_color(tokens.colors.ring));
         let card = match tooltip {
             Some((id, text)) => card
                 .id((id, "card"))
@@ -1456,6 +1471,56 @@ mod tests {
             .on_click(|_, _, _| {});
         assert_eq!(clickable.id, Some("report-attachment".into()));
         assert!(clickable.on_click.is_some());
+    }
+
+    #[gpui::test]
+    fn a_clickable_card_opens_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, Render, VisualTestContext};
+        use std::cell::Cell;
+
+        struct Cards {
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for Cards {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().child(Attachment::new().id("plain")).child(
+                    Attachment::new()
+                        .id("report")
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let view = cx.new(|_| Cards {
+            clicks: clicks.clone(),
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.focus_next(cx));
+        for (key, count) in [("enter", 1), ("space", 2)] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            assert_eq!(clicks.get(), count, "{key}");
+        }
     }
 
     #[test]
