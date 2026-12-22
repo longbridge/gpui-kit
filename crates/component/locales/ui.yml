@@ -2127,3 +2127,19 @@ Inspector:
     zh-CN: 元素 ID
     zh-HK: 元素 ID
     zh-TW: 元素 ID
+KeybindingRecorder:
+  PressKeys:
+    en: Press keys…
+    zh-CN: 请按下快捷键…
+    zh-HK: 請按下快速鍵…
+    zh-TW: 請按下快速鍵…
+  Unset:
+    en: Unset
+    zh-CN: 未设置
+    zh-HK: 未設定
+    zh-TW: 未設定
+  Clear:
+    en: Clear shortcut
+    zh-CN: 清除快捷键
+    zh-HK: 清除快速鍵
+    zh-TW: 清除快速鍵
