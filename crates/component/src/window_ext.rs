@@ -102,6 +102,18 @@ pub trait WindowExt: Sized {
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static;
 
+    /// Returns the [`DialogId`] of the top active Dialog, the one that
+    /// [`WindowExt::close_dialog`] closes.
+    ///
+    /// Compare it with a stored id to close that dialog only while nothing is open above it.
+    /// A dialog that is playing its exit transition is no longer active.
+    ///
+    /// The provided implementation returns `None`; [`Window`] overrides it.
+    fn active_dialog(&mut self, cx: &mut App) -> Option<DialogId> {
+        let _ = cx;
+        None
+    }
+
     /// Return true, if there is an active Dialog.
     ///
     /// A dialog that is playing its exit transition is no longer active: it
@@ -110,15 +122,6 @@ pub trait WindowExt: Sized {
 
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
-
-    /// Closes `id` only if it is the top active dialog in this window.
-    /// Returns `false` without changing focus or closing anything otherwise.
-    /// Dialogs playing their exit transition are no longer active.
-    /// Implementations without access to the dialog stack return `false` by default.
-    fn close_dialog_if_top(&mut self, id: DialogId, cx: &mut App) -> bool {
-        let _ = (id, cx);
-        false
-    }
 
     /// Closes the Dialog `id` returned by [`WindowExt::open_dialog`], even when other
     /// dialogs are open above it. Focus stays where it is unless that dialog is the top one.
@@ -207,6 +210,16 @@ impl WindowExt for Window {
     }
 
     #[inline]
+    fn active_dialog(&mut self, cx: &mut App) -> Option<DialogId> {
+        let window_id = self.window_handle().window_id();
+        WindowState::read(self, cx)
+            .active_dialogs
+            .iter()
+            .rfind(|dialog| !dialog.closing)
+            .map(|dialog| DialogId(window_id, dialog.id))
+    }
+
+    #[inline]
     fn has_active_dialog(&mut self, cx: &mut App) -> bool {
         WindowState::read(self, cx)
             .active_dialogs
@@ -218,13 +231,6 @@ impl WindowExt for Window {
     fn close_dialog(&mut self, cx: &mut App) {
         WindowState::update(self, cx, |root, window, cx| {
             root.close_dialog(window, cx);
-        })
-    }
-
-    #[inline]
-    fn close_dialog_if_top(&mut self, id: DialogId, cx: &mut App) -> bool {
-        WindowState::update(self, cx, |root, window, cx| {
-            root.close_dialog_if_top(id, window, cx)
         })
     }
 

@@ -668,28 +668,6 @@ impl WindowState {
         cx.notify();
     }
 
-    pub fn close_dialog_if_top(
-        &mut self,
-        id: DialogId,
-        window: &mut Window,
-        cx: &mut Context<'_, WindowState>,
-    ) -> bool {
-        let DialogId(window_id, index) = id;
-        if window_id != window.window_handle().window_id() {
-            return false;
-        }
-        let top = self
-            .active_dialogs
-            .iter()
-            .rev()
-            .find(|dialog| !dialog.closing);
-        if top.is_none_or(|dialog| dialog.id != index) {
-            return false;
-        }
-        self.close_dialog(window, cx);
-        true
-    }
-
     /// Closes the dialog `id` returned by [`WindowState::open_dialog`]. Does nothing
     /// when that dialog is already closed or closing.
     ///
@@ -1331,33 +1309,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn close_dialog_if_top_leaves_both_dialogs_open_even_if_the_lower_one_has_focus(
-        cx: &mut TestAppContext,
-    ) {
+    fn active_dialog_is_the_top_one_even_if_the_lower_one_has_focus(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let cx = dialog_window(cx);
         cx.update(|window, cx| {
+            assert_eq!(window.active_dialog(cx), None);
             let a = window.open_dialog(cx, |dialog, _, _| dialog);
             let focus_a = window.focused(cx).unwrap();
+            assert_eq!(window.active_dialog(cx), Some(a));
             let b = window.open_dialog(cx, |dialog, _, _| dialog);
-            let focus_b = window.focused(cx).unwrap();
-            assert!(!window.close_dialog_if_top(a, cx));
-            assert!(focus_b.is_focused(window));
+            assert_eq!(window.active_dialog(cx), Some(b));
 
             focus_a.focus(window, cx);
+            assert_eq!(window.active_dialog(cx), Some(b));
             assert!(focus_a.is_focused(window));
-            assert!(!window.close_dialog_if_top(a, cx));
-            assert!(focus_a.is_focused(window));
-            assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 2);
-            assert!(window.close_dialog_if_top(b, cx));
-            assert!(window.close_dialog_if_top(a, cx));
+
+            window.close_dialog(cx);
+            assert_eq!(window.active_dialog(cx), Some(a));
+            window.close_dialog(cx);
+            assert_eq!(window.active_dialog(cx), None);
         });
     }
 
     #[gpui::test]
-    fn close_dialog_if_top_restores_focus_and_rejects_stale_and_foreign_ids(
-        cx: &mut TestAppContext,
-    ) {
+    fn dialog_ids_are_not_reused_or_shared_between_windows(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let foreign =
             dialog_window(cx).update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
@@ -1367,23 +1342,22 @@ mod tests {
             trigger.focus(window, cx);
             let id = window.open_dialog(cx, |dialog, _, _| dialog);
             assert_ne!(id, foreign);
-            assert!(!window.close_dialog_if_top(foreign, cx));
             window.close_dialog_by_id(foreign, cx);
-            assert!(window.has_active_dialog(cx));
+            assert_eq!(window.active_dialog(cx), Some(id));
+
             window.blur(cx);
-            assert!(window.close_dialog_if_top(id, cx));
+            window.close_dialog(cx);
             assert!(trigger.is_focused(window));
-            assert!(!window.has_active_dialog(cx));
-            assert!(!window.close_dialog_if_top(id, cx));
 
             let next = window.open_dialog(cx, |dialog, _, _| dialog);
-            assert!(!window.close_dialog_if_top(id, cx));
-            assert!(window.close_dialog_if_top(next, cx));
+            assert_ne!(next, id);
+            window.close_dialog_by_id(id, cx);
+            assert_eq!(window.active_dialog(cx), Some(next));
         });
     }
 
     #[gpui::test]
-    fn close_dialog_if_top_skips_exiting_dialogs(cx: &mut TestAppContext) {
+    fn active_dialog_skips_exiting_dialogs(cx: &mut TestAppContext) {
         cx.update(crate::init);
         cx.update(|cx| cx.set_reduce_motion(false));
         let cx = dialog_window(cx);
@@ -1394,10 +1368,12 @@ mod tests {
         });
         settle(cx);
         cx.update(|window, cx| {
-            assert!(window.close_dialog_if_top(b, cx));
+            assert_eq!(window.active_dialog(cx), Some(b));
+            window.close_dialog(cx);
             assert!(WindowState::read(window, cx).active_dialogs[1].closing);
-            assert!(!window.close_dialog_if_top(b, cx));
-            assert!(window.close_dialog_if_top(a, cx));
+            assert_eq!(window.active_dialog(cx), Some(a));
+            window.close_dialog(cx);
+            assert_eq!(window.active_dialog(cx), None);
             assert!(!window.has_active_dialog(cx));
         });
     }
