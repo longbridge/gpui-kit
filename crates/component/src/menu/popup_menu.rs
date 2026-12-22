@@ -14,11 +14,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
     prelude::FluentBuilder, px, rems,
 };
-use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 const CONTEXT: &str = "PopupMenu";
 
@@ -31,6 +32,10 @@ const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 /// The height cap and the scroll container are only applied to scrollable
 /// menus, so this is the point at which a menu has to become one.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
+
+/// The longest pause between two typed letters that keeps them in one prefix.
+/// After a longer pause, the next letter starts a new prefix.
+const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -384,6 +389,11 @@ pub struct PopupMenu {
     /// True until the first draw.
     /// On the first draw, a menu that opens on its checked item highlights it.
     highlights_checked_item: bool,
+    /// Letters that the user typed since the last pause.
+    /// The menu highlights the first item that starts with these letters.
+    typed_prefix: String,
+    /// Clears `typed_prefix` after a pause.
+    _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     /// The side of its parent menu this submenu is on, as last drawn.
@@ -437,6 +447,8 @@ impl PopupMenu {
             opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             highlights_checked_item: true,
+            typed_prefix: String::new(),
+            _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
@@ -1118,6 +1130,69 @@ impl PopupMenu {
 
         if self.selected_index.is_none() {
             self.selected_index = self.menu_items.iter().position(|item| item.is_checked());
+        }
+    }
+
+    /// Highlight the first enabled item whose label starts with
+    /// the letters typed since the last pause.
+    /// Typing the same letter again moves to the next item that starts with it.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+
+        let Some(text) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+
+        if text.chars().any(char::is_control)
+            || (self.typed_prefix.is_empty() && text.trim().is_empty())
+        {
+            return;
+        }
+
+        self.typed_prefix.push_str(&text.to_lowercase());
+        self._type_select_timeout = Some(cx.spawn(async move |menu, cx| {
+            cx.background_executor().timer(TYPE_SELECT_TIMEOUT).await;
+            menu.update(cx, |menu, _| menu.typed_prefix.clear()).ok();
+        }));
+
+        let mut letters = self.typed_prefix.chars();
+        let first = letters.next();
+        let repeats_one_letter =
+            self.typed_prefix.chars().count() > 1 && letters.all(|c| Some(c) == first);
+        let (prefix, after_selected) = if repeats_one_letter {
+            (first.map(String::from).unwrap_or_default(), true)
+        } else {
+            (self.typed_prefix.clone(), false)
+        };
+
+        let count = self.menu_items.len();
+        let start = match (after_selected, self.selected_index) {
+            (true, Some(ix)) => ix + 1,
+            _ => 0,
+        };
+
+        let found = (0..count)
+            .map(|offset| (start + offset) % count)
+            .find(|&ix| match &self.menu_items[ix] {
+                PopupMenuItem::Item {
+                    label,
+                    disabled: false,
+                    ..
+                }
+                | PopupMenuItem::Submenu {
+                    label,
+                    disabled: false,
+                    ..
+                } => label.trim_start().to_lowercase().starts_with(&prefix),
+                _ => false,
+            });
+
+        if let Some(ix) = found {
+            self.set_selected_index(ix, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -1836,6 +1911,7 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
             .text_color(cx.theme().popover_foreground)
@@ -2587,6 +2663,7 @@ mod tests {
         PopupMenu::new(cx)
             .menu_with_check("Apple", false, Box::new(CheckItem))
             .menu_with_check("Banana", false, Box::new(CheckItem))
+            .menu_with_check_and_disabled("Blackberry", false, Box::new(CheckItem), true)
             .menu_with_check("Cherry", true, Box::new(CheckItem))
             .menu_with_check("Blueberry", false, Box::new(CheckItem))
     }
@@ -2628,5 +2705,46 @@ mod tests {
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(selected_label(&menu, cx), None);
+    }
+
+    #[gpui::test]
+    fn typing_highlights_the_item_that_starts_with_the_letters(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The menu skips the disabled Blackberry.
+        // The same letter again moves to the next item that starts with it.
+        // After the last item, the search continues from the first item.
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Banana"));
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Banana"));
+
+        // After a pause, the letters start a new prefix.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("b l");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Blueberry"));
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("a");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
+
+        // A key pressed with a modifier is a shortcut,
+        // even when it types a letter, as Option does on macOS.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers::alt(),
+                key: "b".into(),
+                key_char: Some("b".into()),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
     }
 }

@@ -291,10 +291,8 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
                 ref attrs,
                 ..
             } if name.local == local_name!("td") || name.local == local_name!("th") => {
-                if child.children.borrow().is_empty() {
-                    continue;
-                }
-
+                // An empty cell keeps its place, so the cells after it stay in
+                // their columns, as a Markdown table's empty cells do.
                 count += 1;
                 parse_table_cell(&mut row, child, attrs);
             }
@@ -703,6 +701,9 @@ fn parse_node(
                 consume_paragraph(&mut children, paragraph);
 
                 let mut table = Table::default();
+                // A footer is drawn after the body wherever it sits in the
+                // source, as a browser lays out `table-footer-group` rows.
+                let mut footers = vec![];
                 for child in node.children.borrow().iter() {
                     match child.data {
                         NodeData::Element { ref name, .. }
@@ -713,9 +714,19 @@ fn parse_node(
                                 parse_table_row(&mut table, &sub_child);
                             }
                         }
+                        NodeData::Element { ref name, .. }
+                            if name.local == local_name!("tfoot") =>
+                        {
+                            footers.push(child.clone());
+                        }
                         _ => {
                             parse_table_row(&mut table, &child);
                         }
+                    }
+                }
+                for footer in footers {
+                    for row in footer.children.borrow().iter() {
+                        parse_table_row(&mut table, row);
                     }
                 }
                 consume_paragraph(&mut children, paragraph);
@@ -1133,6 +1144,39 @@ mod tests {
         );
     }
 
+    /// The text of every cell, row by row, of the table `html` parses to.
+    fn table_cells(html: &str) -> Vec<Vec<String>> {
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let BlockNode::Table(table) = &document.blocks[0] else {
+            panic!("expected one table, got {:?}", document.blocks);
+        };
+        table
+            .children
+            .iter()
+            .map(|row| {
+                row.children
+                    .iter()
+                    .map(|cell| cell.children.text())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_empty_table_cells_keep_their_column() {
+        assert_eq!(
+            table_cells("<table><tr><td>1</td><td></td><td>3</td></tr></table>"),
+            vec![vec!["1", "", "3"]]
+        );
+        assert_eq!(
+            table_cells(
+                "<table><tr><th>A</th><th> </th><th>C</th></tr><tr><td></td><td></td><td></td></tr><tr><td>x</td></tr></table>"
+            ),
+            vec![vec!["A", "", "C"], vec!["", "", ""], vec!["x"]]
+        );
+    }
+
     /// The text of the one paragraph `html` parses to.
     fn paragraph_text(html: &str) -> String {
         let mut cx = NodeContext::default();
@@ -1325,6 +1369,35 @@ mod tests {
             node.marks
         );
         assert!(node.marks.iter().any(|(_, mark)| mark.bold));
+    }
+
+    #[test]
+    fn test_table_footer_rows_are_kept() {
+        let first_cells = |html: &str| {
+            let mut cx = NodeContext::default();
+            let document = super::parse(html, &mut cx).unwrap();
+            let BlockNode::Table(table) = &document.blocks[0] else {
+                panic!("expected one table, got {:?}", document.blocks);
+            };
+            table
+                .children
+                .iter()
+                .map(|row| row.children[0].children.text())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first_cells(
+                "<table><thead><tr><th>Item</th></tr></thead><tbody><tr><td>Tea</td></tr></tbody><tfoot><tr><td>Total</td></tr></tfoot></table>"
+            ),
+            ["Item", "Tea", "Total"]
+        );
+        // HTML 4 put the footer before the body; it is still drawn last.
+        assert_eq!(
+            first_cells(
+                "<table><thead><tr><th>Item</th></tr></thead><tfoot><tr><td>Total</td></tr></tfoot><tbody><tr><td>Tea</td></tr><tr><td>Milk</td></tr></tbody></table>"
+            ),
+            ["Item", "Tea", "Milk", "Total"]
+        );
     }
 
     #[test]

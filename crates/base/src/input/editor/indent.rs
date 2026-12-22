@@ -256,7 +256,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // First, try to accept inline completion if present
+        // Tab takes the item selected in an open completion menu, as Enter
+        // does, then a pending inline completion; otherwise it indents.
+        if M::accept_completion_menu(self, window, cx) {
+            return;
+        }
         if M::accept_inline_completion(self, window, cx) {
             return;
         }

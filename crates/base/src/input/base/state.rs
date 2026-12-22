@@ -2229,6 +2229,13 @@ impl<M: InputModeKind> InputBaseState<M> {
             current_indent.push(c);
         }
 
+        // A caret inside the leading whitespace splits it: the whitespace
+        // after the caret already moves down with the text, so the new line
+        // gets only the part before the caret, or Enter would double it.
+        if offset < current_line_start_pos + current_indent.len() {
+            return self.text.slice(current_line_start_pos..offset).to_string();
+        }
+
         for c in self.text.slice(next_line_start_pos..).chars() {
             if !c.is_whitespace() {
                 break;
@@ -9452,6 +9459,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_number_input_fraction_limit_without_separator(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::Number {
+                separator: None,
+                fraction: Some(2),
+            })
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "1234.5678", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            input.read_with(cx, |state, _| assert_eq!(state.value(), "1234.56"));
+        });
+    }
+
+    #[gpui::test]
     fn test_number_input_clamp_on_blur(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| {
             state
@@ -10324,6 +10353,31 @@ mod tests {
                 // Dragging up reaches the line above and still covers the clicked line.
                 state.select_to(0, cx);
                 assert_eq!(state.selected_range(), 0..7);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_triple_click_on_a_crlf_line_keeps_its_newline(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("first\r\nsecond", window, cx);
+                state.select_line(2, window, cx);
+                assert_eq!(state.selected_range(), 0..5);
+
+                // Typing over the line leaves its CRLF whole.
+                state.replace_text_in_range(None, "one", window, cx);
+                assert_eq!(state.value(), "one\r\nsecond");
+
+                // Dragging up from the last line still stops before the CRLF above.
+                state.select_line(7, window, cx);
+                assert_eq!(state.selected_range(), 5..11);
+                state.select_to(1, cx);
+                assert_eq!(state.selected_range(), 0..11);
             });
         });
     }
@@ -13503,6 +13557,31 @@ mod tests {
         assert_eq!(cursor(&mut cx), past_the_edge(8, 7));
     }
 
+    /// Up from a selection moves from its start, and Down from its end, to
+    /// the same column of the row above or below, as text views do.
+    #[gpui::test]
+    fn test_up_and_down_leave_a_selection_from_its_start_and_end(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abcd\nabcd\nabcd", window, cx);
+                state.focus(window, cx);
+            });
+        });
+        let press = |cx: &mut VisualTestContext, selected: Range<usize>, key: &str| {
+            view.input
+                .update(cx, |state, cx| state.set_selected_range(selected, cx));
+            cx.simulate_keystrokes(key);
+            view.input.read_with(cx, |state, _| state.selected_range())
+        };
+
+        // The selection starts at the start of the last line.
+        assert_eq!(press(&mut cx, 10..12, "up"), 5..5);
+        assert_eq!(press(&mut cx, 12..14, "up"), 7..7);
+        assert_eq!(press(&mut cx, 1..3, "down"), 8..8);
+    }
+
     #[gpui::test]
     fn test_up_and_down_past_the_first_and_last_wrapped_row(cx: &mut TestAppContext) {
         struct Panel(Entity<crate::input::TextareaState>);
@@ -14943,6 +15022,43 @@ mod tests {
                 });
             });
             assert_cursors(&mut cx, &view.input, expected);
+        }
+    }
+
+    /// Enter with the caret inside a line's indentation keeps the line's
+    /// indentation instead of adding its whole indent again.
+    #[gpui::test]
+    fn test_enter_inside_the_indentation_keeps_it(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        for (before, expected) in [
+            ("|    foo", "\n|    foo"),
+            ("  |  foo", "  \n  |  foo"),
+            ("\t|\tfoo", "\t\n\t|\tfoo"),
+            ("  |  foo\n      bar", "  \n  |  foo\n      bar"),
+            // At the end of the indentation it is copied as before.
+            ("    |foo", "    \n    |foo"),
+        ] {
+            let caret = before.find('|').unwrap();
+            cx.update(|window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.set_value(before.replace('|', ""), window, cx);
+                    state.set_selected_range(caret..caret, cx);
+                    state.enter(
+                        &Enter {
+                            secondary: false,
+                            shift: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let caret = expected.find('|').unwrap();
+            view.input.read_with(&cx, |state, _| {
+                assert_eq!(state.value(), expected.replace('|', ""), "{before:?}");
+                assert_eq!(state.cursor(), caret, "{before:?}");
+            });
         }
     }
 

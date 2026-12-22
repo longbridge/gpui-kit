@@ -256,10 +256,16 @@ pub(crate) type TickFormat = Rc<dyn Fn(f64) -> SharedString>;
 
 /// The default tick label: whole numbers bare, the rest to one decimal.
 pub(crate) fn format_tick(value: f64) -> SharedString {
-    if (value - value.round()).abs() < 0.001 {
-        format!("{:.0}", value).into()
+    let text = if (value - value.round()).abs() < 0.001 {
+        format!("{:.0}", value)
     } else {
-        format!("{:.1}", value).into()
+        format!("{:.1}", value)
+    };
+    // A tick computed a float step below zero, or a negative zero, would
+    // otherwise read "-0" or "-0.0".
+    match text.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string().into(),
+        _ => text.into(),
     }
 }
 
@@ -671,6 +677,20 @@ mod tests {
 
     fn chart() -> PieChart<f32> {
         PieChart::new([1., 2.])
+    }
+
+    #[test]
+    fn a_tick_at_zero_never_reads_minus_zero() {
+        // The tick at zero on a -7..3 axis lands a float step below zero.
+        let (_, extent) = super::point_value_scale([0f64], Some((-7., 3.)), 100., (0., 0.));
+        assert_eq!(super::format_tick(extent.value_at(30.)), "0");
+
+        assert_eq!(super::format_tick(-1e-7), "0");
+        assert_eq!(super::format_tick(-0.04), "0.0");
+        assert_eq!(super::format_tick(-0.), "0");
+        // Real negatives keep their sign.
+        assert_eq!(super::format_tick(-2.), "-2");
+        assert_eq!(super::format_tick(-0.5), "-0.5");
     }
 
     #[test]

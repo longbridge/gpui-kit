@@ -220,8 +220,9 @@ impl IdentityColor {
 }
 
 fn extract_text_initials(text: &str) -> String {
+    let text = text.trim();
     let mut result = text
-        .split(" ")
+        .split_whitespace()
         .flat_map(|word| word.chars().next().map(|c| c.to_string()))
         .take(2)
         .collect::<Vec<String>>()
@@ -304,6 +305,11 @@ mod tests {
         // A multi-byte initial is still one character: a one-word name
         // takes its first two characters like an ASCII one.
         assert_eq!(extract_text_initials(&"Élodie"), "ÉL".to_string());
+        // Space around the name, or a tab or newline between its words, is
+        // not part of an initial.
+        assert_eq!(extract_text_initials(&" jason "), "JA".to_string());
+        assert_eq!(extract_text_initials(&"Jason\tLee"), "JL".to_string());
+        assert_eq!(extract_text_initials(&"Jason\nLee"), "JL".to_string());
     }
 
     /// A portrait and a landscape picture each fill the avatar, cropped to
