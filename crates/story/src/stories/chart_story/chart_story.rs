@@ -24,7 +24,6 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
-use super::StackedBarChart;
 use crate::{Story, story_toolbar_group};
 
 /// The height of one chart card, and the list's overdraw: the virtual list
@@ -431,6 +430,7 @@ enum ChartCard {
     RadarLinesOnly,
     Bar,
     BarMixed,
+    BarMultiple,
     BarStacked,
     BarRounded,
     BarBottomAligned,
@@ -513,6 +513,7 @@ fn rounded_tip() -> Corners<Pixels> {
 
 impl ChartCard {
     fn render(self, data: &ChartData, cx: &App) -> AnyElement {
+        let light = cx.theme().chart_1;
         let accent = cx.theme().chart_2;
         let mid = cx.theme().chart_3;
         let deep = cx.theme().chart_4;
@@ -852,6 +853,32 @@ impl ChartCard {
                 }
                 card
             }
+            Self::BarMultiple => {
+                let days: Vec<_> = data.daily_devices.iter().take(6).cloned().collect();
+                let (desktop, mobile) = days
+                    .iter()
+                    .fold((0., 0.), |(a, b), d| (a + d.desktop, b + d.mobile));
+                Card::new("Daily Visits", "First week of April")
+                    .legend(accent, "Desktop")
+                    .legend(deep, "Mobile")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .fill(move |_, _, _, _| accent)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .fill(move |_, _, _, _| deep)
+                            .name("Mobile")
+                            .corner_radii(px(4.))
+                            .id("bar-chart-multiple"),
+                    )
+                    .headline(format!(
+                        "{:.0}% of visits are from a desktop",
+                        desktop / (desktop + mobile) * 100.
+                    ))
+                    .note("Two series, side by side")
+            }
             Self::BarStacked => {
                 let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
                 let total: f64 = days
@@ -859,13 +886,31 @@ impl ChartCard {
                     .map(|d| d.desktop + d.mobile + d.tablet + d.watch)
                     .sum();
                 Card::new("Visitors by Device", "First week of April")
-                    .legend(cx.theme().chart_4, "Desktop")
-                    .legend(cx.theme().chart_3, "Mobile")
-                    .legend(cx.theme().chart_2, "Tablet")
-                    .legend(cx.theme().chart_1, "Watch")
-                    .chart(StackedBarChart::new(days))
+                    .legend(deep, "Desktop")
+                    .legend(mid, "Mobile")
+                    .legend(accent, "Tablet")
+                    .legend(light, "Watch")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .fill(move |_, _, _, _| deep)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .fill(move |_, _, _, _| mid)
+                            .name("Mobile")
+                            .value(|d| d.tablet)
+                            .fill(move |_, _, _, _| accent)
+                            .name("Tablet")
+                            .value(|d| d.watch)
+                            .fill(move |_, _, _, _| light)
+                            .name("Watch")
+                            .stacked(true)
+                            .corner_radii(px(4.))
+                            .id("bar-chart-stacked"),
+                    )
                     .headline(format!("{} visitors in eight days", compact(total)))
-                    .note("Stacked by device, a custom Plot")
+                    .note("One series per device, stacked")
             }
             Self::BarRounded => Card::new("Signups", "2025")
                 .chart(
@@ -1609,6 +1654,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ChartSection::after_rule([
             Bar,
             BarMixed,
+            BarMultiple,
             BarStacked,
             BarRounded,
             BarBottomAligned,

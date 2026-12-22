@@ -178,6 +178,8 @@ PlotAxis::new()
 
 ### 自定义堆叠柱状图
 
+`BarChart` 设置 `stacked(true)` 就能直接画堆叠柱。下面演示如何用底层绘图原语实现同样的图：
+
 ```rust
 struct StackedBarChart {
     data: Vec<DailyDevice>,

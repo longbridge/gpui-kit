@@ -192,7 +192,7 @@ impl RenderOnce for Badge {
 /// light fill -- the dark theme's red, or yellow and green in either theme -- is
 /// hard to read. The content is drawn in whichever of black and white contrasts
 /// more, the rule text marks use.
-fn readable_color_on(background: Hsla) -> Hsla {
+pub(crate) fn readable_color_on(background: Hsla) -> Hsla {
     fn channel(value: f32) -> f32 {
         if value <= 0.04045 {
             value / 12.92
