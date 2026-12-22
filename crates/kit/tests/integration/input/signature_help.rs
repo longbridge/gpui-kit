@@ -342,6 +342,10 @@ impl Fixture {
             .read_with(cx, |state, _| state.value().to_string())
     }
 
+    fn cursor(&self, cx: &mut TestAppContext) -> usize {
+        self.state.read_with(cx, |state, _| state.cursor())
+    }
+
     fn assert_focused(&self, cx: &mut TestAppContext) {
         cx.update_window(self.handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -583,26 +587,47 @@ fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppCont
     fixture.provider.take_requests();
     assert_eq!(fixture.shown_signature(cx), Some(None));
     assert!(fixture.popover_painted(cx));
+    let cursor = fixture.cursor(cx);
 
-    // Selecting another signature publishes a new answer locally; no provider
-    // request is needed and the active parameter stays with the answer.
-    fixture.state.update(cx, |state, cx| {
-        assert!(state.select_signature_help(1, cx));
-        assert!(!state.select_signature_help(2, cx));
-    });
-    fixture.settle(cx);
+    // Down/Up switch locally without moving the caret or asking the provider.
+    fixture.press("down", cx);
     assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert_eq!(fixture.cursor(cx), cursor);
     assert!(fixture.provider.take_requests().is_empty());
     assert!(fixture.popover_painted(cx));
 
-    // The popover's next/previous buttons wrap around the answers.
+    fixture.press("up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    assert!(fixture.provider.take_requests().is_empty());
+
+    // Alt+Down and Alt+Up dispatch the same next/previous actions.
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.press("alt-up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+
+    // The popover chevrons dispatch those actions too, wrap around the
+    // answers, and keep focus in the editor for the call being typed.
     cx.update_window(fixture.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("signature-help-next", cx);
     })
     .unwrap();
     fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert!(fixture.provider.take_requests().is_empty());
+    fixture.assert_focused(cx);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-previous", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
     assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    fixture.assert_focused(cx);
 
     cx.update_window(fixture.handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -611,13 +636,29 @@ fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppCont
     .unwrap();
     fixture.settle(cx);
     assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.assert_focused(cx);
 
-    // Nothing happens once signature help is closed.
+    // Once closed, Up/Down no longer switch signatures and move the caret.
     fixture.press("escape", cx);
-    fixture.state.update(cx, |state, cx| {
-        assert!(!state.select_signature_help(0, cx));
-    });
     assert_eq!(fixture.shown_signature(cx), None);
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), None);
+    fixture.press("up", cx);
+    assert_ne!(fixture.cursor(cx), cursor);
+    assert_eq!(fixture.shown_signature(cx), None);
+}
+
+#[gpui_kit::test]
+fn single_signature_leaves_up_and_down_to_caret_movement(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, triggers(), false);
+    fixture.input("(", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(None));
+    let cursor = fixture.cursor(cx);
+
+    fixture.press("up", cx);
+    assert_ne!(fixture.cursor(cx), cursor);
+    assert_eq!(fixture.shown_signature(cx), None);
+    assert!(!fixture.popover_painted(cx));
 }
 
 #[gpui_kit::test]

@@ -4,7 +4,7 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    App, AppContext as _, Context, Empty, Entity, FontWeight, HighlightStyle,
+    App, AppContext as _, Context, Empty, Entity, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     StyledText, WeakEntity, Window, deferred, div, prelude::FluentBuilder as _, rems,
 };
@@ -20,7 +20,7 @@ use crate::{
     beyond_window::ExtendBeyondWindow as _,
     button::{Button, ButtonVariants as _},
     input::{
-        EditorState,
+        EditorState, SelectNextSignatureHelp, SelectPreviousSignatureHelp,
         popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
     },
     scroll::ScrollableElement as _,
@@ -50,8 +50,6 @@ impl Render for SignatureHelpPopover {
         };
         let signature_count = self.help.signatures.len();
         let signature_index = active_signature_index(&self.help).unwrap_or(0);
-        let previous_index = (signature_index + signature_count - 1) % signature_count;
-        let next_index = (signature_index + 1) % signature_count;
         let previous_editor = self.editor.clone();
         let next_editor = self.editor.clone();
         let parameter = active_parameter(&self.help, signature);
@@ -115,22 +113,27 @@ impl Render for SignatureHelpPopover {
                                         .flex()
                                         .items_center()
                                         .gap_1()
+                                        // The buttons act on the editor without taking
+                                        // focus from the call being typed.
+                                        .capture_any_mouse_down(|_, window, _| {
+                                            window.prevent_default();
+                                        })
                                         .child(
                                             Button::new("signature-help-previous")
                                                 .ghost()
                                                 .xsmall()
+                                                .tab_stop(false)
                                                 .icon(IconName::ChevronUp)
                                                 .accessibility_label(
                                                     t!("SignatureHelp.Previous").to_string(),
                                                 )
-                                                .on_click(move |_, _, cx| {
-                                                    let _ =
-                                                        previous_editor.update(cx, |editor, cx| {
-                                                            editor.select_signature_help(
-                                                                previous_index,
-                                                                cx,
-                                                            );
-                                                        });
+                                                .on_click(move |_, window, cx| {
+                                                    dispatch_signature_help_action(
+                                                        &previous_editor,
+                                                        &SelectPreviousSignatureHelp,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }),
                                         )
                                         .child(
@@ -147,15 +150,18 @@ impl Render for SignatureHelpPopover {
                                             Button::new("signature-help-next")
                                                 .ghost()
                                                 .xsmall()
+                                                .tab_stop(false)
                                                 .icon(IconName::ChevronDown)
                                                 .accessibility_label(
                                                     t!("SignatureHelp.Next").to_string(),
                                                 )
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = next_editor.update(cx, |editor, cx| {
-                                                        editor
-                                                            .select_signature_help(next_index, cx);
-                                                    });
+                                                .on_click(move |_, window, cx| {
+                                                    dispatch_signature_help_action(
+                                                        &next_editor,
+                                                        &SelectNextSignatureHelp,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }),
                                         ),
                                 )
@@ -188,6 +194,22 @@ impl Render for SignatureHelpPopover {
         .extend_beyond_window(cx)
         .into_any_element()
     }
+}
+
+/// Runs a signature navigation action on the editor that owns the help, so
+/// the popover buttons share the keyboard actions and do not need a public
+/// index setter on the editor state.
+fn dispatch_signature_help_action(
+    editor: &WeakEntity<EditorState>,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(editor) = editor.upgrade() else {
+        return;
+    };
+    let focus_handle = editor.read(cx).focus_handle(cx);
+    focus_handle.dispatch_action(action, window, cx);
 }
 
 /// The selected signature index, falling back to the first signature when the

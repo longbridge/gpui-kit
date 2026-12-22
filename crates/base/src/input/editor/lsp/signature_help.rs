@@ -5,7 +5,10 @@ use gpui::{AnyWindowHandle, App, AppContext as _, Context, Task, Window};
 use lsp_types::{SignatureHelp, SignatureHelpContext, SignatureHelpTriggerKind};
 use ropey::Rope;
 
-use crate::input::{EditorMode, InputBaseState, ShowSignatureHelp};
+use crate::input::{
+    EditorMode, InputBaseState, SelectNextSignatureHelp, SelectPreviousSignatureHelp,
+    ShowSignatureHelp,
+};
 
 /// A provider of signature help: the signature of the call the caret is in,
 /// shown while its arguments are typed, with the parameter being typed
@@ -19,8 +22,10 @@ use crate::input::{EditorMode, InputBaseState, ShowSignatureHelp};
 /// [`SignatureHelpContext::active_signature_help`]. An answer of `None`, or one
 /// without signatures, closes it, and so do Escape and losing focus.
 ///
-/// The active signature is shown with its active parameter highlighted.
-/// Stepping through the other signatures of an answer is not supported.
+/// The active signature is shown with its active parameter highlighted. When
+/// an answer has several signatures, Down/Up while the help is open or
+/// [`SelectNextSignatureHelp`] / [`SelectPreviousSignatureHelp`] switch
+/// between them without asking the provider again.
 pub trait SignatureHelpProvider {
     /// Fetches the signatures of the call around the byte `offset`.
     ///
@@ -121,26 +126,66 @@ impl InputBaseState<EditorMode> {
         self.extras.signature_help.help.clone()
     }
 
-    /// Select the signature of the open signature help answer by index.
+    /// Select the next signature of the open signature help answer, wrapping
+    /// to the first after the last.
     ///
-    /// Unlike [`Self::signature_help`], this changes which signature the
-    /// built-in popover shows and publishes a new answer so overlays redraw.
-    /// Returns `false` while no help is open or when `index` is out of range.
-    pub fn select_signature_help(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let Some(help) = self.extras.signature_help.help.as_ref() else {
+    /// Returns `false` while no help is open or when the answer has fewer than
+    /// two signatures.
+    pub(crate) fn select_next_signature_help(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cycle_signature_help(true, cx)
+    }
+
+    /// Select the previous signature of the open signature help answer,
+    /// wrapping to the last before the first.
+    ///
+    /// Returns `false` while no help is open or when the answer has fewer than
+    /// two signatures.
+    pub(crate) fn select_previous_signature_help(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cycle_signature_help(false, cx)
+    }
+
+    fn cycle_signature_help(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(help) = self.extras.signature_help.help.clone() else {
             return false;
         };
-        if index >= help.signatures.len() {
+        let count = help.signatures.len();
+        if count < 2 {
             return false;
         }
-        if help.active_signature == Some(index as u32) {
-            return true;
-        }
-        let mut next = (**help).clone();
-        next.active_signature = Some(index as u32);
-        self.extras.signature_help.help = Some(Rc::new(next));
+        let requested = help.active_signature.unwrap_or(0) as usize;
+        let current = if requested < count { requested } else { 0 };
+        let next = if forward {
+            (current + 1) % count
+        } else {
+            (current + count - 1) % count
+        };
+        let mut updated = (*help).clone();
+        updated.active_signature = Some(next as u32);
+        self.extras.signature_help.help = Some(Rc::new(updated));
         cx.notify();
         true
+    }
+
+    pub(crate) fn on_action_select_next_signature_help(
+        &mut self,
+        _: &SelectNextSignatureHelp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.select_next_signature_help(cx) {
+            cx.propagate();
+        }
+    }
+
+    pub(crate) fn on_action_select_previous_signature_help(
+        &mut self,
+        _: &SelectPreviousSignatureHelp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.select_previous_signature_help(cx) {
+            cx.propagate();
+        }
     }
 
     /// Opens signature help, or asks again while it is open, when the provider

@@ -133,6 +133,8 @@ actions!(
         ShowCompletions,
         ShowHover,
         ShowSignatureHelp,
+        SelectNextSignatureHelp,
+        SelectPreviousSignatureHelp,
         Search,
         Replace,
         GoToDefinition,
@@ -230,6 +232,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
+        KeyBinding::new("alt-up", SelectPreviousSignatureHelp, Some(CONTEXT)),
+        KeyBinding::new("alt-down", SelectNextSignatureHelp, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-b", MoveLeft, Some(CONTEXT)),
         KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
