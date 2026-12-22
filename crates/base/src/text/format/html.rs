@@ -1187,6 +1187,27 @@ mod tests {
         paragraph.text()
     }
 
+    #[test]
+    fn test_spaces_at_the_edges_of_inline_elements() {
+        for (html, text) in [
+            // The space may stand on either side of the tag.
+            ("<p><b>Note: </b>read this</p>", "Note: read this"),
+            ("<p>Hello<i> world</i></p>", "Hello world"),
+            ("<p>Hello<b><i> big </i></b>world</p>", "Hello big world"),
+            ("<b>one </b><i>two</i>", "one two"),
+            ("<p>one <!-- c --> two</p>", "one two"),
+            // Spaces that meet are one.
+            ("<p><b>one </b> two</p>", "one two"),
+            ("<p>one <b> two </b> <i> three</i></p>", "one two three"),
+            // None is left at the edges of a line.
+            ("<p> <b> one </b> </p>", "one"),
+            ("<p><b>one </b><br><i> two</i></p>", "one\ntwo"),
+            ("<b>one </b><div>two</div>", "one"),
+        ] {
+            assert_eq!(block_texts(html)[0].0, text, "{html}");
+        }
+    }
+
     /// The text of each paragraph and heading `html` parses to, with the
     /// alignment of the innermost root around it and the number of indented
     /// roots around it.
