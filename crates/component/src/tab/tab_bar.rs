@@ -278,8 +278,9 @@ impl TabBar {
         let drop_color: gpui::Fill = cx.theme().tokens.drop_target.into();
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
+        let bar = drop_after.entity_id();
 
-        tab.on_drag(TabBarDrag { from: ix }, move |_, _, _, cx| {
+        tab.on_drag(TabBarDrag { bar, from: ix }, move |_, _, _, cx| {
             let label = label.clone();
             cx.new(|_| TabBarDragPreview { label })
         })
@@ -287,7 +288,7 @@ impl TabBar {
         // under the pointer records which half the drop lands on, and only
         // a change of half redraws the bar.
         .on_drag_move::<TabBarDrag>(move |event, _, cx| {
-            if event.bounds.contains(&event.event.position) {
+            if event.drag(cx).bar == bar && event.bounds.contains(&event.event.position) {
                 let after = Self::drops_after(event.event.position.x, event.bounds, rtl);
                 move_side.update(cx, |side, cx| {
                     if *side != after {
@@ -316,9 +317,16 @@ impl TabBar {
                         this.left_0()
                     }
                 })
+                .can_drop(move |drag, _, _| {
+                    drag.downcast_ref::<TabBarDrag>()
+                        .is_some_and(|drag| drag.bar == bar)
+                })
                 .group_drag_over::<TabBarDrag>(group, move |this| this.bg(drop_color)),
         )
         .on_drop::<TabBarDrag>(move |drag, window, cx| {
+            if drag.bar != bar {
+                return;
+            }
             let after = *drop_after.read(cx);
             on_reorder(
                 drag.from,
@@ -1020,8 +1028,10 @@ type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The drag payload for reordering bar tabs. Only its `from` index travels,
 /// because the bar is stateless: the drop target resolves the destination
-/// against the caller's list through [`TabBar::on_reorder`].
+/// against the caller's list through [`TabBar::on_reorder`]. The index counts
+/// in the tabs of `bar`, so only that bar takes the drop.
 struct TabBarDrag {
+    bar: EntityId,
     from: usize,
 }
 
@@ -2792,6 +2802,52 @@ mod tests {
         drag_the_first_tab_to(cx, first, after_half);
 
         assert_eq!(*calls.borrow(), [(0, 1), (0, 2)]);
+    }
+
+    /// The index a drag carries counts in the bar it started from, so a tab
+    /// let go over another bar moves nothing in either.
+    #[gpui::test]
+    fn a_tab_dropped_on_another_bar_reorders_nothing(cx: &mut TestAppContext) {
+        struct TwoBars {
+            calls: Rc<RefCell<Vec<(&'static str, usize, usize)>>>,
+        }
+
+        impl Render for TwoBars {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(["Upper", "Lower"].map(|bar| {
+                    let calls = self.calls.clone();
+                    TabBar::new(bar)
+                        .w(px(360.))
+                        .on_reorder(move |from, to, _, _| calls.borrow_mut().push((bar, from, to)))
+                        .children(["First", "Second"].map(|label| {
+                            Tab::new()
+                                .debug_selector(move || format!("{bar}-{label}"))
+                                .label(label)
+                        }))
+                }))
+            }
+        }
+
+        cx.update(crate::theme::init);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let calls = calls.clone();
+            move |_, _| TwoBars { calls }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let center = |cx: &mut gpui::VisualTestContext, tab: &'static str| {
+            let bounds = cx.debug_bounds(tab).unwrap();
+            point(bounds.center().x + px(5.), bounds.center().y)
+        };
+        let from = center(cx, "Upper-First");
+
+        let at = center(cx, "Lower-Second");
+        drag_the_first_tab_to(cx, from, at);
+        assert_eq!(*calls.borrow(), []);
+
+        let at = center(cx, "Upper-Second");
+        drag_the_first_tab_to(cx, from, at);
+        assert_eq!(*calls.borrow(), [("Upper", 0, 1)]);
     }
 
     /// In a right-to-left bar the tabs are laid out left to right with their
