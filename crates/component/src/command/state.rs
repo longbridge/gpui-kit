@@ -173,7 +173,6 @@ pub struct CommandState {
     /// mapped to the keybinding hint they showed when measured (`None` for
     /// headings and unbound items).
     measured_rows: HashMap<usize, Option<Keystroke>>,
-    has_non_template_row_sizes: bool,
     in_prepaint: bool,
     layout_notify_scheduled: bool,
     scrolled_row_this_frame: Option<usize>,
@@ -211,7 +210,6 @@ impl CommandState {
             needs_measure: true,
             keeps_row_sizes: false,
             measured_rows: HashMap::new(),
-            has_non_template_row_sizes: false,
             in_prepaint: false,
             layout_notify_scheduled: false,
             scrolled_row_this_frame: None,
@@ -603,12 +601,10 @@ impl CommandState {
             self.seed_row_sizes(window, cx);
             self.notify_on_next_frame(window, cx);
         } else if width_changed {
-            if self.has_non_template_row_sizes {
-                self.seed_row_sizes(window, cx);
-                self.notify_on_next_frame(window, cx);
-            } else {
-                self.measured_rows.clear();
-            }
+            // The rows keep their heights until they are measured at the new
+            // width. Back at the template height, the ones above the viewport
+            // would push the visible rows away.
+            self.measured_rows.clear();
         }
     }
 
@@ -745,6 +741,12 @@ impl CommandState {
 
     // MARK: Row sizing
 
+    fn template_key(&self, window: &mut Window) -> TemplateMeasurementKey {
+        window.with_text_style(Some(self.options.style.text.clone()), |window| {
+            TemplateMeasurementKey::from_window(window)
+        })
+    }
+
     /// Measure and cache the single-line heights of a template heading and a
     /// template standard item for the current typography.
     fn ensure_template_heights(
@@ -754,10 +756,7 @@ impl CommandState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Pixels, Pixels) {
-        let template_key = window
-            .with_text_style(Some(self.options.style.text.clone()), |window| {
-                TemplateMeasurementKey::from_window(window)
-            });
+        let template_key = self.template_key(window);
         if self
             .template_heights
             .as_ref()
@@ -855,7 +854,6 @@ impl CommandState {
 
         self.row_sizes = Rc::new(row_sizes);
         self.measured_rows.clear();
-        self.has_non_template_row_sizes = false;
     }
 
     fn measurement_available_space(&self) -> Size<AvailableSpace> {
@@ -975,7 +973,6 @@ impl CommandState {
             .is_some_and(|row_size| row_size.height != height)
         {
             Rc::make_mut(&mut self.row_sizes)[row_ix] = size(px(0.), height);
-            self.has_non_template_row_sizes = true;
             return true;
         }
 
@@ -990,19 +987,50 @@ impl CommandState {
     /// already have. Back at the template height they would move the rows below
     /// them under an unchanged scroll offset.
     fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kept_row_sizes =
-            std::mem::take(&mut self.keeps_row_sizes).then(|| self.row_sizes.clone());
+        let template_key = self.template_key(window);
+        let keeps_row_sizes = std::mem::take(&mut self.keeps_row_sizes)
+            && self
+                .template_heights
+                .as_ref()
+                .is_some_and(|cached| cached.key == template_key);
+        let kept_row_sizes = keeps_row_sizes.then(|| self.row_sizes.clone());
         if kept_row_sizes.is_some() {
             self.measured_rows.clear();
         } else {
             self.seed_row_sizes(window, cx);
         }
 
-        let visible = self.estimated_visible_rows(window);
+        let mut visible = self.estimated_visible_rows(window);
+        self.measure_rows_in(visible.clone(), window, cx);
+
+        if let Some(row_sizes) = kept_row_sizes {
+            // Rows that became shorter leave room for more of them.
+            loop {
+                let next = self.estimated_visible_rows(window);
+                if next == visible {
+                    break;
+                }
+                self.measure_rows_in(next.clone(), window, cx);
+                visible = next;
+            }
+            self.hold_scroll_position(&row_sizes, window);
+        }
+    }
+
+    /// Measure the rows of `range` that are not measured yet.
+    fn measure_rows_in(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let known_width = self.list_measurement_key.is_some();
         let available = self.measurement_available_space();
 
-        for row_ix in visible {
+        for row_ix in range {
+            if self.measured_rows.contains_key(&row_ix) {
+                continue;
+            }
             match self.rows.get(row_ix) {
                 Some(CommandRow::Separator) | None => continue,
                 Some(CommandRow::Heading(_)) => {
@@ -1021,10 +1049,6 @@ impl CommandState {
                     }
                 }
             }
-        }
-
-        if let Some(row_sizes) = kept_row_sizes {
-            self.hold_scroll_position(&row_sizes, window);
         }
     }
 
@@ -3130,13 +3154,16 @@ mod tests {
     struct ScrollHarness {
         state: Entity<CommandState>,
         max_h: Pixels,
+        width: Pixels,
+        content_h: Pixels,
         tops: Rc<RefCell<Vec<(usize, Pixels)>>>,
     }
 
     impl Render for ScrollHarness {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let content_h = self.content_h;
             div()
-                .size_full()
+                .w(self.width)
                 .child(Command::new(&self.state).max_h(self.max_h).items(
                     (0..SCROLL_HARNESS_ROWS).map(|ix| {
                         let tops = self.tops.clone();
@@ -3145,7 +3172,7 @@ mod tests {
                             .child(move |_, _| {
                                 let tops = tops.clone();
                                 div()
-                                    .h(px(20.))
+                                    .h(content_h)
                                     .child("Item")
                                     .on_prepaint(move |bounds, _, _| {
                                         tops.borrow_mut().push((ix, bounds.top()));
@@ -3169,6 +3196,8 @@ mod tests {
             let (harness, cx) = cx.add_window_view(|window, cx| ScrollHarness {
                 state: cx.new(|cx| CommandState::new(window, cx)),
                 max_h: px(max_h),
+                width: px(400.),
+                content_h: px(20.),
                 tops: tops.clone(),
             });
             cx.simulate_resize(gpui::size(px(500.), px(900.)));
@@ -3193,17 +3222,14 @@ mod tests {
                     state.pending_scroll = Some(start);
                     cx.notify();
                 });
+                cx.update(|window, cx| state.focus_handle(cx).focus(window, cx));
                 cx.run_until_parked();
 
                 for step in steps {
                     let previous = tops.borrow().clone();
                     tops.borrow_mut().clear();
-                    let selected = cx.update(|window, cx| {
-                        state.update(cx, |state, cx| {
-                            state.select_by(step, window, cx);
-                            state.selected_index.unwrap()
-                        })
-                    });
+                    cx.simulate_keystrokes(if step > 0 { "down" } else { "up" });
+                    let selected = state.read_with(cx, |state, _| state.selected_index.unwrap());
                     for _ in 0..3 {
                         cx.update(|window, cx| {
                             harness.update(cx, |_, cx| cx.notify());
@@ -3225,14 +3251,22 @@ mod tests {
                         "max_h {max_h}, step {step}: row {selected} moved: {current:?}",
                     );
 
-                    // A row that was already fully visible needs no scroll.
                     // The content sits 6px inside its row, and the list has a
                     // 4px padding.
                     let viewport =
-                        cx.update(|_, cx| state.read(cx).scroll_handle.base_handle().bounds());
+                        state.read_with(cx, |state, _| state.scroll_handle.base_handle().bounds());
+                    let is_visible = |top: Pixels| {
+                        top - px(6.) >= viewport.top() + px(4.)
+                            && top + px(26.) <= viewport.bottom() - px(4.)
+                    };
+                    assert!(
+                        current.last().is_some_and(|top| is_visible(*top)),
+                        "max_h {max_h}, step {step}: row {selected} is not visible: {current:?}",
+                    );
+
+                    // A row that was already fully visible needs no scroll.
                     if let Some(top) = of(&previous).last()
-                        && *top - px(6.) >= viewport.top() + px(4.)
-                        && *top + px(26.) <= viewport.bottom() - px(4.)
+                        && is_visible(*top)
                     {
                         assert_eq!(
                             current.last(),
@@ -3241,6 +3275,60 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// Rows measured again at another width, or with other content, must not
+    /// move from one frame to the next.
+    #[gpui::test]
+    fn scrolled_custom_rows_stay_put_when_measured_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+
+        for (content_h, width, next_content_h) in [(20., 401., 20.), (50., 400., 20.)] {
+            let tops: Rc<RefCell<Vec<(usize, Pixels)>>> = Rc::default();
+            let (harness, cx) = cx.add_window_view(|window, cx| ScrollHarness {
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                max_h: px(350.),
+                width: px(400.),
+                content_h: px(content_h),
+                tops: tops.clone(),
+            });
+            cx.simulate_resize(gpui::size(px(500.), px(900.)));
+            let state = cx.update(|_, cx| harness.read(cx).state.clone());
+            cx.update(|window, cx| state.focus_handle(cx).focus(window, cx));
+            for _ in 0..40 {
+                cx.simulate_keystrokes("down");
+            }
+            let before = tops.borrow().iter().rfind(|(ix, _)| *ix == 40).copied();
+
+            tops.borrow_mut().clear();
+            harness.update(cx, |harness, cx| {
+                harness.width = px(width);
+                harness.content_h = px(next_content_h);
+                cx.notify();
+            });
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    harness.update(cx, |_, cx| cx.notify());
+                    _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+
+            let after = tops
+                .borrow()
+                .iter()
+                .filter(|(ix, _)| *ix == 40)
+                .copied()
+                .collect::<Vec<_>>();
+            assert!(!after.is_empty(), "content {content_h}: row 40 is gone");
+            assert!(
+                after.iter().all(|top| *top == after[0]),
+                "content {content_h}: row 40 moved between frames: {after:?}",
+            );
+            if content_h == next_content_h {
+                assert_eq!(after.first(), before.as_ref());
             }
         }
     }
