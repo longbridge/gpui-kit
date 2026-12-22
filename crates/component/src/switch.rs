@@ -232,6 +232,11 @@ impl RenderOnce for Switch {
         // documented precedence, which left the travel visible in one direction
         // only. The spring owns it end to end and reverses from wherever the
         // thumb is when the switch is toggled again mid-travel.
+        //
+        // The travel is in rems, and `spring_move` settles within a tolerance
+        // in pixels, so the tolerance is converted along with it.
+        let spring_move = cx.theme().motion_tokens().spring_move;
+        let settle_epsilon = spring_move.epsilon() / window.rem_size().as_f32();
         let thumb_x = spring(
             (self.id.clone(), "thumb"),
             rems(if checked {
@@ -239,9 +244,8 @@ impl RenderOnce for Switch {
             } else {
                 0.
             }),
-            cx.theme()
-                .motion_tokens()
-                .spring_move
+            spring_move
+                .with_epsilon(settle_epsilon)
                 .with_travel(!self.disabled),
             window,
             cx,
@@ -744,6 +748,43 @@ mod tests {
                     "an enabled switch must still animate toward the new position"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_thumb_eases_all_the_way_to_its_resting_place(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for rem_size in [px(16.), px(24.)] {
+            let (entity, cx) = cx.add_window_view(|window, _| {
+                window.set_rem_size(rem_size);
+                DisabledMotionHarness {
+                    disabled: false,
+                    checked: false,
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            entity.update(cx, |this, cx| {
+                this.checked = true;
+                cx.notify();
+            });
+
+            let mut lefts = Vec::new();
+            for _ in 0..240 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                lefts.push(cx.debug_bounds("switch-thumb").unwrap().left());
+                cx.executor().advance_clock(Duration::from_millis(4));
+            }
+
+            let rest = rem_size * 1.125;
+            assert_eq!(*lefts.last().unwrap(), rest);
+            let before_rest = *lefts.iter().rev().find(|left| **left != rest).unwrap();
+            assert!(
+                (rest - before_rest).abs() <= px(0.5),
+                "the thumb must not jump to its resting place: {before_rest} -> {rest}"
+            );
         }
     }
 
