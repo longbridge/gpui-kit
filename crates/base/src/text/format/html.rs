@@ -703,6 +703,9 @@ fn parse_node(
                 consume_paragraph(&mut children, paragraph);
 
                 let mut table = Table::default();
+                // A footer is drawn after the body wherever it sits in the
+                // source, as a browser lays out `table-footer-group` rows.
+                let mut footers = vec![];
                 for child in node.children.borrow().iter() {
                     match child.data {
                         NodeData::Element { ref name, .. }
@@ -713,9 +716,19 @@ fn parse_node(
                                 parse_table_row(&mut table, &sub_child);
                             }
                         }
+                        NodeData::Element { ref name, .. }
+                            if name.local == local_name!("tfoot") =>
+                        {
+                            footers.push(child.clone());
+                        }
                         _ => {
                             parse_table_row(&mut table, &child);
                         }
+                    }
+                }
+                for footer in footers {
+                    for row in footer.children.borrow().iter() {
+                        parse_table_row(&mut table, row);
                     }
                 }
                 consume_paragraph(&mut children, paragraph);
@@ -1325,6 +1338,35 @@ mod tests {
             node.marks
         );
         assert!(node.marks.iter().any(|(_, mark)| mark.bold));
+    }
+
+    #[test]
+    fn test_table_footer_rows_are_kept() {
+        let first_cells = |html: &str| {
+            let mut cx = NodeContext::default();
+            let document = super::parse(html, &mut cx).unwrap();
+            let BlockNode::Table(table) = &document.blocks[0] else {
+                panic!("expected one table, got {:?}", document.blocks);
+            };
+            table
+                .children
+                .iter()
+                .map(|row| row.children[0].children.text())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first_cells(
+                "<table><thead><tr><th>Item</th></tr></thead><tbody><tr><td>Tea</td></tr></tbody><tfoot><tr><td>Total</td></tr></tfoot></table>"
+            ),
+            ["Item", "Tea", "Total"]
+        );
+        // HTML 4 put the footer before the body; it is still drawn last.
+        assert_eq!(
+            first_cells(
+                "<table><thead><tr><th>Item</th></tr></thead><tfoot><tr><td>Total</td></tr></tfoot><tbody><tr><td>Tea</td></tr><tr><td>Milk</td></tr></tbody></table>"
+            ),
+            ["Item", "Tea", "Milk", "Total"]
+        );
     }
 
     #[test]
