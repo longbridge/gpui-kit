@@ -303,7 +303,7 @@ impl TabBar {
         // absolutely positioned overlay, so the tab's own borders and width
         // stay unchanged while it is shown.
         .group(group.clone())
-        .child(
+        .drop_line(
             div()
                 // GPUI applies a group's drag style only to an element with a
                 // hitbox, which this style of its own gives the line.
@@ -2721,7 +2721,9 @@ mod tests {
                 .children(["First", "Second", "Third"].map(|label| {
                     Tab::new()
                         .debug_selector(move || format!("{label}-tab"))
+                        .prefix(div().size_4())
                         .label(label)
+                        .suffix(div().size_4())
                 }))
         }
     }
