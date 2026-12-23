@@ -243,6 +243,14 @@ let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals")
 window.close_dialog_by_id(id, cx);
 ```
 
+`active_dialog` returns the `DialogId` of the top dialog. Compare it with a stored id to close your dialog only while nothing is open above it:
+
+```rust
+if window.active_dialog(cx) == Some(id) {
+    window.close_dialog(cx);
+}
+```
+
 ## Declarative API
 
 The Dialog component now supports a declarative API that provides a more React-like component composition pattern using dedicated header, title, description, and footer components.

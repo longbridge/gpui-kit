@@ -392,23 +392,26 @@ mod tests {
 
     #[gpui::test]
     fn scrollable_on_both_axes_scrolls_each_of_them(cx: &mut TestAppContext) {
-        struct BothAxesTest;
+        // Bounds from a canvas: `debug_bounds` is always `None` in release builds.
+        struct BothAxesTest {
+            content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
 
         impl Render for BothAxesTest {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div().w(px(100.)).h(px(80.)).child(Scrollable::new(
-                    div().size_full().child(
-                        div()
-                            .w(px(300.))
-                            .h(px(300.))
-                            .debug_selector(|| "both-axes-content".to_string()),
-                    ),
+                    div()
+                        .size_full()
+                        .child(tracked_block(px(300.), &self.content_bounds).w(px(300.))),
                     ScrollbarAxis::Both,
                 ))
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| BothAxesTest);
+        let content_bounds = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| BothAxesTest {
+            content_bounds: content_bounds.clone(),
+        });
         let mut origin_after = |dx: f32, dy: f32| {
             cx.simulate_event(ScrollEvent {
                 position: point(px(10.), px(10.)),
@@ -418,7 +421,7 @@ mod tests {
             cx.update(|window, cx| {
                 _ = window.draw(cx);
             });
-            cx.debug_bounds("both-axes-content").unwrap().origin
+            content_bounds.get().expect("content was laid out").origin
         };
         assert_eq!(origin_after(0., 0.), point(px(0.), px(0.)));
         assert_eq!(origin_after(0., -50.), point(px(0.), px(-50.)));
