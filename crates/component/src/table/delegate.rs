@@ -73,6 +73,25 @@ pub trait TableDelegate: Sized + 'static {
         None
     }
 
+    /// Return whether column `col_ix` fills the width the other columns
+    /// leave, such as a trailing path or description.
+    ///
+    /// The table then sets the column's width in place of [`Column::width`]:
+    /// never less than its `min_width`, and with no upper limit, since
+    /// `max_width` only limits a resize. Several such columns share the width
+    /// evenly. A resized column keeps the width it was given until
+    /// [`TableState::refresh`], and a fixed column always keeps its own.
+    ///
+    /// While a column fills, the table leaves out
+    /// [`render_last_empty_col`](Self::render_last_empty_col), so the last
+    /// column ends at the table's edge.
+    ///
+    /// Read together with [`column`](Self::column). Returns `false` by
+    /// default.
+    fn fill_column(&self, col_ix: usize, cx: &App) -> bool {
+        false
+    }
+
     /// Render the table head row.
     fn render_header(
         &mut self,
