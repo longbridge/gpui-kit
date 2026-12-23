@@ -949,9 +949,13 @@ impl PopupMenu {
                     self = self.separator();
                 }
                 OwnedMenuItem::Submenu(submenu) => {
+                    let disabled = submenu.disabled;
                     self = self.submenu(submenu.name, window, cx, move |menu, window, cx| {
                         menu.with_menu_items(submenu.items.clone(), window, cx)
-                    })
+                    });
+                    if let Some(item) = self.menu_items.pop() {
+                        self.menu_items.push(item.disabled(disabled));
+                    }
                 }
                 OwnedMenuItem::SystemMenu(_) => {}
             }
@@ -2575,6 +2579,30 @@ mod tests {
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.selected_index, Some(0), "hover selects an enabled row");
         });
+    }
+
+    /// An application menu keeps a submenu disabled, as it does an action.
+    #[gpui::test]
+    fn an_application_submenu_keeps_its_disabled_state(cx: &mut gpui::TestAppContext) {
+        use gpui::{Menu, MenuItem};
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            PopupMenu::build(window, cx, |menu, window, cx| {
+                let items = [true, false].map(|disabled| {
+                    MenuItem::submenu(Menu::new("Recent").disabled(disabled)).owned()
+                });
+                menu.with_menu_items(items, window, cx)
+            })
+        });
+        let disabled = menu.read_with(cx, |menu, _| {
+            menu.menu_items
+                .iter()
+                .map(|item| matches!(item, PopupMenuItem::Submenu { disabled: true, .. }))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(disabled, [true, false]);
     }
 
     /// `rebuild` replaces the menu's items in place. `checkable` holds the
