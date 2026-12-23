@@ -1287,10 +1287,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             LayoutMode::CodeEditor {
                 language,
                 highlighter,
+                bracket_matches,
                 ..
             } => {
                 language.set_name(new_language.into());
                 *highlighter.borrow_mut() = None;
+                *bracket_matches = Default::default();
             }
             _ => {}
         }
@@ -15663,6 +15665,117 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "«|»");
+    }
+
+    fn bracket_matches(
+        input: &Entity<InputBaseState<EditorMode>>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Range<usize>> {
+        input.update_in(cx, |state, window, cx| {
+            let matches = state.bracket_matches(window, cx);
+            matches.unwrap_or_default().to_vec()
+        })
+    }
+
+    #[gpui::test]
+    fn test_bracket_matches_follow_the_text_the_carets_and_the_language(cx: &mut TestAppContext) {
+        use crate::input::{
+            BracketPair, SyntaxContext, SyntaxContextProvider, set_language_config,
+        };
+        /// Counts the queries, and takes what is in double quotes for a string.
+        struct Quotes(Rc<Cell<usize>>);
+        impl SyntaxContextProvider for Quotes {
+            fn context_at(&self, text: &ropey::Rope, offset: usize) -> SyntaxContext {
+                self.0.set(self.0.get() + 1);
+                match text.slice(..offset).chars().filter(|c| *c == '"').count() % 2 {
+                    0 => SyntaxContext::Code,
+                    _ => SyntaxContext::String,
+                }
+            }
+        }
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = &view.input;
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let queries = Rc::new(Cell::new(0));
+        input.update_in(&mut cx, |state, window, cx| {
+            set_test_syntax_provider(Rc::new(Quotes(queries.clone())), cx);
+            let pairs = [BracketPair::new("begin", "end")];
+            set_language_config("words", LanguageConfig::default().brackets(pairs), cx);
+            set_language_config("prose", LanguageConfig::default().brackets([]), cx);
+            window.activate_window();
+            state.focus(window, cx);
+        });
+        cx.run_until_parked();
+
+        setup_cursors(&mut cx, input, "|(\")\") begin [b|] end");
+        let expected = [0..1, 4..5, 12..13, 14..15];
+        assert_eq!(bracket_matches(input, &mut cx), expected);
+        assert_eq!(bracket_matches(input, &mut cx), expected);
+        assert_eq!(queries.get(), 5, "each bracket once, and not again");
+
+        // The caret stays at the same offset through the edit and its undo.
+        setup_cursors(&mut cx, input, "a(b)|");
+        assert_eq!(bracket_matches(input, &mut cx), [1..2, 3..4]);
+        input.update_in(&mut cx, |state, window, cx| {
+            state.replace_ranges([(0..4, "(é)")], window, cx);
+        });
+        assert_cursors(&mut cx, input, "(é)|");
+        assert_eq!(bracket_matches(input, &mut cx), [0..1, 3..4], "an edit");
+        input.update_in(&mut cx, |state, window, cx| state.undo(&Undo, window, cx));
+        assert_cursors(&mut cx, input, "a(b)|");
+        assert_eq!(bracket_matches(input, &mut cx), [1..2, 3..4], "undo");
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_value("[ab]", window, cx);
+            state.set_selected_range(4..4, cx);
+        });
+        assert_eq!(bracket_matches(input, &mut cx), [0..1, 3..4], "set_value");
+
+        setup_cursors(&mut cx, input, "(a) |begin end");
+        assert!(bracket_matches(input, &mut cx).is_empty());
+        input.update_in(&mut cx, |state, _, cx| state.set_highlighter("words", cx));
+        assert_eq!(bracket_matches(input, &mut cx), [4..9, 10..13], "language");
+
+        input.update_in(&mut cx, |state, _, cx| state.set_selected_range(4..9, cx));
+        assert!(bracket_matches(input, &mut cx).is_empty(), "a selection");
+        setup_cursors(&mut cx, input, "|begin end");
+        input.update_in(&mut cx, |state, _, cx| state.set_disabled(true, cx));
+        assert!(bracket_matches(input, &mut cx).is_empty(), "disabled");
+        input.update_in(&mut cx, |state, _, cx| state.set_disabled(false, cx));
+        assert_eq!(bracket_matches(input, &mut cx), [0..5, 6..9]);
+        cx.update(|window, cx| window.blur(cx));
+        assert!(bracket_matches(input, &mut cx).is_empty(), "without focus");
+        input.update_in(&mut cx, |state, window, cx| state.focus(window, cx));
+        assert_eq!(bracket_matches(input, &mut cx), [0..5, 6..9]);
+        cx.deactivate_window();
+        assert!(
+            bracket_matches(input, &mut cx).is_empty(),
+            "an inactive window"
+        );
+
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_highlighter("prose", cx);
+            assert_eq!(state.bracket_matches(window, cx), None, "no brackets");
+        });
+    }
+
+    #[gpui::test]
+    fn test_bracket_matches_are_at_the_caret_of_a_composition(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let input = &view.input;
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        // The composition selects its start, and its caret is drawn at its end.
+        input.update_in(&mut cx, |state, window, cx| {
+            window.activate_window();
+            state.focus(window, cx);
+            state.replace_and_mark_text_in_range(None, "x()", Some(0..0), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bracket_matches(input, &mut cx), [1..2, 2..3]);
+        input.update_in(&mut cx, |state, window, cx| state.unmark_text(window, cx));
+        assert!(bracket_matches(input, &mut cx).is_empty());
     }
 
     #[gpui::test]

@@ -53,6 +53,8 @@ pub(crate) enum LayoutMode {
         diagnostics: DiagnosticSet,
         /// Automatic delimiter ranges, adjusted with document edits.
         auto_closed_pairs: super::auto_close::AutoClosedPairs,
+        /// The brackets marked at the carets, dropped when the language changes.
+        bracket_matches: super::bracket_match::BracketMatches,
         auto_close: bool,
         smart_indent: bool,
     },
@@ -90,6 +92,7 @@ impl LayoutMode {
             active_line_only_when_focused: false,
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
+            bracket_matches: Default::default(),
             auto_close: true,
             smart_indent: true,
         }
@@ -476,6 +479,7 @@ mod tests {
             highlighter_factory: None,
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
+            bracket_matches: Default::default(),
             auto_close: false,
             smart_indent: false,
         };

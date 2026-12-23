@@ -59,6 +59,21 @@ impl TreeSitterSyntaxContext {
         }
     }
 
+    /// `node` and its ancestors, the innermost first. One walk down the tree finds
+    /// them all, while `Node::parent` starts at the root for each.
+    fn with_ancestors<'a>(
+        tree: &'a tree_sitter::Tree,
+        node: tree_sitter::Node<'a>,
+    ) -> impl Iterator<Item = tree_sitter::Node<'a>> {
+        let mut path = std::iter::successors(Some(tree.root_node()), |ancestor| {
+            ancestor.child_with_descendant(node)
+        })
+        .take_while(|ancestor| *ancestor != node)
+        .collect::<Vec<_>>();
+        path.push(node);
+        path.into_iter().rev()
+    }
+
     fn classify(kind: &str) -> Option<gpui_base::input::SyntaxContext> {
         let lower = kind.to_lowercase();
         if lower == "interpolation" || lower == "template_substitution" {
@@ -76,13 +91,16 @@ impl TreeSitterSyntaxContext {
 #[cfg(feature = "tree-sitter")]
 impl SyntaxContextProvider for TreeSitterSyntaxContext {
     fn context_at(&self, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
+        use ropey::extra::esoterica::ropes_are_instances;
         use std::ops::ControlFlow;
 
         let offset = offset.min(text.len());
         let mut cached = self.tree.borrow_mut();
+        // Bracket matching asks about many offsets of one text, and `==` reads
+        // both ropes whole.
         if cached
             .as_ref()
-            .is_none_or(|(cached_text, _)| cached_text != text)
+            .is_none_or(|(cached_text, _)| !ropes_are_instances(cached_text, text))
         {
             let start = web_time::Instant::now();
             let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
@@ -119,8 +137,10 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                 .root_node()
                 .descendant_for_byte_range(offset - 1, offset - 1);
         }
-        let mut current = node;
-        while let Some(n) = current {
+        for n in node
+            .into_iter()
+            .flat_map(|node| Self::with_ancestors(tree, node))
+        {
             if n.is_named() {
                 if let Some(context) = Self::classify(n.kind()) {
                     // String delimiters delimit the scope: inserting at its start
@@ -141,16 +161,18 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                     return context;
                 }
             }
-            current = n.parent();
         }
         // A zero-width query at a line comment's end may select the enclosing
         // node. Insertion there still extends the comment, unlike insertion
         // after a block comment's closing delimiter.
         if offset > 0 && !matches!(text.byte(offset - 1), b'\n' | b'\r') {
-            let mut previous = tree
+            let previous = tree
                 .root_node()
                 .descendant_for_byte_range(offset - 1, offset);
-            while let Some(node) = previous {
+            for node in previous
+                .into_iter()
+                .flat_map(|node| Self::with_ancestors(tree, node))
+            {
                 if node.end_byte() == offset
                     && Self::classify(node.kind()) == Some(gpui_base::input::SyntaxContext::Comment)
                 {
@@ -161,7 +183,6 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                         return gpui_base::input::SyntaxContext::Comment;
                     }
                 }
-                previous = node.parent();
             }
         }
         gpui_base::input::SyntaxContext::Code
@@ -249,6 +270,56 @@ mod tests {
         let fresh = json_provider().context_at(&new, 10);
         assert_eq!(fresh, SyntaxContext::Code);
         assert_eq!(provider.context_at(&new, 10), fresh);
+    }
+
+    #[test]
+    fn an_edit_of_the_queried_text_is_seen() {
+        use gpui_base::input::{Rope, SyntaxContext};
+        let provider = json_provider();
+        let mut text = Rope::from_str(r#"{"key": "value"}"#);
+        assert_eq!(provider.context_at(&text, 10), SyntaxContext::String);
+        text.remove(8..15);
+        text.insert(8, "[1, 20]");
+        assert_eq!(provider.context_at(&text, 10), SyntaxContext::Code);
+    }
+
+    #[test]
+    fn the_cached_text_is_not_compared_by_content() {
+        use gpui_base::input::Rope;
+        use ropey::extra::esoterica::ropes_are_instances;
+        let provider =
+            super::TreeSitterSyntaxContext::new(tree_sitter_json::LANGUAGE.into()).unwrap();
+        // Only a reading of both ropes would tell that the second has the same text.
+        for text in ["[1]", "[1]"].map(Rope::from_str) {
+            provider.context_at(&text, 0);
+            let cached = provider.tree.borrow();
+            assert!(ropes_are_instances(&cached.as_ref().unwrap().0, &text));
+        }
+    }
+
+    #[cfg(feature = "tree-sitter-python")]
+    #[test]
+    fn the_innermost_context_counts_however_deep_it_is() {
+        use gpui_base::input::{Rope, SyntaxContext};
+        // Lists nested in the interpolation of a string, with a string in the last one.
+        // Its escape is a node of its own, which only an ancestor tells is in a string.
+        let string = r"'[\x5b'";
+        let source = format!("f\"{{{}{string}{}}}\"", "[".repeat(50), "]".repeat(50));
+        let start = source.find(string).unwrap();
+        let text = Rope::from_str(&source);
+        let provider =
+            super::TreeSitterSyntaxContext::new(tree_sitter_python::LANGUAGE.into()).unwrap();
+        // Parsed here, because a busy machine can use up the budget.
+        let tree = provider.parser.borrow_mut().parse(&source, None);
+        *provider.tree.borrow_mut() = Some((text.clone(), tree));
+        for (offset, _) in source.match_indices(['[', ']', '\\']) {
+            let expected = if (start..start + string.len()).contains(&offset) {
+                SyntaxContext::String
+            } else {
+                SyntaxContext::Code
+            };
+            assert_eq!(provider.context_at(&text, offset), expected, "at {offset}");
+        }
     }
 
     #[test]

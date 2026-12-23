@@ -452,7 +452,7 @@ impl RopeExt for Rope {
 ///
 /// A combining mark belongs to the character it modifies, so a word read for
 /// hover or go-to-definition keeps it instead of stopping at the base letter.
-fn is_word_char(c: char) -> bool {
+pub(super) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
 }
 
