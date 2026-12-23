@@ -134,11 +134,14 @@ AlertDialog::new(cx)
 通过 `WindowExt::open_alert_dialog` 直接打开：
 
 ```rust
+use gpui_kit::component::button::ButtonVariant;
+
 window.open_alert_dialog(cx, |alert, _, _| {
     alert
         .title("Delete File")
         .description("Are you sure you want to delete this file? This action cannot be undone.")
         .show_cancel(true)
+        .ok_variant(ButtonVariant::Danger)
         .on_ok(|_, window, cx| {
             window.push_notification("File deleted", cx);
             true
@@ -184,6 +187,15 @@ window.open_alert_dialog(cx, move |alert, _, _| {
         )
 })
 ```
+
+### 初始焦点与 Enter
+
+用 `open_alert_dialog` 打开、并显示默认「确定」和「取消」按钮的对话框，会聚焦适合用 Enter 触发的那个按钮：
+
+- 「确定」按钮是默认的 `Primary` 时，聚焦「确定」，按 Enter 即确认。
+- `ok_variant` 设为其他样式（如 `ButtonVariant::Danger`）时，聚焦「取消」，误按 Enter 不会执行危险操作。
+
+对话框正文里有可聚焦的控件时，先聚焦该控件。自定义 `footer` 时聚焦其中第一个控件。除非设置了 `keyboard(false)`，Esc 始终是取消。
 
 ### 带图标的 AlertDialog
 

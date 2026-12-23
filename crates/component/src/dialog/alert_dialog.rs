@@ -8,8 +8,8 @@ use crate::{
     StyledExt as _, WindowExt as _,
     button::ButtonVariant,
     dialog::{
-        Dialog, DialogButtonProps, DialogDescription, DialogEntrance, DialogFooter, DialogHeader,
-        DialogTitle,
+        DefaultButtonFocus, Dialog, DialogButtonProps, DialogDescription, DialogEntrance,
+        DialogFooter, DialogHeader, DialogTitle,
     },
     h_flex, v_flex,
 };
@@ -92,6 +92,10 @@ impl AlertDialog {
     }
 
     /// Set to use confirm dialog, with OK and Cancel buttons.
+    ///
+    /// Opened with [`crate::WindowExt::open_alert_dialog`], the dialog focuses
+    /// OK while [`Self::ok_variant`] is `Primary`, so Enter confirms. With any
+    /// other variant it focuses Cancel; use `Danger` for a destructive action.
     ///
     /// The default of [`AlertDialog`] has OK button.
     pub fn confirm(mut self) -> Self {
@@ -328,12 +332,22 @@ impl AlertDialog {
         self
     }
 
+    /// Takes the focus handles the window dialog layer keeps for this dialog.
+    pub(crate) fn with_default_button_focus(mut self, focus: Option<DefaultButtonFocus>) -> Self {
+        self.base.default_button_focus = focus;
+        self
+    }
+
     /// Build the styled dialog surface around the Base alert-dialog host.
-    pub(crate) fn build_surface(self, window: &mut Window, cx: &mut App) -> Dialog {
+    pub(crate) fn build_surface(mut self, _: &mut Window, cx: &mut App) -> Dialog {
         let button_props = self.base.button_props.clone();
         let has_title = self.icon.is_some() || self.title.is_some();
         let has_header = has_title || self.description.is_some();
         let has_footer = self.base.footer.is_some();
+        if has_footer || !button_props.is_ok_default() {
+            self.base.default_button_focus = None;
+        }
+        let focus = self.base.default_button_focus.clone();
 
         self.base
             .when(has_header, |this| {
@@ -365,9 +379,11 @@ impl AlertDialog {
                 this.footer(
                     DialogFooter::new()
                         .when(button_props.is_cancel_shown(), |this| {
-                            this.child(button_props.render_cancel(window, cx))
+                            this.child(
+                                button_props.render_cancel(focus.as_ref().map(|f| &f.cancel)),
+                            )
                         })
-                        .child(button_props.render_ok(window, cx)),
+                        .child(button_props.render_ok(focus.as_ref().map(|f| &f.ok))),
                 )
             })
     }
