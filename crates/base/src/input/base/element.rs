@@ -4604,15 +4604,21 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             whitespace_indicators.clone(),
             window,
         );
+        // The caret of an empty left-to-right field stands at the left of its
+        // placeholder, whichever way that reads. Code reads left to right in
+        // any layout.
+        let caret_at_left =
+            is_empty && (state.is_code_editor() || !crate::LayoutDirection::global(cx).is_rtl());
         // A text area starts each paragraph at the edge it reads from, the way
         // a native text view's natural alignment does; a field and a code
         // editor keep one alignment for the whole.
         for line in &mut lines {
-            line.align = if state.is_single_line() || state.is_code_editor() {
-                state.text_align
+            if state.is_single_line() || state.is_code_editor() {
+                line.align = state.text_align;
+                line.caret_at_left = caret_at_left;
             } else {
-                line.start_align()
-            };
+                line.align = line.start_align();
+            }
         }
 
         let mut longest_line_width = wrap_width.unwrap_or(px(0.));

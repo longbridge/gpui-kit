@@ -2209,6 +2209,9 @@ pub(crate) struct LineLayout {
     pub(crate) longest_width: Pixels,
     /// The edge this line's rows are aligned to.
     pub(crate) align: TextAlign,
+    /// Whether the caret stands at the left of a row whatever its text, for the
+    /// placeholder of an empty left-to-right field.
+    pub(crate) caret_at_left: bool,
     pub(crate) whitespace_indicators: Option<WhitespaceIndicators>,
     /// Whitespace indicators: (line_index, x_position, the tab's width, or `None` for a space)
     pub(crate) whitespace_chars: Vec<(usize, Pixels, Option<Pixels>)>,
@@ -2223,6 +2226,7 @@ impl LineLayout {
             len: 0,
             longest_width: px(0.),
             align: TextAlign::Left,
+            caret_at_left: false,
             wrapped_lines: SmallVec::new(),
             wrap_indent: px(0.),
             whitespace_chars: Vec::new(),
@@ -2393,9 +2397,15 @@ impl LineLayout {
             };
 
             if matches {
-                let x = line.x_for_index(offset.saturating_sub(acc_len))
-                    + self.row_x(i, last_layout.content_width);
-                return Some(point(x, offset_y));
+                let x = if self.caret_at_left {
+                    px(0.)
+                } else {
+                    line.x_for_index(offset.saturating_sub(acc_len))
+                };
+                return Some(point(
+                    x + self.row_x(i, last_layout.content_width),
+                    offset_y,
+                ));
             }
 
             // Always advance by actual line length. The last line gets +1 so the
