@@ -275,7 +275,7 @@ impl TabBar {
         cx: &App,
     ) -> Tab {
         let after = *drop_after.read(cx);
-        let drop_color: gpui::Fill = cx.theme().tokens.drop_target.into();
+        let drop_color: gpui::Fill = cx.theme().drag_border.into();
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
         let bar = drop_after.entity_id();
@@ -304,8 +304,11 @@ impl TabBar {
         // absolutely positioned overlay, so the tab's own borders and width
         // stay unchanged while it is shown.
         .group(group.clone())
-        .child(
+        .drop_line(
             div()
+                // GPUI applies a group's drag style only to an element with a
+                // hitbox, which this style of its own gives the line.
+                .drag_over::<TabBarDrag>(|style, _, _, _| style)
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -2728,7 +2731,9 @@ mod tests {
                 .children(["First", "Second", "Third"].map(|label| {
                     Tab::new()
                         .debug_selector(move || format!("{label}-tab"))
+                        .prefix(div().size_4())
                         .label(label)
+                        .suffix(div().size_4())
                 }))
         }
     }
@@ -2782,6 +2787,49 @@ mod tests {
         drag_the_first_tab_to(cx, first, before_half);
 
         assert_eq!(*calls.borrow(), [(0, 2), (0, 1)]);
+    }
+
+    /// The line that marks where a drop lands follows the pointer from one
+    /// side of a tab to the other, and goes when the drag ends.
+    #[gpui::test]
+    fn a_drag_marks_the_side_a_drop_lands_on(cx: &mut TestAppContext) {
+        let (cx, _) = drag_harness(cx);
+        let first = cx.debug_bounds("First-tab").unwrap().center();
+        let third = cx.debug_bounds("Third-tab").unwrap();
+        let y = third.center().y;
+        // The middle of each line that is drawn.
+        let lines = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let color: gpui::Background = cx.theme().drag_border.into();
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == color)
+                    .map(|quad| px(quad.bounds.center().x.0 / scale))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+        for (x, edge) in [
+            (third.right() - px(10.), third.right()),
+            (third.left() + px(10.), third.left()),
+        ] {
+            cx.simulate_mouse_move(point(x, y), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(point(x, y), MouseButton::Left, Modifiers::none());
+            let lines = lines(cx);
+            assert_eq!(lines.len(), 1, "one line marks the drop");
+            assert!(
+                (lines[0] - edge).abs() < px(3.),
+                "{:?} at {edge:?}",
+                lines[0]
+            );
+        }
+
+        cx.simulate_mouse_up(point(third.left(), y), MouseButton::Left, Modifiers::none());
+        assert_eq!(lines(cx), []);
     }
 
     /// A right-to-left strip mirrors the halves: the target's right edge is
