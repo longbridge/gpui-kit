@@ -135,7 +135,11 @@ where
             .map(|this| match self.axis {
                 ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
                 ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
-                ScrollbarAxis::Both => this.overflow_scroll(),
+                // A row stretches its items' height to its own, which would
+                // hold the content to the area's height and leave nothing to
+                // scroll vertically. Start-aligned, the content keeps its
+                // height and `min_size_full` still fills the area.
+                ScrollbarAxis::Both => this.flex_row().items_start().overflow_scroll(),
             })
             // On a single-axis area gpui otherwise remaps the other axis' delta
             // onto ours, so a purely horizontal swipe scrolls this vertically.
@@ -384,6 +388,44 @@ mod tests {
             .h(height)
             .flex_shrink_0()
             .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).size_full())
+    }
+
+    #[gpui::test]
+    fn scrollable_on_both_axes_scrolls_each_of_them(cx: &mut TestAppContext) {
+        // Bounds from a canvas: `debug_bounds` is always `None` in release builds.
+        struct BothAxesTest {
+            content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for BothAxesTest {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(100.)).h(px(80.)).child(Scrollable::new(
+                    div()
+                        .size_full()
+                        .child(tracked_block(px(300.), &self.content_bounds).w(px(300.))),
+                    ScrollbarAxis::Both,
+                ))
+            }
+        }
+
+        let content_bounds = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| BothAxesTest {
+            content_bounds: content_bounds.clone(),
+        });
+        let mut origin_after = |dx: f32, dy: f32| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(10.), px(10.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            content_bounds.get().expect("content was laid out").origin
+        };
+        assert_eq!(origin_after(0., 0.), point(px(0.), px(0.)));
+        assert_eq!(origin_after(0., -50.), point(px(0.), px(-50.)));
+        assert_eq!(origin_after(-40., 0.), point(px(-40.), px(-50.)));
     }
 
     struct MaxHeightScrollableTest {

@@ -133,7 +133,7 @@ impl RenderOnce for StepperItem {
             .id(("stepper-item", self.step))
             .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(self.step + 1)
+            .aria_position_in_set(self.step)
             .when(self.total_items > 0, |this| {
                 this.aria_size_of_set(self.total_items)
             })
@@ -343,7 +343,7 @@ mod tests {
         let nodes = nodes.borrow();
         let (_, node) = &nodes[0];
         assert_eq!(node.role(), Role::ListItem);
-        assert_eq!(node.position_in_set(), Some(2));
+        assert_eq!(node.position_in_set(), Some(1));
         assert_eq!(node.size_of_set(), Some(3));
     }
 }

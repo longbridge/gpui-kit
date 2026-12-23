@@ -584,7 +584,8 @@ impl TextView {
     ///
     /// Used for both rendering and intrinsic-size measurement. The returned source
     /// is authoritative: pending or failed loads never fall back to the document URL.
-    /// Without this override, images use Base's default URI and data URL handling.
+    /// Return the URL unchanged, `uri.clone().into()`, to keep Base's default URI and
+    /// data URL handling for that image.
     pub fn image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
@@ -2305,6 +2306,68 @@ mod tests {
             cx.update(|_, cx| ImageSource::Image(image).is_asset_cached(cx)),
             "the data URL image must be handed to GPUI as decoded bytes",
         );
+    }
+
+    /// An app that only governs remote images returns every other URL as it
+    /// came, and a `data:` image is then decoded as without a resolver (#4316).
+    #[gpui::test]
+    fn image_source_that_returns_a_data_url_unchanged_keeps_it_decoded(cx: &mut TestAppContext) {
+        use crate::test_support::sized_image_source;
+        use gpui::{Image, ImageFormat, ImageSource};
+        use std::sync::Mutex;
+
+        // A 1x1 blue PNG, unlike the test above, as the asset cache is keyed by
+        // the image bytes.
+        const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
+        let data_url = format!("data:image/png;base64,{PNG_BASE64}");
+        let bytes = data_url::DataUrl::process(&data_url)
+            .unwrap()
+            .decode_to_vec()
+            .unwrap()
+            .0;
+        // One image inside a text line, one alone in its paragraph.
+        let markdown = format!(
+            "Inline ![dot]({data_url}) and ![remote](https://example.com/a.png)\n\n![dot]({data_url})"
+        );
+
+        cx.update(crate::init);
+        let asked = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        let declined = sized_image_source(8, 8);
+        let image_source = Arc::new({
+            let asked = asked.clone();
+            move |uri: &gpui::SharedUri| -> ImageSource {
+                asked.lock().unwrap().insert(uri.to_string());
+                if uri.starts_with("data:") {
+                    uri.clone().into()
+                } else {
+                    declined(uri)
+                }
+            }
+        });
+        let (_, cx) =
+            cx.add_window_view(|_, cx| ImageSourceTestRoot::new(&markdown, image_source, cx));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [data_url.clone(), "https://example.com/a.png".to_string()].into(),
+            "the resolver still sees every image",
+        );
+        let decoded = ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        cx.update(|_, cx| {
+            assert!(decoded.is_asset_cached(cx), "the data URL is decoded");
+            assert!(
+                !ImageSource::from(gpui::SharedUri::from(data_url)).is_asset_cached(cx),
+                "the data URL must not reach the HTTP loader",
+            );
+            assert!(
+                !ImageSource::from(gpui::SharedUri::from("https://example.com/a.png"))
+                    .is_asset_cached(cx),
+                "a declined remote image must not be requested",
+            );
+        });
     }
 
     #[gpui::test]
@@ -4161,6 +4224,16 @@ mod tests {
         assert_eq!(
             shaped_markers(Format::Markdown, "3. hello\n4. world"),
             ["3.", "4."]
+        );
+
+        // An item without content keeps its number.
+        assert_eq!(
+            shaped_markers(Format::Markdown, "1. one\n2.\n3. three"),
+            ["1.", "2.", "3."]
+        );
+        assert_eq!(
+            shaped_markers(Format::Html, "<ol><li>one</li><li></li><li>three</li></ol>"),
+            ["1.", "2.", "3."]
         );
 
         let nested_starts_at_four = "1. outer\n\n   4. nested\n   5. again";

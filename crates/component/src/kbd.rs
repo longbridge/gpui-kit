@@ -12,7 +12,9 @@ use crate::{ActiveTheme, StyledExt};
 #[derive(IntoElement, Clone, Debug)]
 pub struct Kbd {
     style: StyleRefinement,
-    stroke: Keystroke,
+    /// The keystrokes this tag shows, more than one for a chord; empty for a
+    /// [`Kbd::label`].
+    keystrokes: Vec<Keystroke>,
     label: Option<SharedString>,
     appearance: bool,
     outline: bool,
@@ -27,9 +29,13 @@ impl From<Keystroke> for Kbd {
 impl Kbd {
     /// Create a new Kbd element with the given [`Keystroke`].
     pub fn new(stroke: Keystroke) -> Self {
+        Self::from_keystrokes(vec![stroke])
+    }
+
+    fn from_keystrokes(keystrokes: Vec<Keystroke>) -> Self {
         Self {
             style: StyleRefinement::default(),
-            stroke,
+            keystrokes,
             label: None,
             appearance: true,
             outline: false,
@@ -41,22 +47,29 @@ impl Kbd {
     pub fn label(label: impl Into<SharedString>) -> Self {
         Self {
             label: Some(label.into()),
-            ..Self::new(Keystroke::default())
+            ..Self::from_keystrokes(Vec::new())
         }
     }
 
-    /// The keystroke this tag shows; empty for a [`Kbd::label`].
-    pub(crate) fn keystroke(&self) -> &Keystroke {
-        &self.stroke
+    /// The keystrokes this tag shows, more than one for a chord; empty for a
+    /// [`Kbd::label`].
+    pub(crate) fn keystrokes(&self) -> &[Keystroke] {
+        &self.keystrokes
     }
 
-    /// The text this tag shows: its label, or its keystroke formatted for the
-    /// given runtime operating system.
+    /// The text this tag shows: its label, or its keystrokes formatted for the
+    /// given runtime operating system and separated by a space.
     fn text(&self, os: OperatingSystem) -> SharedString {
-        match &self.label {
-            Some(label) => label.clone(),
-            None => Self::format_for_os(&self.stroke, os).into(),
+        if let Some(label) = &self.label {
+            return label.clone();
         }
+
+        self.keystrokes
+            .iter()
+            .map(|keystroke| Self::format_for_os(keystroke, os))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     }
 
     /// Set the appearance of the keybinding, default is `true`.
@@ -110,21 +123,25 @@ impl Kbd {
         Self::from_binding(&binding)
     }
 
+    /// Show every keystroke of the binding: the first one of a chord alone only
+    /// starts the sequence, so it would name the wrong shortcut.
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        binding
+        let keystrokes = binding
             .keystrokes()
-            .first()
-            .map(Self::from_keybinding_keystroke)
+            .iter()
+            .map(Self::bound_keystroke)
+            .collect::<Vec<_>>();
+        (!keystrokes.is_empty()).then(|| Self::from_keystrokes(keystrokes))
     }
 
-    /// Show a keystroke as it was bound. On Windows its inner keystroke is
-    /// what the keyboard reports instead: `alt-+` for `alt-shift-=`.
-    fn from_keybinding_keystroke(key: &KeybindingKeystroke) -> Self {
-        Self::new(Keystroke {
+    /// The keystroke as it was bound. On Windows its inner keystroke is what
+    /// the keyboard reports instead: `alt-+` for `alt-shift-=`.
+    fn bound_keystroke(key: &KeybindingKeystroke) -> Keystroke {
+        Keystroke {
             modifiers: *key.modifiers(),
             key: key.key().into(),
             key_char: None,
-        })
+        }
     }
 
     /// Return the Platform specific keybinding string by KeyStroke using the
@@ -240,7 +257,10 @@ impl RenderOnce for Kbd {
             // frame; a no-op outside test-support builds.
             .debug_selector(|| match &self.label {
                 Some(label) => format!("kbd:{label}"),
-                None => format!("kbd:{}", self.stroke.unparse(os)),
+                None => {
+                    let keystrokes = self.keystrokes.iter().map(|key| key.unparse(os));
+                    format!("kbd:{}", keystrokes.collect::<Vec<_>>().join(" "))
+                }
             })
             .text_color(cx.theme().muted_foreground)
             .bg(cx.theme().tokens.muted)
@@ -568,7 +588,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn test_from_keybinding_keystroke() {
+    fn test_bound_keystroke() {
         use super::Kbd;
         use gpui::{KeybindingKeystroke, Keystroke, Modifiers};
 
@@ -582,9 +602,27 @@ mod tests {
             },
             "=".into(),
         );
+        assert_eq!(Kbd::format(&Kbd::bound_keystroke(&key)), "Alt+Shift+=");
+    }
+
+    #[test]
+    fn binding_shows_every_keystroke_of_a_chord() {
+        use super::Kbd;
+        use gpui::{KeyBinding, NoAction, OperatingSystem};
+
+        let text = |keys: &'static str, os| {
+            Kbd::from_binding(&KeyBinding::new(keys, NoAction, None))
+                .unwrap()
+                .text(os)
+        };
+
+        assert_eq!(text("ctrl-a", OperatingSystem::Mac), "⌃A");
+        assert_eq!(text("ctrl-a", OperatingSystem::Linux), "Ctrl+A");
+        assert_eq!(text("ctrl-k v", OperatingSystem::Mac), "⌃K V");
+        assert_eq!(text("ctrl-k v", OperatingSystem::Windows), "Ctrl+K V");
         assert_eq!(
-            Kbd::format(Kbd::from_keybinding_keystroke(&key).keystroke()),
-            "Alt+Shift+="
+            text("ctrl-k ctrl-shift-s", OperatingSystem::Linux),
+            "Ctrl+K Ctrl+Shift+S"
         );
     }
 }
