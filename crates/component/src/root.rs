@@ -1,6 +1,6 @@
 use crate::{
     ActiveTheme, ElementExt, Placement,
-    dialog::{ANIMATION_DURATION, Dialog, DialogId, DialogMotion},
+    dialog::{ANIMATION_DURATION, DefaultButtonFocus, Dialog, DialogId, DialogMotion},
     input::AnyInputState,
     native_menu::FallbackMenuOverlay,
     notification::{Notification, NotificationList},
@@ -140,9 +140,11 @@ pub(crate) struct ActiveDialog {
     /// `DialogEntrance::None`, reduced motion, and a zero theme duration all
     /// close in a single frame.
     exit_enabled: Rc<Cell<bool>>,
-    /// Set until the first frame that shows the dialog has been drawn, when
-    /// focus moves from the dialog container to its first tab stop.
+    /// Set until the first frame that shows the dialog has been drawn and
+    /// focus has moved from the dialog container to its first tab stop. The
+    /// dialog cannot be confirmed before that.
     initial_focus_pending: Rc<Cell<bool>>,
+    default_button_focus: DefaultButtonFocus,
     /// Retained after closing until its exit transition finishes.
     pub(crate) closing: bool,
 }
@@ -160,6 +162,7 @@ impl ActiveDialog {
         focus_handle: FocusHandle,
         previous_focused_handle: Option<WeakFocusHandle>,
         selection_scope: TextSelectionScopeId,
+        default_button_focus: DefaultButtonFocus,
         builder: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     ) -> Self {
         Self {
@@ -170,6 +173,7 @@ impl ActiveDialog {
             builder: Rc::new(builder),
             exit_enabled: Rc::new(Cell::new(false)),
             initial_focus_pending: Rc::new(Cell::new(true)),
+            default_button_focus,
             closing: false,
         }
     }
@@ -410,6 +414,7 @@ impl WindowState {
 
         for (index, active_dialog) in active_dialogs.iter().enumerate() {
             let mut dialog = Dialog::new(cx);
+            dialog.default_button_focus = Some(active_dialog.default_button_focus.clone());
 
             dialog = (active_dialog.builder)(dialog, window, cx);
 
@@ -418,6 +423,7 @@ impl WindowState {
             //
             // So we keep the focus handle in the `active_dialog`, this is owned by the `WindowState`.
             dialog.focus_handle = active_dialog.focus_handle.clone();
+            dialog.initial_focus_pending = active_dialog.initial_focus_pending.clone();
             dialog.selection_scope = active_dialog.selection_scope;
 
             dialog.layer_ix = index;
@@ -445,8 +451,14 @@ impl WindowState {
                 visibility: sample.progress,
                 closing: active_dialog.closing,
             });
-            if !active_dialog.closing && active_dialog.initial_focus_pending.replace(false) {
-                Self::schedule_initial_focus(active_dialog.focus_handle.clone(), window, cx);
+            if !active_dialog.closing && active_dialog.initial_focus_pending.get() {
+                Self::schedule_initial_focus(
+                    active_dialog.focus_handle.clone(),
+                    dialog.default_button_focus.clone(),
+                    active_dialog.initial_focus_pending.clone(),
+                    window,
+                    cx,
+                );
             }
 
             rendered.push((index, dialog));
@@ -526,8 +538,18 @@ impl WindowState {
     /// container still holds focus after that frame, focus moves to its first
     /// tab stop. A control the application focused itself, while opening or
     /// while building the dialog, keeps focus.
-    fn schedule_initial_focus(container: FocusHandle, window: &mut Window, cx: &mut App) {
+    ///
+    /// The default footer puts Cancel before OK. When OK is the default action
+    /// and Cancel is where focus lands, it moves on to OK, so Enter confirms.
+    fn schedule_initial_focus(
+        container: FocusHandle,
+        default_buttons: Option<DefaultButtonFocus>,
+        pending: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         window.defer(cx, move |window, cx| {
+            pending.set(false);
             if !container.is_focused(window) {
                 return;
             }
@@ -545,6 +567,11 @@ impl WindowState {
                 }
                 visited.push(focused);
                 window.focus_next(cx);
+            }
+            if let Some(buttons) = default_buttons
+                && buttons.cancel.is_focused(window)
+            {
+                buttons.ok.focus(window, cx);
             }
         });
     }
@@ -602,6 +629,7 @@ impl WindowState {
             focus_handle,
             previous_focused_handle,
             selection_scope,
+            DefaultButtonFocus::new(cx),
             build,
         ));
         // Opening a modal confines selection to it; drop any background
