@@ -19,7 +19,7 @@ use crate::{
     list::List,
     searchable_list::{
         SearchableListChange, SearchableListDelegate, SearchableListItem, SearchableListState,
-        state::menu_popup,
+        keyboard::LeaveMenu, state::menu_popup,
     },
     sizing::DROPDOWN_LIST_PADDING,
     v_flex,
@@ -403,7 +403,8 @@ where
 
         self.clear_query_and_restore_cursor(window, cx);
         self.set_open(false, cx);
-        cx.notify();
+        // GPUI reports a blur while it draws, when a notify schedules no frame.
+        cx.defer_in(window, |_, _, cx| cx.notify());
     }
 
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,6 +432,17 @@ where
         self.set_open(false, cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Close the menu for Tab or Shift-Tab, which then move on from the trigger.
+    fn leave_menu(&mut self, _: &LeaveMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.open {
+            self.clear_query_and_restore_cursor(window, cx);
+            self.set_open(false, cx);
+            self.focus(window, cx);
+        }
+
+        cx.propagate();
     }
 
     /// Drop the search query and move the cursor back to the committed
@@ -560,6 +572,7 @@ where
         div().size_full().relative().child(
             div()
                 .relative()
+                .on_action(cx.listener(Self::leave_menu))
                 .on_prepaint({
                     let state = cx.entity();
                     move |bounds, _, cx| state.update(cx, |r, _| r.state.bounds = bounds)

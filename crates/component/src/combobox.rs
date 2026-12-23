@@ -21,6 +21,7 @@ use crate::{
     searchable_list::{
         SearchableListAdapter, SearchableListChange, SearchableListDelegate, SearchableListItem,
         SearchableListState,
+        keyboard::LeaveMenu,
         state::{MenuSide, menu_popup},
     },
     sizing::DROPDOWN_LIST_PADDING,
@@ -527,7 +528,8 @@ where
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
         }
         self.set_open(false, cx);
-        cx.notify();
+        // GPUI reports a blur while it draws, when a notify schedules no frame.
+        cx.defer_in(window, |_, _, cx| cx.notify());
     }
 
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +545,17 @@ where
         }
 
         cx.notify();
+    }
+
+    /// Close the menu for Tab or Shift-Tab, which then move on from the trigger.
+    fn leave_menu(&mut self, _: &LeaveMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.open {
+            cx.emit(ComboboxEvent::Confirm(self.selected_values()));
+            self.set_open(false, cx);
+            self.focus(window, cx);
+        }
+
+        cx.propagate();
     }
 
     /// Close the menu when a press lands outside the popup.
@@ -715,6 +728,7 @@ where
         div().size_full().relative().child(
             div()
                 .relative()
+                .on_action(cx.listener(Self::leave_menu))
                 .on_prepaint({
                     let state = cx.entity();
                     move |bounds, _, cx| state.update(cx, |r, _| r.state.bounds = bounds)
