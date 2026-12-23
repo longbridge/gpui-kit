@@ -52,17 +52,21 @@ pub struct TextareaMode;
 pub struct EditorMode;
 
 pub(crate) mod sealed {
-    use super::{Inlay, InputBaseState, InputModeKind, Window};
+    use super::{Inlay, InputBaseState, InputModeKind, Rc, Window};
+    use crate::input::InlayHintProvider;
 
     /// Also holds the hooks the shared code calls that are not public API, since
     /// code outside the crate cannot name this trait.
     pub trait Sealed {
-        /// Inlay hints to draw between the characters, sorted by offset.
-        fn inlay_hints(_state: &InputBaseState<Self>) -> &[Inlay]
+        /// Inlay hints to draw between the characters, sorted by offset, and
+        /// the provider to ask for their colors, if there is one.
+        fn inlay_hints(
+            _state: &InputBaseState<Self>,
+        ) -> (&[Inlay], Option<Rc<dyn InlayHintProvider>>)
         where
             Self: InputModeKind,
         {
-            &[]
+            (&[], None)
         }
 
         /// Goes to the next or previous tab stop of an accepted snippet, when Tab

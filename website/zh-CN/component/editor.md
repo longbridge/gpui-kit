@@ -350,6 +350,68 @@ div()
     .child(Editor::new(&this.editor))
 ```
 
+## 内嵌提示
+
+在 `Lsp::inlay_hint_provider` 上设置 `InlayHintProvider` 后，Editor 会在字符之间显示简短的标签，
+例如推断出的类型，或程序运行时的值。它对应 LSP 的 `textDocument/inlayHint` 请求，标签不属于文本内容。
+下面的例子显示 `ready` 是否为真，为真时使用 success 颜色：
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+编辑文本或调用 `refresh` 后，Editor 会重新请求提示。位置中的列按字符计数，
+如果语言服务器按 UTF-16 码元计数，需要先转换。
+
+`inlay_hint_color` 是可选的。未实现或返回 `None` 时，提示使用 muted 前景色；编辑器被禁用时，颜色会变淡。
+Editor 在绘制时为可见行的每个提示调用它，因此重绘即可更新颜色，该方法也必须足够轻量。
+传入的提示与提供者返回时相同：位置不会随之后的编辑移动，`data` 可以保存提供者用来区分提示的信息。
+
 ## 文本装饰
 
 ```rust

@@ -3472,6 +3472,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         bg_segments: &[(Range<usize>, Hsla)],
         whitespace_indicators: Option<WhitespaceIndicators>,
         window: &mut Window,
+        cx: &App,
     ) -> Vec<LineLayout> {
         let is_single_line = state.is_single_line();
         if state.tokens_visible() {
@@ -3534,13 +3535,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // only cover visible (non-folded) lines.
         let mut run_offset = 0;
         let run_index = RunIndex::new(runs);
-        let inlays = M::inlay_hints(state);
+        let (inlays, color_provider) = M::inlay_hints(state);
         let inlay_style = window.text_style();
-        let inlay_color = if state.disabled {
-            state.editor_style.muted_foreground.opacity(0.5)
-        } else {
-            state.editor_style.muted_foreground
-        };
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
             // Shape only the visible window of a long monospace line. Lines carrying inlay
@@ -3666,8 +3662,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     let Some(inlay) = inlay else {
                         continue;
                     };
+                    let color = color_provider
+                        .as_ref()
+                        .and_then(|provider| provider.inlay_hint_color(&inlay.hint, cx))
+                        .unwrap_or(state.editor_style.muted_foreground);
                     let run = TextRun {
-                        color: inlay_color,
+                        color: if state.disabled {
+                            color.opacity(0.5)
+                        } else {
+                            color
+                        },
                         ..inlay_style.to_run(inlay.label.len())
                     };
                     let label = window.text_system().shape_line(
@@ -4608,6 +4612,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             &document_colors,
             whitespace_indicators.clone(),
             window,
+            cx,
         );
         // The caret of an empty left-to-right field stands at the left of its
         // placeholder, whichever way that reads. Code reads left to right in
@@ -4848,6 +4853,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     &document_colors,
                     whitespace_indicators,
                     window,
+                    cx,
                 );
                 for line in &mut lines {
                     line.align = if state.is_single_line() || state.is_code_editor() {
@@ -8078,6 +8084,197 @@ mod tests {
             let last_row = state.row_bounds(79).expect("last line is laid out");
             assert!(state.input_bounds.contains(&last_row.center()));
         });
+    }
+
+    /// Underlines the hints in their own color, so that a test can read the color they are painted
+    /// in. The text of the editor does not take the underline.
+    struct UnderlinedHarness(Entity<EditorState>);
+
+    impl Render for UnderlinedHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().underline().child(Editor::new(&self.0))
+        }
+    }
+
+    /// Two hints that say `42`, after the words of `alpha beta`. The one marked in its `data` has
+    /// a color of its own.
+    struct Values {
+        color: std::cell::Cell<Hsla>,
+        marked: std::cell::Cell<usize>,
+        requests: std::cell::Cell<usize>,
+        /// The columns of the hints it was asked to color.
+        asked_about: std::cell::RefCell<BTreeSet<u32>>,
+    }
+
+    impl Values {
+        fn new(color: Hsla) -> Rc<Self> {
+            Rc::new(Self {
+                color: color.into(),
+                marked: 0.into(),
+                requests: 0.into(),
+                asked_about: Default::default(),
+            })
+        }
+    }
+
+    impl crate::input::InlayHintProvider for Values {
+        fn inlay_hints(
+            &self,
+            text: &Rope,
+            _: Range<usize>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> gpui::Task<anyhow::Result<Vec<lsp_types::InlayHint>>> {
+            self.requests.set(self.requests.get() + 1);
+            let ends = [text.len() - " beta".len(), text.len()];
+            let hints = ends.into_iter().enumerate().map(|(ix, end)| {
+                let is_marked = self.marked.get() == ix;
+                lsp_types::InlayHint {
+                    position: text.offset_to_position(end),
+                    label: lsp_types::InlayHintLabel::String("42".into()),
+                    kind: None,
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: Some(true),
+                    padding_right: None,
+                    data: Some(is_marked.into()),
+                }
+            });
+            gpui::Task::ready(Ok(hints.collect()))
+        }
+
+        fn inlay_hint_color(&self, hint: &lsp_types::InlayHint, _: &App) -> Option<Hsla> {
+            self.asked_about
+                .borrow_mut()
+                .insert(hint.position.character);
+            (hint.data == Some(true.into())).then(|| self.color.get())
+        }
+    }
+
+    fn values_editor(
+        cx: &mut TestAppContext,
+        provider: Rc<Values>,
+    ) -> (Entity<EditorState>, VisualTestContext) {
+        cx.update(crate::init);
+        let mut editor = None;
+        let window = cx.open_window(size(px(400.), px(140.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = EditorState::new(window, cx)
+                    .line_number(false)
+                    .default_value("alpha beta");
+                state.lsp_mut().inlay_hint_provider = Some(provider);
+                state
+            });
+            editor = Some(state.clone());
+            UnderlinedHarness(state)
+        });
+        (
+            editor.unwrap(),
+            VisualTestContext::from_window(window.into(), cx),
+        )
+    }
+
+    /// The colors of the two hints in the last frame. It draws no frame of its own, so a change
+    /// that does not ask for one is not seen.
+    fn painted_hint_colors(cx: &mut VisualTestContext) -> [Hsla; 2] {
+        let mut underlines = cx.update(|window, _| window.painted_underlines());
+        underlines.sort_by(|a, b| a.bounds.origin.x.0.total_cmp(&b.bounds.origin.x.0));
+        let [first, second] = underlines.as_slice() else {
+            panic!("expected two hints, got: {underlines:?}");
+        };
+        [first.color, second.color]
+    }
+
+    /// Lets the request of the last frame run and its answer arrive.
+    fn answer_inlay_hints(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn inlay_hints_take_the_color_of_their_provider(cx: &mut TestAppContext) {
+        let provider = Values::new(gpui::green());
+        let (editor, mut cx) = values_editor(cx, provider.clone());
+        let cx = &mut cx;
+        let muted = editor.read_with(cx, |state, _| state.editor_style.muted_foreground);
+        assert_ne!(muted, gpui::green());
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [gpui::green(), muted]);
+
+        // A redraw is enough for another color.
+        let requests = provider.requests.get();
+        provider.color.set(gpui::blue());
+        editor.update(cx, |_, cx| cx.notify());
+        assert_eq!(painted_hint_colors(cx), [gpui::blue(), muted]);
+
+        editor.update(cx, |state, cx| state.set_disabled(true, cx));
+        assert_eq!(
+            painted_hint_colors(cx),
+            [gpui::blue(), muted].map(|color| color.opacity(0.5))
+        );
+        editor.update(cx, |state, cx| state.set_disabled(false, cx));
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [gpui::blue(), muted]);
+        assert_eq!(provider.requests.get(), requests);
+
+        // Every answer is drawn, also one that is the same as the last.
+        editor.update(cx, |state, cx| state.refresh(cx));
+        provider.color.set(gpui::green());
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [gpui::green(), muted]);
+
+        // Only `data` changes here, not what the hints say.
+        provider.marked.set(1);
+        editor.update(cx, |state, cx| state.refresh(cx));
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [muted, gpui::green()]);
+    }
+
+    #[gpui::test]
+    fn a_provider_colors_only_the_hints_of_its_own_last_answer(cx: &mut TestAppContext) {
+        let first = Values::new(gpui::green());
+        let (editor, mut cx) = values_editor(cx, first.clone());
+        let cx = &mut cx;
+        let muted = editor.read_with(cx, |state, _| state.editor_style.muted_foreground);
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [gpui::green(), muted]);
+        assert_eq!(first.asked_about.take(), BTreeSet::from([5, 10]));
+
+        // Until the answer to an edit, the provider is asked about the hints of the last one. They
+        // moved with the text, but have the positions that it gave them.
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.replace_text_in_range(Some(0..0), "x", window, cx)
+            })
+        });
+        let offsets = editor.read_with(cx, |state, _| {
+            let inlays = &state.extras.lsp.inlay_hints.inlays;
+            [inlays[0].offset, inlays[1].offset]
+        });
+        assert_eq!(offsets, [6, 11]);
+        assert_eq!(painted_hint_colors(cx), [gpui::green(), muted]);
+        assert_eq!(first.asked_about.take(), BTreeSet::from([5, 10]));
+
+        let second = Values::new(gpui::blue());
+        editor.update(cx, |state, cx| {
+            state.lsp_mut().inlay_hint_provider = Some(second.clone());
+            state.refresh(cx);
+        });
+        assert_eq!(painted_hint_colors(cx), [muted, muted]);
+        assert!(second.asked_about.borrow().is_empty(), "not its answer");
+        answer_inlay_hints(cx);
+        assert_eq!(painted_hint_colors(cx), [gpui::blue(), muted]);
+        assert_eq!(second.asked_about.take(), BTreeSet::from([6, 11]));
+
+        // Nobody is asked about hints that outlive their provider.
+        editor.update(cx, |state, cx| {
+            state.lsp_mut().inlay_hint_provider = None;
+            state.refresh(cx);
+        });
+        assert_eq!(painted_hint_colors(cx), [muted, muted]);
+        for provider in [first, second] {
+            assert!(provider.asked_about.borrow().is_empty());
+        }
     }
 
     #[gpui::test]

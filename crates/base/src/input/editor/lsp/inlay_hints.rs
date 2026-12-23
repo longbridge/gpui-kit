@@ -1,7 +1,11 @@
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    rc::{Rc, Weak},
+};
 
 use anyhow::Result;
-use gpui::{App, Context, Font, Pixels, SharedString, Task, Window};
+use gpui::{App, Context, Font, Hsla, Pixels, SharedString, Task, Window};
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel};
 use ropey::Rope;
 use std::time::Duration;
@@ -20,8 +24,9 @@ use crate::input::{EditorMode, InputBaseState, Lsp, RopeExt};
 /// it, and an edit that replaces the text on both sides of it removes it until
 /// the provider answers again.
 ///
-/// A hint is drawn in the muted foreground color, with a space for
-/// `padding_left` and `padding_right`; label parts are joined. Tooltips,
+/// A hint is drawn in the muted foreground color unless
+/// [`inlay_hint_color`](Self::inlay_hint_color) gives another one, with a space
+/// for `padding_left` and `padding_right`; label parts are joined. Tooltips,
 /// commands, text edits and `inlayHint/resolve` are not supported.
 ///
 /// The caret at a hint's position is drawn on the side where typing would
@@ -41,28 +46,57 @@ pub trait InlayHintProvider {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Vec<InlayHint>>>;
+
+    /// Returns the color to draw `hint` in, or `None` for the muted foreground color.
+    ///
+    /// Called once or more in a frame for every hint of the lines in view, also
+    /// for those out of view to the side, so keep it cheap: search no list in it.
+    /// A redraw is enough to change a color, such as one read from the theme in
+    /// `cx`; [`EditorState::refresh`](crate::input::EditorState::refresh) asks for
+    /// new hints.
+    ///
+    /// `hint` comes from this provider's own last answer, as it was then: its
+    /// `position` does not follow later edits. Its `data` can hold what the
+    /// provider needs to tell its hints apart. The color is of the whole label,
+    /// also of one in parts.
+    fn inlay_hint_color(&self, _hint: &InlayHint, _cx: &App) -> Option<Hsla> {
+        None
+    }
 }
 
 /// An inlay hint placed at a byte offset of the text.
 ///
 /// Declared `pub` for the editor's render hook to return it, as `Sealed` is for
 /// its bound; the module is private, so it is not part of the public API.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Inlay {
     pub(crate) offset: usize,
     pub(crate) label: SharedString,
     /// Whether the caret at `offset`, and text typed there, goes before the
     /// hint rather than after it.
     pub(crate) caret_before: bool,
+    /// The provider's hint, to ask it for the color.
+    pub(crate) hint: InlayHint,
+}
+
+/// Two inlays with the same offset, label and caret side are equal, whatever their color.
+impl PartialEq for Inlay {
+    fn eq(&self, other: &Self) -> bool {
+        self.offset == other.offset
+            && self.label == other.label
+            && self.caret_before == other.caret_before
+    }
 }
 
 /// The inlay hints of the text, and what soft wrap was last told about them.
 #[derive(Default)]
 pub(crate) struct InlayHints {
+    /// The provider that answered with `inlays`, which may no longer be the configured one.
+    provider: Option<Weak<dyn InlayHintProvider>>,
     /// Sorted by offset. At one offset, the hints the caret is drawn after come first, so the
     /// caret sits between them and the rest; otherwise they keep the provider's order.
     pub(crate) inlays: Vec<Inlay>,
-    /// Bumped whenever `inlays` changes.
+    /// Bumped whenever the room `inlays` take changes.
     version: usize,
     /// The version, soft wrap setting and font of the widths last given to soft wrap.
     synced: Option<(usize, bool, Font, Pixels)>,
@@ -72,8 +106,10 @@ pub(crate) struct InlayHints {
 
 impl InlayHints {
     fn set(&mut self, inlays: Vec<Inlay>) {
+        if self.inlays != inlays {
+            self.version += 1;
+        }
         self.inlays = inlays;
-        self.version += 1;
     }
 
     /// Move the hints over an edit of `range` into `new_len` bytes.
@@ -134,6 +170,7 @@ impl InlayHints {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.provider = None;
         if !self.inlays.is_empty() {
             self.set(Vec::new());
         }
@@ -148,8 +185,8 @@ fn inlays_from_response(text: &Rope, hints: Vec<InlayHint>) -> Vec<Inlay> {
             if hint.padding_left == Some(true) {
                 label.push(' ');
             }
-            match hint.label {
-                InlayHintLabel::String(value) => label.push_str(&value),
+            match &hint.label {
+                InlayHintLabel::String(value) => label.push_str(value),
                 InlayHintLabel::LabelParts(parts) => {
                     for part in parts {
                         label.push_str(&part.value);
@@ -164,6 +201,7 @@ fn inlays_from_response(text: &Rope, hints: Vec<InlayHint>) -> Vec<Inlay> {
                 // A label is drawn as a single line.
                 label: label.replace(['\n', '\r'], " ").into(),
                 caret_before: hint.kind != Some(InlayHintKind::PARAMETER),
+                hint,
             }
         })
         .collect();
@@ -172,6 +210,14 @@ fn inlays_from_response(text: &Rope, hints: Vec<InlayHint>) -> Vec<Inlay> {
 }
 
 impl Lsp {
+    /// The provider to ask for the colors of the hints: the configured one, if they are its own
+    /// answer. The hints of one that was replaced or removed go back to the default color.
+    pub(crate) fn inlay_color_provider(&self) -> Option<Rc<dyn InlayHintProvider>> {
+        let answered = self.inlay_hints.provider.as_ref()?.upgrade()?;
+        let provider = self.inlay_hint_provider.as_ref()?;
+        Rc::ptr_eq(provider, &answered).then_some(answered)
+    }
+
     pub(crate) fn update_inlay_hints(
         &mut self,
         text: &Rope,
@@ -204,10 +250,11 @@ impl Lsp {
                 if let Ok(hints) = task.await {
                     let inlays = inlays_from_response(&text, hints);
                     let _ = input_state.update(cx, |input_state, cx| {
-                        if inlays != input_state.extras.lsp.inlay_hints.inlays {
-                            input_state.extras.lsp.inlay_hints.set(inlays);
-                            cx.notify();
-                        }
+                        // Even the same labels in the same places can have other colors.
+                        let hints = &mut input_state.extras.lsp.inlay_hints;
+                        hints.provider = Some(Rc::downgrade(&provider));
+                        hints.set(inlays);
+                        cx.notify();
                     });
                 }
             }
@@ -291,6 +338,7 @@ mod tests {
             offset,
             label: label.to_string().into(),
             caret_before,
+            hint: hint(0, 0, label, None),
         }
     }
 
@@ -356,6 +404,22 @@ mod tests {
         // A hint inside the replaced text goes away with it.
         hints.adjust(&(3..5), 0);
         assert_eq!(hints.inlays, vec![inlay(13, "x:", false)]);
+    }
+
+    #[test]
+    fn test_only_a_change_of_room_changes_the_version() {
+        let mut hints = InlayHints::default();
+        hints.set(vec![inlay(5, "42", true)]);
+        let version = hints.version;
+
+        let mut same_room = inlay(5, "42", true);
+        same_room.hint.data = Some(true.into());
+        hints.set(vec![same_room]);
+        assert_eq!(hints.version, version);
+        assert_eq!(hints.inlays[0].hint.data, Some(true.into()));
+
+        hints.set(vec![inlay(5, "420", true)]);
+        assert_ne!(hints.version, version);
     }
 
     #[test]

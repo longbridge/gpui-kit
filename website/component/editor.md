@@ -462,6 +462,73 @@ div()
     .child(Editor::new(&this.editor))
 ```
 
+## Inlay hints
+
+An `InlayHintProvider` on `Lsp::inlay_hint_provider` shows short labels between
+the characters, such as an inferred type or a value while the program runs. It is
+the editor's counterpart of the LSP `textDocument/inlayHint` request. The labels
+aren't part of the text. This one shows if `ready` is on, in the success color:
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+The editor asks for the hints after an edit and when you call `refresh`. The
+columns of their positions count characters, so convert them from a language
+server that counts UTF-16 code units.
+
+`inlay_hint_color` is optional. Without it, or when it returns `None`, a hint has
+the muted foreground color. A disabled editor dims any color. The editor calls it
+while it draws, for every hint of the lines in view, so a redraw is enough to
+change a color and the method has to be cheap. It gets the hint as the provider
+returned it: the position doesn't follow later edits, and `data` can hold what the
+provider needs to tell its hints apart.
+
 ## Decorations
 
 ```rust

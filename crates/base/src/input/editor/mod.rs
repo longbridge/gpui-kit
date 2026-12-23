@@ -353,8 +353,14 @@ impl InputModeKind for EditorMode {
 }
 
 impl crate::input::kind::sealed::Sealed for EditorMode {
-    fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
-        &state.extras.lsp.inlay_hints.inlays
+    fn inlay_hints(
+        state: &InputBaseState<Self>,
+    ) -> (
+        &[super::lsp::Inlay],
+        Option<std::rc::Rc<dyn super::lsp::InlayHintProvider>>,
+    ) {
+        let lsp = &state.extras.lsp;
+        (&lsp.inlay_hints.inlays, lsp.inlay_color_provider())
     }
 
     fn sync_inlay_hint_widths(
