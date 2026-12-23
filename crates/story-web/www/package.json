@@ -11,7 +11,7 @@
     "wasm": "../scripts/build-wasm.sh --release"
   },
   "devDependencies": {
-    "vite": "^8",
+    "vite": "^8.4.5",
     "vite-plugin-static-copy": "^3.2.0",
     "vite-plugin-wasm": "^3.3.0"
   }

@@ -19,7 +19,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@pagefind/default-ui": "^1.5.2",
     "@tailwindcss/vite": "^4.1.15",
-    "astro": "7.3.1",
+    "astro": "7.5.3",
     "astro-pagefind": "^1.0.0",
     "lucide-vue-next": "^0.546.0",
     "rehype-mathjax": "^7.1.0",
