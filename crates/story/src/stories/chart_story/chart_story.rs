@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use serde::Deserialize;
 
+use super::StackedBarChart;
 use crate::{Story, story_toolbar_group};
 
 /// The height of one chart card, and the list's overdraw: the virtual list
@@ -431,6 +432,7 @@ enum ChartCard {
     Bar,
     BarMixed,
     BarMultiple,
+    BarMultipleStacked,
     BarStacked,
     BarRounded,
     BarBottomAligned,
@@ -879,7 +881,7 @@ impl ChartCard {
                     ))
                     .note("Two series, side by side")
             }
-            Self::BarStacked => {
+            Self::BarMultipleStacked => {
                 let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
                 let total: f64 = days
                     .iter()
@@ -911,6 +913,21 @@ impl ChartCard {
                     )
                     .headline(format!("{} visitors in eight days", compact(total)))
                     .note("One series per device, stacked")
+            }
+            Self::BarStacked => {
+                let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
+                let total: f64 = days
+                    .iter()
+                    .map(|d| d.desktop + d.mobile + d.tablet + d.watch)
+                    .sum();
+                Card::new("Visitors by Device", "First week of April")
+                    .legend(cx.theme().chart_4, "Desktop")
+                    .legend(cx.theme().chart_3, "Mobile")
+                    .legend(cx.theme().chart_2, "Tablet")
+                    .legend(cx.theme().chart_1, "Watch")
+                    .chart(StackedBarChart::new(days))
+                    .headline(format!("{} visitors in eight days", compact(total)))
+                    .note("Stacked by device, a custom Plot")
             }
             Self::BarRounded => Card::new("Signups", "2025")
                 .chart(
@@ -1655,6 +1672,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
             Bar,
             BarMixed,
             BarMultiple,
+            BarMultipleStacked,
             BarStacked,
             BarRounded,
             BarBottomAligned,
