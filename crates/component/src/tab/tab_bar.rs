@@ -275,7 +275,7 @@ impl TabBar {
         cx: &App,
     ) -> Tab {
         let after = *drop_after.read(cx);
-        let drop_color: gpui::Fill = cx.theme().tokens.drop_target.into();
+        let drop_color: gpui::Fill = cx.theme().drag_border.into();
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
 
@@ -2789,7 +2789,7 @@ mod tests {
         let lines = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                let color: gpui::Background = cx.theme().tokens.drop_target.into();
+                let color: gpui::Background = cx.theme().drag_border.into();
                 let scale = window.scale_factor();
                 window
                     .painted_quads()
