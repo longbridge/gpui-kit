@@ -17071,6 +17071,100 @@ mod tests {
         });
     }
 
+    /// The caret of an empty field stands where the field starts, whichever way
+    /// its placeholder reads, and so do the IME bounds.
+    #[gpui::test]
+    fn test_empty_caret_ignores_placeholder_direction(cx: &mut TestAppContext) {
+        use crate::LayoutDirection::{Ltr, Rtl};
+
+        /// How far the caret is from the left of the field and of its placeholder,
+        /// and where the placeholder's own first caret is.
+        fn caret<M: InputModeKind>(
+            input: &Entity<InputBaseState<M>>,
+            placeholder: &str,
+            direction: crate::LayoutDirection,
+            cx: &mut VisualTestContext,
+        ) -> (Pixels, Pixels, Pixels) {
+            cx.update(|window, cx| {
+                direction.set_global(cx);
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder.to_string(), window, cx);
+                    state.focus(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            let click = input.read_with(cx, |state, _| state.input_bounds.center());
+            cx.simulate_click(click, gpui::Modifiers::default());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                input.update(cx, |state, cx| {
+                    assert_eq!(state.selected_range(), 0..0);
+                    let layout = state.last_layout.as_ref().unwrap();
+                    let line = &layout.lines[0];
+                    let row_x = line.row_x(0, layout.content_width);
+                    let own = line.wrapped_lines[0].x_for_index(0);
+                    let origin_x = layout.text_origin_x;
+                    let drawn = layout.cursor_bounds.unwrap().left();
+                    let bounds = state.last_bounds.unwrap();
+                    let ime = state.bounds_for_range(0..0, bounds, window, cx).unwrap();
+                    let range = state.range_to_bounds(&(0..0)).unwrap();
+                    assert_eq!(range.left(), ime.left());
+                    // A caret at the far right is drawn inside the field.
+                    assert!((drawn - ime.left()).abs() <= CURSOR_WIDTH, "{placeholder}");
+                    assert_eq!(state.scroll_offset().x, px(0.));
+                    let x = ime.left() - bounds.left() - origin_x;
+                    (x, x - row_x, own)
+                })
+            })
+        }
+
+        cx.update(crate::init);
+        let long = "بحث ".repeat(400);
+        let view = InputView::build(cx, |state| state);
+        let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
+        for placeholder in ["Search", "بحث", "חיפוש", "بحث Search", "Search بحث", &long]
+        {
+            for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+                view.input
+                    .update(&mut window, |state, cx| state.set_text_align(align, cx));
+                let (x, in_row, _) = caret(&view.input, placeholder, Ltr, &mut window);
+                assert!(in_row.abs() < px(1.), "{placeholder} {align:?}: {in_row:?}");
+                if align == TextAlign::Left {
+                    assert_eq!(x, px(0.), "{placeholder}");
+                }
+            }
+        }
+        // A right-to-left field starts at the right.
+        for placeholder in ["بحث", "חיפוש"] {
+            let (_, in_row, own) = caret(&view.input, placeholder, Rtl, &mut window);
+            assert!(
+                own > px(1.) && (in_row - own).abs() < px(1.),
+                "{placeholder}"
+            );
+        }
+
+        // Code reads left to right in any layout.
+        let view = InputView::build_editor(cx, |state| state);
+        let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
+        for direction in [Ltr, Rtl] {
+            let (x, ..) = caret(&view.input, "بحث\nSearch", direction, &mut window);
+            assert_eq!(x, px(0.), "{direction:?}");
+        }
+
+        // A text area starts at the edge its paragraph reads from.
+        let view = multi_line(cx);
+        let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
+        for direction in [Ltr, Rtl] {
+            let (x, ..) = caret(&view.input, "Search\nبحث", direction, &mut window);
+            assert_eq!(x, px(0.), "{direction:?}");
+            let (_, in_row, own) = caret(&view.input, "بحث\nSearch", direction, &mut window);
+            assert!(
+                own > px(1.) && (in_row - own).abs() < px(1.),
+                "{direction:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn test_multi_cursor_selection_commands(cx: &mut TestAppContext) {
         let view = multi_line(cx);
