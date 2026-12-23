@@ -1017,7 +1017,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// the reveal button is rendered from the generic path, and it can only be
     /// switched on through [`crate::input::InputState`] anyway.
     pub fn toggle_masked(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.masked = !self.masked;
+        self.change_masked(!self.masked, cx);
+    }
+
+    /// The mask and the text differ in width, so the caret moves. If it is in
+    /// view, the next layout reveals it again; otherwise the scroll is kept.
+    fn change_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        let view = self.input_bounds;
+        // Not `cursor_bounds`: a right-aligned caret is drawn at the edge even
+        // when its place in the text is out of view.
+        let caret_in_view = self
+            .range_to_bounds(&(self.cursor()..self.cursor()))
+            .is_some_and(|caret| {
+                caret.left() >= view.left() - px(0.01) && caret.left() <= view.right() + px(0.01)
+            });
+        if self.masked != masked && caret_in_view {
+            self.last_selected_range = None;
+        }
+        self.masked = masked;
         cx.notify();
     }
 
@@ -3667,6 +3684,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(last_layout) = self.last_layout.as_ref() else {
             return;
         };
+        if last_layout.masked != self.masked {
+            self.last_selected_range = None;
+            self.deferred_scroll_offset = None;
+            self.deferred_scroll_y_f64 = None;
+            cx.notify();
+            return;
+        }
         let Some(bounds) = self.last_bounds.as_ref() else {
             return;
         };
@@ -4754,20 +4778,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         last_position.unwrap_or((self.text.len(), false, 0))
     }
 
-    /// Map a display byte index back to a text offset, undoing the mask expansion when the input
-    /// is masked.
+    /// Map a display byte index back to a text offset, undoing the mask expansion when the
+    /// laid-out text is masked.
     fn resolve_index(&self, index: usize) -> usize {
-        if self.masked {
+        if self.last_layout.as_ref().map_or(self.masked, |l| l.masked) {
             self.text.char_index_to_offset(index / MASK_CHAR.len_utf8())
         } else {
             index.min(self.text.len())
         }
     }
 
-    /// Map a text offset to a display byte index, applying the mask expansion when the input is
-    /// masked.
+    /// Map a text offset to a display byte index, applying the mask expansion when the
+    /// laid-out text is masked.
     pub(super) fn display_index(&self, offset: usize) -> usize {
-        if self.masked {
+        if self.last_layout.as_ref().map_or(self.masked, |l| l.masked) {
             super::element::masked_display_offset(&self.text, offset)
         } else {
             offset
@@ -11328,6 +11352,176 @@ mod tests {
         }
     }
 
+    /// Showing or hiding the value changes its width. A caret in view stays in
+    /// view, at the end without a gap after it; a field at its start stays there.
+    #[gpui::test]
+    fn test_toggle_masked_keeps_the_caret_in_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        // Each crab is twice as wide as a mask character.
+        let text = "🦀".repeat(50);
+        let window = cx.open_window(size(px(240.), px(60.)), |window, cx| {
+            TestRoot(cx.new(|cx| {
+                crate::input::InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(text.clone())
+            }))
+        });
+        let input = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |view, _| view.0.clone());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+        let caret_in_view = |cx: &mut VisualTestContext, step: &str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let state = input.read(cx);
+                let caret = state.last_layout.as_ref().unwrap().cursor_bounds.unwrap();
+                let view = state.input_bounds;
+                assert!(
+                    caret.left() >= view.left() && caret.right() <= view.right(),
+                    "{step}: {caret:?} is outside {view:?}"
+                );
+                caret.left()
+            })
+        };
+        let toggle = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| state.toggle_masked(window, cx));
+            });
+        };
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| state.end(&MoveEnd, window, cx));
+        });
+        let end = caret_in_view(&mut cx, "End");
+        toggle(&mut cx);
+        assert_eq!(caret_in_view(&mut cx, "shown at the end"), end);
+        toggle(&mut cx);
+        assert_eq!(caret_in_view(&mut cx, "hidden at the end"), end);
+
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| state.move_to(text.len() / 2, None, cx));
+        });
+        caret_in_view(&mut cx, "middle");
+        for step in ["shown in the middle", "hidden in the middle"] {
+            toggle(&mut cx);
+            caret_in_view(&mut cx, step);
+        }
+
+        // A new value shows its start, with the caret out of view at the end.
+        for align in [TextAlign::Left, TextAlign::Right] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_text_align(align, cx);
+                    state.set_value(text.clone(), window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            for _ in 0..2 {
+                toggle(&mut cx);
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let state = input.read(cx);
+                    assert_eq!(state.cursor(), text.len());
+                    assert_eq!(state.scroll_offset().x, px(0.), "{align:?}");
+                });
+            }
+        }
+    }
+
+    /// Changing the mask and moving the caret in the same update still reveals
+    /// the caret on the next draw, instead of scrolling against the old mask.
+    #[gpui::test]
+    fn test_set_masked_and_move_in_same_update_keeps_caret_in_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = "0123456789".repeat(5);
+        let window = cx.open_window(size(px(240.), px(60.)), |window, cx| {
+            TestRoot(
+                cx.new(|cx| crate::input::InputState::new(window, cx).default_value(text.clone())),
+            )
+        });
+        let input = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |view, _| view.0.clone());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+        let assert_caret_in_view = |cx: &mut VisualTestContext, step: &str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let state = input.read(cx);
+                let caret = state.last_layout.as_ref().unwrap().cursor_bounds.unwrap();
+                let view = state.input_bounds;
+                assert!(
+                    caret.left() >= view.left() && caret.right() <= view.right(),
+                    "{step}: {caret:?} is outside {view:?}"
+                );
+            });
+        };
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| {
+                state.set_masked(true, window, cx);
+                state.end(&MoveEnd, window, cx);
+            });
+        });
+        assert_caret_in_view(&mut cx, "masked and End in one update");
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.home(&MoveHome, window, cx));
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| {
+                state.set_masked(false, window, cx);
+                state.end(&MoveEnd, window, cx);
+            });
+        });
+        assert_caret_in_view(&mut cx, "unmasked and End in one update");
+
+        // After `set_value`, the caret is already at the end and out of view;
+        // masking and pressing End in one update still brings it into view.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| {
+                state.set_masked(true, window, cx);
+                state.end(&MoveEnd, window, cx);
+            });
+        });
+        assert_caret_in_view(&mut cx, "masked and End from out-of-view end");
+
+        // Selecting the whole value brings the end that moved into view. The
+        // caret is at the end here, then at the start.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_masked(false, window, cx);
+                state.select_to_start(&SelectToStart, window, cx);
+            });
+        });
+        assert_caret_in_view(&mut cx, "unmasked and selected to the start");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_masked(true, window, cx);
+                state.set_selected_range(0..text.len(), cx);
+            });
+        });
+        assert_caret_in_view(&mut cx, "masked and selected to the end");
+
+        // `set_value` followed by `set_masked` without moving keeps the start.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.set_masked(false, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            let state = input.read(cx);
+            assert_eq!(state.cursor(), text.len());
+            assert_eq!(state.scroll_offset().x, px(0.));
+        });
+    }
+
     #[gpui::test]
     fn test_single_line_removes_newlines(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state.default_value("default\nvalue"));
@@ -17318,8 +17512,7 @@ impl InputBaseState<crate::input::InputMode> {
 
     /// Set the password masked state of the input field.
     pub fn set_masked(&mut self, masked: bool, _: &mut Window, cx: &mut Context<Self>) {
-        self.masked = masked;
-        cx.notify();
+        self.change_masked(masked, cx);
     }
 
     /// Set the regular expression pattern of the input field.

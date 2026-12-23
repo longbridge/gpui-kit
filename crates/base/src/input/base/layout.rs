@@ -133,6 +133,7 @@ pub(super) struct LastLayout {
     pub(super) cursor_bounds: Option<Bounds<Pixels>>,
     pub(super) text_align: TextAlign,
     pub(super) content_width: Pixels,
+    pub(super) masked: bool,
 }
 
 impl LastLayout {
