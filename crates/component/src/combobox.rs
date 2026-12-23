@@ -21,7 +21,7 @@ use crate::{
     searchable_list::{
         SearchableListAdapter, SearchableListChange, SearchableListDelegate, SearchableListItem,
         SearchableListState,
-        keyboard::LeaveMenu,
+        keyboard::{LeaveMenu, LeaveMenuPrev, focus_to_leave},
         state::{MenuSide, menu_popup},
     },
     sizing::DROPDOWN_LIST_PADDING,
@@ -548,11 +548,22 @@ where
     }
 
     /// Close the menu for Tab or Shift-Tab, which then move on from the trigger.
-    fn leave_menu(&mut self, _: &LeaveMenu, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_menu(
+        &mut self,
+        advance: fn(&mut Window, &mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.open {
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
             self.set_open(false, cx);
-            self.focus(window, cx);
+            focus_to_leave(
+                &self.state.focus_handle,
+                &self.state.popup_focus_handle,
+                advance,
+                window,
+                cx,
+            );
         }
 
         cx.propagate();
@@ -728,7 +739,12 @@ where
         div().size_full().relative().child(
             div()
                 .relative()
-                .on_action(cx.listener(Self::leave_menu))
+                .on_action(cx.listener(|this, _: &LeaveMenu, window, cx| {
+                    this.leave_menu(Window::focus_next, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &LeaveMenuPrev, window, cx| {
+                    this.leave_menu(Window::focus_prev, window, cx)
+                }))
                 .on_prepaint({
                     let state = cx.entity();
                     move |bounds, _, cx| state.update(cx, |r, _| r.state.bounds = bounds)
@@ -750,23 +766,26 @@ where
                     cx,
                 ))
                 .when(self.state.open, |this| {
+                    // Has no height, so a click in the popup does not focus it.
                     this.child(
-                        deferred(render_popup_shell(
-                            ("combobox-popup", cx.entity_id()),
-                            &self.state.list,
-                            self.state.menu_width,
-                            self.state.search_placeholder.clone(),
-                            self.state.size,
-                            self.state.menu_max_h,
-                            &self.state.menu_side,
-                            self.state.variable_item_width(window),
-                            bounds,
-                            footer_el,
-                            dismiss_handler,
-                            cx,
-                        ))
-                        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
-                        .extend_beyond_window(cx),
+                        div().track_focus(&self.state.popup_focus_handle).child(
+                            deferred(render_popup_shell(
+                                ("combobox-popup", cx.entity_id()),
+                                &self.state.list,
+                                self.state.menu_width,
+                                self.state.search_placeholder.clone(),
+                                self.state.size,
+                                self.state.menu_max_h,
+                                &self.state.menu_side,
+                                self.state.variable_item_width(window),
+                                bounds,
+                                footer_el,
+                                dismiss_handler,
+                                cx,
+                            ))
+                            .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
+                            .extend_beyond_window(cx),
+                        ),
                     )
                 }),
         )
