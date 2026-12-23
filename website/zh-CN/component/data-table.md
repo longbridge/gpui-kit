@@ -454,6 +454,32 @@ impl TableDelegate for MyTableDelegate {
 
 也可以在代码中调用 `TableState::fit_col(col_ix, window, cx)`，并用 `TableState::col_width(col_ix)` 读取列当前的绘制宽度。
 
+### 让列占满剩余宽度
+
+末尾的路径、描述等列需要占满其他列留下的宽度时，让 `TableDelegate::fill_column` 对该列返回 `true`。表格宽度变化时，列宽会随之调整：
+
+```rust
+impl TableDelegate for MyTableDelegate {
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        match col_ix {
+            0 => Column::new("name", "Name").width(px(180.)),
+            1 => Column::new("size", "Size").width(px(80.)),
+            _ => Column::new("path", "Path").min_width(px(120.)),
+        }
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        col_ix == 2
+    }
+}
+```
+
+- 列宽不会小于 `min_width`，空间不足时表格改为横向滚动。`width` 和 `max_width` 不限制占满后的宽度，但 `max_width` 仍然限制手动调整。
+- 多个这样的列平分剩余宽度。
+- 用户手动调整过的列会保持调整后的宽度，直到调用 `TableState::refresh`。恢复已保存的列宽时，把它设为该列的 `width`，并让 `fill_column` 对该列返回 `false`。
+- 固定列始终使用自己的宽度。
+- 有列占满剩余宽度时，表格不再渲染 `render_last_empty_col`，最后一列与表格边缘对齐。
+
 ## 无限加载
 
 如果你的数据来自分页接口或流式加载，可以在 delegate 中实现按需加载：
