@@ -9473,6 +9473,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_regex_search_replaces_each_match_once_with_literal_text(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("a1 b2 a3", window, cx);
+                state.set_search_query(r"([a-z])\d", true, cx);
+                state.set_search_regex(true, cx);
+                // The replacement holds a match of its own, which is not
+                // replaced again.
+                for (ix, step) in ["$1 c0 b2 a3", "$1 c0 $1 c0 a3", "$1 c0 $1 c0 $1 c0"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    assert_eq!(state.search_session().matcher.current(), Some(ix));
+                    assert!(state.replace_current_search_match("$1 c0", window, cx));
+                    assert_eq!(state.text().to_string(), step);
+                }
+
+                state.set_value("one\r\n\r\ntwo\r\n", window, cx);
+                state.set_search_query("^.*$", true, cx);
+                assert_eq!(state.replace_all_search_matches("$0", window, cx), 2);
+                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+
+                // A pattern that matches no characters has nothing to replace.
+                state.set_search_query("^", true, cx);
+                assert!(!state.replace_current_search_match("> ", window, cx));
+                assert_eq!(state.replace_all_search_matches("> ", window, cx), 0);
+                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_open_search_finds_the_selected_text_with_regex_on(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("f(x)\r\n\ty f(x)\r\n\ty", window, cx);
+                state.set_search_regex(true, cx);
+                state.set_selected_range(0..8, cx);
+                state.open_search(false, cx);
+                let session = state.search_session();
+                assert_eq!(session.query, r"f\(x\)\r\n\ty");
+                assert_eq!(session.matcher.matched_ranges().as_ref(), &[0..8, 9..17]);
+
+                // The same selection keeps the current match.
+                state.next_search_match(cx);
+                state.open_search(false, cx);
+                assert_eq!(state.search_session().matcher.label(), "2/2");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_search_changes_look_at_text_edited_while_closed(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_query("b.r", true, cx);
+                state.close_search(cx);
+
+                state.set_value("ab.r b.r bar", window, cx);
+                state.set_search_whole_word(true, cx);
+                let matcher = &state.search_session().matcher;
+                assert_eq!(matcher.matched_ranges().as_ref(), &[5..8]);
+
+                state.set_value("bar abar b.r", window, cx);
+                state.set_search_regex(true, cx);
+                let matcher = &state.search_session().matcher;
+                assert_eq!(matcher.matched_ranges().as_ref(), &[0..3, 9..12]);
+
+                state.set_value("a foo", window, cx);
+                state.set_search_query("fo+", true, cx);
+                let matcher = &state.search_session().matcher;
+                assert_eq!(matcher.matched_ranges().as_ref(), &[2..5]);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_set_search_query_highlights_without_the_panel(cx: &mut TestAppContext) {
         let input_view = InputView::build_editor(cx, |state| state.searchable(false));
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
