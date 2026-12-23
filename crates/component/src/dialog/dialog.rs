@@ -221,6 +221,14 @@ impl RenderOnce for DialogButton {
         let anchor = DialogDispatchAnchor::new(self.anchor_key, window, cx);
         self.button
             .child(anchor.element())
+            // The key press that opened the dialog may still be held when it
+            // appears. Its repeats must not arm the button, or releasing the
+            // key would activate it.
+            .capture_key_down(|event, window, _| {
+                if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                }
+            })
             .on_click(move |_, window, cx| anchor.dispatch(&*self.action, window, cx))
     }
 }
@@ -376,8 +384,8 @@ pub struct Dialog {
 
     pub(super) button_props: DialogButtonProps,
 
-    /// Set by the window dialog layer, and kept by an alert only when its
-    /// default footer should open with OK focused instead of Cancel.
+    /// Set by the window dialog layer. After an alert is built, it remains only
+    /// when the default footer should open with OK focused instead of Cancel.
     pub(crate) default_button_focus: Option<DefaultButtonFocus>,
 
     /// This will be change when open the dialog, the focus handle is create when open the dialog.
@@ -2528,6 +2536,88 @@ pub(crate) mod tests {
         let keystroke = Keystroke::parse("enter").unwrap();
         cx.simulate_event(KeyUpEvent { keystroke });
         assert_eq!(confirmed.get(), 0);
+    }
+
+    /// The Enter that opened the alert, held until it repeats, must not confirm
+    /// on release; a fresh press does, even when it is held too.
+    #[gpui::test]
+    fn holding_the_enter_that_opened_an_alert_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert.title("Continue?").confirm().on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    false
+                })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let down = |is_held| KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let up = || KeyUpEvent {
+            keystroke: keystroke.clone(),
+        };
+
+        cx.simulate_event(down(true));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 0, "the held Enter does not confirm");
+
+        cx.simulate_event(down(false));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 1, "a fresh press confirms once");
+    }
+
+    /// Changing the OK variant while the alert is open keeps the focused
+    /// button focused, so Enter still runs that button.
+    #[gpui::test]
+    fn changing_the_ok_variant_keeps_the_focused_button(cx: &mut TestAppContext) {
+        for (from, to, expected) in [
+            (ButtonVariant::Danger, ButtonVariant::Primary, (0, 1)),
+            (ButtonVariant::Primary, ButtonVariant::Danger, (1, 0)),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let variant = Rc::new(Cell::new(from));
+            let current = variant.clone();
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let result = counts.clone();
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (counts.clone(), counts.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(current.get())
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                })
+            });
+            cx.run_until_parked();
+            frame(cx);
+            frame(cx);
+            variant.set(to);
+            cx.update(|window, _| window.refresh());
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(result.get(), expected, "{from:?} to {to:?}");
+        }
     }
 
     /// Only a control that acts on Enter keeps it: a focused element with no

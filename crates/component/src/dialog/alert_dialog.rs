@@ -344,10 +344,12 @@ impl AlertDialog {
         let has_title = self.icon.is_some() || self.title.is_some();
         let has_header = has_title || self.description.is_some();
         let has_footer = self.base.footer.is_some();
+        // The buttons keep their handles whatever the variant, so changing it
+        // while the alert is open does not drop focus.
+        let focus = self.base.default_button_focus.clone();
         if has_footer || !button_props.is_ok_default() {
             self.base.default_button_focus = None;
         }
-        let focus = self.base.default_button_focus.clone();
 
         self.base
             .when(has_header, |this| {
