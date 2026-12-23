@@ -298,29 +298,44 @@ fn range_picker_edits_dates_only(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn date_formatter_changes_only_the_displayed_value(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
     cx.update(gpui_kit::init);
-    let (handle, view) = common::open_window(cx, Some(size(px(800.), px(600.))), |window, cx| {
-        cx.new(|cx| {
-            let date = cx.new(|cx| {
-                let mut state = DatePickerState::new(window, cx)
-                    .time_precision(TimePrecision::Second)
-                    .date_format("%Y")
-                    .date_formatter(|value| {
-                        let DateTime::Single(Some(date)) = value else {
-                            panic!("expected a selected date");
-                        };
-                        date.strftime("%d at %H:%M").to_string()
-                    });
-                state.set_date_time(at("2026-09-15 08:45:12"), window, cx);
-                state
-            });
-            TimedSchedule::new(date, cx)
-        })
-    });
+    let pattern = Rc::new(Cell::new("%d at %H:%M"));
+    let display_pattern = pattern.clone();
+    let (handle, view) =
+        common::open_window(cx, Some(size(px(800.), px(600.))), move |window, cx| {
+            cx.new(|cx| {
+                let date = cx.new(|cx| {
+                    let mut state = DatePickerState::new(window, cx)
+                        .time_precision(TimePrecision::Second)
+                        .date_format("%Y")
+                        .date_formatter(move |value| {
+                            let DateTime::Single(Some(date)) = value else {
+                                panic!("expected a selected date");
+                            };
+                            date.strftime(display_pattern.get()).to_string()
+                        });
+                    state.set_date_time(at("2026-09-15 08:45:12"), window, cx);
+                    state
+                });
+                TimedSchedule::new(date, cx)
+            })
+        });
     let id = view.read_with(cx, |view, _| ("date-picker", view.date.entity_id()));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find(id).value(), Some("15 at 08:45"));
+    })
+    .unwrap();
+
+    pattern.set("%d à %H:%M");
+    cx.update(|cx| cx.refresh_windows());
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.changes.is_empty()));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(id).value(), Some("15 à 08:45"));
         window.click(id, cx);
         window.click("calendar-2026-09-16-0-2", cx);
     })
@@ -328,7 +343,7 @@ fn date_formatter_changes_only_the_displayed_value(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find(id).value(), Some("16 at 08:45"));
+        assert_eq!(window.find(id).value(), Some("16 à 08:45"));
     })
     .unwrap();
     view.read_with(cx, |view, cx| {
