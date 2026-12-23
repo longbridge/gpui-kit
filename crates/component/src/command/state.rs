@@ -172,7 +172,7 @@ pub struct CommandState {
     /// Rows that have been individually measured at `list_measurement_key`,
     /// mapped to the keybinding hint they showed when measured (`None` for
     /// headings and unbound items).
-    measured_rows: HashMap<usize, Option<Keystroke>>,
+    measured_rows: HashMap<usize, Option<Vec<Keystroke>>>,
     in_prepaint: bool,
     layout_notify_scheduled: bool,
     scrolled_row_this_frame: Option<usize>,
@@ -961,11 +961,11 @@ impl CommandState {
             return false;
         }
 
-        let keystroke = binding.as_ref().map(|kbd| kbd.keystroke().clone());
+        let keystrokes = binding.as_ref().map(|kbd| kbd.keystrokes().to_vec());
         let height = self.measure_row_height(row_ix, binding, available, window, cx);
 
         if mark_measured {
-            self.measured_rows.insert(row_ix, keystroke);
+            self.measured_rows.insert(row_ix, keystrokes);
         }
 
         if self
@@ -1200,7 +1200,7 @@ impl CommandState {
                     let needs_row_measure = match self.measured_rows.get(&row_ix) {
                         None => true,
                         Some(measured_binding) => {
-                            measured_binding.as_ref() != binding.as_ref().map(Kbd::keystroke)
+                            measured_binding.as_deref() != binding.as_ref().map(Kbd::keystrokes)
                         }
                     };
                     if needs_row_measure {
@@ -3648,6 +3648,54 @@ mod tests {
             off_screen_calls.get(),
             0,
             "a keybinding change on row 0 must not measure off-screen rows",
+        );
+    }
+
+    /// Built-in rows only: a row with custom content installs a new model on
+    /// every render, which measures all visible rows again on its own.
+    struct ChordHintHarness {
+        state: Entity<CommandState>,
+    }
+
+    impl Render for ChordHintHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).child(
+                Command::new(&self.state).item(
+                    CommandItem::new()
+                        .label("Item")
+                        .action(Box::new(OpenTestItem)),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn changing_a_later_keystroke_of_a_chord_remeasures_the_row(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| ChordHintHarness {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        let mut measured_for = |keys: &'static str| {
+            cx.update(|window, cx| {
+                cx.bind_keys([KeyBinding::new(keys, OpenTestItem, None)]);
+                state.update(cx, |_, cx| cx.notify());
+                _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| _ = window.draw(cx));
+            state.read_with(cx, |state, _| {
+                let keystrokes = state.measured_rows[&0].iter().flatten();
+                keystrokes.map(|key| key.key.clone()).collect::<Vec<_>>()
+            })
+        };
+
+        assert_eq!(measured_for("ctrl-k v"), ["k", "v"]);
+        assert_eq!(
+            measured_for("ctrl-k s"),
+            ["k", "s"],
+            "the row must be measured again when only the second keystroke changes",
         );
     }
 }
