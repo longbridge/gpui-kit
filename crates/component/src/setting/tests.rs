@@ -1320,3 +1320,82 @@ fn search_ignores_spaces_around_the_query(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("setting-1-0-0").is_some());
     assert!(cx.debug_bounds("settings-no-results").is_none());
 }
+
+/// The text and number fields at one position keep their input between
+/// renders, but write to the setting they show, within its current limits.
+#[gpui::test]
+fn a_field_writes_to_the_setting_it_shows(cx: &mut TestAppContext) {
+    use crate::setting::NumberFieldOptions;
+
+    #[derive(Default)]
+    struct Values(std::collections::BTreeMap<&'static str, String>);
+    impl gpui::Global for Values {}
+
+    fn value(key: &'static str, cx: &App) -> String {
+        cx.global::<Values>()
+            .0
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    let pages = |name: &'static str, size: &'static str, max: f64| {
+        let options = NumberFieldOptions {
+            min: 0.,
+            max,
+            ..Default::default()
+        };
+        vec![
+            SettingPage::new("General").group(SettingGroup::new().items([
+                SettingItem::new(
+                    "Name",
+                    SettingField::input(
+                        move |cx| value(name, cx).into(),
+                        move |value, cx| {
+                            cx.global_mut::<Values>().0.insert(name, value.to_string());
+                        },
+                    ),
+                ),
+                SettingItem::new(
+                    "Size",
+                    SettingField::number_input(
+                        options,
+                        move |cx| value(size, cx).parse().unwrap_or(0.),
+                        move |value, cx| {
+                            cx.global_mut::<Values>().0.insert(size, value.to_string());
+                        },
+                    ),
+                ),
+            ])),
+        ]
+    };
+
+    cx.update(|cx| cx.set_global(Values::default()));
+    let (host, _, cx) = open_state_host(pages("name-a", "size-a", 10.), None, cx);
+    cx.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.pages = pages("name-b", "size-b", 100.);
+            cx.notify();
+        })
+    });
+    draw(cx);
+
+    for (item, text) in [("item-0", "Ada"), ("item-1", "50")] {
+        // The editor is the innermost element of the item.
+        let editor = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|element| element.path().contains(&item.into()))
+                .max_by_key(|element| element.path().len())
+                .unwrap()
+        });
+        cx.simulate_click(editor.bounds().center(), Modifiers::default());
+        cx.simulate_input(text);
+        draw(cx);
+    }
+    let values = cx.update(|_, cx| cx.global::<Values>().0.clone());
+    assert_eq!(
+        values.into_iter().collect::<Vec<_>>(),
+        [("name-b", "Ada".to_string()), ("size-b", "50".to_string())]
+    );
+}
