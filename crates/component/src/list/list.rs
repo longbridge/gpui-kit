@@ -796,6 +796,10 @@ where
         cx: &mut Context<Self>,
     ) {
         self.set_searching(true, window, cx);
+        // From here on, not when the rows arrive: going back to the query
+        // before this one has to search again, or this one's rows would land
+        // under a text they do not match.
+        self.last_query = Some(query.clone());
         let search = self.delegate.perform_search(&query, window, cx);
         self.invalidate_item_heights();
 
@@ -815,9 +819,11 @@ where
             // emptied or refilled the list since the last render. Ask the
             // delegate which row exists now, rather than the cache, so that
             // Enter confirms the first match instead of a row that is gone.
-            let first = (0..self.delegate.sections_count(cx).max(1))
-                .find(|section| self.delegate.items_count(*section, cx) > 0)
-                .map(|section| IndexPath::default().section(section));
+            // Like the arrow keys, this passes over a disabled row.
+            let rows = ListRows::new(&self.delegate, cx);
+            let first = rows
+                .next_enabled(None, true)
+                .and_then(|row| rows.index_path(row));
             self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
@@ -831,7 +837,6 @@ where
                 // rows the list returns to.
                 this.item_heights = None;
                 this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-                this.last_query = Some(query);
             });
 
             // Always wait 100ms to avoid flicker
@@ -1267,7 +1272,7 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
-        let position_in_set = position.unwrap_or(ix.row + 1);
+        let position_in_set = position.map_or(ix.row, |position| position - 1);
         let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
@@ -2049,10 +2054,10 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     list.prepare_items_if_needed(window, cx);
                     for (index, position) in [
-                        (IndexPath::new(0), 1),
-                        (IndexPath::new(1), 2),
-                        (IndexPath::new(0).section(1), 3),
-                        (IndexPath::new(2).section(1), 5),
+                        (IndexPath::new(0), 0),
+                        (IndexPath::new(1), 1),
+                        (IndexPath::new(0).section(1), 2),
+                        (IndexPath::new(2).section(1), 4),
                     ] {
                         let element = list.render_list_item(index, window, cx).into_element();
                         let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
@@ -2068,6 +2073,88 @@ mod measurement_tests {
                 div()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::list::ListItem;
+
+    /// Shows the query of the last search that finished.
+    #[derive(Default)]
+    struct SlowSearch {
+        shown: String,
+    }
+
+    impl ListDelegate for SlowSearch {
+        type Item = ListItem;
+
+        fn items_count(&self, _: usize, _: &App) -> usize {
+            1
+        }
+
+        fn perform_search(
+            &mut self,
+            query: &str,
+            _: &mut Window,
+            cx: &mut Context<ListState<Self>>,
+        ) -> Task<()> {
+            let query = query.to_string();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                _ = this.update(cx, |this, _| this.delegate_mut().shown = query);
+            })
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(ix.row))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+    }
+
+    #[gpui::test]
+    fn going_back_to_the_previous_query_searches_it_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let list = cx.update(|window, cx| {
+            cx.new(|cx| ListState::new(SlowSearch::default(), window, cx).searchable(true))
+        });
+        let search = |query: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let input = list.read(cx).query_input.clone();
+                input.update(cx, |input, cx| input.replace_all(query, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            list.read_with(cx, |list, _| list.delegate().shown.clone())
+        };
+
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
+
+        // Back to "ru" before the search for "rus" finishes.
+        search("rus", cx);
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
     }
 }
 
@@ -2534,6 +2621,28 @@ mod multiple_selection_tests {
         assert_eq!(selected(cx, &list), vec![item(0, 1)]);
         cx.simulate_keystrokes("down end");
         assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+    }
+
+    #[gpui::test]
+    fn a_search_highlights_the_first_enabled_match(cx: &mut TestAppContext) {
+        // Ids 1 and 2 are in the first section, 3 to 6 in the last.
+        let delegate = SelectDelegate::new(&[2, 4], false).disabled(&[2, 4]);
+        let (list, events, cx) = open_list(cx, delegate, false);
+        let mut search = |query: &str| {
+            cx.update(|window, cx| {
+                list.update(cx, |list, cx| list.set_query(query, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            list.read_with(cx, |list, _| list.selected_index())
+        };
+
+        // Of the matches 2, 4 and 6, the first two are disabled.
+        assert_eq!(search("even"), Some(item(1, 1)));
+
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().confirmed, vec![item(1, 1)]);
     }
 
     #[gpui::test]

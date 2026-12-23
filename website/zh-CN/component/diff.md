@@ -261,8 +261,8 @@ Diff::new(&self.diff)
     .h(rems(24.))
 ```
 
-- `hunk_separator` 用 `@@` 头（`Metadata`）、patch 未包含的行数（`LineInfo`）或细分隔线（`Simple`）
-  标记每个 hunk。
+- `hunk_separator` 用 `@@` 头（`Metadata`）、patch 未包含的行数（`LineInfo`）、细分隔线（`Simple`）
+  标记每个 hunk，或不加标记（`None`）。
 - `change_indicator` 用 `+`、`−` 符号（`Signs`）、彩色竖条（`Bars`）或不加标记（`None`）
   标记变更行；`change_background(false)` 去掉整行底色，但保留行内强调。
 - `hover_highlight` 强调指针下的行、行号或两者。

@@ -219,6 +219,14 @@ let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals")
 window.close_dialog_by_id(id, cx);
 ```
 
+`active_dialog` 返回最上层弹窗的 `DialogId`。把它和保存的 id 比较，就可以只在上面没有别的弹窗时才关闭自己的弹窗：
+
+```rust
+if window.active_dialog(cx) == Some(id) {
+    window.close_dialog(cx);
+}
+```
+
 ## 声明式 API
 
 现在 Dialog 也支持声明式写法，可以通过 header、title、description、footer 等组件来组织内容。

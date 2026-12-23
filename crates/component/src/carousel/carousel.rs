@@ -604,7 +604,7 @@ impl RenderOnce for CarouselItem {
             .role(Role::Group)
             .aria_label(label)
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
-            .aria_position_in_set(self.index.saturating_add(1))
+            .aria_position_in_set(self.index)
             .aria_size_of_set(count)
             .min_w_0()
             .min_h_0()
@@ -1072,6 +1072,23 @@ mod tests {
                 .size,
             Size::Small
         );
+    }
+
+    #[gpui::test]
+    fn a_slide_reports_its_position_from_zero(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|_| CarouselState::new(3)));
+        cx.add_empty_window().update(|window, cx| {
+            for index in 0..3 {
+                let slide = CarouselItem::new(("slide", index), index, &state)
+                    .render(window, cx)
+                    .into_element();
+                let mut node = gpui::accesskit::Node::new(Role::Group);
+                gpui::Element::write_a11y_info(&slide, &mut node);
+                assert_eq!(node.position_in_set(), Some(index));
+                assert_eq!(node.size_of_set(), Some(3));
+            }
+        });
     }
 
     #[gpui::test]

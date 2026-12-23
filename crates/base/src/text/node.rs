@@ -3163,9 +3163,15 @@ impl NodeContext {
     }
 
     fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.render.image_source {
-            Some(resolve) => resolve(&image.url),
-            None => image.source(),
+        let Some(resolve) = &self.render.image_source else {
+            return image.source();
+        };
+        match resolve(&image.url) {
+            // The document's own URL, returned as it came, is the default
+            // source: a `data:` URL is still decoded in place, which GPUI's
+            // resource loader cannot do.
+            ImageSource::Resource(gpui::Resource::Uri(uri)) if uri == image.url => image.source(),
+            source => source,
         }
     }
 
@@ -4279,6 +4285,20 @@ impl BlockNode {
                     .when(*spread, |this| this.child(div()))
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
+
+                        // An item without content still shows its marker.
+                        if children.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle.clone(),
+                                &node_cx.render.style,
+                                window.line_height(),
+                                indent,
+                            ));
+                        }
 
                         for (child_ix, child) in children.iter().enumerate() {
                             match child {

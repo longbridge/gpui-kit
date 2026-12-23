@@ -650,13 +650,18 @@ fn parse_node(
             }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
+                let mut before = vec![];
+                consume_paragraph(&mut before, paragraph);
                 let children = consume_children_nodes(node, paragraph, cx);
-                Some(BlockNode::List {
-                    children,
-                    ordered,
-                    start: None,
-                    span: None,
-                })
+                Some(after_text(
+                    before,
+                    BlockNode::List {
+                        children,
+                        ordered,
+                        start: None,
+                        span: None,
+                    },
+                ))
             }
             local_name!("li") => {
                 let mut children = vec![];
@@ -745,11 +750,16 @@ fn parse_node(
                 }
             }
             local_name!("blockquote") => {
+                let mut before = vec![];
+                consume_paragraph(&mut before, paragraph);
                 let children = consume_children_nodes(node, paragraph, cx);
-                Some(BlockNode::Blockquote {
-                    children,
-                    span: None,
-                })
+                Some(after_text(
+                    before,
+                    BlockNode::Blockquote {
+                        children,
+                        span: None,
+                    },
+                ))
             }
             local_name!("pre") => {
                 let mut code = HtmlParagraph::default();
@@ -782,6 +792,18 @@ fn parse_node(
                         span: None,
                     })
                 }
+            }
+            local_name!("hr") => {
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
+                children.push(BlockNode::HorizontalRule { span: None });
+
+                Some(BlockNode::Root {
+                    children,
+                    align: None,
+                    indent: false,
+                    span: None,
+                })
             }
             local_name!("style") | local_name!("script") => None,
             _ => {
@@ -889,13 +911,36 @@ fn consume_children_nodes(
     let mut children = vec![];
     consume_paragraph(&mut children, paragraph);
     for child in node.children.borrow().iter() {
+        // Text and inline elements next to each other make one paragraph,
+        // which ends where a block or a list item starts.
+        if matches!(&child.data, NodeData::Element { name, .. }
+            if name.local == local_name!("li")
+                || BLOCK_ELEMENTS.contains(&name.local.as_ref()))
+        {
+            consume_paragraph(&mut children, paragraph);
+        }
         if let Some(child_node) = parse_node(child, paragraph, cx) {
             children.push(child_node);
         }
-        consume_paragraph(&mut children, paragraph);
     }
+    consume_paragraph(&mut children, paragraph);
 
     children
+}
+
+/// `block`, after the blocks of the text that stands `before` it in the
+/// element around both.
+fn after_text(mut before: Vec<BlockNode>, block: BlockNode) -> BlockNode {
+    if before.is_empty() {
+        return block;
+    }
+    before.push(block);
+    BlockNode::Root {
+        children: before,
+        align: None,
+        indent: false,
+        span: None,
+    }
 }
 
 fn consume_paragraph(children: &mut Vec<BlockNode>, paragraph: &mut HtmlParagraph) {
@@ -968,6 +1013,21 @@ mod tests {
             String::from_utf8(cleaned).unwrap(),
             "<p>and <em><code>code</code> <i>italic</i></em> text"
         );
+    }
+
+    #[test]
+    fn test_text_before_a_list_or_a_quote_stays_before_it() {
+        for (html, markdown) in [
+            (
+                "<div>Buy:<ul><li>Milk</li><li>Tea</li></ul>Then rest.</div>",
+                "Buy:\n\n- Milk\n- Tea\n\nThen rest.",
+            ),
+            ("Steps<ol><li>Go</li></ol>", "Steps\n\n1. Go"),
+            ("Before<blockquote>Quote</blockquote>", "Before\n\n> Quote"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
     }
 
     /// The code and language of the one code block `html` parses to.
@@ -1187,6 +1247,27 @@ mod tests {
         paragraph.text()
     }
 
+    #[test]
+    fn test_spaces_at_the_edges_of_inline_elements() {
+        for (html, text) in [
+            // The space may stand on either side of the tag.
+            ("<p><b>Note: </b>read this</p>", "Note: read this"),
+            ("<p>Hello<i> world</i></p>", "Hello world"),
+            ("<p>Hello<b><i> big </i></b>world</p>", "Hello big world"),
+            ("<b>one </b><i>two</i>", "one two"),
+            ("<p>one <!-- c --> two</p>", "one two"),
+            // Spaces that meet are one.
+            ("<p><b>one </b> two</p>", "one two"),
+            ("<p>one <b> two </b> <i> three</i></p>", "one two three"),
+            // None is left at the edges of a line.
+            ("<p> <b> one </b> </p>", "one"),
+            ("<p><b>one </b><br><i> two</i></p>", "one\ntwo"),
+            ("<b>one </b><div>two</div>", "one"),
+        ] {
+            assert_eq!(block_texts(html)[0].0, text, "{html}");
+        }
+    }
+
     /// The text of each paragraph and heading `html` parses to, with the
     /// alignment of the innermost root around it and the number of indented
     /// roots around it.
@@ -1264,6 +1345,17 @@ mod tests {
     }
 
     #[test]
+    fn test_hr_is_a_horizontal_rule() {
+        for (html, markdown) in [
+            ("<p>one</p><hr><p>two</p>", "one\n\n---\n\ntwo"),
+            ("<div>one<hr/>two</div>", "one\n\n---\n\ntwo"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+    }
+
+    #[test]
     fn test_dt_and_dd_are_blocks() {
         assert_eq!(
             aligned_texts("<dl><dt>Term</dt><dd>Its description</dd></dl>"),
@@ -1328,6 +1420,41 @@ mod tests {
         assert_eq!(paragraph_text("<p>one<br><br></p>"), "one\n");
         // Markdown parses inline HTML one tag at a time and needs the break.
         assert_eq!(paragraph_text("<br>"), "\n");
+    }
+
+    #[test]
+    fn test_inline_content_of_a_blockquote_is_one_paragraph() {
+        for (html, markdown) in [
+            (
+                "<blockquote>Stay <b>hungry</b>, stay foolish.</blockquote>",
+                "> Stay **hungry**, stay foolish.",
+            ),
+            (
+                "<blockquote>One <i>two</i><p>Three</p>Four <b>five</b></blockquote>",
+                "> One *two*\n> \n> Three\n> \n> Four **five**",
+            ),
+            (
+                "<blockquote>To <b>do</b>:<ul><li>Rest</li></ul></blockquote>",
+                "> To **do**:\n> \n> - Rest",
+            ),
+            // Text in front of a list item does not run into it.
+            (
+                "<ul>Fresh <b>fruit</b><li>Apple</li><li>Pear</li></ul>",
+                "- Fresh **fruit**\n- Apple\n- Pear",
+            ),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+
+        let mut cx = NodeContext::default();
+        let document = super::parse("<blockquote>one<br>two</blockquote>", &mut cx).unwrap();
+        let BlockNode::Blockquote { children, .. } = &document.blocks[0] else {
+            panic!("expected one quote, got {:?}", document.blocks);
+        };
+        let texts: Vec<_> = children.iter().map(|child| child.text()).collect();
+        assert_eq!(texts.concat().trim_end(), "one\ntwo");
+        assert_eq!(children.len(), 1);
     }
 
     #[test]

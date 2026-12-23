@@ -4607,6 +4607,36 @@ $x = 1;
 
     #[test]
     #[cfg(feature = "tree-sitter-languages")]
+    fn test_embedded_templates_inject_their_own_language() {
+        for (lang, code, embedded) in [
+            (
+                "erb",
+                "<% unless admin? %><b>Hi</b><% end %>",
+                ["html", "ruby"],
+            ),
+            (
+                "ejs",
+                "<% if (admin) { %><b>Hi</b><% } %>",
+                ["html", "javascript"],
+            ),
+        ] {
+            let mut highlighter = SyntaxHighlighter::new(lang);
+            highlighter.update(None, &Rope::from_str(code), None);
+            let mut languages = highlighter
+                .injection_layers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|layer| layer.language_name.to_string())
+                .collect::<Vec<_>>();
+            languages.sort();
+            languages.dedup();
+            assert_eq!(languages, embedded, "{lang}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
     fn test_markdown_inline_injection_layers_are_bounded() {
         let markdown = (0..(MAX_INJECTION_RANGES + 1024))
             .map(|i| format!("paragraph {i} *x*\n\n"))
