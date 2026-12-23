@@ -242,7 +242,8 @@ Accepting it inserts `clamp(min, max)` with `min` selected. Tab goes to the next
 stop and Shift+Tab back to the previous one, `$0` is the last, and a number used
 in several places is edited in all of them at once. Reaching the last stop,
 pressing Escape, or moving the caret out of the stops ends the snippet, and Tab
-indents again. An open completion menu and an inline suggestion take Tab first.
+indents again. An open completion menu takes Tab first, and inline suggestions
+wait until the snippet has ended.
 
 A snippet accepted inside a stop goes back to the outer one when it is done.
 Further lines take the indent of the current line, unless `insert_text_mode` is

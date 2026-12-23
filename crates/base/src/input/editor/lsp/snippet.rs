@@ -504,11 +504,16 @@ impl InputBaseState<EditorMode> {
         true
     }
 
+    /// Whether a snippet still has stops to visit.
+    pub(super) fn is_in_snippet(&mut self) -> bool {
+        self.follow_snippets();
+        !self.extras.snippets.is_empty()
+    }
+
     /// Forget the snippets, keeping only the active cursor. Returns false when
     /// there was none.
     pub(crate) fn leave_snippets(&mut self, cx: &mut Context<Self>) -> bool {
-        self.follow_snippets();
-        if self.extras.snippets.is_empty() {
+        if !self.is_in_snippet() {
             return false;
         }
         self.extras.snippets.clear();
@@ -554,13 +559,17 @@ impl InputBaseState<EditorMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::EditorState;
+    use crate::input::{CompletionProvider, EditorState, Rope};
     use gpui::{
-        AppContext as _, EntityInputHandler as _, TestAppContext, VisualTestContext, px, size,
+        App, AppContext as _, EntityInputHandler as _, Task, TestAppContext, VisualTestContext, px,
+        size,
     };
     use lsp_types::{
-        CompletionItem, CompletionTextEdit, InsertTextFormat, InsertTextMode, Position, TextEdit,
+        CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit,
+        InlineCompletionContext, InlineCompletionItem, InlineCompletionResponse, InsertTextFormat,
+        InsertTextMode, Position, TextEdit,
     };
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     /// The text of `source`, and the texts of its stops in the order Tab takes.
     fn parse(source: &str) -> (String, Vec<(u64, Vec<String>)>) {
@@ -1011,6 +1020,100 @@ mod tests {
                 ),
             ],
         );
+    }
+
+    #[gpui::test]
+    fn inline_completions_wait_for_the_end_of_a_snippet(cx: &mut TestAppContext) {
+        /// Suggests `!` everywhere, and counts how often it is asked.
+        struct Provider(Rc<Cell<usize>>);
+
+        impl CompletionProvider for Provider {
+            fn is_completion_trigger(&self, _: usize, _: &str, _: &mut App) -> bool {
+                false
+            }
+
+            fn completions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: CompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<CompletionResponse>> {
+                Task::ready(Ok(CompletionResponse::Array(vec![])))
+            }
+
+            fn inline_completion(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: InlineCompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<InlineCompletionResponse>> {
+                self.0.set(self.0.get() + 1);
+                Task::ready(Ok(InlineCompletionResponse::Array(vec![
+                    InlineCompletionItem {
+                        insert_text: "!".into(),
+                        filter_text: None,
+                        range: None,
+                        command: None,
+                        insert_text_format: None,
+                    },
+                ])))
+            }
+        }
+
+        cx.update(crate::init);
+        let mut editor = None;
+        let window = cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            editor = Some(cx.new(|cx| EditorState::new(window, cx)));
+            gpui::EmptyView
+        });
+        let editor = editor.unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let calls = Rc::new(Cell::new(0));
+        editor.update(cx, |editor, _| {
+            editor.lsp_mut().completion_provider = Some(Rc::new(Provider(calls.clone())));
+        });
+        let wait = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+
+        // The request of the typed letter ends with the accepted snippet, though
+        // the caret is where it was.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "f", window, cx);
+            let item = item(editor, "f$1 + ${2:b};");
+            editor.insert_completion(&item, 0..0, window, cx);
+            assert_eq!(marked(editor), "f| + b;");
+        });
+        wait(cx);
+        assert_eq!(calls.get(), 0);
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "a", window, cx);
+        });
+        wait(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(calls.get(), 0);
+            assert!(!editor.has_inline_completion());
+            editor.indent_inline(&crate::input::IndentInline, window, cx);
+            assert_eq!(marked(editor), "fa + ‹b›;");
+            editor.indent_inline(&crate::input::IndentInline, window, cx);
+            assert_eq!(marked(editor), "fa + b;|");
+            editor.replace_text_in_range(None, "c", window, cx);
+        });
+        wait(cx);
+        // The snippet is over, so there is a suggestion again, and Tab takes it.
+        editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(calls.get(), 1);
+            assert!(editor.has_inline_completion());
+            editor.indent_inline(&crate::input::IndentInline, window, cx);
+            assert_eq!(marked(editor), "fa + b;c!|");
+        });
     }
 
     #[gpui::test]
