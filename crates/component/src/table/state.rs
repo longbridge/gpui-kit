@@ -3086,27 +3086,21 @@ where
             // to save the bounds of this col.
             .on_prepaint({
                 let view = cx.entity();
-                move |bounds, window, cx| {
-                    let entity_id = view.entity_id();
-                    let needs_header_refresh = view.update(cx, |r, cx| {
+                move |bounds, _, cx| {
+                    view.update(cx, |r, cx| {
                         let Some(col) = r.col_groups.get_mut(col_ix) else {
-                            return false;
+                            return;
                         };
                         col.bounds = bounds;
                         if !is_fill || (col.width - bounds.size.width).abs() <= px(0.01) {
-                            return false;
+                            return;
                         }
                         // The body rows prepaint after the header, so they
                         // draw at this width in the same frame.
                         col.width = bounds.size.width;
                         r.rebuild_col_origins();
                         r.update_header_layout(cx);
-                        // The group rows above are already laid out.
-                        r.header_layout.len() > 1
                     });
-                    if needs_header_refresh {
-                        window.on_next_frame(move |_, cx| cx.notify(entity_id));
-                    }
                 }
             })
     }
@@ -3178,6 +3172,7 @@ where
     fn render_table_header(
         &mut self,
         scrollable_cols: Range<usize>,
+        (visible_col_range, left_spacer): (Range<usize>, Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3199,10 +3194,6 @@ where
         let total_cols = self.col_groups.len();
         let left_columns_count = scrollable_cols.start;
         let right_columns_start = scrollable_cols.end;
-        let (visible_col_range, left_spacer) = self.calculate_visible_leaf_col_range(
-            scrollable_cols.clone(),
-            Some(window.viewport_size().width),
-        );
         // The header can share the width among its fill columns only when it
         // renders all of them.
         let has_fill_cols = self.has_fill_cols(scrollable_cols.clone());
@@ -4029,6 +4020,11 @@ where
                 self.scroll_body_to_row(row, strategy, cx);
             }
         }
+        let header_cols = self.calculate_visible_leaf_col_range(
+            scrollable_cols.clone(),
+            Some(window.viewport_size().width),
+        );
+        let header_has_all_cols = header_cols.0 == scrollable_cols;
         let frozen_height = row_height * frozen_rows as f32;
         let scrollable_rows = rows_count - frozen_rows;
         let actual_height = row_height * scrollable_rows as f32;
@@ -4083,7 +4079,7 @@ where
             .test_support()
             .size_full()
             .overflow_hidden()
-            .child(self.render_table_header(scrollable_cols.clone(), window, cx))
+            .child(self.render_table_header(scrollable_cols.clone(), header_cols, window, cx))
             .when(frozen_rows > 0, |this| {
                 // Both bands use the same horizontal visibility calculation.
                 this.on_prepaint({
@@ -4261,7 +4257,7 @@ where
                 let state = cx.entity();
                 move |bounds, window, cx| {
                     let entity_id = state.entity_id();
-                    let fill_changed = state.update(cx, |state, cx| {
+                    let header_is_stale = state.update(cx, |state, cx| {
                         state.bounds = bounds;
                         let pending =
                             state.pending_scroll_to_row.is_some() && bounds.size.height > px(0.);
@@ -4271,11 +4267,22 @@ where
                         {
                             cx.notify();
                         }
-                        state.fill_viewport_width
-                            != state.horizontal_scroll_handle.bounds().size.width
-                            && state.apply_fill_columns(cx)
+                        if state.fill_viewport_width
+                            == state.horizontal_scroll_handle.bounds().size.width
+                        {
+                            return false;
+                        }
+                        // The header was built for the old widths: its group
+                        // cells keep them, and it may lack columns that a
+                        // narrower fill column brings into view.
+                        state.apply_fill_columns(cx)
+                            || (state.has_fill_cols(state.scrollable_cols())
+                                && (state.header_layout.len() > 1 || !header_has_all_cols))
                     });
-                    if fill_changed {
+                    // Only a new viewport width gets here. The widths alone
+                    // differ in every frame of a table refreshed on every
+                    // render, since layout rounds them to device pixels.
+                    if header_is_stale {
                         window.on_next_frame(move |_, cx| cx.notify(entity_id));
                     }
                 }
@@ -5821,10 +5828,14 @@ mod tests {
         struct Harness {
             table: Entity<TableState<FillDelegate>>,
             width: Pixels,
+            refresh_on_render: bool,
         }
 
         impl Render for Harness {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                if self.refresh_on_render {
+                    self.table.update(cx, |table, cx| table.refresh(cx));
+                }
                 div()
                     .w(self.width)
                     .h(px(200.))
@@ -5847,23 +5858,27 @@ mod tests {
                 let (view, cx) = cx.add_window_view(|window, cx| Harness {
                     table: cx.new(|cx| configure(TableState::new(delegate, window, cx))),
                     width: px(width),
+                    refresh_on_render: false,
                 });
                 let table = view.read_with(cx, |view, _| view.table.clone());
-                draw(cx);
                 (view, table, cx)
             }
         }
 
-        fn draw(cx: &mut gpui::VisualTestContext) {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+        /// Run the frames the table asks for, and return how many there were.
+        fn settle(cx: &mut gpui::VisualTestContext) -> usize {
+            (0..10)
+                .take_while(|_| cx.update(|window, cx| window.simulate_next_frame(cx)) > 0)
+                .count()
         }
 
+        /// Draws a single frame, so that what follows sees the first one at
+        /// this width.
         fn set_width(view: &Entity<Harness>, width: f32, cx: &mut gpui::VisualTestContext) {
             view.update(cx, |view, cx| {
                 view.width = px(width);
                 cx.notify();
             });
-            draw(cx);
         }
 
         fn resize(
@@ -5921,6 +5936,12 @@ mod tests {
             // Another column's resize is taken up at once.
             resize(&table, 0, px(200.), cx);
             assert_eq!(widths(&table, cx), [200., 80., 320.]);
+
+            // One fill column needs no second frame to follow the table.
+            settle(cx);
+            set_width(&view, 500., cx);
+            assert_eq!(widths(&table, cx), [200., 80., 220.]);
+            assert_eq!(settle(cx), 0);
 
             // `min_width` holds, in the frame the table narrows, also when the
             // title is wider.
@@ -6005,6 +6026,48 @@ mod tests {
         }
 
         #[gpui::test]
+        fn columns_uncovered_by_a_narrower_fill_column_get_their_headers(cx: &mut TestAppContext) {
+            // The first frame's header has room for the wide column only.
+            let delegate = FillDelegate::new(
+                vec![
+                    column("path", 2400.),
+                    column("a", 100.),
+                    column("b", 100.),
+                    column("c", 100.),
+                ],
+                [0],
+            );
+            let (_, table, cx) = Harness::open(delegate, 600., |table| table, cx);
+            assert_eq!(widths(&table, cx), [300., 100., 100., 100.]);
+
+            settle(cx);
+            let headers = table.read_with(cx, |table, _| {
+                let bounds = table.col_groups.iter().map(|col| col.bounds);
+                bounds
+                    .map(|bounds| (bounds.left(), bounds.right()))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                headers,
+                [(0., 300.), (300., 400.), (400., 500.), (500., 600.)]
+                    .map(|(left, right)| (px(left), px(right)))
+            );
+        }
+
+        #[gpui::test]
+        fn a_table_refreshed_on_every_render_stops_asking_for_frames(cx: &mut TestAppContext) {
+            // A third of 500 px is not a whole number of device pixels, so the
+            // header is laid out at other widths than `refresh` computes.
+            let columns = ["a", "b", "c"].map(|key| column(key, 100.)).to_vec();
+            let mut delegate = FillDelegate::new(columns, [0, 1, 2]);
+            delegate.groups = Some(vec![ColumnGroup::new("All", 3)]);
+            let (view, _, cx) = Harness::open(delegate, 800., |table| table, cx);
+            view.update(cx, |view, _| view.refresh_on_render = true);
+            set_width(&view, 500., cx);
+            assert!(settle(cx) <= 1);
+        }
+
+        #[gpui::test]
         fn fill_columns_scrolled_out_of_the_header_share_the_width(cx: &mut TestAppContext) {
             let columns = (0..10)
                 .map(|ix| Column::new(format!("c-{ix}"), "C").width(px(100.)))
@@ -6054,7 +6117,7 @@ mod tests {
             );
             // The number of frozen rows depends on the height measured in the
             // first frame.
-            draw(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
 
             let header = table.read_with(cx, |table, _| table.col_groups[1].bounds);
             assert!(header.left() > px(100.));

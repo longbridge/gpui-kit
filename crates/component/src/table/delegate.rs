@@ -86,8 +86,9 @@ pub trait TableDelegate: Sized + 'static {
     /// [`render_last_empty_col`](Self::render_last_empty_col), so the last
     /// column ends at the table's edge.
     ///
-    /// Read together with [`column`](Self::column). Returns `false` by
-    /// default.
+    /// Read together with [`column`](Self::column). To restore a width the
+    /// user chose for such a column, return `false` for it as well as setting
+    /// [`Column::width`]. Returns `false` by default.
     fn fill_column(&self, col_ix: usize, cx: &App) -> bool {
         false
     }

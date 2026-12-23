@@ -476,7 +476,7 @@ impl TableDelegate for MyTableDelegate {
 
 - 列宽不会小于 `min_width`，空间不足时表格改为横向滚动。`width` 和 `max_width` 不限制占满后的宽度，但 `max_width` 仍然限制手动调整。
 - 多个这样的列平分剩余宽度。
-- 用户手动调整过的列会保持调整后的宽度，直到调用 `TableState::refresh`。
+- 用户手动调整过的列会保持调整后的宽度，直到调用 `TableState::refresh`。恢复已保存的列宽时，把它设为该列的 `width`，并让 `fill_column` 对该列返回 `false`。
 - 固定列始终使用自己的宽度。
 - 有列占满剩余宽度时，表格不再渲染 `render_last_empty_col`，最后一列与表格边缘对齐。
 

@@ -573,7 +573,9 @@ impl TableDelegate for MyTableDelegate {
   horizontally instead. Its `width` and `max_width` do not limit it, though
   `max_width` still limits a resize.
 - Several such columns share the width evenly.
-- A column the user resizes keeps that width until `TableState::refresh`.
+- A column the user resizes keeps that width until `TableState::refresh`. To
+  restore a saved width, set it as the column's `width` and return `false` from
+  `fill_column` for that column.
 - Fixed columns keep their own width.
 - The table leaves out `render_last_empty_col` while a column fills, so the last
   column ends at the table's edge.
