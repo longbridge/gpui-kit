@@ -221,6 +221,48 @@ editor.update(cx, |state, _| {
 
 浮层显示结果中的当前签名，无论参数标签是字符串还是偏移量，都会高亮当前参数；参数和签名的文档按 Markdown 绘制，与悬停提示相同。当前参数序号超出参数个数时不高亮任何参数。当结果包含多个签名时，参数提示打开期间按 ↑ / ↓ 可在签名之间切换，也可以使用 Alt+↑ / Alt+↓ 或浮层箭头触发的 `SignatureHelpPrevious` / `SignatureHelpNext` action。切换只在本地更新显示，不会重新请求 provider。
 
+## 重命名
+
+在 `Lsp::rename_provider` 上设置 `RenameProvider` 后，可以重命名光标处的符号。它对应 LSP 的 `textDocument/rename` 请求。
+
+```rust
+use gpui_kit::component::input::{Rename, RenameProvider};
+
+struct Names;
+
+impl RenameProvider for Names {
+    fn rename(
+        &self,
+        text: &Rope,
+        offset: usize,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::TextEdit>>> {
+        // 向语言服务器请求重命名 `offset` 处的符号。
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().rename_provider = Some(Rc::new(Names));
+});
+
+// 和 `ShowHover` 一样，它没有默认快捷键。
+cx.bind_keys([KeyBinding::new("f2", Rename, Some("Input && mode == editor"))]);
+```
+
+`Rename` 或 Editor 状态上的 `rename` 方法会在符号处打开一个输入框，并选中当前名称。按 Enter 会在一个撤销步骤内应用这些编辑，光标停在新名称之后；如果某处编辑改写的内容更多，则停在整段替换内容之后。按 Escape、名称为空或未改变时，输入框关闭，文本不变；移走焦点、把光标滚动到可见区域之外、折叠光标所在的行或把光标移出该符号时也是如此。
+
+默认把光标所在的单词当作符号。实现 `prepare_rename`（对应 LSP 的 `textDocument/prepareRename` 请求）可以返回其他范围或其他初始名称。返回 `None`、错误、空范围或不接触光标的范围时，会显示提示而不打开输入框。
+
+`rename` 返回的错误显示在输入框下方，输入框保持打开以便修改名称。编辑相互重叠，或者没有任何一处接触该符号时，会以同样的方式拒绝。文本、名称或 provider 变化之后才到达的结果会被丢弃。
+
+偏移量是 UTF-8 字节，位置中的列按字符计数，因此需要转换语言服务器的 UTF-16 列。Editor 调用 provider 时正在更新，只能在返回的任务中读取或更新它。
+
+返回的编辑只针对当前 Editor 的文本。语言服务器的结果是 `WorkspaceEdit`：先检查其中的 URI、版本和需要的确认，再返回当前文档的编辑；如果还需要修改其他文件，则返回错误。
+
+禁用、只读、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。没有设置 `set_overlay_action_handler` 的 Editor 也不会，例如单独使用的 `gpui_base` 无样式 `Editor`。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。

@@ -246,6 +246,7 @@ impl InputBaseState<EditorMode> {
         self.hide_context_menu(cx);
         self.clear_hover_state(cx);
         self.dismiss_signature_help(cx);
+        self.close_rename(cx);
     }
 }
 

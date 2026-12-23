@@ -2206,3 +2206,19 @@ SignatureHelp:
     zh-CN: 下一个签名
     zh-HK: 下一個簽名
     zh-TW: 下一個簽名
+Rename:
+  New name:
+    en: New name
+    zh-CN: 新名称
+    zh-HK: 新名稱
+    zh-TW: 新名稱
+  Refused:
+    en: This can’t be renamed.
+    zh-CN: 此处无法重命名。
+    zh-HK: 此處無法重新命名。
+    zh-TW: 此處無法重新命名。
+  Unchanged:
+    en: Nothing was renamed here.
+    zh-CN: 此处未重命名任何内容。
+    zh-HK: 此處未重新命名任何內容。
+    zh-TW: 此處未重新命名任何內容。
