@@ -13020,6 +13020,37 @@ mod tests {
         });
     }
 
+    /// New candidates decide what stays folded, so the lines of a fold they
+    /// drop or shorten show again while the other folds stay closed.
+    #[gpui::test]
+    fn folds_follow_their_candidates(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a\nb\nc\nd\ne\nf\ng\nh\ni\nj", window, cx);
+                let first = FoldRange::new(0, 3);
+                state.apply_highlighter_fold_candidates(vec![first, FoldRange::new(4, 9)], cx);
+                assert!(state.set_folded(0, true, cx));
+                assert!(state.set_folded(4, true, cx));
+                assert!(state.display_map.is_buffer_line_hidden(8));
+
+                let shorter = FoldRange::new(4, 7);
+                state.apply_highlighter_fold_candidates(vec![first, shorter], cx);
+                assert_eq!(state.display_map.folded_ranges(), &[first, shorter]);
+                assert!(state.display_map.is_buffer_line_hidden(6));
+                assert!(!state.display_map.is_buffer_line_hidden(8));
+
+                state.apply_highlighter_fold_candidates(vec![first], cx);
+                assert_eq!(state.display_map.folded_ranges(), &[first]);
+                assert!(state.display_map.is_buffer_line_hidden(1));
+                assert!(!state.display_map.is_buffer_line_hidden(6));
+            });
+        });
+    }
+
     #[gpui::test]
     fn initial_folds_can_be_replaced_or_cancelled_before_parsing(cx: &mut TestAppContext) {
         use crate::input::FoldRange;
