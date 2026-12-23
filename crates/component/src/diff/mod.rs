@@ -163,6 +163,7 @@ pub struct DiffAnnotation {
     id: ElementId,
     path: SharedString,
     position: Option<DiffLinePosition>,
+    full_width: bool,
 }
 
 impl DiffAnnotation {
@@ -172,6 +173,7 @@ impl DiffAnnotation {
             id: id.into(),
             path: position.path().clone(),
             position: Some(position),
+            full_width: false,
         }
     }
     /// Attaches content beneath the header of the file at `path`.
@@ -180,7 +182,20 @@ impl DiffAnnotation {
             id: id.into(),
             path: path.into(),
             position: None,
+            full_width: false,
         }
+    }
+    /// In split mode, spans both columns beneath the line's row instead of
+    /// only the column of its side, as for content about the change as a
+    /// whole rather than one side. Unified mode and file annotations always
+    /// span the full width.
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+    /// Whether [`Self::full_width`] was set.
+    pub fn is_full_width(&self) -> bool {
+        self.full_width
     }
     pub fn id(&self) -> &ElementId {
         &self.id
@@ -1178,12 +1193,22 @@ fn render_row(
             changed,
         } => {
             if code.mode == DiffMode::Split && !code.files[*file].is_single_column() {
-                h_flex()
+                // Full-width cards of either side go beneath both cells.
+                let sides = [
+                    (DiffSide::Original, *original),
+                    (DiffSide::Modified, *modified),
+                ];
+                let row_cards: Vec<AnyElement> = sides
+                    .into_iter()
+                    .filter_map(|(side, ix)| Some((side, ix?)))
+                    .flat_map(|(side, ix)| {
+                        line_annotations(*file, side, ix, Cards::FullWidth, &code, window, cx)
+                    })
+                    .collect();
+                let width = code.column_width + code.modified_width;
+                let cells = h_flex()
                     .items_stretch()
                     .w_full()
-                    .when_some(code.split_offset, |this, offset| {
-                        this.relative().left(offset)
-                    })
                     .child(render_cell(
                         *file,
                         DiffSide::Original,
@@ -1200,10 +1225,17 @@ fn render_row(
                         *modified,
                         *original,
                         *changed,
-                        code,
+                        code.clone(),
                         window,
                         cx,
-                    ))
+                    ));
+                v_flex()
+                    .w_full()
+                    .when_some(code.split_offset, |this, offset| {
+                        this.relative().left(offset)
+                    })
+                    .child(cells)
+                    .children(row_cards.into_iter().map(|card| div().w(width).child(card)))
                     .into_any_element()
             } else {
                 let (side, ix) = match (original, modified) {
@@ -1861,6 +1893,7 @@ fn render_unified_cell(
             file,
             side.other(),
             other_ix,
+            Cards::All,
             &code,
             window,
             cx,
@@ -2340,25 +2373,46 @@ fn line_extras(
                 .into_any_element(),
         );
     }
-    extras.extend(line_annotations(file, side, ix, code, window, cx));
+    // Two columns: full-width cards go beneath the row (`render_row`).
+    let cards = match code.mode == DiffMode::Split && !document.is_single_column() {
+        true => Cards::Column,
+        false => Cards::All,
+    };
+    extras.extend(line_annotations(file, side, ix, cards, code, window, cx));
     extras
+}
+
+/// Which of a line's annotation cards to render.
+#[derive(Clone, Copy, PartialEq)]
+enum Cards {
+    All,
+    /// Those in their side's column (split mode).
+    Column,
+    /// Those spanning both columns ([`DiffAnnotation::full_width`]).
+    FullWidth,
 }
 
 fn line_annotations(
     file: usize,
     side: DiffSide,
     ix: usize,
+    cards: Cards,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let position = code.position(file, side, ix);
-    let ixs = code
+    let mut ixs = code
         .annotations
         .lines
         .get(&position)
         .cloned()
         .unwrap_or_default();
+    ixs.retain(|ix| match cards {
+        Cards::All => true,
+        Cards::Column => !code.annotations.items[*ix].full_width,
+        Cards::FullWidth => code.annotations.items[*ix].full_width,
+    });
     annotation_elements(
         &ixs,
         code,
