@@ -338,8 +338,20 @@ fn extract_fold_ranges_in_rows(
     // A file can have thousands of top-level nodes, so seek the first one that can reach `rows`
     // rather than visit them all on every edit. The seek skips a node that ends at its point, and
     // one ending at the start of the row above `rows` still counts, hence two rows up.
-    let point = Point::new(rows.start().saturating_sub(2), 0);
-    let mut has_child = cursor.goto_first_child_for_point(point).is_some();
+    let row = rows.start().saturating_sub(2);
+    let mut rows_back = 0;
+    let mut has_child = loop {
+        let point = Point::new(row.saturating_sub(rows_back), 0);
+        if cursor.goto_first_child_for_point(point).is_some() {
+            break true;
+        }
+        // The seek also finds nothing if the point is in blank lines that end a hidden node, as
+        // between two Go functions. A seek from further up starts at an earlier child.
+        if rows_back >= row {
+            break cursor.goto_first_child();
+        }
+        rows_back = rows_back * 2 + 1;
+    };
     while has_child && cursor.node().start_position().row <= *rows.end() {
         if cursor.node().is_named() {
             collect(cursor.node(), text, &rows, &mut ranges);
@@ -512,6 +524,13 @@ mod tests {
         // The first section ends at row 3, column 0.
         let source = "# A\n\ntext\n# B\n\ntext\n";
         assert_eq!(fold_spans_at("markdown", source, 4), vec![(0, 3), (3, 6)]);
+    }
+
+    #[cfg(feature = "tree-sitter-go")]
+    #[test]
+    fn row_after_blank_lines_selects_the_node_that_covers_it() {
+        let source = "package p\n\n\n\nfunc f() {\n\tx()\n}\n";
+        assert_eq!(fold_spans_at("go", source, 4), vec![(4, 6)]);
     }
 
     // The first-parse timings, through the real editor: a harness rendering
