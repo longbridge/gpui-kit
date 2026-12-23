@@ -125,10 +125,11 @@ impl TimedSchedule {
 }
 impl Render for TimedSchedule {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .p_4()
-            .child(DatePicker::new(&self.date).number_of_months(2))
+        div().size_full().p_4().child(
+            DatePicker::new(&self.date)
+                .placeholder("Select dates")
+                .number_of_months(2),
+        )
     }
 }
 
@@ -293,4 +294,85 @@ fn range_picker_edits_dates_only(cx: &mut TestAppContext) {
             )]
         );
     });
+}
+
+#[gpui_kit::test]
+fn date_formatter_changes_only_the_displayed_value(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = common::open_window(cx, Some(size(px(800.), px(600.))), |window, cx| {
+        cx.new(|cx| {
+            let date = cx.new(|cx| {
+                let mut state = DatePickerState::new(window, cx)
+                    .time_precision(TimePrecision::Second)
+                    .date_format("%Y")
+                    .date_formatter(|value| {
+                        let DateTime::Single(Some(date)) = value else {
+                            panic!("expected a selected date");
+                        };
+                        date.strftime("%d at %H:%M").to_string()
+                    });
+                state.set_date_time(at("2026-09-15 08:45:12"), window, cx);
+                state
+            });
+            TimedSchedule::new(date, cx)
+        })
+    });
+    let id = view.read_with(cx, |view, _| ("date-picker", view.date.entity_id()));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(id).value(), Some("15 at 08:45"));
+        window.click(id, cx);
+        window.click("calendar-2026-09-16-0-2", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(id).value(), Some("16 at 08:45"));
+    })
+    .unwrap();
+    view.read_with(cx, |view, cx| {
+        let selected = DateTime::Single(Some(at("2026-09-16 08:45:12")));
+        assert_eq!(view.date.read(cx).date_time(), selected);
+        assert_eq!(view.changes, [selected]);
+    });
+}
+
+#[gpui_kit::test]
+fn date_formatter_receives_only_complete_ranges(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let start = Some(at("2026-09-15 09:00:00"));
+    let end = Some(at("2026-09-18 18:30:00"));
+    let range = DateTime::Range(start, end);
+    for (value, pattern, expected) in [
+        (DateTime::Range(None, None), None, None),
+        (DateTime::Range(start, None), None, Some("Select dates")),
+        (range, None, Some("15 09:00 to 18 18:30")),
+        (range, Some("%d"), Some("15 - 18")),
+    ] {
+        let (handle, view) = common::open_window(cx, None, |window, cx| {
+            cx.new(|cx| {
+                let date = cx.new(|cx| {
+                    let mut state = DatePickerState::range(window, cx).date_formatter(|value| {
+                        let DateTime::Range(Some(a), Some(b)) = value else {
+                            panic!("expected a complete range");
+                        };
+                        format!("{} to {}", a.strftime("%d %H:%M"), b.strftime("%d %H:%M"))
+                    });
+                    if let Some(pattern) = pattern {
+                        state = state.date_format(pattern);
+                    }
+                    state.set_date_time(value, window, cx);
+                    state
+                });
+                TimedSchedule::new(date, cx)
+            })
+        });
+        let id = view.read_with(cx, |view, _| ("date-picker", view.date.entity_id()));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(id).value(), expected);
+        })
+        .unwrap();
+    }
 }

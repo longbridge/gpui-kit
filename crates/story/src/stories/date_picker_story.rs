@@ -1,6 +1,6 @@
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Size, StyledExt, calendar,
-    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateRangePreset},
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateRangePreset, DateTime},
     time_field::{HourCycle, TimePrecision},
     v_flex,
 };
@@ -80,7 +80,21 @@ impl DatePickerStory {
             picker
         });
         let date_range_picker = cx.new(|cx| {
-            let mut picker = DatePickerState::new(window, cx);
+            let mut picker = DatePickerState::range(window, cx).date_formatter(|value| {
+                if let DateTime::Range(Some(start), Some(end)) = value
+                    && start.year() == end.year()
+                    && start.month() == end.month()
+                {
+                    format!(
+                        "{} to {}",
+                        start.strftime("%b %-d"),
+                        end.strftime("%-d, %Y")
+                    )
+                    .into()
+                } else {
+                    value.format("%b %-d, %Y").unwrap_or_default()
+                }
+            });
             picker.set_date((now, now + 4.days()), window, cx);
             picker
         });
@@ -271,7 +285,7 @@ impl Render for DatePickerStory {
             )
             .child(
                 section("Date range")
-                    .description("Two months with range presets.")
+                    .description("Two months with range presets and a compact range format.")
                     .w_128()
                     .child(
                         DatePicker::new(&self.date_range_picker)
