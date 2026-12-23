@@ -541,6 +541,9 @@ pub struct TableState<D: TableDelegate> {
     /// the scrollable list renders or, with frozen rows, when the header
     /// prepaints. The first prepainted body row then fills it.
     visible_body_cols: Option<VisibleBodyCols>,
+    /// The width of the scrollable columns' viewport that `fill` columns were
+    /// last fitted to.
+    fill_viewport_width: Pixels,
 
     _measure: Vec<Duration>,
     _load_more_task: Task<()>,
@@ -585,6 +588,7 @@ where
             visible_range: TableVisibleRange::default(),
             pending_scroll_to_col: None,
             visible_body_cols: None,
+            fill_viewport_width: px(0.),
             loop_selection: true,
             col_selectable: true,
             row_selectable: true,
@@ -1564,6 +1568,7 @@ where
     /// scrolled out of the header.
     fn apply_fill_columns(&mut self, cx: &mut Context<Self>) -> bool {
         let viewport_width = self.horizontal_scroll_handle.bounds().size.width;
+        self.fill_viewport_width = viewport_width;
         if viewport_width <= px(0.) {
             return false;
         }
@@ -2994,7 +2999,10 @@ where
 
         h_flex()
             .h_full()
-            .when(is_fill, |this| this.flex_1().min_w(min_width))
+            // The width is what the column adds to the header's content width.
+            // Without it that is the width of the title, which would hold the
+            // column wider than its `min_width`.
+            .when(is_fill, |this| this.flex_1().w(min_width).min_w(min_width))
             .when_some(self.delegate.th_bg(col_ix, cx), |header, background| {
                 header.bg(background)
             })
@@ -4254,8 +4262,6 @@ where
                 move |bounds, window, cx| {
                     let entity_id = state.entity_id();
                     let fill_changed = state.update(cx, |state, cx| {
-                        let width_changed =
-                            (state.bounds.size.width - bounds.size.width).abs() > px(0.01);
                         state.bounds = bounds;
                         let pending =
                             state.pending_scroll_to_row.is_some() && bounds.size.height > px(0.);
@@ -4265,7 +4271,9 @@ where
                         {
                             cx.notify();
                         }
-                        width_changed && state.apply_fill_columns(cx)
+                        state.fill_viewport_width
+                            != state.horizontal_scroll_handle.bounds().size.width
+                            && state.apply_fill_columns(cx)
                     });
                     if fill_changed {
                         window.on_next_frame(move |_, cx| cx.notify(entity_id));
@@ -5894,7 +5902,7 @@ mod tests {
                 vec![
                     column("name", 140.),
                     column("size", 80.),
-                    column("path", 100.).min_width(px(60.)),
+                    column("the path of the file in its project", 100.).min_width(px(60.)),
                 ],
                 [2],
             );
@@ -5914,7 +5922,8 @@ mod tests {
             resize(&table, 0, px(200.), cx);
             assert_eq!(widths(&table, cx), [200., 80., 320.]);
 
-            // `min_width` holds, in the frame the table narrows.
+            // `min_width` holds, in the frame the table narrows, also when the
+            // title is wider.
             set_width(&view, 300., cx);
             assert_eq!(widths(&table, cx), [200., 80., 60.]);
         }
@@ -6010,6 +6019,28 @@ mod tests {
             set_width(&view, 1400., cx);
             let widths = widths(&table, cx);
             assert_eq!((widths[0], widths[9]), (300., 300.));
+        }
+
+        #[gpui::test]
+        fn a_fill_column_takes_the_width_of_removed_fixed_columns(cx: &mut TestAppContext) {
+            // The header starts too narrow to render the fill column.
+            let mut columns = vec![column("pinned", 600.).fixed_left()];
+            columns.extend((0..6).map(|_| column("c", 100.)));
+            columns.push(column("path", 100.));
+            let delegate = FillDelegate::new(columns, [7]);
+            let (_, table, cx) = Harness::open(delegate, 900., |table| table, cx);
+            assert_eq!(widths(&table, cx)[7], 20.);
+
+            cx.update(|_, cx| {
+                table.update(cx, |table, cx| {
+                    table.delegate_mut().columns.remove(0);
+                    table.delegate_mut().fill = vec![6];
+                    table.refresh(cx);
+                    cx.notify();
+                })
+            });
+            // The frame `notify` asked for is enough.
+            assert_eq!(widths(&table, cx)[6], 300.);
         }
 
         #[gpui::test]
