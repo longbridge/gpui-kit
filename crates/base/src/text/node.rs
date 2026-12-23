@@ -1237,6 +1237,30 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
     *state = Arc::new(Mutex::new(fresh));
 }
 
+/// The length of the longest run of backticks in `code`.
+fn longest_backtick_run(code: &str) -> usize {
+    code.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// `code` between backticks: more of them than any run inside it, which would
+/// end the span early, and padded when it starts or ends with one.
+fn code_span(code: &str) -> String {
+    let delimiter = "`".repeat(longest_backtick_run(code) + 1);
+    let padding = if code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{delimiter}{padding}{code}{padding}{delimiter}")
+}
+
+/// `code` in a fenced block, with a fence longer than any run of backticks
+/// inside it.
+fn fenced_code(lang: &str, code: &str) -> String {
+    let fence = "`".repeat((longest_backtick_run(code) + 1).max(3));
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
 /// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
@@ -1250,7 +1274,7 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
 
     let mut out = text.to_string();
     if mark.code {
-        out = format!("`{}`", out);
+        out = code_span(&out);
     }
     if mark.italic {
         out = format!("*{}*", out);
@@ -2879,7 +2903,7 @@ impl CodeBlock {
         // Trim trailing newlines so the closing fence sits on its own line
         // directly after the last code line (no blank line before it).
         let code = code.trim_end_matches('\n');
-        format!("```{}\n{}\n```", lang, code)
+        fenced_code(&lang, code)
     }
 
     pub(super) fn text(&self) -> String {
@@ -3991,7 +4015,7 @@ impl Paragraph {
                         text = format!("~~{}~~", &text_node.text[range.clone()]);
                     }
                     if style.code {
-                        text = format!("`{}`", &text_node.text[range.clone()]);
+                        text = code_span(&text_node.text[range.clone()]);
                     }
                     if style.highlight.is_some() {
                         text = format!("=={}==", &text_node.text[range.clone()]);
@@ -4101,11 +4125,8 @@ impl BlockNode {
                 )
             }
             BlockNode::CodeBlock(code_block) => {
-                format!(
-                    "```{}\n{}\n```",
-                    code_block.lang.clone().unwrap_or_default(),
-                    code_block.code()
-                )
+                let lang = code_block.lang.clone().unwrap_or_default();
+                fenced_code(&lang, &code_block.code())
             }
             BlockNode::Table(table) => table.to_markdown(),
             BlockNode::Break { html, .. } => {
@@ -7673,6 +7694,34 @@ mod tests {
             block.selected_text(SelectionFormat::Source),
             format!("```\n{}\n```\n", code_trimmed)
         );
+    }
+
+    /// A fence or a code span must be longer than any run of backticks in the
+    /// code, or the code ends early where the copied Markdown is rendered.
+    #[test]
+    fn code_with_backticks_is_copied_as_the_same_code() {
+        let code = "Run it:\n\n```sh\nls\n```";
+        let block = selected_code_block(code, Some("md"));
+        let expected = format!("````md\n{code}\n````");
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            format!("{expected}\n")
+        );
+        assert_eq!(block.to_markdown(), expected);
+
+        let copied = |text: &str| {
+            let marks = [(0..text.len(), TextMark::default().code())];
+            reconstruct_markdown(text, &marks, 0..text.len())
+        };
+        assert_eq!(copied("a`b"), "``a`b``");
+        assert_eq!(copied("a``b`c"), "```a``b`c```");
+        assert_eq!(copied("`ls`"), "`` `ls` ``");
+
+        for source in [&expected, &copied("a`b"), &copied("`ls`")] {
+            let document =
+                crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(&document.to_markdown(), source);
+        }
     }
 
     #[test]
