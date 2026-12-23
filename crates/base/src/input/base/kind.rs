@@ -117,6 +117,31 @@ pub(crate) mod sealed {
             Self: InputModeKind,
         {
         }
+
+        /// Asks for the uses of the name at the caret when it changed.
+        fn sync_document_highlights(
+            _state: &mut InputBaseState<Self>,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<InputBaseState<Self>>,
+        ) where
+            Self: InputModeKind,
+        {
+        }
+
+        /// The uses of the name at the caret that reach the sorted, disjoint
+        /// `spans`, with the color of their outline. The spans are only computed
+        /// when there are any.
+        fn document_highlight_outlines(
+            _state: &InputBaseState<Self>,
+            _spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+            _window: &Window,
+            _cx: &gpui::App,
+        ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)>
+        where
+            Self: InputModeKind,
+        {
+            Vec::new()
+        }
     }
 }
 

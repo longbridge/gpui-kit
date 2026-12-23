@@ -157,6 +157,9 @@ impl EditorStory {
                 })
                 .default_value(EXAMPLE_CODE)
         });
+        editor_state.update(cx, |state, _| {
+            state.lsp_mut().document_highlight_provider = Some(Rc::new(StoryHighlights));
+        });
 
         // WASM ships without tree-sitter grammars, so it swaps in the `syntect`
         // adapter below. Native keeps the built-in tree-sitter highlighter,
@@ -589,6 +592,56 @@ impl CompletionProvider for StoryCompletions {
 
     fn is_completion_trigger(&self, _offset: usize, _new_text: &str, _cx: &mut App) -> bool {
         true
+    }
+}
+
+/// Finds every use of the word at the caret. The one after `let`, `mut` or
+/// `fn` is where the name is written.
+struct StoryHighlights;
+
+impl DocumentHighlightProvider for StoryHighlights {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::DocumentHighlight>>> {
+        // It answers on the main thread, so it leaves long texts alone.
+        const MAX_LEN: usize = 8 * 1024;
+        if text.len() > MAX_LEN {
+            return Task::ready(Ok(Vec::new()));
+        }
+
+        // `word_at` finds no word at the end of the text.
+        let name = text.word_at(offset.min(text.len().saturating_sub(1)));
+        let value = text.to_string();
+        let mut examined = 0;
+        let highlights = value
+            .match_indices(&name)
+            .filter_map(|(ix, name)| {
+                // Read a longer word once: it can contain the name many times.
+                if ix < examined {
+                    return None;
+                }
+                let range = text.word_range(ix)?;
+                examined = range.end;
+                (range.len() == name.len()).then_some(range)
+            })
+            .map(|range| {
+                let is_write = ["let ", "mut ", "fn "]
+                    .iter()
+                    .any(|keyword| value[..range.start].ends_with(keyword));
+                lsp_types::DocumentHighlight {
+                    range: lsp_types::Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: is_write.then_some(lsp_types::DocumentHighlightKind::WRITE),
+                }
+            })
+            .collect();
+        Task::ready(Ok(highlights))
     }
 }
 

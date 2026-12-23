@@ -241,6 +241,69 @@ editor.update(cx, |state, _| {
 
 浮层显示结果中的当前签名，无论参数标签是字符串还是偏移量，都会高亮当前参数；参数和签名的文档按 Markdown 绘制，与悬停提示相同。当前参数序号超出参数个数时不高亮任何参数。当结果包含多个签名时，参数提示打开期间按 ↑ / ↓ 可在签名之间切换，也可以使用 Alt+↑ / Alt+↓ 或浮层箭头触发的 `SignatureHelpPrevious` / `SignatureHelpNext` action。切换只在本地更新显示，不会重新请求 provider。
 
+## 高亮同名引用
+
+在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 用外框标出它们。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // 搜索长文本需要时间，因此不在主线程上进行。
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // 在文本末尾，取光标前的单词。
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // 更长的单词只读取一次：它可能多次包含该单词。
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。外框使用编辑器的前景色，类型为 `WRITE` 的范围更明显，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
+
+把光标移到另一处已标出的范围时，外框保持不变。移到别处或编辑文本会清除外框，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
+
+返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会标出任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。

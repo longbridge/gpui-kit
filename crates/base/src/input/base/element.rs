@@ -26,7 +26,7 @@ use crate::{
     input::{
         RopeExt as _,
         blink_cursor::CURSOR_WIDTH,
-        display_map::{FontSpan, LineLayout, WINDOWED_LINE_MIN_BYTES},
+        display_map::{FontSpan, InputLine, LineLayout, WINDOWED_LINE_MIN_BYTES},
         long_lines::window_columns,
     },
 };
@@ -261,6 +261,8 @@ const WRAP_BUDGET: Duration = Duration::from_millis(4);
 thread_local! {
     /// Replaces [`WRAP_BUDGET`] in tests; zero wraps one line off screen per frame.
     static TEST_WRAP_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// How many rows [`TextElement::layout_ranges_corners`] went over.
+    static WALKED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn wrap_budget() -> Duration {
@@ -1816,15 +1818,26 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         range: &Range<usize>,
         last_layout: &LastLayout,
     ) -> Option<Vec<Corners<Point<Pixels>>>> {
-        let range = range.start.max(last_layout.visible_range_offset.start)
-            ..range.end.min(last_layout.visible_range_offset.end);
-        if range.is_empty() {
-            return None;
-        }
+        let ranges = std::slice::from_ref(range);
+        let corners = Self::layout_ranges_corners(ranges, last_layout, |row, range| {
+            (row.x_for_index(range.start), row.x_for_index(range.end))
+        });
+        corners.into_iter().next().filter(|rows| !rows.is_empty())
+    }
 
+    /// The corners of each of the sorted, disjoint `ranges`, in one walk over the rows.
+    /// `edges` finds the left and right of a part of a row.
+    fn layout_ranges_corners(
+        ranges: &[Range<usize>],
+        last_layout: &LastLayout,
+        edges: impl Fn(&InputLine, Range<usize>) -> (Pixels, Pixels),
+    ) -> Vec<Vec<Corners<Point<Pixels>>>> {
+        let visible = &last_layout.visible_range_offset;
+        let mut corners = vec![Vec::new(); ranges.len()];
+        // The first range that does not end above the row.
+        let mut next = ranges.partition_point(|range| range.end <= visible.start);
         let mut y = last_layout.visible_top;
-        let mut corners = Vec::new();
-        for (ix, (&line_offset, line)) in last_layout
+        'lines: for (ix, (&line_offset, line)) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
@@ -1834,28 +1847,42 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             y += spacer_above;
             let mut offset = line_offset;
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
+                if next == ranges.len() {
+                    break 'lines;
+                }
+                #[cfg(test)]
+                WALKED_ROWS.with(|count| count.set(count.get() + 1));
+
                 let end = offset + shaped.len;
-                let start_ix = range.start.max(offset);
-                let end_ix = range.end.min(end);
                 let is_last = row + 1 == line.wrapped_lines.len();
-                // A selected newline has a one-space cell, including empty lines.
-                // A wrap boundary is not a newline and must not get such a cell.
-                let newline = is_last && range.start <= end && range.end > end;
-                if start_ix < end_ix || newline {
-                    let row_x = line.row_x(row, last_layout.content_width);
-                    let left = row_x + shaped.x_for_index(start_ix.min(end) - offset);
-                    let right = row_x
-                        + if newline {
-                            shaped.width + last_layout.space_width
-                        } else {
-                            shaped.x_for_index(end_ix - offset)
-                        };
-                    corners.push(Corners {
-                        top_left: point(left, y),
-                        top_right: point(right, y),
-                        bottom_left: point(left, y + last_layout.line_height),
-                        bottom_right: point(right, y + last_layout.line_height),
-                    });
+                while let Some(range) = ranges.get(next).filter(|range| range.start <= end) {
+                    let range = range.start.max(visible.start)..range.end.min(visible.end);
+                    let start_ix = range.start.max(offset);
+                    let end_ix = range.end.min(end);
+                    // A selected newline has a one-space cell, including empty lines.
+                    // A wrap boundary is not a newline and must not get such a cell.
+                    let newline = is_last && range.start <= end && range.end > end;
+                    if start_ix < end_ix || newline {
+                        let row_x = line.row_x(row, last_layout.content_width);
+                        let (left, right) = edges(shaped, start_ix - offset..end_ix - offset);
+                        let left = row_x + left;
+                        let right = row_x
+                            + if newline {
+                                shaped.width + last_layout.space_width
+                            } else {
+                                right
+                            };
+                        corners[next].push(Corners {
+                            top_left: point(left, y),
+                            top_right: point(right, y),
+                            bottom_left: point(left, y + last_layout.line_height),
+                            bottom_right: point(right, y + last_layout.line_height),
+                        });
+                    }
+                    if range.end > end {
+                        break;
+                    }
+                    next += 1;
                 }
                 offset = end;
                 y += last_layout.line_height;
@@ -1867,7 +1894,58 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             }
             y += spacer_below;
         }
-        (!corners.is_empty()).then_some(corners)
+        corners
+    }
+
+    /// The buffer spans that have glyphs inside `content_mask`, in text order.
+    ///
+    /// A long line is one visible line, but most of it can be out of view.
+    fn spans_in_view(
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+        content_mask: Bounds<Pixels>,
+    ) -> Vec<Range<usize>> {
+        // Wider by more than a character, so that one cut by an edge counts.
+        let origin_x = bounds.left() + last_layout.text_origin_x;
+        let left = content_mask.left() - origin_x - last_layout.line_height;
+        let right = content_mask.right() - origin_x + last_layout.line_height;
+        let mut spans = Vec::new();
+        for (&line_offset, line) in last_layout
+            .visible_line_byte_offsets
+            .iter()
+            .zip(last_layout.lines.iter())
+        {
+            let mut offset = line_offset;
+            for (ix, row) in line.wrapped_lines.iter().enumerate() {
+                let x = line.row_x(ix, last_layout.content_width);
+                let ranges = row.shaped_ranges_within(left - x..right - x).into_iter();
+                spans.extend(ranges.map(|range| offset + range.start..offset + range.end));
+                offset += row.len;
+            }
+        }
+        spans
+    }
+
+    /// The corners and the color of the document highlights in view.
+    fn layout_document_highlights(
+        state: &InputBaseState<M>,
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+        content_mask: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(Vec<Corners<Point<Pixels>>>, Hsla)> {
+        let spans = || Self::spans_in_view(last_layout, bounds, content_mask);
+        let (ranges, colors): (Vec<_>, Vec<_>) =
+            M::document_highlight_outlines(state, spans, window, cx)
+                .into_iter()
+                .unzip();
+        // An inlay hint beside a name is not a part of it.
+        Self::layout_ranges_corners(&ranges, last_layout, InputLine::x_range_for_chars)
+            .into_iter()
+            .zip(colors)
+            .filter(|(corners, _)| !corners.is_empty())
+            .collect()
     }
 
     fn layout_range_decorations(
@@ -1896,6 +1974,35 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 visible_spans.push(offset..end);
             }
         }
+        let mut push_frame = |corners: &[Corners<Point<Pixels>>], color| {
+            let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
+            let corners = pad_frame_corners(corners, px(1.));
+            let points = frame_outline_points(&corners)
+                .into_iter()
+                .map(|point| origin + point)
+                .collect::<Vec<_>>();
+            let (stroke_width, points) = snap_frame_outline(&points, px(1.), window.scale_factor());
+            let points = clamp_frame_to_content_mask(points, stroke_width, content_mask);
+            let Some(first) = points.first().copied() else {
+                return;
+            };
+            let mut builder = gpui::PathBuilder::stroke(stroke_width);
+            builder.move_to(first);
+            for point in points.iter().skip(1) {
+                builder.line_to(*point);
+            }
+            builder.close();
+            if let Ok(path) = builder.build() {
+                frames.push((path, color));
+            }
+        };
+
+        let highlights =
+            Self::layout_document_highlights(state, last_layout, bounds, content_mask, window, cx);
+        for (corners, color) in highlights {
+            push_frame(&corners, color);
+        }
+
         for decoration in state.extras.range_decorations(&visible_spans) {
             match decoration.style() {
                 RangeDecorationStyle::Fill => {
@@ -1910,30 +2017,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
                 RangeDecorationStyle::Frame => {
                     let color = decoration.color().unwrap_or(state.editor_style.foreground);
-                    let Some(corners) = Self::layout_range_corners(decoration.range(), last_layout)
-                    else {
-                        continue;
-                    };
-                    let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
-                    let corners = pad_frame_corners(&corners, px(1.));
-                    let points = frame_outline_points(&corners)
-                        .into_iter()
-                        .map(|point| origin + point)
-                        .collect::<Vec<_>>();
-                    let (stroke_width, points) =
-                        snap_frame_outline(&points, px(1.), window.scale_factor());
-                    let points = clamp_frame_to_content_mask(points, stroke_width, content_mask);
-                    let Some(first) = points.first().copied() else {
-                        continue;
-                    };
-                    let mut builder = gpui::PathBuilder::stroke(stroke_width);
-                    builder.move_to(first);
-                    for point in points.iter().skip(1) {
-                        builder.line_to(*point);
-                    }
-                    builder.close();
-                    if let Ok(path) = builder.build() {
-                        frames.push((path, color));
+                    if let Some(corners) =
+                        Self::layout_range_corners(decoration.range(), last_layout)
+                    {
+                        push_frame(&corners, color);
                     }
                 }
             }
@@ -3216,7 +3303,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         runs: &[TextRun],
         window: &mut Window,
     ) -> Vec<LineLayout> {
-        use crate::input::display_map::{InlineFragment, InputLine};
+        use crate::input::display_map::InlineFragment;
         let spans = state.token_spans();
         let cache = state
             .token_layout_cache
@@ -3526,7 +3613,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return vec![line_layout];
         }
 
-        use crate::input::display_map::{InlineFragment, InputLine};
+        use crate::input::display_map::InlineFragment;
 
         let mut lines = Vec::with_capacity(last_layout.visible_buffer_lines.len());
         // run_offset tracks position in the runs vec coordinate space (only visible line bytes).
@@ -3739,8 +3826,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         whitespace_indicators: Option<WhitespaceIndicators>,
         window: &mut Window,
     ) -> Option<LineLayout> {
-        use crate::input::display_map::InputLine;
-
         let slice = display_text.slice_line(line.buffer_line);
         if slice.len() < WINDOWED_LINE_MIN_BYTES {
             return None;
@@ -4172,11 +4257,21 @@ fn snap_frame_outline(
     )
 }
 
+/// Keep the sides of a frame partly in view inside `content_mask`.
+///
+/// A frame wholly beside it has no points: its two sides would meet at the edge
+/// and paint a line there.
 fn clamp_frame_to_content_mask(
     points: Vec<Point<Pixels>>,
     stroke_width: Pixels,
     content_mask: Bounds<Pixels>,
 ) -> Vec<Point<Pixels>> {
+    if points.iter().all(|p| p.x <= content_mask.left())
+        || points.iter().all(|p| p.x >= content_mask.right())
+    {
+        return Vec::new();
+    }
+
     let half_width = stroke_width / 2.;
     let min_x = content_mask.left() + half_width;
     let max_x = (content_mask.right() - half_width).max(min_x);
@@ -4315,6 +4410,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.sync_font_spans(cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
+            M::sync_document_highlights(state, window, cx);
             state.release_interrupted_scroll();
             if cx.reduce_motion() {
                 state.overscroll.reset();
@@ -9841,6 +9937,220 @@ mod tests {
         });
     }
 
+    /// Answers with every `name` in the text.
+    struct Names;
+
+    impl crate::input::DocumentHighlightProvider for Names {
+        fn document_highlights(
+            &self,
+            text: &Rope,
+            _: usize,
+            _: &mut Window,
+            _: &mut App,
+        ) -> gpui::Task<anyhow::Result<Vec<lsp_types::DocumentHighlight>>> {
+            let position = |ix: usize| text.offset_to_position(ix);
+            let highlights = text
+                .to_string()
+                .match_indices("name")
+                .map(|(ix, name)| lsp_types::DocumentHighlight {
+                    range: lsp_types::Range::new(position(ix), position(ix + name.len())),
+                    kind: None,
+                })
+                .collect();
+            gpui::Task::ready(Ok(highlights))
+        }
+    }
+
+    /// An editor with focus and the answer of [`Names`].
+    fn document_highlight_editor(
+        cx: &mut TestAppContext,
+        text: String,
+        wrap: bool,
+    ) -> (Entity<EditorState>, VisualTestContext) {
+        let (editor, window) = decoration_editor(cx, "", wrap);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            editor.update(cx, |state, cx| {
+                let mut long_lines = state.long_lines.borrow_mut();
+                long_lines.forced_advance = Some(px(8.));
+                long_lines.trust_shaped_windows = true;
+                drop(long_lines);
+                state.set_value(text, window, cx);
+                state.lsp_mut().document_highlight_provider = Some(Rc::new(Names));
+                state.focus(window, cx);
+            });
+        });
+        // The first frame after the window is active asks.
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    /// How many rows the layout of the highlights goes over. Of the names on
+    /// shaped rows, those in view sideways have to be painted, and no other.
+    fn rows_walked_for_document_highlights(
+        editor: &Entity<EditorState>,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let state = editor.read(cx);
+            let layout = state.last_layout.as_ref().unwrap();
+            let view = state.input_bounds;
+            let mut bounds = view;
+            bounds.origin.x += state.scroll_offset().x;
+
+            let origin_x = bounds.left() + layout.text_origin_x;
+            let text = state.text.to_string();
+            let in_view = text.match_indices("name").filter(|(ix, name)| {
+                let range = *ix..ix + name.len();
+                TextElement::<EditorMode>::layout_range_corners(&range, layout).is_some_and(
+                    |rows| {
+                        // A frame is a pixel wider than its name on each side, and
+                        // a row that is not shaped has no width.
+                        let left = origin_x + rows[0].top_left.x - px(1.);
+                        let right = origin_x + rows[0].top_right.x + px(1.);
+                        right - left > px(2.) && left < view.right() && right > view.left()
+                    },
+                )
+            });
+            let in_view = in_view.count();
+
+            // Those in the margin of each side are placed, and then not painted.
+            let placed = TextElement::<EditorMode>::layout_document_highlights(
+                state, layout, &bounds, view, window, cx,
+            );
+            assert!(placed.len() <= in_view + 2, "{} of {in_view}", placed.len());
+
+            WALKED_ROWS.set(0);
+            let (_, painted) = TextElement::new(editor.clone())
+                .layout_range_decorations(layout, &bounds, window, view, cx);
+            assert!(!painted.is_empty());
+            assert_eq!(painted.len(), in_view);
+            WALKED_ROWS.get()
+        })
+    }
+
+    #[gpui::test]
+    fn document_highlights_outside_the_visible_lines_get_no_layout(cx: &mut TestAppContext) {
+        let (editor, mut cx) = document_highlight_editor(cx, "name\n".repeat(10_000), false);
+        for fold in [false, true] {
+            if fold {
+                // Its lines are between two visible ones, but not visible.
+                editor.update(&mut cx, |state, cx| {
+                    state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 9_000)], cx);
+                    assert!(state.set_folded(1, true, cx));
+                });
+            }
+            let walked = rows_walked_for_document_highlights(&editor, &mut cx);
+            let lines = editor.read_with(&cx, |state, _| {
+                state.last_layout.as_ref().unwrap().lines.len()
+            });
+            assert!(lines < 100, "{lines} lines");
+            // One name in each visible line, all of them in one walk.
+            assert_eq!(walked, lines);
+        }
+    }
+
+    #[gpui::test]
+    fn document_highlights_out_of_view_in_a_long_line_get_no_layout(cx: &mut TestAppContext) {
+        let names = "name ".repeat(1_000);
+        for (text, wrap, scroll) in [
+            // Some 50 names in view, below a hundred rows.
+            (names.clone(), true, point(px(0.), px(-2_000.))),
+            // Shaped around the view.
+            (names.clone(), false, point(px(-2_000.), px(0.))),
+            // A tab is not one cell wide, so its line is shaped whole.
+            (names + "\t", false, point(px(-2_000.), px(0.))),
+        ] {
+            let (editor, mut cx) = document_highlight_editor(cx, text, wrap);
+            editor.update(&mut cx, |state, cx| state.set_scroll_offset(scroll, cx));
+            let walked = rows_walked_for_document_highlights(&editor, &mut cx);
+            editor.read_with(&cx, |state, _| {
+                assert_eq!(state.scroll_offset(), scroll);
+                let rows = &state.last_layout.as_ref().unwrap().lines[0].wrapped_lines;
+                // One walk, which ends at the last name in view.
+                let most = if wrap { rows.len() - 1 } else { 1 };
+                assert!(walked <= most, "{walked} of {} rows", rows.len());
+            });
+        }
+    }
+
+    /// Two hints right beside the name in `f(name)`, one on each side of it.
+    struct HintsBesideName;
+
+    impl crate::input::InlayHintProvider for HintsBesideName {
+        fn inlay_hints(
+            &self,
+            _: &Rope,
+            _: Range<usize>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> gpui::Task<anyhow::Result<Vec<lsp_types::InlayHint>>> {
+            let hint = |column, label: &str, kind| lsp_types::InlayHint {
+                position: lsp_types::Position::new(0, column),
+                label: lsp_types::InlayHintLabel::String(label.into()),
+                kind,
+                text_edits: None,
+                tooltip: None,
+                padding_left: None,
+                padding_right: None,
+                data: None,
+            };
+            gpui::Task::ready(Ok(vec![
+                hint(2, "'a ", None),
+                hint(6, "last:", Some(lsp_types::InlayHintKind::PARAMETER)),
+            ]))
+        }
+    }
+
+    #[gpui::test]
+    fn document_highlights_leave_out_the_hints_beside_a_name(cx: &mut TestAppContext) {
+        let (editor, mut cx) = document_highlight_editor(cx, "f(name)".into(), false);
+        // The left edge and the width of the only outline.
+        let outline = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(window.rendered_scene().paths.len(), 1);
+                let state = editor.read(cx);
+                let (layout, bounds) = (state.last_layout.as_ref().unwrap(), state.input_bounds);
+                let outlines = TextElement::<EditorMode>::layout_document_highlights(
+                    state, layout, &bounds, bounds, window, cx,
+                );
+                let [(corners, _)] = &outlines[..] else {
+                    panic!("{} outlines", outlines.len());
+                };
+                let (left, right) = (corners[0].top_left.x, corners[0].top_right.x);
+                (left, right - left)
+            })
+        };
+        let (left, width) = outline(&mut cx);
+
+        editor.update(&mut cx, |state, cx| {
+            state.lsp_mut().inlay_hint_provider = Some(Rc::new(HintsBesideName));
+            state.refresh(cx);
+        });
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        let (moved, same_width) = outline(&mut cx);
+        assert!(moved > left);
+        assert!((same_width - width).abs() < px(0.01), "{same_width}");
+
+        // Away from the name, its outline is no longer painted.
+        editor.update(&mut cx, |state, cx| state.set_selected_range(1..1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.rendered_scene().paths.is_empty());
+        });
+    }
+
     #[gpui::test]
     fn geometric_decorations_use_shaped_wrap_boundaries_and_newline_cells(cx: &mut TestAppContext) {
         let text = "    héllo world héllo world héllo world héllo world\n\nlast";
@@ -10575,7 +10885,7 @@ mod tests {
         let mask = Bounds::new(point(px(10.), px(0.)), size(px(10.), px(20.)));
 
         assert_eq!(
-            clamp_frame_to_content_mask(points, px(1.), mask),
+            clamp_frame_to_content_mask(points.clone(), px(1.), mask),
             vec![
                 point(px(10.5), px(2.5)),
                 point(px(19.5), px(2.5)),
@@ -10584,6 +10894,12 @@ mod tests {
                 point(px(10.5), px(2.5)),
             ]
         );
+
+        // Wholly beside the mask, both edges would meet in one line inside it.
+        for offset in [px(-11.), px(11.)] {
+            let points = points.iter().map(|p| point(p.x + offset, p.y)).collect();
+            assert!(clamp_frame_to_content_mask(points, px(1.), mask).is_empty());
+        }
     }
 
     #[test]
