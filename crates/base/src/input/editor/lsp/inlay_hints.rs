@@ -179,6 +179,7 @@ impl Lsp {
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) {
         let Some(provider) = self.inlay_hint_provider.as_ref() else {
+            self._inlay_hint_task = Task::ready(());
             return;
         };
 
