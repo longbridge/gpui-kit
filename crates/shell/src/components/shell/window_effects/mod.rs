@@ -11,7 +11,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_component::{
     Placement, WindowExt as _,
-    button::Button,
+    button::{Button, ButtonVariant},
     dialog::DialogButtonProps,
     notification::{Notification, NotificationType},
 };
@@ -38,6 +38,7 @@ enum Op {
     Kind(NotificationType),
     Autohide(bool),
     ShowCancel(bool),
+    OkVariant(ButtonVariant),
     OnOk(ComponentArgument),
     OnCancel(ComponentArgument),
     OnClose(ComponentArgument),
@@ -309,6 +310,17 @@ impl ComponentMaterializer for Materializer {
                                         })
                                         .last()
                                         .unwrap_or(false);
+                                    let ok_variant = operations
+                                        .iter()
+                                        .filter_map(|op| {
+                                            if let Op::OkVariant(value) = op {
+                                                Some(*value)
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .last()
+                                        .unwrap_or(ButtonVariant::Primary);
                                     window.open_alert_dialog(cx, move |mut alert, _, _| {
                                         if let Some(title) = title.clone() {
                                             alert = alert.title(title);
@@ -323,6 +335,7 @@ impl ComponentMaterializer for Materializer {
                                             .button_props(
                                                 DialogButtonProps::default()
                                                     .show_cancel(show_cancel)
+                                                    .ok_variant(ok_variant)
                                                     .on_ok(move |_, window, cx| {
                                                         invoke(
                                                             &ok,
@@ -601,6 +614,28 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     }
                     _ => Err("show_cancel(value) expects boolean".into()),
                 },
+            ),
+            MethodDescriptor::new(
+                "ok_variant",
+                vec![ArgumentDescriptor::new(
+                    "variant",
+                    ArgumentSchema::Enum(&["primary", "secondary", "danger", "warning"]),
+                )],
+                |args| match args {
+                    [ComponentArgument::Enum(value)] => match value.as_str() {
+                        "primary" => Ok(ButtonVariant::Primary),
+                        "secondary" => Ok(ButtonVariant::Secondary),
+                        "danger" => Ok(ButtonVariant::Danger),
+                        "warning" => Ok(ButtonVariant::Warning),
+                        _ => Err(format!("unsupported AlertDialog ok_variant `{value}`")),
+                    }
+                    .map(Op::OkVariant)
+                    .map(ComponentPayload::new),
+                    _ => Err("ok_variant(variant) expects a variant literal".into()),
+                },
+            )
+            .with_documentation(
+                "Sets the variant of the OK button; only the default `primary` one takes focus over Cancel.",
             ),
             callback_method("on_ok", Op::OnOk),
             callback_method("on_cancel", Op::OnCancel),

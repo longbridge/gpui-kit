@@ -6,8 +6,8 @@ extern crate gpui_fast as gpui;
 mod window_effects;
 
 use gpui::{
-    AppContext as _, Modifiers, ParentElement as _, Styled as _, TestAppContext, VisualTestContext,
-    point, px,
+    AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ParentElement as _,
+    Styled as _, TestAppContext, VisualTestContext, point, px,
 };
 use gpui_component::{Root, WindowExt as _};
 use std::{
@@ -289,6 +289,57 @@ export default class App extends View {
     });
     let reopened = context.update(|_, cx| view.read(cx).snapshot().unwrap().debug_tree());
     assert!(reopened.contains("Errors:2"), "{reopened}");
+}
+
+/// Enter runs a primary OK button, while a danger one leaves it to Cancel.
+#[gpui::test]
+fn alert_dialog_ok_variant_decides_what_enter_runs(cx: &mut TestAppContext) {
+    for (variant, expected) in [
+        ("", "Result:ok"),
+        (r#".ok_variant("primary")"#, "Result:ok"),
+        (r#".ok_variant("danger")"#, "Result:cancel"),
+        (
+            r#".ok_variant("danger").ok_variant("primary")"#,
+            "Result:ok",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ View, div }} from "gpui-kit";
+import {{ AlertDialog }} from "gpui-component";
+export default class App extends View {{
+ init() {{ this.result = "none"; }}
+ render() {{ return div().v_flex()
+  .child(new AlertDialog("alert", "Open alert", (_message, _cx) => {{}}).w(180).title("Continue?").show_cancel(true){variant}
+   .on_ok(cx => {{ this.result = "ok"; cx.notify(); }})
+   .on_cancel(cx => {{ this.result = "cancel"; cx.notify(); }}))
+  .child(`Result:${{this.result}}`); }}
+}}"#
+        );
+        let (mut context, view, _app) = mount_isolated(cx, &source);
+        let draw = |context: &mut VisualTestContext| {
+            for _ in 0..2 {
+                context.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx)
+                });
+            }
+        };
+        draw(&mut context);
+        context.simulate_click(point(px(80.), px(16.)), Modifiers::default());
+        draw(&mut context);
+        context.update(|window, cx| assert!(window.has_active_dialog(cx)));
+
+        let keystroke = Keystroke::parse("enter").unwrap();
+        context.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        context.simulate_event(KeyUpEvent { keystroke });
+        draw(&mut context);
+        let tree = context.update(|_, cx| view.read(cx).snapshot().unwrap().debug_tree());
+        assert!(tree.contains(expected), "{variant}: {tree}");
+    }
 }
 
 #[gpui::test]

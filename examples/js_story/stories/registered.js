@@ -2483,7 +2483,8 @@ export function registeredExamples(surface, cx) {
             new AlertDialog("alert-discard", "Discard changes", (_message, _cx) => {})
               .title("Discard changes?")
               .description("Unsaved changes will be lost.")
-              .show_cancel(true),
+              .show_cancel(true)
+              .ok_variant("danger"),
           ),
         },
       ];
