@@ -523,6 +523,9 @@ where
             return;
         }
 
+        if self.state.open {
+            cx.emit(ComboboxEvent::Confirm(self.selected_values()));
+        }
         self.set_open(false, cx);
         cx.notify();
     }
@@ -1984,6 +1987,44 @@ mod tests {
                 "dismissing from outside the trigger emits Confirm",
             );
         });
+    }
+
+    /// Moving the focus away closes the popup, and closing confirms.
+    #[gpui::test]
+    fn test_combo_box_confirms_when_it_closes_on_blur(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["React", "Vue", "Angular"]);
+            cx.new(|cx| {
+                ComboboxState::new(items, vec![IndexPath::new(1)], window, cx).multiple(true)
+            })
+        });
+        let confirmed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let confirmed = confirmed.clone();
+            cx.subscribe(
+                &state,
+                move |_, event: &ComboboxEvent<SearchableVec<&'static str>>, _| {
+                    if let ComboboxEvent::Confirm(values) = event {
+                        confirmed.borrow_mut().push(values.clone());
+                    }
+                },
+            )
+        });
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(true, cx);
+                state.on_blur(window, cx);
+                assert!(!state.state.open);
+            });
+        });
+        assert_eq!(*confirmed.borrow(), [vec!["Vue"]]);
+
+        // Leaving a closed combobox closes nothing.
+        cx.update(|window, cx| state.update(cx, |state, cx| state.on_blur(window, cx)));
+        assert_eq!(confirmed.borrow().len(), 1);
     }
 
     use gpui::{AnyElement, App, IntoElement, Render, Window, div, prelude::*};
