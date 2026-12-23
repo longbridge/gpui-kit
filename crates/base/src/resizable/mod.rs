@@ -221,6 +221,8 @@ impl ResizableState {
         if panels_count < self.panels.len() {
             self.panels.truncate(panels_count);
             self.sizes.truncate(panels_count);
+            // The divider being dragged may have gone with its panel.
+            self.resizing_panel_ix = self.resizing_panel_ix.filter(|ix| *ix < panels_count);
             changed = true;
         }
 
@@ -1590,6 +1592,55 @@ mod tests {
 
         state.update(cx, |state, _| state.clear());
         assert!(!state.read_with(cx, |state, _| state.is_resizing()));
+    }
+
+    /// Panels that go away while a divider is dragged, such as a pane that
+    /// closes itself, take the drag of their divider with them.
+    #[gpui::test]
+    fn removing_panels_mid_drag_stops_resizing(cx: &mut TestAppContext) {
+        struct Panels(usize);
+
+        impl Render for Panels {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(400.))
+                    .h(px(100.))
+                    .child(h_resizable("panels").children((0..self.0).map(|ix| {
+                        resizable_panel().child(
+                            div()
+                                .size_full()
+                                .debug_selector(move || format!("panel-{ix}")),
+                        )
+                    })))
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, _| Panels(3));
+        redraw(cx);
+        redraw(cx);
+        let edge = cx.debug_bounds("panel-2").unwrap().left();
+        let at = |x| point(x, px(50.));
+        cx.simulate_mouse_down(at(edge - px(2.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            at(edge + px(10.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        redraw(cx);
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+
+        view.update(cx, |view, cx| {
+            view.0 = 1;
+            cx.notify();
+        });
+        redraw(cx);
+        cx.simulate_mouse_move(
+            at(edge + px(20.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        redraw(cx);
+        assert_eq!(cx.debug_bounds("panel-0").unwrap().size.width, px(400.));
     }
 
     #[gpui::test]
