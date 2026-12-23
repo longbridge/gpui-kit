@@ -2,7 +2,7 @@ use super::CONTENT_CONTEXT;
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
-use std::{rc::Rc, sync::LazyLock, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
@@ -387,6 +387,9 @@ pub struct Dialog {
     /// Set by the window dialog layer. After an alert is built, it remains only
     /// when the default footer should open with OK focused instead of Cancel.
     pub(crate) default_button_focus: Option<DefaultButtonFocus>,
+    /// Shared with the window dialog layer: set until the initial focus has
+    /// settled.
+    pub(crate) initial_focus_pending: Rc<Cell<bool>>,
 
     /// This will be change when open the dialog, the focus handle is create when open the dialog.
     pub(crate) focus_handle: FocusHandle,
@@ -458,6 +461,7 @@ impl Dialog {
             selection_scope: TextSelectionScopeId::default(),
             button_props: DialogButtonProps::default(),
             default_button_focus: None,
+            initial_focus_pending: Rc::default(),
             motion: None,
             id: 0,
         }
@@ -737,6 +741,7 @@ impl RenderOnce for Dialog {
         let selection_scope = self.selection_scope;
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
+        let initial_focus_pending = self.initial_focus_pending.clone();
         let on_cancel = self.button_props.cancel_handler();
 
         let window_paddings = crate::window_border::window_paddings(window);
@@ -847,7 +852,12 @@ impl RenderOnce for Dialog {
                                         .window_control_area(WindowControlArea::Drag),
                                 )
                             })
-                            .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))
+                            // Until the initial focus settles, Enter reaches the
+                            // host instead of the button it will focus, and the
+                            // user has not seen the dialog yet.
+                            .on_ok(move |event, window, cx| {
+                                !closing && !initial_focus_pending.get() && on_ok(event, window, cx)
+                            })
                             .on_cancel(move |event, window, cx| {
                                 !closing && on_cancel(event, window, cx)
                             })
@@ -2576,6 +2586,45 @@ pub(crate) mod tests {
         cx.simulate_event(down(true));
         cx.simulate_event(up());
         assert_eq!(confirmed.get(), 1, "a fresh press confirms once");
+    }
+
+    /// An Enter that arrives before the dialog's first frame settles focus must
+    /// not confirm a dialog the user has not seen, whatever its OK variant.
+    #[gpui::test]
+    fn enter_before_the_first_frame_does_not_confirm(cx: &mut TestAppContext) {
+        for (variant, expected) in [
+            (ButtonVariant::Danger, (0, 1)),
+            (ButtonVariant::Primary, (1, 0)),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let (ok, cancel) = (counts.clone(), counts.clone());
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (ok.clone(), cancel.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(variant)
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                });
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            });
+            assert_eq!(counts.get(), (0, 0), "{variant:?} before the first frame");
+            assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(counts.get(), expected, "{variant:?} once drawn");
+        }
     }
 
     /// Changing the OK variant while the alert is open keeps the focused
