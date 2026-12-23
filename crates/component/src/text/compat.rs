@@ -117,7 +117,8 @@ impl TextView {
     ///
     /// Used for both rendering and intrinsic-size measurement. The returned source
     /// is authoritative: pending or failed loads never fall back to the document URL.
-    /// Without this override, images use Base's default URI and data URL handling.
+    /// Return the URL unchanged, `uri.clone().into()`, to keep Base's default URI and
+    /// data URL handling for that image.
     pub fn image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
