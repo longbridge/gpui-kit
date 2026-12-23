@@ -979,6 +979,9 @@ where
         if let Some((row_ix, col_ix)) = self.selected_cell() {
             let col_ix = self.nearest_selectable_col(col_ix, false).unwrap_or(col_ix);
             self.extend_cells(row_ix, col_ix, cx);
+        } else {
+            // Rows do not extend to the side.
+            cx.propagate();
         }
     }
 
@@ -991,6 +994,9 @@ where
         if let Some((row_ix, col_ix)) = self.selected_cell() {
             let col_ix = self.nearest_selectable_col(col_ix, true).unwrap_or(col_ix);
             self.extend_cells(row_ix, col_ix, cx);
+        } else {
+            // Rows do not extend to the side.
+            cx.propagate();
         }
     }
 
@@ -6410,6 +6416,26 @@ mod tests {
             cx.simulate_keystrokes("shift-down shift-right");
             check(cx, &table, 2..3, 2..3, (2, 2));
             assert_eq!(changes.get(), 0);
+        }
+
+        #[gpui::test]
+        fn shift_to_the_side_goes_on_while_no_cell_is_selected(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let passed_on = Rc::new(Cell::new(0));
+            cx.update(|_, cx| {
+                let passed_on = passed_on.clone();
+                cx.on_action(move |_: &ExtendSelectionRight, _| passed_on.set(passed_on.get() + 1));
+            });
+
+            table.update(cx, |table, cx| table.set_selected_row(1, cx));
+            cx.simulate_keystrokes("shift-right");
+            assert_eq!(passed_on.get(), 1);
+            table.read_with(cx, |table, cx| assert_eq!(table.selected_rows(cx), [1]));
+
+            table.update(cx, |table, cx| table.set_selected_cell(2, 2, cx));
+            cx.simulate_keystrokes("shift-right");
+            check(cx, &table, 2..3, 2..4, (2, 3));
+            assert_eq!(passed_on.get(), 1);
         }
 
         #[gpui::test]
