@@ -62,15 +62,18 @@ impl InputBaseState<EditorMode> {
         }
 
         let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
-        let after: Vec<CursorSelection> = before
-            .iter()
-            .map(|selection| CursorSelection {
-                start: moved_offset(&edits, selection.start),
-                end: moved_offset(&edits, selection.end),
-                column_anchor: None,
-                ..*selection
-            })
-            .collect();
+        let after: Vec<CursorSelection> = {
+            let moved_offset = offsets_after(&edits);
+            before
+                .iter()
+                .map(|selection| CursorSelection {
+                    start: moved_offset(selection.start),
+                    end: moved_offset(selection.end),
+                    column_anchor: None,
+                    ..*selection
+                })
+                .collect()
+        };
         let edits: Vec<(Range<usize>, String)> = edits
             .into_iter()
             .map(|edit| (edit.range, edit.text))
@@ -180,7 +183,8 @@ fn toggle_block_comment(text: &Rope, lines: &[Line], open: &str, close: &str) ->
     let content = text.slice(start..end).to_string();
     let inner = content
         .strip_prefix(open)
-        .and_then(|content| content.strip_suffix(close));
+        .and_then(|content| content.strip_suffix(close))
+        .filter(|inner| is_one_comment(inner, open, close));
     if let Some(inner) = inner {
         let leading = usize::from(inner.starts_with(' '));
         let trailing = usize::from(inner.len() > leading && inner.ends_with(' '));
@@ -197,6 +201,31 @@ fn toggle_block_comment(text: &Rope, lines: &[Line], open: &str, close: &str) ->
     ]
 }
 
+/// Whether the comment that opens before `inner` is still open at its end.
+///
+/// A comment around other ones, as commenting out lines with comments makes
+/// it, is one too, so that toggling again takes it away.
+fn is_one_comment(inner: &str, open: &str, close: &str) -> bool {
+    let mut depth = 1;
+    let mut rest = inner;
+    while let Some(ch) = rest.chars().next() {
+        let len = if rest.starts_with(close) {
+            depth -= 1;
+            close.len()
+        } else if rest.starts_with(open) {
+            depth += 1;
+            open.len()
+        } else {
+            ch.len_utf8()
+        };
+        if depth == 0 {
+            return false;
+        }
+        rest = &rest[len..];
+    }
+    true
+}
+
 fn common_prefix<'a>(a: &'a str, b: &'a str) -> &'a str {
     let len = a
         .char_indices()
@@ -206,17 +235,29 @@ fn common_prefix<'a>(a: &'a str, b: &'a str) -> &'a str {
     &a[..len]
 }
 
-/// Where `offset` is after `edits`, which are disjoint and in order.
-fn moved_offset(edits: &[CommentEdit], offset: usize) -> usize {
-    let mut moved = offset;
-    for edit in edits {
-        if edit.range.end < offset || (edit.range.end == offset && !edit.range.is_empty()) {
-            moved = moved + edit.text.len() - edit.range.len();
-        } else if edit.range.start <= offset {
-            moved = moved - (offset - edit.range.start) + edit.caret;
+/// Where an offset is after `edits`, which are disjoint and in order.
+fn offsets_after(edits: &[CommentEdit]) -> impl Fn(usize) -> usize + '_ {
+    // What the edits before each one, and before the end, add and remove.
+    let mut totals = vec![(0, 0)];
+    totals.extend(edits.iter().scan((0, 0), |(added, removed), edit| {
+        *added += edit.text.len();
+        *removed += edit.range.len();
+        Some((*added, *removed))
+    }));
+
+    move |offset| {
+        let passed = edits.partition_point(|edit| {
+            edit.range.end < offset || (edit.range.end == offset && !edit.range.is_empty())
+        });
+        let (added, removed) = totals[passed];
+        let moved = offset + added - removed;
+        match edits.get(passed) {
+            Some(edit) if edit.range.start <= offset => {
+                moved - (offset - edit.range.start) + edit.caret
+            }
+            _ => moved,
         }
     }
-    moved
 }
 
 #[cfg(test)]
@@ -361,6 +402,39 @@ mod tests {
         check("«  <a>\r\n  </a>\r\n»b", "«  <!-- <a>\r\n  </a> -->\r\n»b");
         check("«  <!-- <a>\r\n  </a> -->\r\n»b", "«  <a>\r\n  </a>\r\n»b");
         check("a|\nb|", "<!-- a| -->\n<!-- b| -->");
+    }
+
+    /// Text from one comment to another is not a comment, though it starts and
+    /// ends like one.
+    #[gpui::test]
+    fn a_block_comment_around_others(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx, LanguageConfig::default().block_comment("<!--", "-->"));
+        let mut check = |before, after| {
+            check(&editor, cx, before, after);
+            check(&editor, cx, after, before);
+        };
+
+        check(
+            "<!-- a --> |x <!-- b -->",
+            "<!-- <!-- a --> |x <!-- b --> -->",
+        );
+        check("<!-- a| -->\n<!-- b| -->", "a|\nb|");
+        check(
+            "<!-- «a -->\n<p>x</p>\n<!-- b» -->",
+            "<!-- <!-- «a -->\n<p>x</p>\n<!-- b» --> -->",
+        );
+        // A comment may hold the start of another one.
+        check("<!-- a| <!-- b -->", "a| <!-- b");
+    }
+
+    /// The two ends look the same, so any in between ends the comment.
+    #[gpui::test]
+    fn block_comments_with_one_token(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx, LanguageConfig::default().block_comment("%%", "%%"));
+        let mut check = |before, after| check(&editor, cx, before, after);
+
+        check("%% |a %%", "|a");
+        check("%% a %% |x %% b %%", "%% %% a %% |x %% b %% %%");
     }
 
     #[gpui::test]
