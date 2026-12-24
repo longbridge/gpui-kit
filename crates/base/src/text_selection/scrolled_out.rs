@@ -652,7 +652,8 @@ fn departure(
             .map(|row| start(survivors[*row].before.bounds))
     };
     let own = start(settled.bounds);
-    if starts().any(|start| start < own) && starts().any(|start| start > own) {
+    if rows.share_viewport && starts().any(|start| start < own) && starts().any(|start| start > own)
+    {
         Departure::Removed
     } else {
         Departure::Unknown(Some(nearest))
@@ -682,6 +683,8 @@ struct ListRows<'a> {
     rows: Vec<usize>,
     /// How many elements they share with the row.
     depth: usize,
+    /// Whether they share its viewport too, and so are sure to be rows.
+    share_viewport: bool,
 }
 
 impl<'a> ListRows<'a> {
@@ -704,7 +707,8 @@ impl<'a> ListRows<'a> {
         let mut rows = related()
             .filter(|(_, row, _)| row.before.viewport == settled.viewport)
             .collect::<Vec<_>>();
-        if rows.is_empty() {
+        let share_viewport = !rows.is_empty();
+        if !share_viewport {
             let own = settled.bounds;
             rows.extend(related().filter(|(_, row, _)| {
                 let bounds = row.before.bounds;
@@ -720,6 +724,7 @@ impl<'a> ListRows<'a> {
                 .map(|(ix, ..)| ix)
                 .collect(),
             depth,
+            share_viewport,
         }
     }
 

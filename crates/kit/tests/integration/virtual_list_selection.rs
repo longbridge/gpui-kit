@@ -715,17 +715,21 @@ fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
             );
 
             // The application scrolls under a selection from the header.
-            let mut list = Fixture::build(kind, false, true, cx);
-            list.change(|view| view.clipped = clipped);
-            list.select(px(1.), px(330.));
-            let selected = list.copy();
-            assert!(selected.starts_with("Header"));
-            list.change(|view| {
-                view.uniform
-                    .scroll_to_item_strict(3, gpui_kit::ScrollStrategy::Top)
-            });
-            let copied = list.copy();
-            assert!(copied == COPY_SENTINEL || copied == selected, "{copied}");
+            for uneven in [false, true] {
+                let mut list = Fixture::build(kind, uneven, true, cx);
+                list.change(|view| view.clipped = clipped);
+                list.select(px(1.), px(330.));
+                let selected = list.copy();
+                assert!(selected.starts_with("Header"));
+                list.change(|view| match &view.list {
+                    Some(list) => list.scroll_by(px(110.)),
+                    None => view
+                        .uniform
+                        .scroll_to_item_strict(3, gpui_kit::ScrollStrategy::Top),
+                });
+                let copied = list.copy();
+                assert!(copied == COPY_SENTINEL || copied == selected, "{copied}");
+            }
         }
     }
 }
