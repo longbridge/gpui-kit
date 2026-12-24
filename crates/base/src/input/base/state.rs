@@ -138,6 +138,8 @@ actions!(
         Search,
         Replace,
         GoToDefinition,
+        /// Opens a field to rename the symbol at the caret of an editor.
+        Rename,
     ]
 );
 
