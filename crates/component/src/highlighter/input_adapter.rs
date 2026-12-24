@@ -335,8 +335,28 @@ fn extract_fold_ranges_in_rows(
     let root = tree.root_node();
     let mut ranges = Vec::new();
     let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        collect(child, text, &rows, &mut ranges);
+    // A file can have thousands of top-level nodes, so seek the first one that can reach `rows`
+    // rather than visit them all on every edit. The seek skips a node that ends at its point, and
+    // one ending at the start of the row above `rows` still counts, hence two rows up.
+    let row = rows.start().saturating_sub(2);
+    let mut rows_back = 0;
+    let mut has_child = loop {
+        let point = Point::new(row.saturating_sub(rows_back), 0);
+        if cursor.goto_first_child_for_point(point).is_some() {
+            break true;
+        }
+        // The seek also finds nothing if the point is in blank lines that end a hidden node, as
+        // between two Go functions. A seek from further up starts at an earlier child.
+        if rows_back >= row {
+            break cursor.goto_first_child();
+        }
+        rows_back = rows_back * 2 + 1;
+    };
+    while has_child && cursor.node().start_position().row <= *rows.end() {
+        if cursor.node().is_named() {
+            collect(cursor.node(), text, &rows, &mut ranges);
+        }
+        has_child = cursor.goto_next_sibling();
     }
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
@@ -473,6 +493,44 @@ mod tests {
             ),
             [(0, 4), (2, 4), (4, 7)]
         );
+    }
+
+    /// The fold ranges touching `row` of `source`, as `(start_line, end_line)`.
+    fn fold_spans_at(language: &str, source: &str, row: usize) -> Vec<(usize, usize)> {
+        let text = Rope::from(source);
+        let mut highlighter = SyntaxHighlighter::new(language);
+        highlighter.update(None, &text, None);
+        extract_fold_ranges_in_rows(highlighter.tree().unwrap(), &text, row..=row)
+            .iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect()
+    }
+
+    #[cfg(feature = "tree-sitter-rust")]
+    #[test]
+    fn rows_select_the_top_level_nodes_that_touch_them() {
+        let source = "fn f() {\n    1;\n}\n".repeat(100);
+        assert_eq!(fold_spans_at("rust", &source, 151), vec![(150, 152)]);
+        // The row after a node counts as one of the node's.
+        assert_eq!(
+            fold_spans_at("rust", &source, 150),
+            vec![(147, 149), (150, 152)]
+        );
+    }
+
+    #[cfg(feature = "tree-sitter-markdown")]
+    #[test]
+    fn row_after_a_node_that_ends_at_column_zero_selects_it() {
+        // The first section ends at row 3, column 0.
+        let source = "# A\n\ntext\n# B\n\ntext\n";
+        assert_eq!(fold_spans_at("markdown", source, 4), vec![(0, 3), (3, 6)]);
+    }
+
+    #[cfg(feature = "tree-sitter-go")]
+    #[test]
+    fn row_after_blank_lines_selects_the_node_that_covers_it() {
+        let source = "package p\n\n\n\nfunc f() {\n\tx()\n}\n";
+        assert_eq!(fold_spans_at("go", source, 4), vec![(4, 6)]);
     }
 
     // The first-parse timings, through the real editor: a harness rendering
