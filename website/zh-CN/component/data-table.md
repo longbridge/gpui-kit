@@ -305,7 +305,7 @@ let state = cx.new(|cx| {
 
 ### 多选
 
-`multiple(true)` 允许用户同时选中多行。列和单元格仍然只能单选。
+`multiple(true)` 允许用户同时选中多行；再加上 `cell_selectable(true)`，还可以选中[一片单元格](#选中一片单元格)。列仍然只能单选。
 
 ```rust
 let state = cx.new(|cx| TableState::new(delegate, window, cx).multiple(true));
@@ -374,6 +374,35 @@ if let Some((row_ix, col_ix)) = state.read(cx).selected_cell() {
 state.update(cx, |state, cx| {
     state.set_selected_cell(5, 3, cx);
 });
+```
+
+#### 选中一片单元格
+
+同时设置 `multiple(true)` 时，用户可以选中一个矩形范围内的单元格：
+
+```rust
+let state = cx.new(|cx| {
+    TableState::new(delegate, window, cx)
+        .multiple(true)
+        .cell_selectable(true)
+});
+```
+
+| 操作 | 结果 |
+| --- | --- |
+| Shift 点击，`Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | 选中从锚点到当前单元格的范围；锚点是最近一次不带 Shift 选中的单元格 |
+| ⌘A / Ctrl+A | 已选中单元格时，选中所有单元格 |
+| 点击，或按方向键 | 回到只选中一个单元格 |
+| `Escape` | 清除选择 |
+
+`selected_cells()` 返回这个范围的行和列，`selected_cell()` 返回键盘所在的单元格，它是范围的一个角。两者有变化时，`selection_events()` 发出 `SelectionChange`。范围内如果有 `selectable(false)` 的列，这一列的单元格不会被选中。
+
+行重新排序时，范围留在原来的位置，实现了 `TableDelegate::row_key` 也一样。`refresh` 之后如果少了行或列，范围只保留还在的部分。
+
+```rust
+if let Some((rows, cols)) = state.read(cx).selected_cells() {
+    println!("行 {rows:?}，列 {cols:?}");
+}
 ```
 
 ### 读取和写入选中状态
@@ -570,7 +599,7 @@ fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
 - `cell_selectable(bool)`
 - `row_selectable(bool)`
 - `col_selectable(bool)`
-- `multiple(bool)` - 允许同时选中多行
+- `multiple(bool)` - 允许同时选中多行；再加上 `cell_selectable(true)`，还可以选中一片单元格
 - `selected_rows(cx)` - 按显示顺序返回所有选中行
 - `set_selected_rows(rows, cx)` - 替换选中的行
 - `is_row_selected(row_ix, cx)` - 某一行是否选中，O(1)
@@ -579,6 +608,7 @@ fn th_bg(&self, col_ix: usize, cx: &App) -> Option<Background> {
 - `selection()` - 以 `TableSelection` 返回当前选中状态
 - `set_selection(selection, cx)` - 以 `TableSelection` 设置选中状态，`TableSelection::None` 表示清除
 - `selected_cell()` - 仅在选中单元格时有值
+- `selected_cells()` - 返回选中单元格的行和列，仅在选中单元格时有值
 - `set_selected_cell(row_ix, col_ix, cx)`
 - `selected_row()` - 仅在行本身被选中时有值
 - `selected_col()` - 仅在列本身被选中时有值

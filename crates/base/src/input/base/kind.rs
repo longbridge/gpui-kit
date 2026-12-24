@@ -29,7 +29,7 @@ use ropey::Rope;
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
 use super::lsp::{
-    ActiveSnippet, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion,
+    ActiveSnippet, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion, RenameSession,
     SignatureHelpSession,
 };
 use super::spacers::SpacerProvider;
@@ -52,17 +52,21 @@ pub struct TextareaMode;
 pub struct EditorMode;
 
 pub(crate) mod sealed {
-    use super::{Inlay, InputBaseState, InputModeKind, Window};
+    use super::{Inlay, InputBaseState, InputModeKind, Rc, Window};
+    use crate::input::InlayHintProvider;
 
     /// Also holds the hooks the shared code calls that are not public API, since
     /// code outside the crate cannot name this trait.
     pub trait Sealed {
-        /// Inlay hints to draw between the characters, sorted by offset.
-        fn inlay_hints(_state: &InputBaseState<Self>) -> &[Inlay]
+        /// Inlay hints to draw between the characters, sorted by offset, and
+        /// the provider to ask for their colors, if there is one.
+        fn inlay_hints(
+            _state: &InputBaseState<Self>,
+        ) -> (&[Inlay], Option<Rc<dyn InlayHintProvider>>)
         where
             Self: InputModeKind,
         {
-            &[]
+            (&[], None)
         }
 
         /// Goes to the next or previous tab stop of an accepted snippet, when Tab
@@ -124,6 +128,31 @@ pub(crate) mod sealed {
         where
             Self: InputModeKind,
         {
+        }
+
+        /// Asks for the uses of the name at the caret when it changed.
+        fn sync_document_highlights(
+            _state: &mut InputBaseState<Self>,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<InputBaseState<Self>>,
+        ) where
+            Self: InputModeKind,
+        {
+        }
+
+        /// The uses of the name at the caret that reach the sorted, disjoint
+        /// `spans`, with the color of their fill. The spans are only computed
+        /// when there are any.
+        fn document_highlight_fills(
+            _state: &InputBaseState<Self>,
+            _spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+            _window: &Window,
+            _cx: &gpui::App,
+        ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)>
+        where
+            Self: InputModeKind,
+        {
+            Vec::new()
         }
     }
 }
@@ -574,6 +603,7 @@ pub struct EditorExtras {
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
     pub(crate) signature_help: SignatureHelpSession,
+    pub(crate) rename: Option<RenameSession>,
     /// The snippets being filled in, each inside a stop of the one before it.
     pub(crate) snippets: Vec<ActiveSnippet>,
     pub(crate) hover_definition: HoverDefinition,
@@ -598,6 +628,7 @@ impl Default for EditorExtras {
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
             signature_help: SignatureHelpSession::default(),
+            rename: None,
             snippets: Vec::new(),
             hover_definition: HoverDefinition::default(),
             selected_words: Vec::new(),

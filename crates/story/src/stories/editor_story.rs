@@ -13,6 +13,14 @@ use gpui_kit::component::{
 
 use crate::story_toolbar_group;
 
+pub fn init(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "f2",
+        Rename,
+        Some("Input && mode == editor"),
+    )]);
+}
+
 const EXAMPLE_CODE: &str = include_str!("./editor_preview.rs");
 
 /// Words chosen so `fl` and `log` light up different spans under each highlighter.
@@ -129,7 +137,7 @@ impl super::Story for EditorStory {
     }
 
     fn description() -> &'static str {
-        "Code editor with theme-aware syntax highlighting and folding."
+        "Code editor with theme-aware syntax highlighting and folding. Press F2 to rename a word."
     }
 
     fn closable() -> bool {
@@ -148,14 +156,19 @@ impl EditorStory {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor_state = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language("rust")
                 .folding(true)
                 .tab_size(TabSize {
                     tab_size: 4,
                     ..Default::default()
                 })
-                .default_value(EXAMPLE_CODE)
+                .default_value(EXAMPLE_CODE);
+            state.lsp_mut().rename_provider = Some(Rc::new(StoryNames));
+            state
+        });
+        editor_state.update(cx, |state, _| {
+            state.lsp_mut().document_highlight_provider = Some(Rc::new(StoryHighlights));
         });
 
         // WASM ships without tree-sitter grammars, so it swaps in the `syntect`
@@ -592,6 +605,56 @@ impl CompletionProvider for StoryCompletions {
     }
 }
 
+/// Finds every use of the word at the caret. The one after `let`, `mut` or
+/// `fn` is where the name is written.
+struct StoryHighlights;
+
+impl DocumentHighlightProvider for StoryHighlights {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::DocumentHighlight>>> {
+        // It answers on the main thread, so it leaves long texts alone.
+        const MAX_LEN: usize = 8 * 1024;
+        if text.len() > MAX_LEN {
+            return Task::ready(Ok(Vec::new()));
+        }
+
+        // `word_at` finds no word at the end of the text.
+        let name = text.word_at(offset.min(text.len().saturating_sub(1)));
+        let value = text.to_string();
+        let mut examined = 0;
+        let highlights = value
+            .match_indices(&name)
+            .filter_map(|(ix, name)| {
+                // Read a longer word once: it can contain the name many times.
+                if ix < examined {
+                    return None;
+                }
+                let range = text.word_range(ix)?;
+                examined = range.end;
+                (range.len() == name.len()).then_some(range)
+            })
+            .map(|range| {
+                let is_write = ["let ", "mut ", "fn "]
+                    .iter()
+                    .any(|keyword| value[..range.start].ends_with(keyword));
+                lsp_types::DocumentHighlight {
+                    range: lsp_types::Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: is_write.then_some(lsp_types::DocumentHighlightKind::WRITE),
+                }
+            })
+            .collect();
+        Task::ready(Ok(highlights))
+    }
+}
+
 const SIGNATURE_HELP_TEXT: &str = "let value = clamp\nlet price = format_price\n";
 
 /// The functions the Signature Help tab knows: a label and its parameters,
@@ -682,6 +745,39 @@ impl SignatureHelpProvider for StorySignatures {
 
     fn is_signature_help_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
         new_text == "(" || new_text == ","
+    }
+}
+
+/// Renames every word of the text that is the same as the one at the caret.
+struct StoryNames;
+
+impl RenameProvider for StoryNames {
+    fn rename(
+        &self,
+        text: &Rope,
+        offset: usize,
+        new_name: &str,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::TextEdit>>> {
+        // It looks for the name on the UI thread, unlike a language server.
+        if text.len() > 10_000 {
+            return Task::ready(Err(anyhow::anyhow!("This text is too long to search.")));
+        }
+        if Rope::from(new_name).word_range(0) != Some(0..new_name.len()) {
+            return Task::ready(Err(anyhow::anyhow!("A name has no spaces or symbols.")));
+        }
+        let name = text.word_at(offset);
+        let edits = (text.to_string().match_indices(&name))
+            .map(|(start, name)| start..start + name.len())
+            .filter(|word| text.word_range(word.start).as_ref() == Some(word))
+            .map(|word| {
+                let start = text.offset_to_position(word.start);
+                let range = lsp_types::Range::new(start, text.offset_to_position(word.end));
+                lsp_types::TextEdit::new(range, new_name.into())
+            })
+            .collect();
+        Task::ready(Ok(edits))
     }
 }
 

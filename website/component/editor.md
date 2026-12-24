@@ -327,6 +327,154 @@ Up/Down while the help is open switch between them, as do Alt+Up/Alt+Down or the
 popover arrows dispatch. Switching is local and does not ask the provider
 again.
 
+## Rename
+
+A `RenameProvider` on `Lsp::rename_provider` renames the symbol at the caret. It
+is the editor's counterpart of the LSP `textDocument/rename` request.
+
+```rust
+use gpui_kit::component::input::{Rename, RenameProvider};
+
+struct Names;
+
+impl RenameProvider for Names {
+    fn rename(
+        &self,
+        text: &Rope,
+        offset: usize,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::TextEdit>>> {
+        // Ask the language server to rename the symbol at `offset`.
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().rename_provider = Some(Rc::new(Names));
+});
+
+// Like `ShowHover`, it has no default shortcut.
+cx.bind_keys([KeyBinding::new("f2", Rename, Some("Input && mode == editor"))]);
+```
+
+`Rename`, or `rename` on the editor state, opens a field at the symbol with its
+name selected. Enter applies the edits in one undo step and leaves the caret
+after the new name, or after the whole replacement when an edit rewrites more.
+Escape and an empty or unchanged name close the field and leave this document
+unchanged. So do moving the focus away, scrolling or folding the caret out of
+view, and moving it off the symbol.
+
+The symbol is the word at the caret. Implement `prepare_rename`, the LSP
+`textDocument/prepareRename` request, to answer with another range or another
+name to start from. `None`, an error, or a range that is empty or does not touch
+the caret shows a message instead of the field.
+
+An error from `rename` is shown under the field, which stays open to correct the
+name. Edits that overlap, or none of which touches the symbol, are refused in
+the same way. An answer that arrives after the text, the name or the provider
+changed is dropped.
+
+Offsets are UTF-8 bytes and the columns of a position count characters, so
+convert the UTF-16 columns of a language server. The editor is being updated
+when it calls a provider: read or update it only from the returned task.
+
+The edits are of the editor's own text. A language server answers with a
+`WorkspaceEdit`: check its URI, its version and the confirmations it asks for,
+and return the edits of this document. If the rename changes other files, the
+provider applies those edits itself, from the returned task, or returns an error
+if it does not support them.
+
+Change the other files as the last step before the task returns, after
+everything that can fail or wait. The task is dropped when the text or the typed
+name changes and when the field closes, so a provider that awaits between files
+can stop halfway. When `set_value` or an IME that is still composing changes the
+name, the task goes on and its answer is discarded. The two parts are not atomic:
+if the text or the name changes or the field closes right then, or the returned
+edits are refused, the other files have changed and this document has not. Undo
+in the editor restores only its own document.
+
+Disabled and readonly editors, editors without a provider, and IME preedit issue
+no request. Neither does an editor without `set_overlay_action_handler`, as the
+unstyled `Editor` of `gpui_base` by itself.
+
+## Document highlights
+
+A `DocumentHighlightProvider` on `Lsp::document_highlight_provider` finds the
+uses of the name at the caret, and the editor gives them a faint background. It
+is the editor's counterpart of the LSP `textDocument/documentHighlight` request.
+This one finds the same word in the rest of the text:
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // A long text takes a while to search, so it leaves the main thread.
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // At the end of the text, the word is the one before the caret.
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // Read a longer word once: it can contain this one many times.
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+The editor asks when the caret has rested for a moment on or beside a word, or a
+selection inside one word has. `offset` is the byte offset of the caret, or of
+the start of that selection. The background is a tint of the editor's foreground
+color, stronger for a range of kind `WRITE`, below the selection and the search
+matches. It shows while the editor, or a popup that keeps its selection such as
+the context menu, has focus in the active window.
+
+Moving the caret to another highlighted range keeps them all. Moving it
+elsewhere or editing the text removes them, and the editor asks again once the
+caret is at a word. Late answers are dropped. Disabled editors and IME preedit
+issue no request.
+
+The columns of the ranges count characters, so convert them from a language
+server that counts UTF-16 code units. An empty answer or an error highlights
+nothing. After replacing the provider of an editor, call `refresh` to ask the new
+one.
+
 ## Keyboard shortcuts and column selection
 
 These defaults apply while the editor is focused. On macOS, Option is the Alt
@@ -493,6 +641,73 @@ cx.bind_keys([
     KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
 ]);
 ```
+
+## Inlay hints
+
+An `InlayHintProvider` on `Lsp::inlay_hint_provider` shows short labels between
+the characters, such as an inferred type or a value while the program runs. It is
+the editor's counterpart of the LSP `textDocument/inlayHint` request. The labels
+aren't part of the text. This one shows if `ready` is on, in the success color:
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+The editor asks for the hints after an edit and when you call `refresh`. The
+columns of their positions count characters, so convert them from a language
+server that counts UTF-16 code units.
+
+`inlay_hint_color` is optional. Without it, or when it returns `None`, a hint has
+the muted foreground color. A disabled editor dims any color. The editor calls it
+while it draws, for every hint of the lines in view, so a redraw is enough to
+change a color and the method has to be cheap. It gets the hint as the provider
+returned it: the position doesn't follow later edits, and `data` can hold what the
+provider needs to tell its hints apart.
 
 ## Decorations
 

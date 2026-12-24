@@ -241,6 +241,113 @@ editor.update(cx, |state, _| {
 
 浮层显示结果中的当前签名，无论参数标签是字符串还是偏移量，都会高亮当前参数；参数和签名的文档按 Markdown 绘制，与悬停提示相同。当前参数序号超出参数个数时不高亮任何参数。当结果包含多个签名时，参数提示打开期间按 ↑ / ↓ 可在签名之间切换，也可以使用 Alt+↑ / Alt+↓ 或浮层箭头触发的 `SignatureHelpPrevious` / `SignatureHelpNext` action。切换只在本地更新显示，不会重新请求 provider。
 
+## 重命名
+
+在 `Lsp::rename_provider` 上设置 `RenameProvider` 后，可以重命名光标处的符号。它对应 LSP 的 `textDocument/rename` 请求。
+
+```rust
+use gpui_kit::component::input::{Rename, RenameProvider};
+
+struct Names;
+
+impl RenameProvider for Names {
+    fn rename(
+        &self,
+        text: &Rope,
+        offset: usize,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::TextEdit>>> {
+        // 向语言服务器请求重命名 `offset` 处的符号。
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().rename_provider = Some(Rc::new(Names));
+});
+
+// 和 `ShowHover` 一样，它没有默认快捷键。
+cx.bind_keys([KeyBinding::new("f2", Rename, Some("Input && mode == editor"))]);
+```
+
+`Rename` 或 Editor 状态上的 `rename` 方法会在符号处打开一个输入框，并选中当前名称。按 Enter 会在一个撤销步骤内应用这些编辑，光标停在新名称之后；如果某处编辑改写的内容更多，则停在整段替换内容之后。按 Escape、名称为空或未改变时，输入框关闭，当前文档的文本不变；移走焦点、把光标滚动到可见区域之外、折叠光标所在的行或把光标移出该符号时也是如此。
+
+默认把光标所在的单词当作符号。实现 `prepare_rename`（对应 LSP 的 `textDocument/prepareRename` 请求）可以返回其他范围或其他初始名称。返回 `None`、错误、空范围或不接触光标的范围时，会显示提示而不打开输入框。
+
+`rename` 返回的错误显示在输入框下方，输入框保持打开以便修改名称。编辑相互重叠，或者没有任何一处接触该符号时，会以同样的方式拒绝。文本、名称或 provider 变化之后才到达的结果会被丢弃。
+
+偏移量是 UTF-8 字节，位置中的列按字符计数，因此需要转换语言服务器的 UTF-16 列。Editor 调用 provider 时正在更新，只能在返回的任务中读取或更新它。
+
+返回的编辑只针对当前 Editor 的文本。语言服务器的结果是 `WorkspaceEdit`：先检查其中的 URI、版本和需要的确认，再返回当前文档的编辑。如果重命名还需要修改其他文件，由 provider 在返回的任务中自行应用那些编辑；不支持修改其他文件的 provider 则返回错误。
+
+修改其他文件应当是任务返回前的最后一步，放在所有可能失败或需要等待的操作之后。文本或输入的名称变化、输入框关闭时，任务会被丢弃，因此在文件之间等待的 provider 可能中途停止。由 `set_value` 或尚未完成的 IME 组字改变名称时，任务会继续，但其结果会被丢弃。这两部分不是原子操作：如果文本或名称恰好在此时变化、输入框恰好在此时关闭，或者返回的编辑被拒绝，其他文件已经修改，而当前文档没有。在 Editor 中撤销只会恢复它自己的文档。
+
+禁用、只读、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。没有设置 `set_overlay_action_handler` 的 Editor 也不会，例如单独使用的 `gpui_base` 无样式 `Editor`。
+
+## 高亮同名引用
+
+在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 为它们加上浅色背景。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // 搜索长文本需要时间，因此不在主线程上进行。
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // 在文本末尾，取光标前的单词。
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // 更长的单词只读取一次：它可能多次包含该单词。
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。背景由编辑器的前景色淡化而来，类型为 `WRITE` 的范围更明显，绘制在选区和搜索匹配之下，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
+
+把光标移到另一处已高亮的范围时，高亮保持不变。移到别处或编辑文本会清除高亮，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
+
+返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会高亮任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。
@@ -374,6 +481,68 @@ cx.bind_keys([
     KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
 ]);
 ```
+
+## 内嵌提示
+
+在 `Lsp::inlay_hint_provider` 上设置 `InlayHintProvider` 后，Editor 会在字符之间显示简短的标签，
+例如推断出的类型，或程序运行时的值。它对应 LSP 的 `textDocument/inlayHint` 请求，标签不属于文本内容。
+下面的例子显示 `ready` 是否为真，为真时使用 success 颜色：
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+编辑文本或调用 `refresh` 后，Editor 会重新请求提示。位置中的列按字符计数，
+如果语言服务器按 UTF-16 码元计数，需要先转换。
+
+`inlay_hint_color` 是可选的。未实现或返回 `None` 时，提示使用 muted 前景色；编辑器被禁用时，颜色会变淡。
+Editor 在绘制时为可见行的每个提示调用它，因此重绘即可更新颜色，该方法也必须足够轻量。
+传入的提示与提供者返回时相同：位置不会随之后的编辑移动，`data` 可以保存提供者用来区分提示的信息。
 
 ## 文本装饰
 

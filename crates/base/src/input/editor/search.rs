@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(symbols.matched_ranges().as_ref(), &[4..5]);
 
         // Not a pattern on its own, even if a group around it makes it one.
-        matcher.update_query("cat)(alog", true);
+        matcher.update_query("cat)(dog", true);
         assert!(matcher.is_invalid());
 
         matcher.update_query("cat.*", true);
