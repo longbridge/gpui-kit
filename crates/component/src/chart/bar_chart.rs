@@ -1,4 +1,4 @@
-use std::{hash::Hash, ops::RangeInclusive, rc::Rc};
+use std::{cell::OnceCell, hash::Hash, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
     AnyElement, App, Background, Bounds, Corners, ElementId, Hsla, IntoElement, LinearColorStop,
@@ -132,6 +132,9 @@ where
     /// The label gaps of horizontal bars, measured in `prepaint` for the frame,
     /// so `tooltip_state` (which has no window) can keep the hover off the labels.
     horizontal_gaps: (f32, f32),
+    /// What [`Self::data_extent`] found. It walks all of the data, and a frame
+    /// asks for it several times.
+    extent: OnceCell<(f32, f32)>,
     /// The value-axis gutter of vertical bars, measured in `prepaint`; see
     /// [`value_axis_gap`].
     value_label_gap: f32,
@@ -175,6 +178,7 @@ where
             appear: ChartAppear::default(),
             tooltip_content: TooltipContent::default(),
             horizontal_gaps: (0., 0.),
+            extent: OnceCell::new(),
             value_label_gap: VALUE_AXIS_GAP,
             hover: None,
         }
@@ -678,13 +682,29 @@ where
         self.series[0].value.is_some()
     }
 
+    /// The values of datum `d` that have a bar, each with the index of its series.
+    ///
+    /// A lone series has one for every datum: the label and the tooltip of a
+    /// value that is not finite show at zero.
+    fn bar_values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
+        let is_lone = self.series.len() == 1;
+        self.all_values(d)
+            .filter_map(move |(series, value)| match is_finite(value) {
+                true => Some((series, value)),
+                false => is_lone.then(|| (series, V::zero())),
+            })
+    }
+
     /// The finite values of datum `d`, each with the index of its series.
     fn values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
+        self.all_values(d).filter(|(_, value)| is_finite(*value))
+    }
+
+    fn all_values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
         self.series
             .iter()
             .enumerate()
             .filter_map(move |(ix, series)| Some((ix, series.value.as_ref()?(d))))
-            .filter(|(_, value)| value.to_f64().is_some_and(f64::is_finite))
     }
 
     /// Lay out the bars of datum `d`, in the order of their series.
@@ -708,7 +728,7 @@ where
         let (mut above, mut below) = (V::zero(), V::zero());
 
         let mut bars: Vec<_> = self
-            .values(d)
+            .bar_values(d)
             .filter_map(|(series, value)| {
                 let (from, to) = if self.stacked {
                     let total = if value < V::zero() {
@@ -786,8 +806,11 @@ where
     ///
     /// A single series flips each label to the side its bar leaves empty.
     fn has_bars_on_both_sides(&self) -> bool {
+        if self.series.len() == 1 {
+            return false;
+        }
         let (lo, hi) = self.data_extent();
-        self.series.len() > 1 && lo < 0. && hi > 0.
+        lo < 0. && hi > 0.
     }
 
     /// Whether value labels stand past the ends of the bars. In a stack they
@@ -811,20 +834,22 @@ where
 
     /// The lowest and the highest value a bar reaches, or zero.
     fn data_extent(&self) -> (f32, f32) {
-        self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), d| {
-            let (mut below, mut above) = (0.0_f32, 0.0_f32);
-            for (_, value) in self.values(d) {
-                let value = value.to_f32().unwrap_or(0.);
-                let (value_below, value_above) = (value.min(0.), value.max(0.));
-                if self.stacked {
-                    below += value_below;
-                    above += value_above;
-                } else {
-                    below = below.min(value_below);
-                    above = above.max(value_above);
+        *self.extent.get_or_init(|| {
+            self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), d| {
+                let (mut below, mut above) = (0.0_f32, 0.0_f32);
+                for (_, value) in self.values(d) {
+                    let value = value.to_f32().unwrap_or(0.);
+                    let (value_below, value_above) = (value.min(0.), value.max(0.));
+                    if self.stacked {
+                        below += value_below;
+                        above += value_above;
+                    } else {
+                        below = below.min(value_below);
+                        above = above.max(value_above);
+                    }
                 }
-            }
-            (lo.min(below), hi.max(above))
+                (lo.min(below), hi.max(above))
+            })
         })
     }
 
@@ -854,6 +879,13 @@ where
         )
         .as_solid()
         .unwrap_or(default)
+    }
+
+    /// The default color of a label inside `bar`, readable on what its fill,
+    /// which may be translucent, looks like over the background.
+    fn inner_label_color(&self, bar: &BarRect<T>, bounds: Bounds<Pixels>, cx: &App) -> Hsla {
+        let fill = self.bar_color(bar, bounds, cx);
+        readable_color_on(cx.theme().background.blend(fill))
     }
 
     /// The gutter the value-axis labels take along the band axis: none unless
@@ -1333,7 +1365,7 @@ where
                     } else {
                         (cross, along)
                     };
-                    let color = readable_color_on(self.bar_color(bar, bounds, cx));
+                    let color = self.inner_label_color(bar, bounds, cx);
                     let text = label(bar, point(px(center), px(middle - TEXT_SIZE / 2.)), color)?;
                     let length = if is_horizontal {
                         measure_text_width(&text.text, px(TEXT_SIZE), window)
@@ -1518,6 +1550,10 @@ where
     }
 }
 
+fn is_finite<V: PlotValue>(value: V) -> bool {
+    value.to_f64().is_some_and(f64::is_finite)
+}
+
 /// The end a bar showing `value` reaches along the value axis, at least
 /// `min_length` pixels from `zero`.
 fn bar_end<V>(
@@ -1691,6 +1727,9 @@ mod tests {
     }
 
     use super::*;
+    use crate::{Theme, ThemeMode};
+    use gpui::{ParentElement as _, Styled as _, div};
+    use std::cell::Cell;
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)))
@@ -1908,6 +1947,92 @@ mod tests {
             .min_length(2.);
 
         assert_eq!(frames(&bars)[0][0].size.height, 2.);
+    }
+
+    /// Its label and its tooltip can say why there is no bar, such as "N/A".
+    #[gpui::test]
+    fn a_lone_series_keeps_a_datum_without_a_finite_value(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for missing in [f64::NAN, f64::INFINITY] {
+            let chart = BarChart::new([missing, 2.])
+                .band(|d: &f64| SharedString::from(format!("{d}")))
+                .value(|d: &f64| *d);
+            assert_eq!(chart.data_extent(), (0., 2.));
+            let frames = frames(&chart);
+            assert_eq!(frames[0][0].size.height, 0.);
+            assert_eq!(bottom(frames[0][0]), bottom(frames[1][0]));
+
+            let state = TooltipState::new(0, point(px(10.), px(10.)), vec![]);
+            let cx = cx.add_empty_window();
+            let tooltip = cx.update(|window, cx| {
+                chart.tooltip(&state, point(px(10.), px(10.)), bounds(), window, cx)
+            });
+            assert!(tooltip.is_some());
+        }
+    }
+
+    /// A frame reads each value a few times, however many labels and gradients
+    /// it paints.
+    #[gpui::test]
+    fn a_frame_reads_each_value_a_few_times(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let reads = Rc::new(Cell::new(0));
+        let value = |scale: f64| {
+            let reads = reads.clone();
+            move |d: &usize| {
+                reads.set(reads.get() + 1);
+                *d as f64 * scale
+            }
+        };
+        let stops = |_: &usize, _: RangeInclusive<f32>, _: &dyn Fn(f32) -> f32| {
+            [0., 1.].map(|at| gpui::linear_color_stop(gpui::red(), at))
+        };
+        let bars = || BarChart::new(0..100).band(|d: &usize| SharedString::from(d.to_string()));
+        let single = bars().value(value(1.));
+        let stack = [1., 2., 3.]
+            .into_iter()
+            .fold(bars().stacked(true), |chart, scale| {
+                chart
+                    .value(value(scale))
+                    .fill_gradient(stops)
+                    .label(|d| d.to_string())
+            });
+
+        struct OneFrame(Option<BarChart<usize, SharedString, f64>>);
+        impl gpui::Render for OneFrame {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                div().size_full().children(self.0.take())
+            }
+        }
+        for (chart, values) in [(single, 100), (stack, 300)] {
+            reads.set(0);
+            cx.add_window_view(|_, _| OneFrame(Some(chart)));
+            let reads = reads.get();
+            assert!(
+                (values..=values * 5).contains(&reads),
+                "{reads} for {values}"
+            );
+        }
+    }
+
+    /// A translucent fill is as light or dark as the background behind it.
+    #[gpui::test]
+    fn a_label_in_a_stack_is_readable_on_a_translucent_fill(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let color = cx.theme().chart_1.opacity(0.1);
+                let chart = two_series().stacked(true).fill(move |_, _, _, _| color);
+                let label = chart.inner_label_color(&layout(&chart)[0][1], bounds(), cx);
+                let on_background = readable_color_on(cx.theme().background);
+                assert_eq!(label, on_background, "{mode:?}");
+            }
+        });
     }
 
     /// Two series: 1 and 3, 2 and -1, 4 and a missing value.

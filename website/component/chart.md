@@ -165,7 +165,7 @@ BarChart::new(data)
 
 #### Grouped and Stacked Bars
 
-Each `value` adds a series, and the `fill`, `label` and `name` after it belong to that series. The bars of a band stand side by side, or on top of each other with `stacked(true)`. The value axis fits them, and the tooltip lists one row per series. Without a `fill`, the series take the theme's chart colors in turn.
+Each `value` adds a series, and the `fill`, `label` and `name` after it belong to that series. The bars of a band stand side by side, or on top of each other with `stacked(true)`. The value axis fits them, and the tooltip lists one row per series. Without a `fill`, the series take the theme's chart colors in turn: `chart_2`, `chart_4`, `chart_1`, `chart_5` and `chart_3`.
 
 ```rust
 let desktop = cx.theme().chart_1;

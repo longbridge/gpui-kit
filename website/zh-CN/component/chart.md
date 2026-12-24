@@ -156,7 +156,7 @@ BarChart::new(data)
 
 #### 分组与堆叠柱状图
 
-每调用一次 `value` 就多一个系列，其后的 `fill`、`label` 和 `name` 属于这个系列。同一类目下的各根柱子并排放置，设置 `stacked(true)` 则上下堆叠。数值轴的范围容纳所有柱子，提示框里每个系列占一行。没有设置 `fill` 时，各系列依次使用主题的图表颜色。
+每调用一次 `value` 就多一个系列，其后的 `fill`、`label` 和 `name` 属于这个系列。同一类目下的各根柱子并排放置，设置 `stacked(true)` 则上下堆叠。数值轴的范围容纳所有柱子，提示框里每个系列占一行。没有设置 `fill` 时，各系列依次使用主题的图表颜色：`chart_2`、`chart_4`、`chart_1`、`chart_5`、`chart_3`。
 
 ```rust
 let desktop = cx.theme().chart_1;
