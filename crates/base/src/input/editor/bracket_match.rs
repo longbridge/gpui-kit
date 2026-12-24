@@ -13,7 +13,7 @@ use gpui::{Context, Task, Window};
 use ropey::Rope;
 
 use super::{
-    BracketPair, InputBaseState, InputModeKind, SyntaxContext, mode::LayoutMode,
+    BracketPair, EditorMode, InputBaseState, InputModeKind, SyntaxContext, mode::LayoutMode,
     rope_ext::is_word_char,
 };
 
@@ -37,7 +37,7 @@ pub(crate) struct BracketMatches {
     /// In document order. Those of the last search, moved with the edits after it.
     ranges: Vec<Range<usize>>,
     /// The search to come, once the text and the carets rest.
-    search: Option<Rc<Task<()>>>,
+    pub(super) search: Option<Rc<Task<()>>>,
 }
 
 impl BracketMatches {
@@ -55,6 +55,44 @@ impl BracketMatches {
     }
 }
 
+impl InputBaseState<EditorMode> {
+    /// Set whether to outline the bracket at the caret and its partner, default is true.
+    ///
+    /// The pairs are the
+    /// [`brackets`](crate::input::language_config::LanguageConfig::brackets) of the
+    /// language, which stay the same, as does auto-closing.
+    pub fn match_brackets(mut self, match_brackets: bool) -> Self {
+        if let LayoutMode::CodeEditor {
+            match_brackets: m, ..
+        } = &mut self.mode
+        {
+            *m = match_brackets;
+        }
+        self
+    }
+
+    /// Set the outline of matching brackets at runtime.
+    pub fn set_match_brackets(
+        &mut self,
+        match_brackets: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let LayoutMode::CodeEditor {
+            match_brackets: m,
+            bracket_matches,
+            ..
+        } = &mut self.mode
+        {
+            *m = match_brackets;
+            if !match_brackets {
+                **bracket_matches = Default::default();
+            }
+        }
+        cx.notify();
+    }
+}
+
 impl<M: InputModeKind> InputBaseState<M> {
     /// The brackets the carets touch and their partners, in document order.
     pub(super) fn bracket_matches(&self) -> &[Range<usize>] {
@@ -67,17 +105,20 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Search again after an edit or a caret move, once both rest. Until then the
-    /// outlines stay at their brackets, and without focus in the active window
-    /// there are none.
+    /// outlines stay at their brackets. There are none while they are turned off or
+    /// without focus in the active window.
     pub(super) fn sync_bracket_matches(&mut self, window: &Window, cx: &mut Context<Self>) {
         let LayoutMode::CodeEditor {
-            bracket_matches, ..
+            bracket_matches,
+            match_brackets,
+            ..
         } = &self.mode
         else {
             return;
         };
         let is_same_text = bracket_matches.revision == self.document_revision;
-        let is_shown = !self.masked
+        let is_shown = *match_brackets
+            && !self.masked
             && !self.disabled
             && window.is_window_active()
             && self.has_selection_focus(window, cx);
@@ -132,13 +173,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             language,
             highlighter,
             bracket_matches,
+            match_brackets,
             ..
         } = &self.mode
         else {
             return;
         };
         // The next layout searches in the new text.
-        if bracket_matches.revision != self.document_revision {
+        if !match_brackets || bracket_matches.revision != self.document_revision {
             return;
         }
 

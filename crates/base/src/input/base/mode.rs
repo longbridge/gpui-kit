@@ -55,6 +55,7 @@ pub(crate) enum LayoutMode {
         auto_closed_pairs: super::auto_close::AutoClosedPairs,
         /// The brackets marked at the carets, dropped when the language changes.
         bracket_matches: Box<super::bracket_match::BracketMatches>,
+        match_brackets: bool,
         auto_close: bool,
         smart_indent: bool,
     },
@@ -93,6 +94,7 @@ impl LayoutMode {
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
             bracket_matches: Default::default(),
+            match_brackets: true,
             auto_close: true,
             smart_indent: true,
         }
@@ -491,6 +493,7 @@ mod tests {
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
             bracket_matches: Default::default(),
+            match_brackets: false,
             auto_close: false,
             smart_indent: false,
         };

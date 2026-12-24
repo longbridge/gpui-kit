@@ -97,6 +97,10 @@ pair and opens another counts as an opening one. A partner is found with fewer
 than 100,000 bytes between the two, a limit that several cursors divide. A search
 that takes longer than 4 ms outlines nothing.
 
+The outlines are on by default. `.match_brackets(false)` turns them off, and
+`set_match_brackets` changes that at runtime. Neither changes `brackets` or
+automatic closing.
+
 This is the supported subset of Monaco-style language configuration, not a
 loader for Monaco JSON or Tree-sitter `.scm` files. Selection-surrounding and
 custom `onEnterRules` are not part of this interface yet.
