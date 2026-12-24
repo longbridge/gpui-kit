@@ -575,6 +575,7 @@ pub struct Tab {
     /// Whether the [`super::TabBar`] reports the pointer over this tab. Kept
     /// there rather than in a hover group, which would replace the caller's.
     pub(super) hovered: bool,
+    drop_line: Option<AnyElement>,
     pub(super) max_width: Option<Pixels>,
     pub(super) on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
@@ -626,6 +627,7 @@ impl Default for Tab {
             indicator_epoch: 0,
             separator: false,
             hovered: false,
+            drop_line: None,
             prefix: None,
             suffix: None,
             variant: TabVariant::default(),
@@ -748,6 +750,13 @@ impl Tab {
     /// Set the maximum width of the tab, see [`super::TabBar::max_width`].
     pub(super) fn max_width(mut self, max_width: Option<Pixels>) -> Self {
         self.max_width = max_width;
+        self
+    }
+
+    /// Set the line the tab bar marks a drop with. It lies on an edge of the tab
+    /// itself, outside of the prefix and the suffix.
+    pub(super) fn drop_line(mut self, line: impl IntoElement) -> Self {
+        self.drop_line = Some(line.into_any_element());
         self
     }
 
@@ -1129,6 +1138,7 @@ impl RenderOnce for Tab {
                         .child(suffix),
                 )
             })
+            .children(self.drop_line)
             .when_some(self.on_click.clone(), |this, on_click| {
                 this.on_click(move |event, window, cx| on_click(event, window, cx))
             })

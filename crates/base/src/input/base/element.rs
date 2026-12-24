@@ -1710,8 +1710,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 current_row = Some(cursor_row);
 
                 let selection_changed = state.last_selected_range != Some(*selection);
+                // A mask change clears the last selection to ask for the caret, whatever is
+                // selected.
+                let mask_changed =
+                    state.last_layout.is_some() && state.last_selected_range.is_none();
                 let auto_scrolling = state.auto_scroll.is_active();
-                if (selection_changed || reveal_on_resize) && !is_selected_all {
+                if (selection_changed || reveal_on_resize) && (!is_selected_all || mask_changed) {
                     if selection_changed {
                         let safety_margin = match last_layout.text_align {
                             TextAlign::Left => RIGHT_MARGIN,
@@ -4509,6 +4513,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             cursor_bounds: None,
             text_align: state.text_align,
             content_width: bounds.size.width,
+            masked: state.masked,
         };
 
         let run = TextRun {
@@ -4599,21 +4604,34 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             whitespace_indicators.clone(),
             window,
         );
+        // The caret of an empty left-to-right field stands at the left of its
+        // placeholder, whichever way that reads. Code reads left to right in
+        // any layout.
+        let caret_at_left =
+            is_empty && (state.is_code_editor() || !crate::LayoutDirection::global(cx).is_rtl());
         // A text area starts each paragraph at the edge it reads from, the way
         // a native text view's natural alignment does; a field and a code
         // editor keep one alignment for the whole.
         for line in &mut lines {
-            line.align = if state.is_single_line() || state.is_code_editor() {
-                state.text_align
+            if state.is_single_line() || state.is_code_editor() {
+                line.align = state.text_align;
+                line.caret_at_left = caret_at_left;
             } else {
-                line.start_align()
-            };
+                line.align = line.start_align();
+            }
         }
 
         let mut longest_line_width = wrap_width.unwrap_or(px(0.));
-        // 1. Single line
-        // 2. Multi-line with soft wrap disabled.
-        if state.is_single_line() || !state.soft_wrap {
+        // 1. Masked: one line of mask characters, laid out whole.
+        // 2. Single line
+        // 3. Multi-line with soft wrap disabled.
+        if state.masked && state.is_single_line() {
+            longest_line_width = if is_empty {
+                px(0.)
+            } else {
+                lines.first().map_or(px(0.), |line| line.longest_width)
+            };
+        } else if state.is_single_line() || !state.soft_wrap {
             // The longest line by byte length is only a candidate: a shorter
             // line can render wider (wide glyphs, proportional fonts). The
             // visible lines have already been shaped, so keep their widest
@@ -11253,6 +11271,7 @@ mod tests {
                     cursor_bounds: None,
                     text_align: gpui::TextAlign::Left,
                     content_width: px(800.),
+                    masked: false,
                 };
                 for k in 0..30_usize {
                     let row = first_display + k;

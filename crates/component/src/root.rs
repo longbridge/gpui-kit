@@ -140,8 +140,9 @@ pub(crate) struct ActiveDialog {
     /// `DialogEntrance::None`, reduced motion, and a zero theme duration all
     /// close in a single frame.
     exit_enabled: Rc<Cell<bool>>,
-    /// Set until the first frame that shows the dialog has been drawn, when
-    /// focus moves from the dialog container to its first tab stop.
+    /// Set until the first frame that shows the dialog has been drawn and
+    /// focus has moved from the dialog container to its first tab stop. The
+    /// dialog cannot be confirmed before that.
     initial_focus_pending: Rc<Cell<bool>>,
     default_button_focus: DefaultButtonFocus,
     /// Retained after closing until its exit transition finishes.
@@ -422,6 +423,7 @@ impl WindowState {
             //
             // So we keep the focus handle in the `active_dialog`, this is owned by the `WindowState`.
             dialog.focus_handle = active_dialog.focus_handle.clone();
+            dialog.initial_focus_pending = active_dialog.initial_focus_pending.clone();
             dialog.selection_scope = active_dialog.selection_scope;
 
             dialog.layer_ix = index;
@@ -449,10 +451,11 @@ impl WindowState {
                 visibility: sample.progress,
                 closing: active_dialog.closing,
             });
-            if !active_dialog.closing && active_dialog.initial_focus_pending.replace(false) {
+            if !active_dialog.closing && active_dialog.initial_focus_pending.get() {
                 Self::schedule_initial_focus(
                     active_dialog.focus_handle.clone(),
                     dialog.default_button_focus.clone(),
+                    active_dialog.initial_focus_pending.clone(),
                     window,
                     cx,
                 );
@@ -541,10 +544,12 @@ impl WindowState {
     fn schedule_initial_focus(
         container: FocusHandle,
         default_buttons: Option<DefaultButtonFocus>,
+        pending: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut App,
     ) {
         window.defer(cx, move |window, cx| {
+            pending.set(false);
             if !container.is_focused(window) {
                 return;
             }

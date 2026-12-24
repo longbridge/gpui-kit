@@ -503,7 +503,9 @@ impl Element for ResizePanelGroupElement {
                 };
 
                 state.update(cx, |state, cx| {
-                    let panel = state.panels.get(ix).expect("BUG: invalid panel index");
+                    let Some(panel) = state.panels.get(ix) else {
+                        return;
+                    };
 
                     match axis {
                         Axis::Horizontal => state.resize_panel_at_handle(
