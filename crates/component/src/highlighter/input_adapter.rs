@@ -12,7 +12,7 @@ use std::{
 use gpui::{HighlightStyle, SharedString, Task};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
-    InputHighlighterFactory, RopeExt as _,
+    InputHighlighterFactory, RopeExt as _, SyntaxContext,
 };
 use ropey::{LineType, Rope};
 use tree_sitter::{InputEdit, ParseOptions, Point};
@@ -21,6 +21,7 @@ use super::{
     LanguageRegistry, SyntaxHighlighter,
     highlighter::{INJECTION_PARSE_TIMEOUT, collect_changed_ranges, parse_input_bytes},
 };
+use crate::input::syntax_context::TreeSitterSyntaxContext;
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
     Rc::new(|language| {
@@ -287,6 +288,17 @@ impl InputHighlighter for TreeSitterInputHighlighter {
             .map(|tree| extract_fold_ranges_in_rows(tree, text, start_row..=end_row))
             .unwrap_or_default()
     }
+
+    /// While a parse is under way, the answer is from the last tree moved along
+    /// with the edits.
+    fn syntax_contexts(&self, range: &Range<usize>) -> Option<Vec<(Range<usize>, SyntaxContext)>> {
+        // The tree before the first parse is an empty placeholder.
+        if !self.parsed.get() {
+            return None;
+        }
+        let inner = self.inner.borrow();
+        Some(TreeSitterSyntaxContext::contexts_in(inner.tree()?, range))
+    }
 }
 
 fn to_tree_sitter_edit(edit: BaseInputEdit) -> InputEdit {
@@ -410,6 +422,30 @@ fn has_code_after(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_syntax_contexts_are_from_the_last_tree_moved_along_with_the_edits() {
+        let highlighter = TreeSitterInputHighlighter::new("json");
+        let text = Rope::from(r#"["[", 1]"#);
+        highlighter.inner.borrow_mut().update(None, &text, None);
+        // As while the first parse is under way, when the tree is a placeholder.
+        assert_eq!(highlighter.syntax_contexts(&(0..10)), None);
+        highlighter.parsed.set(true);
+        let contexts = || highlighter.syntax_contexts(&(0..10)).unwrap();
+        assert_eq!(contexts(), [(1..4, SyntaxContext::String)]);
+
+        let edit = InputEdit {
+            start_byte: 0,
+            old_end_byte: 0,
+            new_end_byte: 2,
+            start_position: Point::new(0, 0),
+            old_end_position: Point::new(0, 0),
+            new_end_position: Point::new(0, 2),
+        };
+        let text = Rope::from(r#"  ["[", 1]"#);
+        highlighter.inner.borrow_mut().edit_tree(Some(edit), &text);
+        assert_eq!(contexts(), [(3..6, SyntaxContext::String)]);
+    }
 
     /// The fold ranges of `source` parsed as `language`, as `(start_line, end_line)`.
     fn fold_spans(language: &str, source: &str) -> Vec<(usize, usize)> {

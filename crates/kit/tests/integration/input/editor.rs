@@ -903,17 +903,33 @@ fn the_bracket_at_the_caret_and_its_partner_are_outlined(cx: &mut TestAppContext
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.click(("input", state.entity_id()), cx);
-        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
-        assert_outlined(&state, &[0, 18], window, cx);
-        window.press("right", cx);
-        window.press("right", cx);
-        assert_outlined(&state, &[], window, cx);
-        window.press(platform_shortcut("cmd-down", "ctrl-end"), cx);
-        window.press("left", cx);
-        window.press("left", cx);
-        assert_outlined(&state, &[15, 17], window, cx);
     })
     .unwrap();
+    for (keys, brackets) in [
+        (vec![platform_shortcut("cmd-up", "ctrl-home")], vec![0, 18]),
+        (vec!["right"; 2], vec![]),
+        (
+            vec![platform_shortcut("cmd-down", "ctrl-end"), "left", "left"],
+            vec![15, 17],
+        ),
+        (vec!["2"], vec![15, 18]),
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            for key in keys {
+                window.press(key, cx);
+            }
+        })
+        .unwrap();
+        // The outlines wait until the caret rests.
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert_outlined(&state, &brackets, window, cx);
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]

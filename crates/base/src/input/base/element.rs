@@ -1973,17 +1973,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         &self,
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
-        window: &Window,
         cx: &App,
     ) -> Vec<PaintQuad> {
         let state = self.state.read(cx);
         let mut outlines = Vec::new();
-        let Some(matches) = state
-            .bracket_matches(window, cx)
-            .filter(|matches| !matches.is_empty())
-        else {
+        let matches = state.bracket_matches();
+        if matches.is_empty() {
             return outlines;
-        };
+        }
         // Half the text color, so an outline is quieter than the bracket in it.
         let color = state.editor_style.foreground.opacity(0.5);
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
@@ -4387,6 +4384,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.sync_font_spans(cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
+            state.sync_bracket_matches(window, cx);
             state.release_interrupted_scroll();
             if cx.reduce_motion() {
                 state.overscroll.reset();
@@ -4983,7 +4981,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
         let selection_paths = self.layout_selections(&last_layout, &mut bounds, window, cx);
-        let mut bracket_matches = self.layout_bracket_matches(&last_layout, &bounds, window, cx);
+        let mut bracket_matches = self.layout_bracket_matches(&last_layout, &bounds, cx);
         // An inline completion covers the text after the caret, and would leave a
         // piece of an outline that reaches into it.
         if !bracket_matches.is_empty()
@@ -6691,24 +6689,29 @@ mod tests {
         (editor, cx)
     }
 
-    /// The bounds of the bracket outlines in a new frame, in document order.
+    /// The bounds of the bracket outlines once the carets rest, in document order.
     fn bracket_outlines(
         editor: &Entity<EditorState>,
-        window: &mut Window,
-        cx: &mut App,
+        cx: &mut VisualTestContext,
     ) -> Vec<Bounds<Pixels>> {
-        window.draw(cx).clear(cx);
-        let color = gpui::Background::from(editor.read(cx).editor_style.foreground.opacity(0.5));
-        let scale = window.scale_factor();
-        let mut outlines = Vec::new();
-        for quad in window.painted_quads() {
-            let bounds = quad.bounds.map(|value| px(value.0 / scale));
-            if quad.background == color && !outlines.contains(&bounds) {
-                outlines.push(bounds);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor()
+            .advance_clock(crate::input::bracket_match::SEARCH_DELAY);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let color =
+                gpui::Background::from(editor.read(cx).editor_style.foreground.opacity(0.5));
+            let scale = window.scale_factor();
+            let mut outlines = Vec::new();
+            for quad in window.painted_quads() {
+                let bounds = quad.bounds.map(|value| px(value.0 / scale));
+                if quad.background == color && !outlines.contains(&bounds) {
+                    outlines.push(bounds);
+                }
             }
-        }
-        outlines.sort_by_key(|outline| (outline.top(), outline.left()));
-        outlines
+            outlines.sort_by_key(|outline| (outline.top(), outline.left()));
+            outlines
+        })
     }
 
     #[gpui::test]
@@ -6717,65 +6720,60 @@ mod tests {
     ) {
         let text = format!("f(x,\n{})", "word ".repeat(6));
         let (editor, mut cx) = bracket_editor(cx, &text, true);
-        cx.update(|window, cx| {
-            editor.update(cx, |state, cx| {
-                state.extras.lsp.inlay_hints.inlays = vec![crate::input::lsp::Inlay {
-                    offset: 2,
-                    label: "name: ".into(),
-                    caret_before: false,
-                }];
-                state.set_selected_range(1..1, cx);
-            });
-            // Outlines are aligned to device pixels.
-            let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
-
-            let before = bracket_outlines(&editor, window, cx);
-            assert_eq!(before.len(), 2);
-            // The hint after the opening bracket is not part of its outline.
-            assert!(near(before[0].size.width, before[1].size.width));
-            let rows = [0, 1].map(|row| editor.read(cx).row_bounds(row).unwrap());
-            assert!(near(before[0].top(), rows[0].top()));
-            assert!(rows[1].size.height > before[1].size.height * 1.5, "wrapped");
-            assert!(near(before[1].bottom(), rows[1].bottom()));
-
-            show_inline_completion(&editor, "\nghost", cx);
-            let after = bracket_outlines(&editor, window, cx);
-            assert_eq!(after.len(), 2);
-            assert!(near(after[0].top(), before[0].top()));
-            let ghost_line = before[1].size.height;
-            assert!(near(after[1].top(), before[1].top() + ghost_line));
+        editor.update(&mut cx, |state, cx| {
+            state.extras.lsp.inlay_hints.inlays = vec![crate::input::lsp::Inlay {
+                offset: 2,
+                label: "name: ".into(),
+                caret_before: false,
+            }];
+            state.set_selected_range(1..1, cx);
         });
+        // Outlines are aligned to device pixels.
+        let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+
+        let before = bracket_outlines(&editor, &mut cx);
+        assert_eq!(before.len(), 2);
+        // The hint after the opening bracket is not part of its outline.
+        assert!(near(before[0].size.width, before[1].size.width));
+        let rows = editor.read_with(&cx, |state, _| [0, 1].map(|row| state.row_bounds(row)));
+        let rows = rows.map(Option::unwrap);
+        assert!(near(before[0].top(), rows[0].top()));
+        assert!(rows[1].size.height > before[1].size.height * 1.5, "wrapped");
+        assert!(near(before[1].bottom(), rows[1].bottom()));
+
+        cx.update(|_, cx| show_inline_completion(&editor, "\nghost", cx));
+        let after = bracket_outlines(&editor, &mut cx);
+        assert_eq!(after.len(), 2);
+        assert!(near(after[0].top(), before[0].top()));
+        let ghost_line = before[1].size.height;
+        assert!(near(after[1].top(), before[1].top() + ghost_line));
     }
 
     #[gpui::test]
     fn a_bracket_under_an_inline_completion_has_no_outline(cx: &mut TestAppContext) {
         let (editor, mut cx) = bracket_editor(cx, "f()", false);
-        cx.update(|window, cx| {
-            editor.update(cx, |state, cx| state.set_selected_range(2..2, cx));
-            let before = bracket_outlines(&editor, window, cx);
-            assert_eq!(before.len(), 2);
+        editor.update(&mut cx, |state, cx| state.set_selected_range(2..2, cx));
+        let before = bracket_outlines(&editor, &mut cx);
+        assert_eq!(before.len(), 2);
 
-            show_inline_completion(&editor, "value", cx);
-            assert_eq!(bracket_outlines(&editor, window, cx), before[..1]);
+        cx.update(|_, cx| show_inline_completion(&editor, "value", cx));
+        assert_eq!(bracket_outlines(&editor, &mut cx), before[..1]);
 
-            editor.update(cx, |state, cx| state.clear_inline_completion(cx));
-            assert_eq!(bracket_outlines(&editor, window, cx), before);
-        });
+        editor.update(&mut cx, |state, cx| state.clear_inline_completion(cx));
+        assert_eq!(bracket_outlines(&editor, &mut cx), before);
     }
 
     #[gpui::test]
     fn a_folded_bracket_has_no_outline(cx: &mut TestAppContext) {
         let (editor, mut cx) = bracket_editor(cx, "(\n)\nend", false);
-        cx.update(|window, cx| {
-            let open = bracket_outlines(&editor, window, cx);
-            assert_eq!(open.len(), 2);
+        let open = bracket_outlines(&editor, &mut cx);
+        assert_eq!(open.len(), 2);
 
-            editor.update(cx, |state, cx| {
-                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
-                assert!(state.set_folded(0, true, cx));
-            });
-            assert_eq!(bracket_outlines(&editor, window, cx), open[..1]);
+        editor.update(&mut cx, |state, cx| {
+            state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
+            assert!(state.set_folded(0, true, cx));
         });
+        assert_eq!(bracket_outlines(&editor, &mut cx), open[..1]);
     }
 
     #[gpui::test]

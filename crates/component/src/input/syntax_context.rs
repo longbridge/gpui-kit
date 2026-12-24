@@ -28,7 +28,7 @@ pub(crate) fn syntax_context_provider(_language: &str) -> Option<Rc<dyn SyntaxCo
 /// Generic across grammars: no per-language queries needed for this coarse
 /// classification.
 #[cfg(feature = "tree-sitter")]
-struct TreeSitterSyntaxContext {
+pub(crate) struct TreeSitterSyntaxContext {
     parser: std::cell::RefCell<tree_sitter::Parser>,
     /// The last queried text and its tree, or `None` when that text's parse
     /// ran out of budget. Cloning a `Rope` shares its storage, so the cache
@@ -59,19 +59,101 @@ impl TreeSitterSyntaxContext {
         }
     }
 
-    /// `node` and its ancestors, the innermost first. One walk down the tree finds
-    /// them all, while `Node::parent` starts at the root for each.
-    fn with_ancestors<'a>(
-        tree: &'a tree_sitter::Tree,
-        node: tree_sitter::Node<'a>,
-    ) -> impl Iterator<Item = tree_sitter::Node<'a>> {
-        let mut path = std::iter::successors(Some(tree.root_node()), |ancestor| {
-            ancestor.child_with_descendant(node)
-        })
-        .take_while(|ancestor| *ancestor != node)
-        .collect::<Vec<_>>();
-        path.push(node);
-        path.into_iter().rev()
+    /// The strings and comments in `range`, clipped to it, in order and without
+    /// overlaps. The code in a string, such as an interpolation, is not a part of
+    /// them. Character literals and regular expressions count as strings.
+    ///
+    /// One walk over the nodes in `range`, without recursion, because they can be
+    /// nested thousands deep.
+    pub(crate) fn contexts_in(
+        tree: &tree_sitter::Tree,
+        range: &std::ops::Range<usize>,
+    ) -> Vec<(std::ops::Range<usize>, gpui_base::input::SyntaxContext)> {
+        use gpui_base::input::SyntaxContext;
+
+        let classify = |kind: &str| match kind {
+            "char_literal" | "character_literal" | "rune_literal" | "character" | "charlist"
+            | "regex" | "quoted_argument" | "bracket_argument" => Some(SyntaxContext::String),
+            "interpolated_expression" | "string_interpolation" | "bitstring" => {
+                Some(SyntaxContext::Code)
+            }
+            _ => Self::classify(kind),
+        };
+        let mut contexts: Vec<(std::ops::Range<usize>, SyntaxContext)> = Vec::new();
+        // The nodes that the walk is in and that change the context: depth, end and context.
+        let mut enclosing: Vec<(usize, usize, SyntaxContext)> = Vec::new();
+        // The names of the kinds are read once each.
+        let mut kinds = vec![None; tree.language().node_kind_count()];
+        let mut cursor = tree.walk();
+        // `TreeCursor::depth` counts all the ancestors each time.
+        let mut depth = 0;
+        'nodes: loop {
+            let node = cursor.node();
+            // Not in a node before `range`, nor in one that a deletion left empty.
+            if node.end_byte() > range.start.max(node.start_byte()) {
+                if node.is_named()
+                    && let Some(kind) = kinds.get_mut(usize::from(node.kind_id()))
+                    && let Some(context) = *kind.get_or_insert_with(|| classify(node.kind()))
+                    && enclosing.last().is_none_or(|(.., outer)| *outer != context)
+                {
+                    if let Some((last, _)) = contexts.last_mut() {
+                        last.end = last.end.min(node.start_byte());
+                    }
+                    contexts.push((node.byte_range(), context));
+                    enclosing.push((depth, node.end_byte(), context));
+                }
+                if Self::goto_first_child_near(&mut cursor, range.start) {
+                    if cursor.node().start_byte() < range.end {
+                        depth += 1;
+                        continue;
+                    }
+                    cursor.goto_parent();
+                }
+            }
+            loop {
+                let end = cursor.node().end_byte();
+                if enclosing.pop_if(|(at, ..)| *at == depth).is_some()
+                    && let Some(&(_, outer_end, context)) = enclosing.last()
+                {
+                    contexts.push((end..outer_end, context));
+                }
+                if end < range.end
+                    && cursor.goto_next_sibling()
+                    && cursor.node().start_byte() < range.end
+                {
+                    continue 'nodes;
+                }
+                if !cursor.goto_parent() {
+                    break 'nodes;
+                }
+                depth -= 1;
+            }
+        }
+        contexts.retain_mut(|(found, context)| {
+            *found = found.start.max(range.start)..found.end.min(range.end);
+            found.start < found.end && *context != SyntaxContext::Code
+        });
+        contexts
+    }
+
+    /// Move to the child at `offset`, or to one a little before it. A node can have
+    /// thousands of children.
+    fn goto_first_child_near(cursor: &mut tree_sitter::TreeCursor, offset: usize) -> bool {
+        let node = cursor.node();
+        if node.child_count() == 0 {
+            return false;
+        }
+        // The seek also finds nothing if `offset` is in a blank that ends a hidden
+        // node, as between two Go functions. A seek from further back starts at an
+        // earlier child.
+        let mut back = 0;
+        while offset.saturating_sub(back) > node.start_byte() {
+            if cursor.goto_first_child_for_byte(offset - back).is_some() {
+                return true;
+            }
+            back = back * 2 + 1;
+        }
+        cursor.goto_first_child()
     }
 
     fn classify(kind: &str) -> Option<gpui_base::input::SyntaxContext> {
@@ -91,16 +173,13 @@ impl TreeSitterSyntaxContext {
 #[cfg(feature = "tree-sitter")]
 impl SyntaxContextProvider for TreeSitterSyntaxContext {
     fn context_at(&self, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
-        use ropey::extra::esoterica::ropes_are_instances;
         use std::ops::ControlFlow;
 
         let offset = offset.min(text.len());
         let mut cached = self.tree.borrow_mut();
-        // Bracket matching asks about many offsets of one text, and `==` reads
-        // both ropes whole.
         if cached
             .as_ref()
-            .is_none_or(|(cached_text, _)| !ropes_are_instances(cached_text, text))
+            .is_none_or(|(cached_text, _)| cached_text != text)
         {
             let start = web_time::Instant::now();
             let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
@@ -137,10 +216,8 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                 .root_node()
                 .descendant_for_byte_range(offset - 1, offset - 1);
         }
-        for n in node
-            .into_iter()
-            .flat_map(|node| Self::with_ancestors(tree, node))
-        {
+        let mut current = node;
+        while let Some(n) = current {
             if n.is_named() {
                 if let Some(context) = Self::classify(n.kind()) {
                     // String delimiters delimit the scope: inserting at its start
@@ -161,18 +238,16 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                     return context;
                 }
             }
+            current = n.parent();
         }
         // A zero-width query at a line comment's end may select the enclosing
         // node. Insertion there still extends the comment, unlike insertion
         // after a block comment's closing delimiter.
         if offset > 0 && !matches!(text.byte(offset - 1), b'\n' | b'\r') {
-            let previous = tree
+            let mut previous = tree
                 .root_node()
                 .descendant_for_byte_range(offset - 1, offset);
-            for node in previous
-                .into_iter()
-                .flat_map(|node| Self::with_ancestors(tree, node))
-            {
+            while let Some(node) = previous {
                 if node.end_byte() == offset
                     && Self::classify(node.kind()) == Some(gpui_base::input::SyntaxContext::Comment)
                 {
@@ -183,6 +258,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                         return gpui_base::input::SyntaxContext::Comment;
                     }
                 }
+                previous = node.parent();
             }
         }
         gpui_base::input::SyntaxContext::Code
@@ -272,54 +348,78 @@ mod tests {
         assert_eq!(provider.context_at(&new, 10), fresh);
     }
 
-    #[test]
-    fn an_edit_of_the_queried_text_is_seen() {
-        use gpui_base::input::{Rope, SyntaxContext};
-        let provider = json_provider();
-        let mut text = Rope::from_str(r#"{"key": "value"}"#);
-        assert_eq!(provider.context_at(&text, 10), SyntaxContext::String);
-        text.remove(8..15);
-        text.insert(8, "[1, 20]");
-        assert_eq!(provider.context_at(&text, 10), SyntaxContext::Code);
-    }
-
-    #[test]
-    fn the_cached_text_is_not_compared_by_content() {
-        use gpui_base::input::Rope;
-        use ropey::extra::esoterica::ropes_are_instances;
-        let provider =
-            super::TreeSitterSyntaxContext::new(tree_sitter_json::LANGUAGE.into()).unwrap();
-        // Only a reading of both ropes would tell that the second has the same text.
-        for text in ["[1]", "[1]"].map(Rope::from_str) {
-            provider.context_at(&text, 0);
-            let cached = provider.tree.borrow();
-            assert!(ropes_are_instances(&cached.as_ref().unwrap().0, &text));
+    /// Ask about every piece of `source`. In `expected`, a string is `s`, a comment
+    /// `#` and code a blank.
+    fn assert_contexts(language: tree_sitter::Language, source: &str, expected: &str) {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        for start in 0..=source.len() {
+            for end in start..=source.len() {
+                let mut marks = String::new();
+                for (range, context) in
+                    super::TreeSitterSyntaxContext::contexts_in(&tree, &(start..end))
+                {
+                    assert!(start + marks.len() <= range.start && range.start < range.end);
+                    marks.push_str(&" ".repeat(range.start - start - marks.len()));
+                    let mark = match context {
+                        gpui_base::input::SyntaxContext::Comment => "#",
+                        _ => "s",
+                    };
+                    marks.push_str(&mark.repeat(range.len()));
+                }
+                assert!(marks.len() <= end - start, "{source}: {start}..{end}");
+                assert_eq!(
+                    marks.trim_end(),
+                    expected[start..end].trim_end(),
+                    "{source}: {start}..{end}"
+                );
+            }
         }
     }
 
     #[cfg(feature = "tree-sitter-python")]
     #[test]
-    fn the_innermost_context_counts_however_deep_it_is() {
-        use gpui_base::input::{Rope, SyntaxContext};
-        // Lists nested in the interpolation of a string, with a string in the last one.
-        // Its escape is a node of its own, which only an ancestor tells is in a string.
-        let string = r"'[\x5b'";
-        let source = format!("f\"{{{}{string}{}}}\"", "[".repeat(50), "]".repeat(50));
-        let start = source.find(string).unwrap();
-        let text = Rope::from_str(&source);
-        let provider =
-            super::TreeSitterSyntaxContext::new(tree_sitter_python::LANGUAGE.into()).unwrap();
-        // Parsed here, because a busy machine can use up the budget.
-        let tree = provider.parser.borrow_mut().parse(&source, None);
-        *provider.tree.borrow_mut() = Some((text.clone(), tree));
-        for (offset, _) in source.match_indices(['[', ']', '\\']) {
-            let expected = if (start..start + string.len()).contains(&offset) {
-                SyntaxContext::String
-            } else {
-                SyntaxContext::Code
-            };
-            assert_eq!(provider.context_at(&text, offset), expected, "at {offset}");
-        }
+    fn strings_and_comments_are_told_without_the_code_in_them() {
+        assert_contexts(
+            tree_sitter_python::LANGUAGE.into(),
+            "a = f\"x{b['[']}y{c}\" # [\n[1]",
+            "    sss   sss  s   s ###    ",
+        );
+    }
+
+    #[cfg(feature = "tree-sitter-go")]
+    #[test]
+    fn a_blank_before_a_function_does_not_hide_its_strings() {
+        assert_contexts(
+            tree_sitter_go::LANGUAGE.into(),
+            "package p\n\n\nfunc f() { g(\"}\", '}') }",
+            "                         sss  sss    ",
+        );
+    }
+
+    #[cfg(feature = "tree-sitter-javascript")]
+    #[test]
+    fn a_regular_expression_is_told_as_a_string() {
+        assert_contexts(
+            tree_sitter_javascript::LANGUAGE.into(),
+            "f(/[(]/, `(${g()}`)",
+            "  sssss  ss      s ",
+        );
+    }
+
+    #[test]
+    fn strings_are_told_in_brackets_nested_thousands_deep() {
+        let deep = 20_000;
+        let source = format!("{}\"[\"{}", "[".repeat(deep), "]".repeat(deep));
+        let mut parser = tree_sitter::Parser::new();
+        let language = tree_sitter_json::LANGUAGE.into();
+        parser.set_language(&language).unwrap();
+        let tree = parser.parse(&source, None).unwrap();
+        let contexts =
+            super::TreeSitterSyntaxContext::contexts_in(&tree, &(deep - 100..deep + 100));
+        let marked = contexts.iter().map(|(range, _)| range.len()).sum::<usize>();
+        assert_eq!((contexts[0].0.start, marked), (deep, 3));
     }
 
     #[test]

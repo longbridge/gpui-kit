@@ -54,7 +54,7 @@ pub(crate) enum LayoutMode {
         /// Automatic delimiter ranges, adjusted with document edits.
         auto_closed_pairs: super::auto_close::AutoClosedPairs,
         /// The brackets marked at the carets, dropped when the language changes.
-        bracket_matches: super::bracket_match::BracketMatches,
+        bracket_matches: Box<super::bracket_match::BracketMatches>,
         auto_close: bool,
         smart_indent: bool,
     },
@@ -375,11 +375,13 @@ impl LayoutMode {
         if let LayoutMode::CodeEditor {
             highlighter_factory,
             highlighter,
+            bracket_matches,
             ..
         } = self
         {
             *highlighter_factory = Some(factory);
             *highlighter.borrow_mut() = None;
+            **bracket_matches = Default::default();
         }
     }
 

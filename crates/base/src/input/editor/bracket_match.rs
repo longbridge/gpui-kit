@@ -1,14 +1,15 @@
 //! The bracket at each caret and the one that pairs with it.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
-use gpui::{App, Window};
+use gpui::{Context, Task, Window};
 use ropey::Rope;
 
 use super::{
@@ -20,42 +21,55 @@ use super::{
 /// divide it, so that a caret on every line does not read the text once for each.
 const MAX_SEARCH_DISTANCE: usize = 100_000;
 
-/// The brackets last found, with the text revision and the carets they belong to.
-#[derive(Clone, Default)]
-pub(crate) struct BracketMatches(RefCell<Option<Found>>);
+/// How long the text and the carets rest before the search, as in Monaco, so that no
+/// key pays for it.
+pub(super) const SEARCH_DELAY: Duration = Duration::from_millis(50);
 
-#[derive(Clone)]
-struct Found {
+/// How long a search may take, about a frame at 120 Hz.
+const SEARCH_BUDGET: Duration = Duration::from_millis(8);
+
+/// The brackets outlined at the carets.
+#[derive(Clone, Default)]
+pub(crate) struct BracketMatches {
+    /// The text and the carets that the search is for.
     revision: u64,
     carets: Vec<usize>,
-    /// `None` when the language has no brackets, wherever the carets are.
-    ranges: Option<Rc<[Range<usize>]>>,
+    /// In document order. While only the carets move, those of the last search.
+    ranges: Vec<Range<usize>>,
+    /// The search to come, once the text and the carets rest.
+    search: Option<Rc<Task<()>>>,
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
     /// The brackets the carets touch and their partners, in document order.
-    ///
-    /// They are searched for again only after the text, a caret or the language
-    /// changed. `None` outside a code editor, when the language has no brackets, and
-    /// while the editor is masked, disabled or without focus in the active window.
-    pub(super) fn bracket_matches(&self, window: &Window, cx: &App) -> Option<Rc<[Range<usize>]>> {
+    pub(super) fn bracket_matches(&self) -> &[Range<usize>] {
+        match &self.mode {
+            LayoutMode::CodeEditor {
+                bracket_matches, ..
+            } => &bracket_matches.ranges,
+            _ => &[],
+        }
+    }
+
+    /// Search again after an edit or a caret move, once both rest. Brackets of an
+    /// earlier text are dropped at once, and without focus in the active window
+    /// there are none.
+    pub(super) fn sync_bracket_matches(&mut self, window: &Window, cx: &mut Context<Self>) {
         let LayoutMode::CodeEditor {
             bracket_matches, ..
         } = &self.mode
         else {
-            return None;
+            return;
         };
-        if self.masked
-            || self.disabled
-            || !window.is_window_active()
-            || !self.has_selection_focus(window, cx)
-        {
-            return None;
-        }
-
+        let is_same_text = bracket_matches.revision == self.document_revision;
+        let is_shown = !self.masked
+            && !self.disabled
+            && window.is_window_active()
+            && self.has_selection_focus(window, cx);
         let active_id = self.active_selection().id;
         let carets = || {
-            self.selections.iter().filter_map(move |selection| {
+            let selections = self.selections.iter().filter(|_| is_shown);
+            selections.filter_map(|selection| {
                 // While composing, the active caret is drawn after the marked text,
                 // whatever is selected in it.
                 if selection.id == active_id && self.ime_marked_range.is_some() {
@@ -65,28 +79,105 @@ impl<M: InputModeKind> InputBaseState<M> {
                 }
             })
         };
-        let mut found = bracket_matches.0.borrow_mut();
-        if let Some(found) = found.as_ref()
-            && found.revision == self.document_revision
-            && (found.ranges.is_none() || carets().eq(found.carets.iter().copied()))
-        {
-            return found.ranges.clone();
+        if is_same_text && carets().eq(bracket_matches.carets.iter().copied()) {
+            return;
         }
 
-        let config = self.mode.language_config()?;
-        let mut next = Found {
-            revision: self.document_revision,
-            carets: Vec::new(),
-            ranges: None,
-        };
-        if !config.brackets.is_empty() {
-            next.carets.extend(carets());
-            let is_code =
-                |offset| self.mode.syntax_context_at(&self.text, offset) == SyntaxContext::Code;
-            let ranges = matching_brackets(&self.text, &next.carets, &config.brackets, is_code);
-            next.ranges = Some(ranges.into());
+        let carets = carets().collect::<Vec<_>>();
+        let search = (!carets.is_empty()).then(|| {
+            Rc::new(cx.spawn(async move |state, cx| {
+                cx.background_executor().timer(SEARCH_DELAY).await;
+                _ = state.update(cx, |state, cx| state.find_bracket_matches(cx));
+            }))
+        });
+        if let LayoutMode::CodeEditor {
+            bracket_matches, ..
+        } = &mut self.mode
+        {
+            if !is_same_text || carets.is_empty() {
+                bracket_matches.ranges.clear();
+            }
+            bracket_matches.revision = self.document_revision;
+            bracket_matches.carets = carets;
+            bracket_matches.search = search;
         }
-        found.insert(next).ranges.clone()
+    }
+
+    /// Search again in a new tree of the highlighter, unless a search is to come.
+    pub(super) fn refresh_bracket_matches(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.mode, LayoutMode::CodeEditor { bracket_matches, .. }
+            if bracket_matches.search.is_none())
+        {
+            self.find_bracket_matches(cx);
+        }
+    }
+
+    fn find_bracket_matches(&mut self, cx: &mut Context<Self>) {
+        let LayoutMode::CodeEditor {
+            language,
+            highlighter,
+            bracket_matches,
+            ..
+        } = &self.mode
+        else {
+            return;
+        };
+        // The next layout searches in the new text.
+        if bracket_matches.revision != self.document_revision {
+            return;
+        }
+
+        let highlighter = highlighter.borrow();
+        let executor = cx.background_executor();
+        let start = executor.now();
+        let is_late = Cell::new(false);
+        let is_late = || {
+            is_late.set(is_late.get() || executor.now() - start >= SEARCH_BUDGET);
+            is_late.get()
+        };
+        // What the highlighter tells of the piece of text that was asked about last.
+        let known = RefCell::new((0..0, Vec::new()));
+        let is_code = |offset| {
+            if is_late() {
+                return false;
+            }
+            let mut known = known.borrow_mut();
+            if !known.0.contains(&offset) {
+                let (chunk, chunk_start) = self.text.chunk(offset);
+                let chunk = chunk_start..chunk_start + chunk.len();
+                let Some(contexts) = highlighter
+                    .as_ref()
+                    .and_then(|highlighter| highlighter.syntax_contexts(&chunk))
+                else {
+                    return language.context_at(&self.text, offset) == SyntaxContext::Code;
+                };
+                *known = (chunk, contexts);
+            }
+            let contexts = &known.1;
+            let next = contexts.partition_point(|(range, _)| range.end <= offset);
+            contexts.get(next).is_none_or(|(range, context)| {
+                offset < range.start || *context == SyntaxContext::Code
+            })
+        };
+        let pairs = &language.config().brackets;
+        let carets = &bracket_matches.carets;
+        let mut ranges = matching_brackets(&self.text, carets, pairs, is_code, is_late);
+        // Unread text can hold the right partner, so a part of the answer is none.
+        if is_late() {
+            ranges.clear();
+        }
+        drop(highlighter);
+
+        if let LayoutMode::CodeEditor {
+            bracket_matches, ..
+        } = &mut self.mode
+        {
+            bracket_matches.search = None;
+            if bracket_matches.ranges != ranges {
+                bracket_matches.ranges = ranges;
+                cx.notify();
+            }
+        }
     }
 }
 
@@ -94,12 +185,14 @@ impl<M: InputModeKind> InputBaseState<M> {
 /// and without overlaps.
 ///
 /// Only brackets that start where `is_code` holds count. Delimiters match in any
-/// ASCII letter case, as in Monaco, and words only as whole words.
+/// ASCII letter case, as in Monaco, and words only as whole words. What was not
+/// found when `is_late` turns true is missing.
 fn matching_brackets(
     text: &Rope,
     carets: &[usize],
     pairs: &[BracketPair],
     is_code: impl Fn(usize) -> bool,
+    is_late: impl Fn() -> bool,
 ) -> Vec<Range<usize>> {
     let pairs = pairs
         .iter()
@@ -120,12 +213,14 @@ fn matching_brackets(
         pairs: &pairs,
         delimiters,
         is_code: &is_code,
+        is_late: &is_late,
         max_distance: MAX_SEARCH_DISTANCE / carets.len().max(1),
     };
     let mut found = BTreeMap::<usize, usize>::new();
     // In document order, whichever caret was added first.
     let carets = carets.iter().copied().collect::<BTreeSet<_>>();
-    for pair in carets.into_iter().filter_map(|caret| search.pair_at(caret)) {
+    let carets = carets.into_iter().take_while(|_| !is_late());
+    for pair in carets.filter_map(|caret| search.pair_at(caret)) {
         // Two carets can read the same characters as parts of different pairs, as
         // in `/*a*/*b*/`. The pair of the first caret stays, and stays whole.
         let is_free = pair.iter().all(|range| {
@@ -148,6 +243,7 @@ struct BracketSearch<'a> {
     /// found before the `if` in it.
     delimiters: Vec<&'a str>,
     is_code: &'a dyn Fn(usize) -> bool,
+    is_late: &'a dyn Fn() -> bool,
     max_distance: usize,
 }
 
@@ -229,7 +325,13 @@ impl BracketSearch<'_> {
         }
         let mut offset = origin;
         let mut depth = 0;
+        let mut steps = 0_usize;
         while offset.abs_diff(origin) < self.max_distance {
+            // Not at each character, because the clock costs more than one.
+            if steps.is_multiple_of(256) && (self.is_late)() {
+                return None;
+            }
+            steps += 1;
             let c = chars.next()?;
             let found = delimiters.iter().copied().find(|delimiter| {
                 let mut it = delimiter.chars();
@@ -303,9 +405,8 @@ mod tests {
         let pairs = pairs.iter().map(|it| BracketPair::new(it.0, it.1));
         let pairs = pairs.collect::<Vec<_>>();
         let find = |carets: &[usize]| {
-            matching_brackets(&Rope::from_str(&text), carets, &pairs, |offset| {
-                text[..offset].matches('"').count() % 2 == 0
-            })
+            let is_code = |offset: usize| text[..offset].matches('"').count() % 2 == 0;
+            matching_brackets(&Rope::from_str(&text), carets, &pairs, is_code, || false)
         };
         let found = find(&carets);
         carets.reverse();
@@ -412,10 +513,25 @@ mod tests {
         let find = |distance: usize, carets: &[usize]| {
             let text = Rope::from_str(&format!("({})", " ".repeat(distance)));
             let pairs = [BracketPair::new("(", ")")];
-            matching_brackets(&text, carets, &pairs, |_| true).len()
+            matching_brackets(&text, carets, &pairs, |_| true, || false).len()
         };
         assert_eq!(find(MAX_SEARCH_DISTANCE - 1, &[0]), 2);
         assert_eq!(find(MAX_SEARCH_DISTANCE, &[0]), 0);
         assert_eq!(find(MAX_SEARCH_DISTANCE / 2, &[0, 10]), 0);
+    }
+
+    #[test]
+    fn a_late_search_reads_no_further() {
+        let pairs = [BracketPair::new("(", ")")];
+        let far = MAX_SEARCH_DISTANCE - 1;
+        // In text without brackets too, where nothing asks what is code.
+        for between in [" ".repeat(far), "()".repeat(far / 2)] {
+            let text = Rope::from_str(&format!("({between})"));
+            let checks = Cell::new(0);
+            let is_late = || checks.replace(checks.get() + 1) >= 2;
+            let found = matching_brackets(&text, &[0, 1, 2], &pairs, |_| true, is_late);
+            // The last check is for the second caret, which is not looked at.
+            assert_eq!((found, checks.get()), (vec![], 4));
+        }
     }
 }

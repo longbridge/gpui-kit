@@ -26,7 +26,8 @@ impl HighlightStyleResolver for NoHighlightStyles {
 /// Parser-independent syntax highlighting seam consumed by the Base editor.
 ///
 /// Implementations own parsing, incremental state, and language-specific
-/// behavior. Base only asks for styled ranges and fold candidates.
+/// behavior. Base only asks for styled ranges, fold candidates and what is a
+/// string or a comment.
 pub trait InputHighlighter {
     fn language(&self) -> SharedString;
 
@@ -74,6 +75,22 @@ pub trait InputHighlighter {
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let _ = range;
         self.fold_ranges(text)
+    }
+
+    /// Return the strings and comments in `range`, a byte range of the text last
+    /// handed over, as ordered, non-overlapping byte ranges of that text clipped
+    /// to `range`. The rest is code, also inside a string, as in an
+    /// interpolation, so an empty answer means only code. Character literals and
+    /// regular expressions count as strings.
+    ///
+    /// Answer from what is already parsed: the editor asks on the UI thread.
+    /// `None`, the default, leaves the answer to the language's
+    /// [`SyntaxContextProvider`]. After a parse in the background, call
+    /// [`EditorState::apply_highlighter_fold_candidates`], also without folds, to
+    /// be asked again.
+    fn syntax_contexts(&self, range: &Range<usize>) -> Option<Vec<(Range<usize>, SyntaxContext)>> {
+        let _ = range;
+        None
     }
 }
 
