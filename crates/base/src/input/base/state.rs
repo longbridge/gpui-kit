@@ -9590,7 +9590,7 @@ mod tests {
                 assert_eq!(matcher.matched_ranges().as_ref(), &[0..3, 9..12]);
 
                 state.set_value("a foo", window, cx);
-                state.set_search_query("fo+", true, cx);
+                state.set_search_query("f.+", true, cx);
                 let matcher = &state.search_session().matcher;
                 assert_eq!(matcher.matched_ranges().as_ref(), &[2..5]);
             });
