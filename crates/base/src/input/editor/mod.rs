@@ -205,33 +205,6 @@ impl InputModeKind for EditorMode {
         state.accept_inline_completion(window, cx)
     }
 
-    fn move_to_snippet_stop(
-        state: &mut InputBaseState<Self>,
-        forward: bool,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) -> bool {
-        state.move_to_snippet_stop(forward, cx)
-    }
-
-    fn leave_snippets(
-        state: &mut InputBaseState<Self>,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) -> bool {
-        state.leave_snippets(cx)
-    }
-
-    fn is_in_repeated_stop(state: &mut InputBaseState<Self>) -> bool {
-        state.is_in_repeated_stop()
-    }
-
-    fn repeat_snippet_stop(
-        state: &mut InputBaseState<Self>,
-        window: &mut Window,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) {
-        state.repeat_snippet_stop(window, cx);
-    }
-
     fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
         state.has_inline_completion()
     }
@@ -390,6 +363,33 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.sync_inlay_hint_widths(window, cx);
+    }
+
+    fn move_to_snippet_stop(
+        state: &mut InputBaseState<Self>,
+        forward: bool,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.move_to_snippet_stop(forward, cx)
+    }
+
+    fn leave_snippets(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.leave_snippets(cx)
+    }
+
+    fn is_in_repeated_stop(state: &mut InputBaseState<Self>) -> bool {
+        state.is_in_repeated_stop()
+    }
+
+    fn repeat_snippet_stop(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.repeat_snippet_stop(window, cx);
     }
 }
 
