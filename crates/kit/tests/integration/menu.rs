@@ -455,6 +455,193 @@ fn a_scrollable_menu_opens_on_its_checked_item(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// A menu of 20 items, the most that does not mark it scrollable, that opens
+/// as a dropdown, as a context menu and as a submenu, with `checked` as the
+/// current option.
+struct ShortWindowMenus {
+    checked: Option<usize>,
+}
+impl ShortWindowMenus {
+    const LAST: usize = 19;
+
+    fn items(menu: PopupMenu, checked: Option<usize>) -> PopupMenu {
+        (0..=Self::LAST).fold(menu, |menu, ix| {
+            menu.menu_with_check(format!("Item {ix}"), checked == Some(ix), Box::new(Save))
+        })
+    }
+}
+impl Render for ShortWindowMenus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.checked;
+        div()
+            .size_full()
+            .p_2()
+            .child(
+                Button::new("dropdown")
+                    .label("Dropdown")
+                    .dropdown_menu(move |menu, _, _| Self::items(menu, checked)),
+            )
+            .child(
+                Button::new("parent")
+                    .label("Parent")
+                    .dropdown_menu(move |menu, window, cx| {
+                        menu.submenu("More", window, cx, move |menu, _, _| {
+                            Self::items(menu, checked)
+                        })
+                    }),
+            )
+            .child(
+                div()
+                    .id("context")
+                    .test_support()
+                    .size_20()
+                    .context_menu(move |menu, _, _| Self::items(menu, checked)),
+            )
+    }
+}
+
+fn open_short_window(
+    height: f32,
+    checked: Option<usize>,
+    cx: &mut TestAppContext,
+) -> AnyWindowHandle {
+    let (handle, _) = common::open_window(cx, Some(size(px(750.), px(height))), |_, cx| {
+        cx.new(|_| ShortWindowMenus { checked })
+    });
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    handle.into()
+}
+
+/// The menu `id` keeps `margin` from the edges of a window it would be taller
+/// than, and the wheel and the
+/// keyboard both bring its last item into view.
+fn assert_scrolls_to_its_last_item(
+    window: &mut Window,
+    id: &'static str,
+    margin: Pixels,
+    cx: &mut App,
+) {
+    const LAST: usize = ShortWindowMenus::LAST;
+
+    window.render_frame(cx);
+    let menu = window.find(id).bounds();
+    let height = window.viewport_size().height;
+    assert!(
+        menu.top() >= margin && menu.bottom() <= height - margin,
+        "{id} {menu:?} is not {margin:?} clear of the edges of a window {height:?} high"
+    );
+    assert!(!window.within(id).find(LAST).visible());
+
+    let assert_last_in_view = |window: &mut Window| {
+        let last = window.within(id).find(LAST);
+        assert!(
+            last.visible() && last.bounds().bottom() <= menu.bottom(),
+            "{last:?} is not in view in {menu:?}"
+        );
+    };
+    window.within(id).press("end", cx);
+    window.render_frame(cx);
+    assert_last_in_view(window);
+
+    window.within(id).press("home", cx);
+    window.render_frame(cx);
+    assert!(!window.within(id).find(LAST).visible());
+    window
+        .within(id)
+        .scroll(1usize, ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx);
+    window.render_frame(cx);
+    assert_last_in_view(window);
+}
+
+/// A menu too short to be marked scrollable still scrolls in a window it does
+/// not fit, however it was opened.
+#[gpui_kit::test]
+async fn a_menu_taller_than_the_window_scrolls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let handle = open_short_window(320., None, cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("dropdown", cx);
+        assert_scrolls_to_its_last_item(window, "popup-menu", px(8.), cx);
+    })
+    .unwrap();
+
+    let handle = open_short_window(320., None, cx);
+    cx.update_window(handle, |_, window, cx| window.right_click("context", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert_scrolls_to_its_last_item(window, "popup-menu", px(8.), cx);
+    })
+    .unwrap();
+
+    let handle = open_short_window(320., None, cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("parent", cx);
+        window.within("popup-menu").hover(0usize, cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(1), |window, _| {
+        window.try_find("submenu").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.press("right", cx);
+        assert_scrolls_to_its_last_item(window, "submenu", px(4.), cx);
+    })
+    .unwrap();
+}
+
+/// A menu that fits the window keeps its full height, even past the half of
+/// the window a scrollable menu is capped at, and has nothing to scroll.
+#[gpui_kit::test]
+fn a_menu_that_fits_the_window_keeps_its_height(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let heights = [700., 1400.].map(|height| {
+        let handle = open_short_window(height, Some(ShortWindowMenus::LAST), cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("dropdown", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu = window.find("popup-menu").bounds();
+            let first = window.within("popup-menu").find(0usize);
+            assert!(first.visible());
+            let top = first.bounds().top();
+            window.within("popup-menu").scroll(
+                1usize,
+                ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(window.within("popup-menu").find(0usize).bounds().top(), top);
+            menu.size.height
+        })
+        .unwrap()
+    });
+    assert_eq!(heights[0], heights[1]);
+    assert!(heights[0] > px(450.), "{heights:?}");
+}
+
+/// A menu that scrolls only because the window is short opens on its checked
+/// item, as one marked scrollable does.
+#[gpui_kit::test]
+fn a_menu_taller_than_the_window_opens_on_its_checked_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let handle = open_short_window(320., Some(ShortWindowMenus::LAST), cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("dropdown", cx);
+        // Measured on the first frame, scrolled on the next one.
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let last = window.within("popup-menu").find(ShortWindowMenus::LAST);
+        assert!(last.visible(), "{last:?}");
+    })
+    .unwrap();
+}
+
 /// 48 commands behind a context menu that shows about five at a time, with
 /// `checked` as a toggle that is on.
 struct CheckedCommands {

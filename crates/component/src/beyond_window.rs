@@ -6,6 +6,8 @@
 
 use gpui::{App, Bounds, Deferred, Pixels, Window};
 
+use crate::window_border::window_frame_bounds;
+
 /// Lets a popup layer extend past its window.
 pub(crate) trait ExtendBeyondWindow {
     /// Shows the layer beyond its window where the engine and platform can
@@ -46,4 +48,20 @@ pub(crate) fn beyond_window_area(window: &Window) -> Option<Bounds<Pixels>> {
 #[cfg(not(feature = "gpui-fast"))]
 pub(crate) fn beyond_window_area(_: &Window) -> Option<Bounds<Pixels>> {
     None
+}
+
+/// While a layer prepaints: the height a popup in it can take. Beyond the window
+/// that is the area's, or without limit where the platform places popups and
+/// tells nothing of the screen; in the window it is the window's.
+pub(crate) fn popup_room_height(window: &Window) -> Pixels {
+    if let Some(area) = beyond_window_area(window) {
+        return area.size.height;
+    }
+    // Only a layer shown beyond the window has a mask that reaches past it.
+    let mask = window.content_mask().bounds.size.height;
+    if mask > window.viewport_size().height {
+        mask
+    } else {
+        window_frame_bounds(window).size.height
+    }
 }
