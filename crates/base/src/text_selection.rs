@@ -10,12 +10,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId,
-    EventEmitter, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
-    InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextLayout,
-    TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout, point, px,
+    AnyElement, AnyEntity, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
+    EntityId, EventEmitter, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla,
+    InputEvent as _, InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription,
+    TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout,
+    point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -24,6 +25,10 @@ use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view, caret_line_box,
 };
 use crate::{AutoScroll, GlobalState};
+
+mod scrolled_out;
+
+use scrolled_out::{KeptParticipant, ScrolledOut, SettledGeometry};
 
 /// An opaque selection layer identifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -233,6 +238,9 @@ pub struct TextSelectionRegistration {
     self_scroll: bool,
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     rendered: Option<WeakEntity<RenderedMarker>>,
+    /// The reporting element, the same for a list row drawn again after it
+    /// scrolled out of view. Set along with `rendered`.
+    path: Option<GlobalElementId>,
 }
 
 impl TextSelectionRegistration {
@@ -250,6 +258,7 @@ impl TextSelectionRegistration {
             self_scroll: false,
             selection_edges: None,
             rendered: None,
+            path: None,
         }
     }
 
@@ -276,6 +285,9 @@ impl TextSelectionRegistration {
                     |_, _| RenderedMarker,
                 )
                 .downgrade(),
+        );
+        self.path = Some(
+            window.with_global_id("text-selection-participant".into(), |path, _| path.clone()),
         );
         self
     }
@@ -1194,6 +1206,14 @@ type ClearHandler = Rc<dyn Fn(&mut App)>;
 type CopyCallback = Rc<dyn Fn(&mut App) -> String>;
 type ContentKeyResolver = Rc<dyn Fn(Point<Pixels>, &App) -> Option<TextSelectionContentKey>>;
 
+/// The document a participant that copies through its own callback reads.
+#[derive(Clone)]
+struct ParticipantContent {
+    /// What has to stay alive for the callback to work.
+    owner: Rc<dyn Fn(&App) -> Option<AnyEntity>>,
+    text: Rc<dyn Fn(&App) -> SharedString>,
+}
+
 /// Notifications emitted by a text-selection participant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TextSelectionEvent {
@@ -1265,6 +1285,7 @@ struct SelectableTextState {
     on_focus: Option<FocusCallback>,
     clear: Option<ClearHandler>,
     copy: Option<CopyCallback>,
+    content: Option<ParticipantContent>,
     content_key_resolver: Option<ContentKeyResolver>,
 }
 
@@ -1282,6 +1303,7 @@ impl SelectableTextState {
             on_focus: None,
             clear: None,
             copy: None,
+            content: None,
             content_key_resolver: None,
         }
     }
@@ -1311,6 +1333,11 @@ impl SelectableTextState {
     fn update_runs(&self, runs: &[TextSelectionRun]) -> TextSelectionProjection {
         *self.runs.borrow_mut() = runs.to_vec();
         let states = project_ranges(self.snapshot, runs);
+        *self.projected_copy_text.borrow_mut() = Some(Self::selected_run_text(runs, &states));
+        states
+    }
+
+    fn selected_run_text(runs: &[TextSelectionRun], states: &TextSelectionProjection) -> String {
         let mut selected_runs = runs
             .iter()
             .zip(states.ranges())
@@ -1328,9 +1355,21 @@ impl SelectableTextState {
             })
             .collect::<Vec<_>>();
         selected_runs.sort_by_key(|(order, index, _)| (*order, *index));
-        *self.projected_copy_text.borrow_mut() =
-            Some(selected_runs.into_iter().map(|(_, _, text)| text).collect());
-        states
+        selected_runs.into_iter().map(|(_, _, text)| text).collect()
+    }
+
+    /// Whether `other` was painted with the text this participant was.
+    fn has_same_text(&self, other: &Self, cx: &App) -> bool {
+        match (&self.content, &other.content) {
+            (Some(content), Some(other)) => (content.text)(cx) == (other.text)(cx),
+            (None, None) => {
+                let (runs, other) = (self.runs.borrow(), other.runs.borrow());
+                runs.iter()
+                    .map(TextSelectionRun::text)
+                    .eq(other.iter().map(TextSelectionRun::text))
+            }
+            _ => false,
+        }
     }
 
     /// Installs the callback which focuses the participant when a drag begins in it.
@@ -1405,6 +1444,17 @@ impl SelectableTextState {
                 .clone()
                 .unwrap_or_else(|| self.fallback_copy_text.clone()),
         })
+    }
+
+    /// [`Self::copy_item`] for a participant scrolled out of view, which does
+    /// not paint again to project a changed selection.
+    fn scrolled_out_copy_item(&self, document_order: u64) -> Option<CopyItem> {
+        let mut item = self.copy_item(document_order)?;
+        if item.callback.is_none() {
+            let runs = self.runs.borrow();
+            item.fallback = Self::selected_run_text(&runs, &project_ranges(self.snapshot, &runs));
+        }
+        Some(item)
     }
 }
 
@@ -1622,6 +1672,22 @@ impl TextSelectionHandle {
         self.0.update(cx, |state, _| state.copy_with(callback));
     }
 
+    /// Describes the document the copy projection reads, so that it can still
+    /// be read, and recognized, while a virtual list does not draw it.
+    pub(crate) fn set_content(
+        &self,
+        owner: impl Fn(&App) -> Option<AnyEntity> + 'static,
+        text: impl Fn(&App) -> SharedString + 'static,
+        cx: &mut App,
+    ) {
+        self.0.update(cx, |state, _| {
+            state.content = Some(ParticipantContent {
+                owner: Rc::new(owner),
+                text: Rc::new(text),
+            })
+        });
+    }
+
     /// Lays out the touch handles at the ends of this participant's
     /// selection, as they were painted last frame, and gives each a hitbox
     /// where the finger takes it. Call during the participant's prepaint;
@@ -1746,6 +1812,13 @@ struct ParticipantRegistration {
     registration: Rc<TextSelectionRegistration>,
     document_order: u64,
     generation: u64,
+    /// Where the participant was when the last frame finished, `None` before
+    /// the end of its first.
+    settled: Option<SettledGeometry>,
+    /// Set once a virtual list stopped drawing the participant because it
+    /// scrolled out of view: see [`scrolled_out`].
+    scrolled_out: Option<ScrolledOut>,
+    kept: Option<Rc<KeptParticipant>>,
 }
 
 #[derive(Clone)]
@@ -1775,11 +1848,7 @@ impl SelectionEndpoint {
         let participant = self.participant.as_ref()?;
         let registration = participants.get(&participant.entity_id())?;
         participant.upgrade()?;
-        Some(
-            self.point
-                + registration.registration.scroll_offset
-                + registration.registration.bounds.origin,
-        )
+        Some(self.point + registration.registration.scroll_offset + registration.bounds().origin)
     }
 
     fn entity_id(&self) -> Option<EntityId> {
@@ -1913,6 +1982,8 @@ struct WindowSelectionState {
     /// run after the frame, including adapters which registered after paint.
     draw_changed: RefCell<HashMap<EntityId, WeakEntity<SelectableTextState>>>,
     refresh_held_cursor: Cell<bool>,
+    /// Whether a wheel or a finger scrolled since the last frame finished.
+    scrolled: Cell<bool>,
     touch_edges_moved: Cell<bool>,
     #[cfg(test)]
     snapshot_visits: Cell<usize>,
@@ -2106,6 +2177,7 @@ impl WindowSelectionState {
         self.participants
             .borrow()
             .iter()
+            .filter(|(_, participant)| !participant.is_scrolled_out())
             .filter_map(|(id, participant)| {
                 let registration = &participant.registration;
                 let missed_frame = participant.generation != generation
@@ -2119,16 +2191,21 @@ impl WindowSelectionState {
 
     fn endpoint_departed(&self, stale: &[(EntityId, WeakEntity<SelectableTextState>)]) -> bool {
         stale.iter().any(|(id, _)| {
-            [
-                self.anchor.as_ref(),
-                self.cursor.as_ref(),
-                self.pending_extension_anchor.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .chain(self.unit.iter().flat_map(|unit| [&unit.start, &unit.end]))
-            .any(|endpoint| endpoint.entity_id() == Some(*id))
+            self.endpoints()
+                .any(|endpoint| endpoint.entity_id() == Some(*id))
         })
+    }
+
+    /// The ends of the selection, and those it may still be extended from.
+    fn endpoints(&self) -> impl Iterator<Item = &SelectionEndpoint> {
+        [
+            self.anchor.as_ref(),
+            self.cursor.as_ref(),
+            self.pending_extension_anchor.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.unit.iter().flat_map(|unit| [&unit.start, &unit.end]))
     }
 
     fn remove_stale_participants(
@@ -2153,11 +2230,14 @@ impl WindowSelectionState {
         let mut participants = self.participants.borrow_mut();
         let mut order = self.paint_order.borrow_mut();
         let complete = participants.values().all(|participant| {
-            !participant.registration.paint_order || participant.generation == generation
+            participant.is_scrolled_out()
+                || !participant.registration.paint_order
+                || participant.generation == generation
         });
         let refresh = if complete {
             let mut next = 0;
-            for id in order.painted.drain(..) {
+            let painted = std::mem::take(&mut order.painted);
+            for id in Self::with_scrolled_out(painted, &participants) {
                 if let Some(participant) = participants.get_mut(&id)
                     && participant.registration.paint_order
                 {
@@ -2175,6 +2255,9 @@ impl WindowSelectionState {
             order.painted.clear();
             refresh
         };
+        participants
+            .values_mut()
+            .for_each(ParticipantRegistration::settle);
         order.last = None;
         self.finish_frame_scheduled.set(false);
         self.layer_painted.set(false);
@@ -2207,6 +2290,7 @@ impl WindowSelectionState {
     ) {
         let mut participants = self.participants.borrow_mut();
         let previous = participants.get(&selection.entity_id());
+        let settled = previous.and_then(|previous| previous.settled);
         if self.is_selecting
             && registration.self_scroll
             && self.anchor.as_ref().and_then(SelectionEndpoint::entity_id)
@@ -2271,6 +2355,9 @@ impl WindowSelectionState {
                 registration: Rc::new(registration),
                 document_order,
                 generation,
+                settled,
+                scrolled_out: None,
+                kept: None,
             },
         );
     }
@@ -2334,13 +2421,22 @@ impl WindowSelectionState {
         if self.touch.reset() {
             self.touch_changed(cx);
         }
+        self.clear_participants(cx)
+    }
+
+    /// Clears the selection of every participant, forgetting those only it
+    /// kept.
+    fn clear_participants(&mut self, cx: &mut App) -> Vec<ClearHandler> {
         self.prune_dead_participants();
-        self.participants
+        let handlers = self
+            .participants
             .borrow()
             .values()
             .filter_map(|registration| registration.participant.upgrade())
             .filter_map(|participant| participant.update(cx, |state, cx| state.clear_state(cx)))
-            .collect()
+            .collect();
+        self.drop_scrolled_out();
+        handlers
     }
 
     /// Tells whoever draws the handles and the menu that they changed.
@@ -2382,7 +2478,12 @@ impl WindowSelectionState {
             .values()
             .filter_map(|registration| {
                 let participant = registration.participant.upgrade()?;
-                participant.read(cx).copy_item(registration.document_order)
+                let participant = participant.read(cx);
+                if registration.is_scrolled_out() {
+                    participant.scrolled_out_copy_item(registration.document_order)
+                } else {
+                    participant.copy_item(registration.document_order)
+                }
             })
             .collect()
     }
@@ -2431,6 +2532,7 @@ impl WindowSelectionState {
         let cursor_endpoint = self.cursor.as_ref()?;
         let anchor = anchor_endpoint.resolve(&self.participants.borrow())?;
         let cursor = cursor_endpoint.resolve(&self.participants.borrow())?;
+        let (anchor, cursor) = self.hold_out_of_view_ends(anchor, cursor);
         (anchor != cursor).then(|| {
             TextSelectionSnapshot::new(anchor_endpoint.snapshot(), cursor_endpoint.snapshot())
                 .with_selecting(self.is_selecting)
@@ -2461,14 +2563,7 @@ impl WindowSelectionState {
         if self.touch.reset() {
             self.touch_changed(cx);
         }
-        self.prune_dead_participants();
-        let handlers = self
-            .participants
-            .borrow()
-            .values()
-            .filter_map(|registration| registration.participant.upgrade())
-            .filter_map(|participant| participant.update(cx, |state, cx| state.clear_state(cx)))
-            .collect();
+        let handlers = self.clear_participants(cx);
         self.pending_extension_anchor = pending_extension_anchor;
         handlers
     }
@@ -2495,8 +2590,14 @@ impl WindowSelectionState {
             let Some((edge_start, edge_end)) = geometry.selection_edges else {
                 continue;
             };
+            let (edge_start, edge_end) = (
+                edge_start + registration.offset(),
+                edge_end + registration.offset(),
+            );
             let order = registration.document_order;
             let viewport = geometry.hitbox.bounds;
+            let caret_in_view =
+                |edge, viewport| !registration.is_scrolled_out() && caret_in_view(edge, viewport);
             if start.is_none_or(|(best, ..)| order < best) {
                 start = Some((order, edge_start, caret_in_view(edge_start, viewport)));
             }
@@ -2708,8 +2809,16 @@ impl WindowSelectionState {
         let Some(snapshot) = self.touch_selection() else {
             return;
         };
+        // The held end cannot be hit out of view: it stays as it is, with the
+        // rows from there on.
+        let held_out_of_view = self.scrolled_out_end(edge.opposite());
+        let scrolled_out = held_out_of_view
+            .is_some()
+            .then(|| self.scrolled_out_participants())
+            .unwrap_or_default();
         let handlers = self.prepare_for_mouse_down(false, cx);
         dispatch_clear_handlers(handlers, cx);
+        self.participants.get_mut().extend(scrolled_out);
         let held = snapshot.edge(edge.opposite());
         // Just inside the held end, so the anchor lands on the character it
         // marks rather than on the boundary between two participants.
@@ -2718,7 +2827,8 @@ impl WindowSelectionState {
             SelectionEdge::Start => point(held.left() - nudge, held.center().y),
             SelectionEdge::End => point(held.left() + nudge, held.center().y),
         };
-        let anchor = self.endpoint(anchor_point, None, None, cx);
+        let anchor =
+            held_out_of_view.unwrap_or_else(|| self.endpoint(anchor_point, None, None, cx));
         let drag = EdgeDrag::begin(edge, snapshot.edge(edge), finger);
         let containment = self.containment_of(&anchor);
         let cursor = self.endpoint(
@@ -3068,6 +3178,7 @@ impl WindowSelectionState {
 
         for registration in self.participants.borrow().values() {
             if registration.registration.scope != self.active_scope
+                || registration.is_scrolled_out()
                 || within.is_some_and(|within| registration.registration.containment != *within)
                 || registration.participant.upgrade().is_none()
             {
@@ -3153,6 +3264,7 @@ impl WindowSelectionState {
             self.draw_changed.get_mut().remove(&participant.entity_id());
             participant.update(cx, |state, cx| state.set_snapshot(snapshot, cx));
         }
+        self.keep_selected_participants(cx);
     }
 
     fn participant_snapshot(&self, id: EntityId) -> Option<TextSelectionSnapshot> {
@@ -3168,6 +3280,9 @@ impl WindowSelectionState {
         .flatten()
         .map(|mut snapshot| {
             snapshot.coverage = self.coverage_for(id);
+            if registration.is_scrolled_out() {
+                self.project_out_of_view(id, registration, &mut snapshot);
+            }
             snapshot
         })
     }
@@ -3294,7 +3409,14 @@ impl WindowSelectionState {
             const STALLED_TICKS: u8 = 3;
             let geometry = state
                 .anchor_registration()
-                .map(|(_, registration)| (registration.bounds, registration.scroll_offset));
+                .map(|(participant, registration)| {
+                    let bounds = state
+                        .participants
+                        .borrow()
+                        .get(&participant.entity_id())
+                        .map_or(registration.bounds, ParticipantRegistration::bounds);
+                    (bounds, registration.scroll_offset)
+                });
             let (last, stalled) = &mut state.auto_scroll_stall;
             if *last == geometry {
                 *stalled = stalled.saturating_add(1);
@@ -3343,12 +3465,12 @@ impl WindowSelectionState {
             {
                 continue;
             }
-            let mask = registration.hitbox.content_mask.bounds;
-            if registration.bounds.top() < mask.top() && mask.top() <= anchor_mask.top() {
+            let mask = participant.viewport();
+            let bounds = participant.bounds();
+            if bounds.top() < mask.top() && mask.top() <= anchor_mask.top() {
                 top = Some(top.map_or(mask.top(), |top| top.max(mask.top())));
             }
-            if registration.bounds.bottom() > mask.bottom() && mask.bottom() >= anchor_mask.bottom()
-            {
+            if bounds.bottom() > mask.bottom() && mask.bottom() >= anchor_mask.bottom() {
                 bottom = Some(bottom.map_or(mask.bottom(), |bottom| bottom.min(mask.bottom())));
             }
         }
@@ -4138,14 +4260,18 @@ fn schedule_selection_frame(
             let Some(state) = state.upgrade() else {
                 return;
             };
-            let stale = state
+            let mut stale = state
                 .read(cx)
                 .stale_participants(state.read(cx).layer_painted.get());
+            let followed = state.read(cx).follow_scrolled_out(&mut stale, cx);
             // Retiring an endpoint is a real selection change. Ordinary
             // frame publication does not write the shared window entity.
-            let mut handlers = if state.read(cx).endpoint_departed(&stale) {
+            let mut handlers = if followed.lost || state.read(cx).endpoint_departed(&stale) {
                 state.update(cx, |state, cx| state.clear_state(cx))
             } else {
+                if !followed.returned.is_empty() {
+                    state.update(cx, |state, cx| state.adopt_returned(followed.returned, cx));
+                }
                 Vec::new()
             };
             let departed = state.read(cx).remove_stale_participants(stale);
@@ -4172,6 +4298,7 @@ fn schedule_selection_frame(
                     cx.emit(TextSelectionEvent::SelectionChanged(snapshot));
                 });
             }
+            state.read(cx).keep_selected_participants(cx);
             dispatch_clear_handlers(handlers, cx);
             if refresh_order {
                 // GPUI does not expose the position of a replayed subtree in
@@ -4441,6 +4568,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         // stretched past its end swallows the whole stream, the lift
         // included, and the menu would never come back.
         if phase.capture() {
+            state.read(cx).scrolled.set(true);
             if state.read(cx).touch.active {
                 state.update(cx, |state, cx| {
                     state.edit_menu_on_scroll(event.touch_phase, cx)

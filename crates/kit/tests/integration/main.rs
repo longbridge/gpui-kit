@@ -90,5 +90,7 @@ mod test_macro;
 mod text_selection;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod touch_selection;
+#[cfg(all(feature = "test-support", feature = "component"))]
+mod virtual_list_selection;
 #[cfg(feature = "test-support")]
 mod window;
