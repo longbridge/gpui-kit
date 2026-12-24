@@ -55,6 +55,8 @@ impl InputBaseState<EditorMode> {
     /// Turns each caret in a word into a selection of the word. Returns whether
     /// there was any.
     fn select_words_at_carets(&mut self, cx: &mut Context<Self>) -> bool {
+        // Shift-click can leave the active selection over the others.
+        self.selections.merge_overlapping();
         let mut found = false;
         let selections = self
             .selections
@@ -297,6 +299,33 @@ mod tests {
         check(&["a| a| a", "«a» «a» a", "«a» «a» «a»"]);
         check(&["«a» |a a", "«a» «a» a", "«a» «a» «a»"]);
         check(&["w|or|d word", "«word» word", "«word» «word»"]);
+    }
+
+    /// Shift-click moves the end of one selection and leaves the others, which
+    /// it can come to lie over.
+    #[gpui::test]
+    fn selections_that_overlap_are_merged_before_the_search(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            for command in [next, all] {
+                let mut check = |shift_click, after| {
+                    editor.set_value("abababab", window, cx);
+                    editor.set_selected_range(4..6, cx);
+                    all(editor, window, cx);
+                    assert_eq!(mark(editor), "«ab»«ab»«ab»«ab»");
+                    editor.select_to(shift_click, cx);
+                    command(editor, window, cx);
+                    assert_eq!(mark(editor), after, "shift-click at {shift_click}");
+                };
+
+                // On the match before it, which is there twice then.
+                check(2, "«ab»«ab»«ab»«ab»");
+                // The selections are over each other, or hold other texts.
+                check(0, "«abab»ab«ab»");
+                check(8, "«ab»«ab»«abab»");
+                check(5, "«ab»«ab»«a»b«ab»");
+            }
+        });
     }
 
     #[gpui::test]
