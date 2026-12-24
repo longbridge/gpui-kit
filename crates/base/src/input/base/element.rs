@@ -4340,16 +4340,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let state = self.state.read(cx);
         let line_height = window.line_height();
-        let measure_wrapped_rows = state.mode.is_auto_grow() && state.soft_wrap;
+        let measure_rows = state.mode.is_auto_grow();
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         if state.is_multi_line() {
             style.flex_grow = 1.0;
             style.size.height = relative(1.).into();
-            // Wrapped rows still describe the previous width. Only the
-            // configured minimum can constrain the height measured below.
-            let rows = if measure_wrapped_rows {
+            // The current rows may be for another width, or more than the box
+            // can hold. Only the configured minimum can constrain the height
+            // measured below.
+            let rows = if measure_rows {
                 state.mode.min_rows()
             } else {
                 state.mode.max_rows().min(state.mode.rows())
@@ -4364,7 +4365,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        if !measure_wrapped_rows {
+        if !measure_rows {
             return (window.request_layout(style, [], cx), ());
         }
         // Auto grow: the rows are only known once the text is wrapped at the
