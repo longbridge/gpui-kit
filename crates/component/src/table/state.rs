@@ -848,7 +848,8 @@ where
     }
 
     /// Takes the rows and columns that are gone out of the range of cells, and
-    /// clears it when none is left. Returns whether the range changed.
+    /// clears it when none is left. The last column is one that can be selected.
+    /// Returns whether the range changed.
     fn limit_cells(&mut self, rows_count: usize) -> bool {
         let Some((rows, cols)) = self.selected_cells() else {
             return false;
@@ -857,17 +858,24 @@ where
         if rows.end <= rows_count && cols.end <= cols_count {
             return false;
         }
-        if rows.start >= rows_count || cols.start >= cols_count {
+        let last_col = if cols.end > cols_count {
+            (cols.start..cols_count)
+                .rev()
+                .find(|ix| self.is_col_selectable(*ix))
+        } else {
+            Some(cols.end - 1)
+        };
+        let Some(last_col) = last_col.filter(|_| rows.start < rows_count) else {
             self.selected_cell = None;
             self.cell_anchor = None;
             return true;
-        }
+        };
         for (row_ix, col_ix) in [&mut self.selected_cell, &mut self.cell_anchor]
             .into_iter()
             .flatten()
         {
             *row_ix = (*row_ix).min(rows_count - 1);
-            *col_ix = (*col_ix).min(cols_count - 1);
+            *col_ix = (*col_ix).min(last_col);
         }
         true
     }
@@ -1518,8 +1526,9 @@ where
     /// A column in between that is not [`selectable`](Column::selectable) is part of
     /// the range, though its cells are not selected.
     ///
-    /// The range stays in its place when the rows are sorted, and [`Self::refresh`]
-    /// takes the rows and columns that are gone out of it.
+    /// The range stays in its place when the rows are sorted. With
+    /// [`Self::multiple`], [`Self::refresh`] takes the rows and columns that are
+    /// gone out of it; a single cell stays as it is.
     ///
     /// # Example
     ///
@@ -7672,6 +7681,12 @@ mod tests {
             check(cx, &table, 0..4, 0..5, (3, 4));
             assert_eq!(resize(4, 3, cx), 1);
             check(cx, &table, 0..4, 0..3, (3, 2));
+            // The corner does not go to a column that is not selectable.
+            select_all(cx);
+            assert_eq!(resize(4, 2, cx), 1);
+            check(cx, &table, 0..4, 0..1, (3, 0));
+            resize(4, 3, cx);
+            select_all(cx);
             // More rows and columns, and the same ones again, change nothing.
             assert_eq!(resize(6, 5, cx), 0);
             check(cx, &table, 0..4, 0..3, (3, 2));
