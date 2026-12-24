@@ -423,17 +423,13 @@ where
         Some((x, y, extent))
     }
 
-    /// The values of datum `d` that have a position on `y`: the index of the
-    /// series, the value, and the position.
-    fn points_at(&self, d: &T, y: &ScaleLinear<Y>) -> Vec<(usize, Y, f32)> {
+    /// The finite values of datum `d`, each with the index of its series.
+    fn values_at<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, Y)> + 'a {
         self.series
             .iter()
             .enumerate()
-            .filter_map(|(ix, series)| {
-                let value = series.y.as_ref()?(d);
-                Some((ix, value, finite_tick(y, value)?))
-            })
-            .collect()
+            .filter_map(move |(ix, series)| Some((ix, series.y.as_ref()?(d))))
+            .filter(|(_, value)| value.to_f64().is_some_and(f64::is_finite))
     }
 
     /// The stroke color of the series at `ix`, set or default.
@@ -606,9 +602,8 @@ where
 
         // One dot per series that has a value at the hovered x.
         let dots: Vec<_> = self
-            .points_at(d, &y)
-            .into_iter()
-            .map(|(_, _, tick)| point(px(x_tick), px(tick)))
+            .values_at(d)
+            .filter_map(|(_, value)| Some(point(px(x_tick), px(finite_tick(&y, value)?))))
             .collect();
         if dots.is_empty() {
             return None;
@@ -631,9 +626,8 @@ where
     ) -> Option<AnyElement> {
         let x_fn = self.x.as_ref()?;
         let d = self.data.get(state.index)?;
-        let (_, y, _) = self.scales(bounds)?;
         // The same series, in the same order, as the dots of `state`.
-        let points = self.points_at(d, &y);
+        let values: Vec<_> = self.values_at(d).collect();
         let dot_stroke = cx.theme().background;
         let color = |ix: usize| self.series_stroke(ix, cx);
 
@@ -645,7 +639,7 @@ where
                 CrossLine::new(state.cross_line)
                     .height(bounds.size.height.as_f32() - if self.x_axis { AXIS_GAP } else { 0. }),
             )
-            .dots(state.dots.iter().zip(&points).map(|(dot, (ix, _, _))| {
+            .dots(state.dots.iter().zip(&values).map(|(dot, (ix, _))| {
                 Dot::new(*dot)
                     .size(HOVER_DOT_SIZE)
                     .halo(HOVER_HALO_SIZE)
@@ -654,9 +648,9 @@ where
             }));
 
         // One row per series: swatch + label + value.
-        let rows: Option<Vec<_>> = points
+        let rows: Option<Vec<_>> = values
             .iter()
-            .map(|(ix, value, _)| {
+            .map(|(ix, value)| {
                 let name = self.series[*ix].name.clone().unwrap_or_default();
                 Some((color(*ix), name, value.to_f64()?))
             })
@@ -672,10 +666,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use gpui::{Bounds, point, px, size};
 
     use super::LineChart;
-    use crate::{ActiveTheme as _, plot::scale::Scale};
+    use crate::{
+        ActiveTheme as _,
+        plot::{Plot as _, scale::Scale},
+    };
 
     #[test]
     fn test_f32_values_scale_like_f64() {
@@ -743,10 +742,31 @@ mod tests {
             .y(|d| d.0)
             .y(|d| d.1)
             .y(|d| d.2);
-        let (_, y, _) = chart.scales(bounds()).unwrap();
-        let points = chart.points_at(&data[0], &y);
-        let points: Vec<_> = points.iter().map(|(ix, value, _)| (*ix, *value)).collect();
-        assert_eq!(points, [(0, 1.), (2, 3.)]);
+        let values: Vec<_> = chart.values_at(&data[0]).collect();
+        assert_eq!(values, [(0, 1.), (2, 3.)]);
+    }
+
+    /// Hovering paints a tooltip every frame, which reads its own datum only.
+    #[gpui::test]
+    fn the_tooltip_does_not_walk_the_data(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let reads = Rc::new(Cell::new(0));
+        let chart = LineChart::new(0..100).x(|d: &usize| d.to_string()).y({
+            let reads = reads.clone();
+            move |d| {
+                reads.set(reads.get() + 1);
+                *d as f64
+            }
+        });
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let at = point(px(50.), px(10.));
+            let state = chart.tooltip_state(at, bounds(), cx).unwrap();
+            assert_eq!(state.dots.len(), 1);
+            reads.set(0);
+            assert!(chart.tooltip(&state, at, bounds(), window, cx).is_some());
+            assert_eq!(reads.get(), 1);
+        });
     }
 
     /// A NaN or infinite value has no finite position on the scale: it is

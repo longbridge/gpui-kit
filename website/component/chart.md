@@ -76,7 +76,7 @@ LineChart::new(data)
 
 #### Multiple Lines
 
-Each `y` adds a line, and the `stroke` and `name` after it belong to that line. The lines share the axes, which fit all of them, and the tooltip lists one row per line. Without a `stroke`, the lines take the theme's chart colors in turn.
+Each `y` adds a line, and the `stroke` and `name` after it belong to that line. The lines share the axes, which fit all of them, and the tooltip lists one row per line. Without a `stroke`, the lines take the theme's chart colors in turn: `chart_2`, `chart_4`, `chart_1`, `chart_5` and `chart_3`.
 
 ```rust
 LineChart::new(data)
