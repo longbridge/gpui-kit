@@ -5,7 +5,7 @@ use crate::beyond_window::{ExtendBeyondWindow as _, extends_beyond_window};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::styled::concentric_radius;
-use crate::window_border::popup_must_avoid_shadow;
+use crate::window_border::{popup_must_avoid_shadow, window_paddings};
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -1095,7 +1095,7 @@ impl PopupMenu {
         self.opens_on_checked_item = opens_on_checked_item;
     }
 
-    /// Scroll a scrollable menu once, as it opens, so its checked item is the
+    /// Scroll a menu that does not fit once, as it opens, so its checked item is the
     /// first one in view, the way a native picker opens on its current value.
     /// A menu that does not open on its checked item is left at the top.
     ///
@@ -1108,7 +1108,7 @@ impl PopupMenu {
     /// are measured on the first prepaint, so until then this asks for another
     /// frame, up to `SCROLL_TO_CHECKED_FRAMES` times.
     fn scroll_to_checked_item(&mut self, cx: &mut Context<Self>) {
-        if !self.scrollable || !self.opens_on_checked_item || self.scroll_to_checked_frames == 0 {
+        if !self.opens_on_checked_item || self.scroll_to_checked_frames == 0 {
             return;
         }
 
@@ -1932,7 +1932,15 @@ impl Render for PopupMenu {
 
         let max_height = self.max_height.unwrap_or_else(|| {
             if !self.scrollable {
-                return (window.viewport_size().height - MARGIN_Y).max(px(0.));
+                let room = if extends_beyond_window(cx) {
+                    // Shown past the window, it is held to the screen.
+                    let display = window.display(cx);
+                    display.map_or(Pixels::MAX, |display| display.bounds().size.height)
+                } else {
+                    let shadow = window_paddings(window);
+                    window.viewport_size().height - shadow.top - shadow.bottom
+                };
+                return (room - MARGIN_Y).max(px(0.));
             }
             let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
             window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
@@ -2303,6 +2311,22 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.scroll_handle.offset().y, px(4.) - scrolls);
+        });
+
+        // It opens on its checked item there, and stays in place where it fits.
+        menu.update(cx, |menu, cx| {
+            menu.menu_items[SCROLLABLE_ITEM_COUNT - 1] = PopupMenuItem::new("Last").checked(true);
+            menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
+            menu.scroll_handle.set_offset(Point::default());
+            cx.notify();
+        });
+        menu_in(320., cx);
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.scroll_handle.offset().y, -scrolls);
+        });
+        menu_in(1000., cx);
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.scroll_handle.offset().y, px(0.));
         });
     }
 
