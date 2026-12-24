@@ -653,6 +653,39 @@ fn a_touch_handle_drags_on_from_an_end_out_of_view(cx: &mut TestAppContext) {
     }
 }
 
+/// The finger is on the handle, not on the text that the handle reaches.
+#[gpui_kit::test]
+fn a_touch_handle_dragged_to_a_header_keeps_the_rows(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::MarkdownState] {
+        let mut list = Fixture::build(kind, false, true, cx);
+        let start = point(px(10.), px(250.));
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            list.cx.simulate_event(LongPressEvent {
+                phase,
+                start_position: start,
+                position: start,
+            });
+            list.draw();
+        }
+        let handles = list
+            .cx
+            .update(|window, cx| TextSelection::touch_selection(window, cx))
+            .expect("a long press shows handles");
+        let start = handles.start();
+        let knob = point(start.left(), start.top() - px(6.));
+        let to = knob - point(px(0.), start.top() - px(4.));
+        list.press(knob);
+        list.move_to(to);
+        list.release(to);
+        let selected = list.copy();
+        assert!(selected.starts_with("Header\nRow 0"), "{selected}");
+        for distance in [60., 60., 400., -400., -120.] {
+            list.scroll(distance);
+            assert_eq!(list.copy(), selected, "after scrolling by {distance}");
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn rows_that_clip_their_text_keep_their_selection(cx: &mut TestAppContext) {
     for kind in KINDS {
@@ -1225,6 +1258,19 @@ fn rows_of_a_list_below_stay_in_order(cx: &mut TestAppContext) {
             };
             assert!(rows("A").is_sorted() && rows("B").is_sorted(), "{copied}");
             assert!(copied.rfind('A') < copied.find('B'), "{copied}");
+        }
+
+        // Down to the space below the text of B4, which then leaves by the top,
+        // and rows of A by the bottom.
+        lists.wheel(above, 80.);
+        lists.select(px(41.), px(314.));
+        let selected = lists.copy();
+        lists.wheel(below, 100.);
+        lists.wheel(below, 100.);
+        lists.wheel(above, -80.);
+        let copied = lists.copy();
+        for row in selected.lines().filter(|line| line.starts_with('A')) {
+            assert!(copied.lines().any(|line| line == row), "{row} of {copied}");
         }
     }
 }

@@ -98,7 +98,7 @@ impl SpanEnd {
                 participant.bounds().intersect(&viewport)
             },
             viewport,
-            is_blank: !endpoint.inside,
+            is_blank: is_in_blank_space(endpoint, point, participant),
         }
     }
 
@@ -634,14 +634,18 @@ impl WindowSelectionState {
             Ordering::Equal => false,
         };
         if passed {
-            let in_text =
-                |end: &Option<SelectionEndpoint>| end.as_ref().is_some_and(|end| end.inside);
-            for (owner, end, other) in [
-                (anchor_owner, &mut anchor, &self.cursor),
-                (cursor_owner, &mut cursor, &self.anchor),
+            let is_blank = |end: &Option<SelectionEndpoint>, point, owner| {
+                end.as_ref()
+                    .is_some_and(|end| is_in_blank_space(end, point, owner))
+            };
+            let anchor_is_blank = is_blank(&self.anchor, anchor, anchor_owner);
+            let cursor_is_blank = is_blank(&self.cursor, cursor, cursor_owner);
+            for (owner, end, other_is_blank) in [
+                (anchor_owner, &mut anchor, cursor_is_blank),
+                (cursor_owner, &mut cursor, anchor_is_blank),
             ] {
                 if let Some(scrolled_out) = owner.scrolled_out
-                    && in_text(other)
+                    && !other_is_blank
                 {
                     let viewport = scrolled_out.viewport;
                     end.y = end.y.clamp(viewport.top(), viewport.bottom());
@@ -1017,6 +1021,21 @@ impl<'a> ListRows<'a> {
             .filter(|row| row.moved())
             .fold(row.viewport, |viewport, row| viewport.union(&row.viewport))
     }
+}
+
+/// Whether an end of the selection at `point` is in blank space, and only
+/// counted to `participant`.
+///
+/// The finger that drags a handle is not where the end is, so that may be in
+/// text the finger was not on. Out of view, an end goes with the row it is
+/// counted to.
+fn is_in_blank_space(
+    endpoint: &SelectionEndpoint,
+    point: Point<Pixels>,
+    participant: &ParticipantRegistration,
+) -> bool {
+    let shown = || participant.bounds().intersect(&participant.viewport());
+    !endpoint.inside && !participant.is_scrolled_out() && !shown().contains(&point)
 }
 
 fn common_ancestors(a: &GlobalElementId, b: &GlobalElementId) -> usize {
