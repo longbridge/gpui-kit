@@ -1,10 +1,11 @@
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
-use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::beyond_window::{ExtendBeyondWindow as _, extends_beyond_window, popup_room_height};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::styled::concentric_radius;
+use crate::window_border::{popup_must_avoid_shadow, window_frame_bounds};
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -15,7 +16,9 @@ use gpui::{
     prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
-use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
+use gpui_base::{
+    Align, LayoutDirection, LogicalStyledExt as _, Placement, Positioner, TestSupportExt as _,
+};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -27,11 +30,15 @@ const CONTEXT: &str = "PopupMenu";
 /// measured before it gives up scrolling to the checked item.
 const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 
-/// Menus with more items than this scroll instead of growing past the window.
-///
-/// The height cap and the scroll container are only applied to scrollable
-/// menus, so this is the point at which a menu has to become one.
+/// Menus with more items than this count as `scrollable`: they stop at half
+/// the window's height. Shorter ones grow as tall as the window allows.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
+
+/// Distance kept between a menu and the window edge, as its popup keeps it.
+const WINDOW_MARGIN: Pixels = px(8.);
+
+/// Distance kept between a submenu and the window edge.
+const SUBMENU_WINDOW_MARGIN: Pixels = px(4.);
 
 /// The longest pause between two typed letters that keeps them in one prefix.
 /// After a longer pause, the next letter starts a new prefix.
@@ -398,6 +405,9 @@ pub struct PopupMenu {
     _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
+    /// The height the menu had room for when last drawn, where its layer may
+    /// extend beyond the window: only known once it is placed.
+    room_height: Option<Pixels>,
     /// The side of its parent menu this submenu is on, as last drawn.
     side: Side,
 
@@ -452,6 +462,7 @@ impl PopupMenu {
             typed_prefix: String::new(),
             _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
+            room_height: None,
             external_link_icon: true,
             size: Size::default(),
             side: Side::Right,
@@ -560,14 +571,18 @@ impl PopupMenu {
         self
     }
 
-    /// Set max height of the popup menu, default is half of the window height,
-    /// at most 28.125rem (450px at the default 16px rem)
+    /// Set max height of the popup menu. The default is the height of the
+    /// window, and for a [`Self::scrollable`] menu half of it, at most
+    /// 28.125rem (450px at the default 16px rem). A menu taller than this or
+    /// than the window scrolls.
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
     }
 
-    /// Set the menu to be scrollable to show vertical scrollbar.
+    /// Set whether the menu stops at half the window's height by default and
+    /// scrolls from there, see [`Self::max_h`]. A menu with more than 20 items
+    /// always does.
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
@@ -946,9 +961,13 @@ impl PopupMenu {
                     self = self.separator();
                 }
                 OwnedMenuItem::Submenu(submenu) => {
+                    let disabled = submenu.disabled;
                     self = self.submenu(submenu.name, window, cx, move |menu, window, cx| {
                         menu.with_menu_items(submenu.items.clone(), window, cx)
-                    })
+                    });
+                    if let Some(item) = self.menu_items.pop() {
+                        self.menu_items.push(item.disabled(disabled));
+                    }
                 }
                 OwnedMenuItem::SystemMenu(_) => {}
             }
@@ -1081,7 +1100,7 @@ impl PopupMenu {
         self.opens_on_checked_item = opens_on_checked_item;
     }
 
-    /// Scroll a scrollable menu once, as it opens, so its checked item is the
+    /// Scroll a menu that overflows once, as it opens, so its checked item is the
     /// first one in view, the way a native picker opens on its current value.
     /// A menu that does not open on its checked item is left at the top.
     ///
@@ -1094,7 +1113,7 @@ impl PopupMenu {
     /// are measured on the first prepaint, so until then this asks for another
     /// frame, up to `SCROLL_TO_CHECKED_FRAMES` times.
     fn scroll_to_checked_item(&mut self, cx: &mut Context<Self>) {
-        if !self.scrollable || !self.opens_on_checked_item || self.scroll_to_checked_frames == 0 {
+        if !self.opens_on_checked_item || self.scroll_to_checked_frames == 0 {
             return;
         }
 
@@ -1121,6 +1140,54 @@ impl PopupMenu {
                 cx.notify();
             }
         }
+    }
+
+    /// The tallest the menu may be, or `None` until that is known: a menu shown
+    /// beyond the window learns its room as it is drawn.
+    fn height_limit(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        let room = if extends_beyond_window(cx) {
+            self.room_height
+        } else {
+            Some(window_frame_bounds(window).size.height)
+        };
+        let room = room.map(|room| self.height_in(room));
+        let preferred = self.max_height.or_else(|| {
+            self.scrollable.then(|| {
+                let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
+                window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
+            })
+        });
+        match (preferred, room) {
+            (Some(preferred), Some(room)) => Some(preferred.min(room)),
+            (preferred, room) => preferred.or(room),
+        }
+    }
+
+    /// The height `room` leaves the menu between the margins its popup keeps.
+    fn height_in(&self, room: Pixels) -> Pixels {
+        let margin = if self.parent_menu.is_some() {
+            SUBMENU_WINDOW_MARGIN
+        } else {
+            WINDOW_MARGIN
+        };
+        (room - margin * 2.).max(px(0.))
+    }
+
+    /// Record the room the menu was drawn in. Whether it has to be drawn again,
+    /// because it was laid out for another height than the room gives it.
+    fn update_room_height(&mut self, room: Pixels) -> bool {
+        let previous = self.room_height.replace(room);
+        if previous == Some(room) {
+            return false;
+        }
+        let content = self.bounds.size.height + self.scroll_handle.max_offset().y;
+        let resizes = content > self.height_in(previous.map_or(room, |it| it.min(room)));
+        if resizes && previous.is_none() {
+            // It may overflow only now, so its checked item is still to be
+            // scrolled to.
+            self.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
+        }
+        resizes
     }
 
     /// Highlight the checked item as the menu opens,
@@ -1519,7 +1586,6 @@ impl PopupMenu {
         };
 
         let selected = self.selected_index == Some(ix);
-        const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Rems = rems(0.5);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
@@ -1794,22 +1860,36 @@ impl PopupMenu {
                     this.child(
                         canvas(
                             move |item, window, cx| {
-                                let mut submenu = deferred(
+                                let target = submenu_target(item, window.rem_size());
+                                let menu = div().id("submenu").test_support().occlude().child(menu);
+                                let avoid_shadow =
+                                    popup_must_avoid_shadow(extends_beyond_window(cx), window);
+                                let submenu = if avoid_shadow {
+                                    let placement = if LayoutDirection::global(cx).is_rtl() {
+                                        Placement::Left
+                                    } else {
+                                        Placement::Right
+                                    };
+                                    Positioner::side(target)
+                                        .placement(placement)
+                                        .align(Align::Start)
+                                        .margin(SUBMENU_WINDOW_MARGIN)
+                                        .child(menu)
+                                        .into_any_element()
+                                } else {
                                     anchored()
-                                        .attach(submenu_target(item, window.rem_size()), corner)
+                                        .attach(target, corner)
                                         .anchor(anchor)
-                                        .snap_to_window_with_margin(Edges::all(EDGE_PADDING))
-                                        .child(
-                                            div()
-                                                .id("submenu")
-                                                .test_support()
-                                                .occlude()
-                                                .child(menu),
-                                        ),
-                                )
-                                .with_priority(priority)
-                                .extend_beyond_window(cx)
-                                .into_any_element();
+                                        .snap_to_window_with_margin(Edges::all(
+                                            SUBMENU_WINDOW_MARGIN,
+                                        ))
+                                        .child(menu)
+                                        .into_any_element()
+                                };
+                                let mut submenu = deferred(submenu)
+                                    .with_priority(priority)
+                                    .extend_beyond_window(cx)
+                                    .into_any_element();
                                 submenu.prepaint_as_root(
                                     item.origin,
                                     AvailableSpace::min_size(),
@@ -1907,10 +1987,7 @@ impl Render for PopupMenu {
             .count();
         let mut position = 0;
 
-        let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-            window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
-        });
+        let height_limit = self.height_limit(window, cx);
 
         let has_left_icon = self
             .menu_items
@@ -1961,11 +2038,9 @@ impl Render for PopupMenu {
                         Some(max_width) => this.max_w(max_width),
                         None => this.max_w(rems(31.25)),
                     })
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                    })
+                    .when_some(height_limit, |this, height| this.max_h(height))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
                     .children(
                         self.menu_items
                             .iter()
@@ -1978,6 +2053,8 @@ impl Render for PopupMenu {
                                     position += 1;
                                 }
                                 self.render_item(ix, item, options, window, cx)
+                                    // Overflowing rows scroll, not shrink.
+                                    .flex_shrink_0()
                                     .when(is_menu_item, |this| {
                                         this.position_in_set(position, set_size)
                                     })
@@ -1988,17 +2065,23 @@ impl Render for PopupMenu {
             // the probe is a full-size absolute child, which would count as
             // scrollable content there and, with the container's padding added
             // on top, leave a menu that fits scrollable by that padding.
-            .on_prepaint(move |bounds, _, cx| {
-                view.update(cx, |menu, cx| {
+            .on_prepaint(move |bounds, window, cx| {
+                let room = extends_beyond_window(cx).then(|| popup_room_height(window));
+                let resizes = view.update(cx, |menu, cx| {
                     menu.bounds = bounds;
                     if let Some(parent) = menu.parent_menu.as_ref().and_then(|p| p.upgrade()) {
                         menu.side = side_of(bounds, parent.read(cx).bounds);
                     }
+                    room.is_some_and(|room| menu.update_room_height(room))
                 });
+                if resizes {
+                    let view = view.downgrade();
+                    window.on_next_frame(move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
             })
-            .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
-            })
+            .vertical_scrollbar(&self.scroll_handle)
     }
 }
 
@@ -2376,6 +2459,74 @@ mod tests {
         (menu, submenu, cx)
     }
 
+    /// A menu shown beyond a 100px high window is as tall as its items where
+    /// the screen has room for them, and scrolls where it has not.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_menu_beyond_the_window_is_limited_by_the_screen(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, size};
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    deferred(
+                        anchored()
+                            .position(point(px(20.), px(20.)))
+                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                            .child(self.menu.clone()),
+                    )
+                    .extend_beyond_window(cx),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let mut open = |room: Option<Pixels>| {
+            let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
+                menu: cx.new(|cx| {
+                    (0..10).fold(PopupMenu::new(cx), |menu, ix| {
+                        menu.menu_with_check(format!("Item {ix}"), ix == 9, Box::new(CheckItem))
+                    })
+                }),
+            });
+            cx.simulate_resize(size(px(400.), px(100.)));
+            cx.update(|window, _| {
+                window.simulate_popup_room(
+                    room.map(|height| Bounds::new(Point::default(), size(px(800.), height))),
+                )
+            });
+            // Measured on the first frame, limited and scrolled on the next.
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            for _ in 0..3 {
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            host.read_with(cx, |host, cx| {
+                let menu = host.menu.read(cx);
+                (menu.bounds.size.height, menu.scroll_handle.max_offset().y)
+            })
+        };
+
+        let (full, overflow) = open(Some(px(800.)));
+        assert!(full > px(200.), "{full:?}");
+        assert_eq!(overflow, px(0.));
+
+        let (height, overflow) = open(Some(px(200.)));
+        assert_eq!(height, px(200.) - WINDOW_MARGIN * 2.);
+        assert_eq!(height + overflow, full);
+
+        // The platform shows nothing beyond the window.
+        let (height, overflow) = open(None);
+        assert_eq!(height, px(100.) - WINDOW_MARGIN * 2.);
+        assert_eq!(height + overflow, full);
+    }
+
     /// With room for the submenu but not for its parent's width on the
     /// right, it opens on the right from its first frame, 4px from the parent.
     #[gpui::test]
@@ -2560,6 +2711,30 @@ mod tests {
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.selected_index, Some(0), "hover selects an enabled row");
         });
+    }
+
+    /// An application menu keeps a submenu disabled, as it does an action.
+    #[gpui::test]
+    fn an_application_submenu_keeps_its_disabled_state(cx: &mut gpui::TestAppContext) {
+        use gpui::{Menu, MenuItem};
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            PopupMenu::build(window, cx, |menu, window, cx| {
+                let items = [true, false].map(|disabled| {
+                    MenuItem::submenu(Menu::new("Recent").disabled(disabled)).owned()
+                });
+                menu.with_menu_items(items, window, cx)
+            })
+        });
+        let disabled = menu.read_with(cx, |menu, _| {
+            menu.menu_items
+                .iter()
+                .map(|item| matches!(item, PopupMenuItem::Submenu { disabled: true, .. }))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(disabled, [true, false]);
     }
 
     /// `rebuild` replaces the menu's items in place. `checkable` holds the

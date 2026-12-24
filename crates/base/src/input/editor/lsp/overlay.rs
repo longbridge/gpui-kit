@@ -2,7 +2,7 @@ use super::*;
 use crate::input::EditorMode;
 use std::ops::Range;
 
-use lsp_types::{CompletionItem, Hover};
+use lsp_types::{CompletionItem, Hover, InsertTextFormat, InsertTextMode};
 
 #[derive(Clone, Debug, Default)]
 pub struct CompletionMenuState {
@@ -189,9 +189,15 @@ impl InputBaseState<EditorMode> {
             new_text.clone_from(insert_text);
             range = range.end..range.end;
         }
+        // The format applies to the text the item gives, not to its label.
+        let is_snippet = item.insert_text_format == Some(InsertTextFormat::SNIPPET)
+            && (item.text_edit.is_some() || item.insert_text.is_some());
         let additional = self.additional_completion_edits(item, &range);
         self.completion_inserting = true;
-        if additional.is_empty() {
+        if is_snippet {
+            let as_is = item.insert_text_mode == Some(InsertTextMode::AS_IS);
+            self.insert_snippet(&new_text, range, as_is, additional, window, cx);
+        } else if additional.is_empty() {
             let range = self.range_to_utf16(&range);
             self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
         } else {
@@ -246,6 +252,7 @@ impl InputBaseState<EditorMode> {
         self.hide_context_menu(cx);
         self.clear_hover_state(cx);
         self.dismiss_signature_help(cx);
+        self.close_rename(cx);
     }
 }
 

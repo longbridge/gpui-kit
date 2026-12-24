@@ -30,6 +30,7 @@ enum DiffStoryAction {
     Separator(usize),
     Indicator(usize),
     Background,
+    FullWidth,
     Hover,
     Wrap,
 }
@@ -81,6 +82,7 @@ pub struct DiffStory {
     separator: usize,
     indicator: usize,
     background: bool,
+    full_width: bool,
     hover: bool,
     wrap: bool,
     find: Entity<InputState>,
@@ -123,6 +125,7 @@ impl DiffStory {
                 separator: 0,
                 indicator: 0,
                 background: true,
+                full_width: false,
                 hover: false,
                 wrap: false,
             }
@@ -167,6 +170,7 @@ impl DiffStory {
             DiffStoryAction::Separator(separator) => self.separator = separator,
             DiffStoryAction::Indicator(indicator) => self.indicator = indicator,
             DiffStoryAction::Background => self.background = !self.background,
+            DiffStoryAction::FullWidth => self.full_width = !self.full_width,
             DiffStoryAction::Hover => self.hover = !self.hover,
             DiffStoryAction::Wrap => self.wrap = !self.wrap,
         }
@@ -201,6 +205,7 @@ impl DiffStory {
         let context = self.state.read(cx).context_lines();
         let (inline, separator, indicator) = (self.inline, self.separator, self.indicator);
         let (background, hover, wrap) = (self.background, self.hover, self.wrap);
+        let full_width = self.full_width;
         let has_changes = self
             .state
             .read(cx)
@@ -331,6 +336,11 @@ impl DiffStory {
                         Box::new(DiffStoryAction::Background),
                     )
                     .menu_with_check(
+                        "Comments span both columns",
+                        full_width,
+                        Box::new(DiffStoryAction::FullWidth),
+                    )
+                    .menu_with_check(
                         "Highlight hovered line",
                         hover,
                         Box::new(DiffStoryAction::Hover),
@@ -351,14 +361,19 @@ impl Render for DiffStory {
             .comments
             .iter()
             .map(|comment| {
-                DiffAnnotation::line(
+                let annotation = DiffAnnotation::line(
                     comment.id.clone(),
                     DiffLinePosition::new(
                         comment.range.path().clone(),
                         comment.range.end_side(),
                         comment.range.end(),
                     ),
-                )
+                );
+                // In split mode, beneath both columns rather than one.
+                match self.full_width {
+                    true => annotation.full_width(),
+                    false => annotation,
+                }
             })
             .collect::<Vec<_>>();
         // The renderer receives `App`, so it reads a snapshot of the comments.

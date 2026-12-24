@@ -388,7 +388,8 @@ itself and ignores `select_on_modifier_click`.
 
 ### Multiple Selection
 
-`multiple(true)` lets users select more than one row. Columns and cells stay
+`multiple(true)` lets users select more than one row, and a
+[range of cells](#cell-ranges) with `cell_selectable(true)`. Columns stay
 single-selection.
 
 ```rust
@@ -546,6 +547,39 @@ impl TableDelegate for MyTableDelegate {
 
 `TableState::fit_col(col_ix, window, cx)` does the same from code, and
 `TableState::col_width(col_ix)` reads the width a column is drawn at now.
+
+#### Filling the Remaining Width
+
+Return `true` from `TableDelegate::fill_column` for a column that should take
+the width the other columns leave, such as a trailing path or description. It
+follows the table as the table is resized:
+
+```rust
+impl TableDelegate for MyTableDelegate {
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        match col_ix {
+            0 => Column::new("name", "Name").width(px(180.)),
+            1 => Column::new("size", "Size").width(px(80.)),
+            _ => Column::new("path", "Path").min_width(px(120.)),
+        }
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        col_ix == 2
+    }
+}
+```
+
+- The column is never narrower than its `min_width`; the table scrolls
+  horizontally instead. Its `width` and `max_width` do not limit it, though
+  `max_width` still limits a resize.
+- Several such columns share the width evenly.
+- A column the user resizes keeps that width until `TableState::refresh`. To
+  restore a saved width, set it as the column's `width` and return `false` from
+  `fill_column` for that column.
+- Fixed columns keep their own width.
+- The table leaves out `render_last_empty_col` while a column fills, so the last
+  column ends at the table's edge.
 
 ### Infinite Loading / Pagination
 
@@ -746,6 +780,40 @@ When cell selection is enabled:
 - **Right-click support**: Show context menus specific to cell content
 - **Visual feedback**: Selected cells show highlight with border
 
+#### Cell Ranges
+
+With `multiple(true)` as well, users can select a rectangle of cells:
+
+```rust
+let state = cx.new(|cx| {
+    TableState::new(delegate, window, cx)
+        .multiple(true)
+        .cell_selectable(true)
+});
+```
+
+| Gesture | Result |
+| --- | --- |
+| Shift-click, `Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | Selects the cells from the anchor, the cell last selected without Shift |
+| ⌘A / Ctrl+A | Selects every cell while a cell is selected |
+| Click, or an arrow key | Selects one cell again |
+| `Escape` | Clears the selection |
+
+`selected_cells()` returns the rows and columns of the range, and
+`selected_cell()` the cell the keyboard is on, one of its corners.
+`selection_events()` emits `SelectionChange` when either changes. The cells of a
+column with `selectable(false)` inside the range are not selected.
+
+The range stays in its place when the rows are sorted, also with
+`TableDelegate::row_key`. When rows or columns are gone after `refresh`, it keeps
+the ones that are left.
+
+```rust
+if let Some((rows, cols)) = state.read(cx).selected_cells() {
+    println!("rows {rows:?}, columns {cols:?}");
+}
+```
+
 #### Programmatic Cell Selection
 
 ```rust
@@ -856,7 +924,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `cell_selectable(bool)` - Enable/disable cell selection
 - `row_selectable(bool)` - Enable/disable row selection
 - `col_selectable(bool)` - Enable/disable column selection
-- `multiple(bool)` - Allow more than one selected row
+- `multiple(bool)` - Allow more than one selected row, and a range of cells with `cell_selectable(true)`
 - `selected_rows(cx)` - Get every selected row in display order
 - `set_selected_rows(rows, cx)` - Replace the selected rows
 - `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
@@ -865,6 +933,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected
+- `selected_cells()` - Get the rows and columns of the selected cells; `None` unless a cell is selected
 - `set_selected_cell(row_ix, col_ix, cx)` - Select a specific cell
 - `selected_row()` - Get the selected row; `None` unless a row itself is selected
 - `selected_col()` - Get the selected column; `None` unless a column itself is selected

@@ -268,6 +268,9 @@ pub(crate) struct ColGroup {
     pub(crate) bounds: Bounds<Pixels>,
     /// Cached hover group name for this column's resize handle.
     pub(crate) resize_handle_group: SharedString,
+    /// Whether the column fills the width the other columns leave. Starts as
+    /// the delegate's `fill_column`, and ends when the column is resized.
+    pub(crate) fill: bool,
 }
 
 impl ColGroup {

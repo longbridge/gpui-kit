@@ -163,6 +163,7 @@ pub struct DiffAnnotation {
     id: ElementId,
     path: SharedString,
     position: Option<DiffLinePosition>,
+    full_width: bool,
 }
 
 impl DiffAnnotation {
@@ -172,6 +173,7 @@ impl DiffAnnotation {
             id: id.into(),
             path: position.path().clone(),
             position: Some(position),
+            full_width: false,
         }
     }
     /// Attaches content beneath the header of the file at `path`.
@@ -180,7 +182,20 @@ impl DiffAnnotation {
             id: id.into(),
             path: path.into(),
             position: None,
+            full_width: false,
         }
+    }
+    /// In split mode, spans both columns beneath the line's row instead of
+    /// only the column of its side, as for content about the change as a
+    /// whole rather than one side. Unified mode and file annotations always
+    /// span the full width.
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+    /// Whether [`Self::full_width`] was set.
+    pub fn is_full_width(&self) -> bool {
+        self.full_width
     }
     pub fn id(&self) -> &ElementId {
         &self.id
@@ -748,7 +763,11 @@ fn render_diff(
         .map(|file| {
             let next_header = state.header_rows().get(file + 1).copied();
             let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
-            let placement = HeaderPlacement::resolve(state, code.files[file].path());
+            // Pinned, nothing sits right above the bar: it keeps its top line.
+            let placement = HeaderPlacement {
+                after_collapsed: false,
+                ..HeaderPlacement::resolve(state, &code.files, file)
+            };
             // The bar must be opaque over the rows it covers, with whatever
             // background the application gave the Diff itself.
             let background = props
@@ -1178,12 +1197,22 @@ fn render_row(
             changed,
         } => {
             if code.mode == DiffMode::Split && !code.files[*file].is_single_column() {
-                h_flex()
+                // Full-width cards of either side go beneath both cells.
+                let sides = [
+                    (DiffSide::Original, *original),
+                    (DiffSide::Modified, *modified),
+                ];
+                let row_cards: Vec<AnyElement> = sides
+                    .into_iter()
+                    .filter_map(|(side, ix)| Some((side, ix?)))
+                    .flat_map(|(side, ix)| {
+                        line_annotations(*file, side, ix, Cards::FullWidth, &code, window, cx)
+                    })
+                    .collect();
+                let width = code.column_width + code.modified_width;
+                let cells = h_flex()
                     .items_stretch()
                     .w_full()
-                    .when_some(code.split_offset, |this, offset| {
-                        this.relative().left(offset)
-                    })
                     .child(render_cell(
                         *file,
                         DiffSide::Original,
@@ -1200,10 +1229,17 @@ fn render_row(
                         *modified,
                         *original,
                         *changed,
-                        code,
+                        code.clone(),
                         window,
                         cx,
-                    ))
+                    ));
+                v_flex()
+                    .w_full()
+                    .when_some(code.split_offset, |this, offset| {
+                        this.relative().left(offset)
+                    })
+                    .child(cells)
+                    .children(row_cards.into_iter().map(|card| div().w(width).child(card)))
                     .into_any_element()
             } else {
                 let (side, ix) = match (original, modified) {
@@ -1419,7 +1455,7 @@ fn render_file_header(
             .children(file_annotations(file, code, window, cx))
             .into_any_element();
     }
-    let placement = HeaderPlacement::resolve(code.state.read(cx), code.files[file].path());
+    let placement = HeaderPlacement::resolve(code.state.read(cx), &code.files, file);
     // Only the row is observed; the pinned copy shares its id and would
     // make the header ambiguous to test queries.
     file_header_bar(file, code, placement, window, cx)
@@ -1437,14 +1473,22 @@ struct HeaderPlacement {
     pin: Pixels,
     viewport: Pixels,
     collapsed: bool,
+    /// The file before is collapsed: its header's bottom border is the line
+    /// above this one, which then draws no top border of its own.
+    after_collapsed: bool,
 }
 
 impl HeaderPlacement {
-    fn resolve(state: &DiffState, path: &str) -> Self {
+    fn resolve(state: &DiffState, files: &[DiffFile], file: usize) -> Self {
+        let collapsed = |file: &DiffFile| state.is_file_collapsed(file.path());
         Self {
             pin: -state.horizontal_scroll().offset().x,
             viewport: state.viewport().width,
-            collapsed: state.is_file_collapsed(path),
+            collapsed: files.get(file).is_some_and(collapsed),
+            after_collapsed: file
+                .checked_sub(1)
+                .and_then(|before| files.get(before))
+                .is_some_and(collapsed),
         }
     }
 }
@@ -1606,7 +1650,9 @@ fn file_header_bar(
                 this.w_full()
             }
         })
-        .when(file > 0, |this| this.border_t_1())
+        .when(file > 0 && !placement.after_collapsed, |this| {
+            this.border_t_1()
+        })
         .border_b_1()
         .border_color(border)
         .child(
@@ -1861,6 +1907,7 @@ fn render_unified_cell(
             file,
             side.other(),
             other_ix,
+            Cards::All,
             &code,
             window,
             cx,
@@ -2340,25 +2387,46 @@ fn line_extras(
                 .into_any_element(),
         );
     }
-    extras.extend(line_annotations(file, side, ix, code, window, cx));
+    // Two columns: full-width cards go beneath the row (`render_row`).
+    let cards = match code.mode == DiffMode::Split && !document.is_single_column() {
+        true => Cards::Column,
+        false => Cards::All,
+    };
+    extras.extend(line_annotations(file, side, ix, cards, code, window, cx));
     extras
+}
+
+/// Which of a line's annotation cards to render.
+#[derive(Clone, Copy, PartialEq)]
+enum Cards {
+    All,
+    /// Those in their side's column (split mode).
+    Column,
+    /// Those spanning both columns ([`DiffAnnotation::full_width`]).
+    FullWidth,
 }
 
 fn line_annotations(
     file: usize,
     side: DiffSide,
     ix: usize,
+    cards: Cards,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let position = code.position(file, side, ix);
-    let ixs = code
+    let mut ixs = code
         .annotations
         .lines
         .get(&position)
         .cloned()
         .unwrap_or_default();
+    ixs.retain(|ix| match cards {
+        Cards::All => true,
+        Cards::Column => !code.annotations.items[*ix].full_width,
+        Cards::FullWidth => code.annotations.items[*ix].full_width,
+    });
     annotation_elements(
         &ixs,
         code,

@@ -17,6 +17,8 @@ mod base;
 pub(crate) mod blink_cursor;
 #[path = "base/change.rs"]
 mod change;
+#[path = "editor/comment.rs"]
+mod comment;
 #[path = "base/cursor.rs"]
 mod cursor;
 #[path = "editor/decorations.rs"]
@@ -134,8 +136,9 @@ pub use line_decorations::{LineDecoration, LineDecorationCollection, LineDecorat
 pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
-    DocumentColorProvider, DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider,
-    InlayHintProvider, InputOverlayKind, Lsp, ShowDocumentHandler, SignatureHelpProvider,
+    DocumentColorProvider, DocumentHighlightProvider, DocumentRangeSemanticTokensProvider,
+    HoverPopoverState, HoverProvider, InlayHintProvider, InputOverlayKind, Lsp, RenameError,
+    RenameProvider, RenameSession, ShowDocumentHandler, SignatureHelpProvider,
     highlight_characters, highlight_contains, highlight_prefix,
 };
 pub use lsp_types::Position;

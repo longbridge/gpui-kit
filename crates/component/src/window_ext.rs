@@ -102,6 +102,18 @@ pub trait WindowExt: Sized {
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static;
 
+    /// Returns the [`DialogId`] of the top active Dialog, the one that
+    /// [`WindowExt::close_dialog`] closes.
+    ///
+    /// Compare it with a stored id to close that dialog only while nothing is open above it.
+    /// A dialog that is playing its exit transition is no longer active.
+    ///
+    /// The provided implementation returns `None`; [`Window`] overrides it.
+    fn active_dialog(&mut self, cx: &mut App) -> Option<DialogId> {
+        let _ = cx;
+        None
+    }
+
     /// Return true, if there is an active Dialog.
     ///
     /// A dialog that is playing its exit transition is no longer active: it
@@ -192,9 +204,16 @@ impl WindowExt for Window {
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
     {
-        self.open_dialog(cx, move |_, window, cx| {
-            build(AlertDialog::new(cx), window, cx).build_surface(window, cx)
+        self.open_dialog(cx, move |dialog, window, cx| {
+            let alert = AlertDialog::new(cx).with_default_button_focus(dialog.default_button_focus);
+            build(alert, window, cx).build_surface(window, cx)
         })
+    }
+
+    #[inline]
+    fn active_dialog(&mut self, cx: &mut App) -> Option<DialogId> {
+        let window_id = self.window_handle().window_id();
+        WindowState::read(self, cx).active_dialog(window_id)
     }
 
     #[inline]

@@ -99,7 +99,7 @@ impl ProcessTableDelegate {
             processes: Vec::new(),
             columns: vec![
                 Column::new("pid", "PID").width(70.).sortable(),
-                Column::new("name", "Name").width(380.).sortable(),
+                Column::new("name", "Name").min_width(120.).sortable(),
                 Column::new("cpu", "CPU %")
                     .width(80.)
                     .sortable()
@@ -175,6 +175,10 @@ impl TableDelegate for ProcessTableDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         self.columns[col_ix].clone()
+    }
+
+    fn fill_column(&self, col_ix: usize, _cx: &App) -> bool {
+        self.columns[col_ix].key == "name"
     }
 
     fn render_td(

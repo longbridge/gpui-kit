@@ -118,6 +118,12 @@ impl EditorLanguage {
         self.syntax = Rc::new(RefCell::new(None));
     }
 
+    /// The canonical identifier of the language, whichever alias selected it.
+    pub(crate) fn canonical_name(&self) -> SharedString {
+        let source = self.languages.0.borrow().provider.clone();
+        source.language_name(&self.name)
+    }
+
     pub(crate) fn config(&self) -> Rc<LanguageConfig> {
         let source = self.languages.0.borrow().provider.clone();
         let name = source.language_name(&self.name);

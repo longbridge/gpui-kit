@@ -52,6 +52,10 @@ impl NumberField {
 struct State {
     input: Entity<InputState>,
     initial_value: f64,
+    /// The limits and the setting of the last render: the state is kept by
+    /// position, where another setting may take its place.
+    options: NumberFieldOptions,
+    set_value: Rc<dyn Fn(f64, &mut App)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -67,6 +71,7 @@ impl SettingFieldRender for NumberField {
         let value = get_value::<f64>(&field, cx);
         let set_value = set_value::<f64>(&field, cx);
         let num_options = self.options.clone();
+        let sync_set_value = set_value.clone();
 
         let state_entity = window.use_keyed_state(
             SharedString::from(format!(
@@ -103,8 +108,9 @@ impl SettingFieldRender for NumberField {
                                 // clamps it on blur), but the setting only ever
                                 // receives a value inside `min..=max`.
                                 if let Ok(parsed) = text.parse::<f64>() {
-                                    let clamped = parsed.clamp(num_options.min, num_options.max);
-                                    set_value(clamped, cx);
+                                    let clamped =
+                                        parsed.clamp(state.options.min, state.options.max);
+                                    (state.set_value)(clamped, cx);
                                     state.initial_value = clamped;
                                 }
                             });
@@ -116,6 +122,8 @@ impl SettingFieldRender for NumberField {
                 State {
                     input,
                     initial_value: value,
+                    options: num_options,
+                    set_value,
                     _subscriptions,
                 }
             },
@@ -125,6 +133,8 @@ impl SettingFieldRender for NumberField {
         // underlying setting changed externally.
         let sync_options = self.options.clone();
         state_entity.update(cx, |state, cx| {
+            state.options = sync_options.clone();
+            state.set_value = sync_set_value;
             state.input.update(cx, |input, cx| {
                 input.set_step(Some(sync_options.step.into()), window, cx);
                 input.set_min(Some(sync_options.min), window, cx);
