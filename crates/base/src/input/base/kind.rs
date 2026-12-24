@@ -73,6 +73,14 @@ pub(crate) mod sealed {
             Self: InputModeKind,
         {
         }
+
+        /// The caret was placed somewhere, so what is selected from there is not
+        /// the word that a search for its matches selected.
+        fn forget_selected_words(_state: &mut InputBaseState<Self>)
+        where
+            Self: InputModeKind,
+        {
+        }
     }
 }
 

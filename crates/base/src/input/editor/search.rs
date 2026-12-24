@@ -560,7 +560,7 @@ impl SearchMatcher {
     }
 }
 
-fn has_whole_word_boundaries(text: &str, range: &Range<usize>) -> bool {
+pub(super) fn has_whole_word_boundaries(text: &str, range: &Range<usize>) -> bool {
     let before = text[..range.start].chars().next_back();
     let after = text[range.end..].chars().next();
     !before.is_some_and(is_word_character) && !after.is_some_and(is_word_character)

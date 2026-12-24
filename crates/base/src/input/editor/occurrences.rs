@@ -1,11 +1,11 @@
 //! Selecting the other places where the selected text occurs.
 
 use gpui::{Context, Window};
-use std::ops::Range;
+use std::{iter, ops::Range};
 
 use super::{
-    EditorMode, InputBaseState, RopeExt as _, SearchMatcher, SelectAllOccurrences,
-    SelectNextOccurrence, cursor::CursorSelection, state::ScrollPadding,
+    EditorMode, InputBaseState, RopeExt as _, SelectAllOccurrences, SelectNextOccurrence,
+    cursor::CursorSelection, search::has_whole_word_boundaries, state::ScrollPadding,
 };
 
 impl InputBaseState<EditorMode> {
@@ -98,7 +98,9 @@ impl InputBaseState<EditorMode> {
     /// The matches of the selected text outside the selections, in order. None
     /// when the selections hold different texts.
     ///
-    /// Selections that started as the words at the carets match whole words.
+    /// The search starts over after each selection, so one right after it is
+    /// found where the text repeats itself, as in `aaa`. Selections that started
+    /// as the words at the carets match whole words.
     fn other_occurrences(&self) -> Vec<Range<usize>> {
         let selected = self.selected_ranges_sorted();
         let query = self.text.slice(selected[0].clone()).to_string();
@@ -107,20 +109,18 @@ impl InputBaseState<EditorMode> {
             return Vec::new();
         }
 
-        let mut matcher = SearchMatcher::new();
-        matcher.set_whole_word(selected == self.extras.selected_words);
-        matcher.update(&self.text);
-        matcher.update_query(&query, false);
-        matcher
-            .matched_ranges()
-            .iter()
-            .filter(|range| {
-                let next = selected.partition_point(|selected| selected.end <= range.start);
-                selected
-                    .get(next)
-                    .is_none_or(|selected| range.end <= selected.start)
+        let whole_words = selected == self.extras.selected_words;
+        let text = self.text.to_string();
+        let starts = iter::once(0).chain(selected.iter().map(|range| range.end));
+        let ends = selected.iter().map(|range| range.start);
+        starts
+            .zip(ends.chain(iter::once(text.len())))
+            .flat_map(|(start, end)| {
+                text[start..end]
+                    .match_indices(query.as_str())
+                    .map(move |(ix, found)| start + ix..start + ix + found.len())
             })
-            .cloned()
+            .filter(|range| !whole_words || has_whole_word_boundaries(&text, range))
             .collect()
     }
 
@@ -177,8 +177,8 @@ impl InputBaseState<EditorMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::EditorState;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use crate::input::{Backspace, EditorState, Paste, Redo, Undo};
+    use gpui::{ClipboardItem, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext};
 
     /// Reads `marked`, where `|` is a caret and `«»` a selection.
     fn unmark(marked: &str) -> (String, Vec<Range<usize>>) {
@@ -276,6 +276,8 @@ mod tests {
         ]);
         check(&["«ab»abab", "«ab»«ab»ab", "«ab»«ab»«ab»"]);
         check(&["a«a\nb»\na\nb", "a«a\nb»\n«a\nb»"]);
+        // The search goes on from the end of the selection.
+        check(&["aaa«aa»aa", "aaa«aa»«aa»", "«aa»a«aa»«aa»", "«aa»a«aa»«aa»"]);
         check(&["é_1| é_1 é", "«é_1» é_1 é", "«é_1» «é_1» é"]);
         // The caret can be at either end of the word.
         check(&["a |b", "a «b»"]);
@@ -306,7 +308,8 @@ mod tests {
         check(&["«id» ids grid", "«id» «id»s gr«id»"]);
         check(&["«a» «b» a", "«a» «b» a"]);
         // Matches never overlap a selection.
-        check(&["a«aa»aa", "a«aa»aa"]);
+        check(&["a«aa»aa", "a«aa»«aa»"]);
+        check(&["a«aa»a", "a«aa»a"]);
         check(&["| a", "| a"]);
     }
 
@@ -321,6 +324,51 @@ mod tests {
             editor.set_selected_range(3..5, cx);
             all(editor, window, cx);
             assert_eq!(mark(editor), "«id» «id» «id»s");
+
+            // Also when it is the word that was selected last.
+            editor.set_selected_range(1..1, cx);
+            next(editor, window, cx);
+            assert_eq!(mark(editor), "«id» id ids");
+            editor.set_selected_range(0..2, cx);
+            all(editor, window, cx);
+            assert_eq!(mark(editor), "«id» «id» «id»s");
+        });
+    }
+
+    #[gpui::test]
+    fn an_edit_reaches_each_of_the_matches_that_touch(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            let mut check =
+                |edit: &dyn Fn(&mut EditorState, &mut Window, &mut Context<EditorState>),
+                 after: &str| {
+                    editor.set_value("ababab", window, cx);
+                    editor.set_selected_range(0..2, cx);
+                    all(editor, window, cx);
+                    assert_eq!(mark(editor), "«ab»«ab»«ab»");
+                    edit(editor, window, cx);
+                    assert_eq!(mark(editor), after);
+                    editor.undo(&Undo, window, cx);
+                    assert_eq!(mark(editor), "«ab»«ab»«ab»", "undone");
+                    editor.redo(&Redo, window, cx);
+                    assert_eq!(mark(editor), after, "redone");
+                };
+
+            check(
+                &|editor, window, cx| editor.replace_text_in_range(None, "x", window, cx),
+                "x|x|x|",
+            );
+            check(
+                &|editor, window, cx| editor.backspace(&Backspace, window, cx),
+                "|",
+            );
+            check(
+                &|editor, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("1\n2\n3".into()));
+                    editor.paste(&Paste, window, cx);
+                },
+                "1|2|3|",
+            );
         });
     }
 

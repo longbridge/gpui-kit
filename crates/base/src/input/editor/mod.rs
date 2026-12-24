@@ -354,6 +354,10 @@ impl InputModeKind for EditorMode {
 }
 
 impl crate::input::kind::sealed::Sealed for EditorMode {
+    fn forget_selected_words(state: &mut InputBaseState<Self>) {
+        state.extras.selected_words.clear();
+    }
+
     fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
         &state.extras.lsp.inlay_hints.inlays
     }
