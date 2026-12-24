@@ -128,6 +128,21 @@ a dialog that already fits keeps its requested size and default position.
 Call `.centered()` to center the dialog vertically instead of using `margin_top`.
 The same window margins still constrain the surface.
 
+What `child` adds scrolls by itself. `content` does not, as it may hold a header
+and a footer that stay in place: give the part between them its own scroll area.
+
+```rust
+use gpui_kit::component::{scroll::ScrollableElement, v_flex};
+
+dialog.content(|content, _, _| {
+    content
+        .min_h_0()
+        .child(DialogHeader::new().child(DialogTitle::new().child("Settings")))
+        .child(v_flex().flex_1().overflow_y_scrollbar().child(form.clone()))
+        .child(DialogFooter::new().child(Button::new("close").label("Close")))
+})
+```
+
 ### Dialog Options
 
 ```rust
