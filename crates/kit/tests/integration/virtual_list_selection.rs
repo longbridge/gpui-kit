@@ -152,14 +152,14 @@ impl Render for Rows {
                                 .w(px(120.))
                                 .h_full()
                                 .overflow_y_scroll()
-                                .contain_text_selection("sidebar-text")
                                 .children((0..30usize).map(|ix| {
                                     div().h(ROW_HEIGHT).flex_none().child(
                                         TextView::markdown(("side", ix), format!("Side {ix}"))
                                             .selectable(true)
                                             .style(TextViewStyle::default()),
                                     )
-                                })),
+                                }))
+                                .contain_text_selection("sidebar-text"),
                         )
                     }),
             )
