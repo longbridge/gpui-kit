@@ -1,7 +1,11 @@
 //! Text selected across the rows of a virtual list, which draws only those in
 //! view.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use crate::common;
 use gpui_kit::base::text::{TextView, TextViewState};
@@ -9,7 +13,10 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, ElementId, Entity, ListAlignment,
     ListState, LongPressEvent, Modifiers, MouseButton, Pixels, Point, Render, ScrollDelta,
     ScrollEvent, TestAppContext, TouchPhase, UniformListScrollHandle, VisualTestContext, Window,
-    base::{ElementExt as _, SelectableText, SelectionEdge, TextSelection, TextViewStyle},
+    base::{
+        ElementExt as _, SelectableText, SelectionEdge, TextSelection, TextViewStyle,
+        VirtualListScrollHandle, h_virtual_list,
+    },
     div, list, point,
     prelude::*,
     px, size, uniform_list,
@@ -1030,5 +1037,194 @@ fn text_removed_from_a_row_in_view_leaves_the_rest_selected(cx: &mut TestAppCont
         assert_eq!(list.copy(), bodies(0..=8));
         list.scroll(-120.);
         assert_eq!(list.copy(), bodies(0..=8));
+    }
+}
+
+/// Rows leave by the side, each with lines above and below one another.
+#[gpui_kit::test]
+fn a_selection_outlives_the_columns_of_a_horizontal_list(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let handle = VirtualListScrollHandle::new();
+        let sizes = Rc::new(vec![size(px(150.), px(400.)); 50]);
+        let owner = Rc::new(RefCell::new(None::<Entity<Page>>));
+        let page = owner.clone();
+        let mut list = Fixture::page(
+            move || {
+                let Some(page) = page.borrow().clone() else {
+                    return div().into_any_element();
+                };
+                h_virtual_list(page, "columns", sizes.clone(), move |_, range, _, _| {
+                    let column = |ix: usize| {
+                        div().h_full().children((0..4usize).map(|line| {
+                            div().h(ROW_HEIGHT).child(text(
+                                kind,
+                                ElementId::Name(format!("{ix}-{line}").into()),
+                                format!("Column {ix} line {line}"),
+                            ))
+                        }))
+                    };
+                    range.map(column).collect::<Vec<_>>()
+                })
+                .track_scroll(&handle)
+                .into_any_element()
+            },
+            cx,
+        );
+        *owner.borrow_mut() = Some(list.view.clone());
+        list.change(|_| {});
+        list.press(point(px(1.), px(5.)));
+        list.move_to(point(px(590.), px(130.)));
+        list.release(point(px(590.), px(130.)));
+        let selected = list.copy();
+        assert_eq!(selected.lines().count(), 16, "{selected}");
+        for distance in [60., 60., 60., 60., 200., -200., -60., -60., -60., -60.] {
+            list.cx.simulate_event(ScrollEvent {
+                position: point(px(300.), px(100.)),
+                delta: ScrollDelta::Pixels(point(px(-distance), px(0.))),
+                ..Default::default()
+            });
+            list.draw();
+            list.draw();
+            assert_eq!(list.copy(), selected, "after scrolling by {distance}");
+        }
+        owner.borrow_mut().take();
+    }
+}
+
+/// Text beside the list that stays where it is, or scrolls on its own, has
+/// other rows level with it after every scroll. What is copied is what is
+/// highlighted, until an end of the selection leaves.
+#[gpui_kit::test]
+fn a_selection_from_text_beside_the_list_does_not_follow_its_rows(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for scrolls in [false, true] {
+            let mut list = Fixture::page(
+                move || {
+                    let rows = |name: &'static str| {
+                        uniform_list(name, 200, move |range, _, _| {
+                            let row = |ix| {
+                                div().h(ROW_HEIGHT).child(text(
+                                    kind,
+                                    ("row", ix),
+                                    format!("{name}{ix}"),
+                                ))
+                            };
+                            range.map(row).collect::<Vec<_>>()
+                        })
+                        .w_1_2()
+                        .h_full()
+                    };
+                    let beside = if scrolls {
+                        rows("L").into_any_element()
+                    } else {
+                        div()
+                            .w_1_2()
+                            .pt(px(80.))
+                            .child(text(kind, "label", "Label".into()))
+                            .into_any_element()
+                    };
+                    div()
+                        .size_full()
+                        .flex()
+                        .child(beside)
+                        .child(rows("R"))
+                        .into_any_element()
+                },
+                cx,
+            );
+            list.press(point(px(1.), px(85.)));
+            list.move_to(point(px(590.), px(290.)));
+            list.release(point(px(590.), px(290.)));
+            let selected = list.copy();
+            assert!(!selected.contains("R1\n"), "{selected}");
+            assert!(selected.ends_with("R2\nR3\nR4\nR5\nR6\nR7"), "{selected}");
+            list.scroll(60.);
+            let copied = list.copy();
+            assert!(
+                !copied.contains("R1\n") && copied.ends_with("R7"),
+                "{copied}"
+            );
+            list.scroll(400.);
+            assert!(!list.has_selection());
+        }
+    }
+}
+
+/// Rows may be grouped by an element id of their own. Those of the same group
+/// that are still in view do not tell why one was dropped.
+#[gpui_kit::test]
+fn rows_of_a_group_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let state = ListState::new(200, ListAlignment::Top, px(100.));
+        let rows = state.clone();
+        let mut list = Fixture::page(
+            move || {
+                list(rows.clone(), move |ix, _, _| {
+                    div()
+                        .id(("group", (ix + 4) / 5))
+                        .h(ROW_HEIGHT)
+                        .child(text(kind, ("row", ix), row_text(ix)))
+                        .into_any_element()
+                })
+                .size_full()
+                .into_any_element()
+            },
+            cx,
+        );
+        list.select(px(1.), px(330.));
+        list.scroll(45.);
+        assert_eq!(list.copy(), lines(0..=8));
+        state.scroll_by(px(80.));
+        list.change(|_| {});
+        let copied = list.copy();
+        assert!(
+            copied == COPY_SENTINEL || copied == lines(0..=8),
+            "{copied}"
+        );
+    }
+}
+
+/// GPUI's `list` has no element id, so only their viewports tell two apart.
+#[gpui_kit::test]
+fn rows_of_a_list_below_stay_in_order(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let states =
+            ["A", "B"].map(|name| (name, ListState::new(200, ListAlignment::Top, px(100.))));
+        let mut lists = Fixture::page(
+            move || {
+                div()
+                    .size_full()
+                    .children(states.clone().map(|(name, state)| {
+                        list(state, move |ix, _, _| {
+                            div()
+                                .h(ROW_HEIGHT)
+                                .child(text(kind, (name, ix), format!("{name}{ix}")))
+                                .into_any_element()
+                        })
+                        .h(px(200.))
+                        .w_full()
+                    }))
+                    .into_any_element()
+            },
+            cx,
+        );
+        let (above, below) = (point(px(100.), px(100.)), point(px(100.), px(300.)));
+        lists.wheel(above, 80.);
+        lists.wheel(below, 120.);
+        lists.select(px(41.), px(290.));
+        let selected = lists.copy();
+        assert!(selected.starts_with("A3") && selected.ends_with("B5"));
+        for position in [above, below] {
+            lists.wheel(position, -80.);
+            let copied = lists.copy();
+            let rows = |name: &str| {
+                copied
+                    .lines()
+                    .filter_map(|line| line.strip_prefix(name)?.parse().ok())
+                    .collect::<Vec<usize>>()
+            };
+            assert!(rows("A").is_sorted() && rows("B").is_sorted(), "{copied}");
+            assert!(copied.rfind('A') < copied.find('B'), "{copied}");
+        }
     }
 }
