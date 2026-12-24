@@ -771,9 +771,13 @@ let state = cx.new(|cx| {
 `selection_events()` emits `SelectionChange` when either changes. The cells of a
 column with `selectable(false)` inside the range are not selected.
 
+The range stays in its place when the rows are sorted, also with
+`TableDelegate::row_key`. When rows or columns are gone after `refresh`, it keeps
+the ones that are left.
+
 ```rust
 if let Some((rows, cols)) = state.read(cx).selected_cells() {
-    println!("{} × {} cells", rows.len(), cols.len());
+    println!("rows {rows:?}, columns {cols:?}");
 }
 ```
 
@@ -887,7 +891,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `cell_selectable(bool)` - Enable/disable cell selection
 - `row_selectable(bool)` - Enable/disable row selection
 - `col_selectable(bool)` - Enable/disable column selection
-- `multiple(bool)` - Allow more than one selected row
+- `multiple(bool)` - Allow more than one selected row, and a range of cells with `cell_selectable(true)`
 - `selected_rows(cx)` - Get every selected row in display order
 - `set_selected_rows(rows, cx)` - Replace the selected rows
 - `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
@@ -896,6 +900,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected
+- `selected_cells()` - Get the rows and columns of the selected cells; `None` unless a cell is selected
 - `set_selected_cell(row_ix, col_ix, cx)` - Select a specific cell
 - `selected_row()` - Get the selected row; `None` unless a row itself is selected
 - `selected_col()` - Get the selected column; `None` unless a column itself is selected

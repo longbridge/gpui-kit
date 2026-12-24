@@ -610,7 +610,8 @@ where
     }
 
     /// Returns the entity that emits [`SelectionChange`] when the multiple
-    /// row selection changes; read it with [`Self::selected_rows`].
+    /// selection changes; read it with [`Self::selected_rows`] and
+    /// [`Self::selected_cells`].
     ///
     /// [`SelectionChange`]: gpui_base::SelectionChange
     pub fn selection_events(&self) -> &Entity<SelectionEvents> {
@@ -733,6 +734,7 @@ where
             }
             return;
         }
+        let had_cells = self.selected_cell().is_some();
         let changed = self.update_selection(cx, |selection, table_rows| {
             selection.select_rows(rows, table_rows)
         });
@@ -742,7 +744,7 @@ where
         if let Some(row_ix) = self.selected_row() {
             cx.emit(TableEvent::SelectRow(row_ix));
         }
-        self.selection_changed(changed, mode_changed, cx);
+        self.selection_changed(changed || had_cells, mode_changed, cx);
     }
 
     /// Whether the row at `row_ix` is selected, in O(1).
@@ -814,19 +816,38 @@ where
         }
         let rows_count = self.delegate.rows_count(cx);
         self.selection_rows_count = rows_count;
-        // A range that reaches past the last row is no longer what was selected.
-        if self
-            .cell_anchor
-            .is_some_and(|(row_ix, _)| row_ix >= rows_count)
-        {
-            self.cell_anchor = self.selected_cell;
-        }
+        let cells_changed = self.limit_cells(rows_count);
         let changed = self.selection.invalidate_rows(rows_count);
         self.sync_lead(cx);
-        if changed {
+        if changed || cells_changed {
             self.selection_events
                 .update(cx, SelectionEvents::emit_change);
         }
+    }
+
+    /// Takes the rows and columns that are gone out of the range of cells, and
+    /// clears it when none is left. Returns whether the range changed.
+    fn limit_cells(&mut self, rows_count: usize) -> bool {
+        let Some((rows, cols)) = self.selected_cells() else {
+            return false;
+        };
+        let cols_count = self.col_groups.len();
+        if rows.end <= rows_count && cols.end <= cols_count {
+            return false;
+        }
+        if rows.start >= rows_count || cols.start >= cols_count {
+            self.selected_cell = None;
+            self.cell_anchor = None;
+            return true;
+        }
+        for (row_ix, col_ix) in [&mut self.selected_cell, &mut self.cell_anchor]
+            .into_iter()
+            .flatten()
+        {
+            *row_ix = (*row_ix).min(rows_count - 1);
+            *col_ix = (*col_ix).min(cols_count - 1);
+        }
+        true
     }
 
     /// Silent on purpose: the user's selection did not change; a row that is gone stays hidden until its key returns.
@@ -1474,11 +1495,14 @@ where
     /// A column in between that is not [`selectable`](Column::selectable) is part of
     /// the range, though its cells are not selected.
     ///
+    /// The range stays in its place when the rows are sorted, and [`Self::refresh`]
+    /// takes the rows and columns that are gone out of it.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
     /// if let Some((rows, cols)) = table_state.read(cx).selected_cells() {
-    ///     println!("{} cells", rows.len() * cols.len());
+    ///     println!("rows {rows:?}, columns {cols:?}");
     /// }
     /// ```
     pub fn selected_cells(&self) -> Option<(Range<usize>, Range<usize>)> {
@@ -4013,7 +4037,8 @@ where
         let loading = self.delegate.loading(cx);
         if self.is_multiple() && rows_count != self.selection_rows_count {
             self.selection_rows_count = rows_count;
-            if self.selection.invalidate_rows(rows_count) {
+            let cells_changed = self.limit_cells(rows_count);
+            if self.selection.invalidate_rows(rows_count) || cells_changed {
                 self.selection_events
                     .update(cx, SelectionEvents::emit_change);
             }
@@ -6258,11 +6283,12 @@ mod tests {
         /// Five columns, of which the second does not take part in selection.
         struct CellsDelegate {
             rows: usize,
+            cols: usize,
         }
 
         impl TableDelegate for CellsDelegate {
             fn columns_count(&self, _: &App) -> usize {
-                5
+                self.cols
             }
             fn rows_count(&self, _: &App) -> usize {
                 self.rows
@@ -6311,7 +6337,7 @@ mod tests {
             cx.update(crate::init);
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let table = cx.new(|cx| {
-                    TableState::new(CellsDelegate { rows: 6 }, window, cx)
+                    TableState::new(CellsDelegate { rows: 6, cols: 5 }, window, cx)
                         .multiple(multiple)
                         .cell_selectable(true)
                 });
@@ -6439,15 +6465,74 @@ mod tests {
         }
 
         #[gpui::test]
-        fn a_range_past_the_last_row_shrinks_to_its_lead(cx: &mut TestAppContext) {
-            let (table, _, cx) = open_table(cx, true);
+        fn a_range_loses_the_rows_and_columns_that_are_gone(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, true);
+            let resize = |rows, cols, cx: &mut VisualTestContext| {
+                changes.set(0);
+                table.update(cx, |table, cx| {
+                    let delegate = table.delegate_mut();
+                    (delegate.rows, delegate.cols) = (rows, cols);
+                    table.refresh(cx);
+                });
+                changes.get()
+            };
+            let select_all = |cx: &mut VisualTestContext| {
+                table.update_in(cx, |table, window, cx| {
+                    table.set_selected_cell(0, 0, cx);
+                    table.action_select_all(&SelectAll, window, cx);
+                });
+            };
+
+            select_all(cx);
+            assert_eq!(resize(4, 5, cx), 1);
+            check(cx, &table, 0..4, 0..5, (3, 4));
+            assert_eq!(resize(4, 3, cx), 1);
+            check(cx, &table, 0..4, 0..3, (3, 2));
+            // More rows and columns, and the same ones again, change nothing.
+            assert_eq!(resize(6, 5, cx), 0);
+            check(cx, &table, 0..4, 0..3, (3, 2));
+
+            // The table also notices rows that are gone when it paints.
+            changes.set(0);
             table.update(cx, |table, cx| {
-                table.set_selected_cell(5, 2, cx);
-                table.extend_cells(1, 3, cx);
-                table.delegate_mut().rows = 3;
-                table.refresh(cx);
+                table.delegate_mut().rows = 2;
+                cx.notify();
             });
-            check(cx, &table, 1..2, 3..4, (1, 3));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            check(cx, &table, 0..2, 0..3, (1, 2));
+            assert_eq!(changes.get(), 1);
+            resize(6, 5, cx);
+
+            // Either corner can be the one that is gone.
+            table.update(cx, |table, cx| {
+                table.set_selected_cell(5, 4, cx);
+                table.extend_cells(1, 2, cx);
+            });
+            assert_eq!(resize(3, 4, cx), 1);
+            check(cx, &table, 1..3, 2..4, (1, 2));
+
+            for (rows, cols) in [(1, 5), (6, 2), (0, 5), (6, 0)] {
+                resize(6, 5, cx);
+                table.update(cx, |table, cx| {
+                    table.set_selected_cell(1, 2, cx);
+                    table.extend_cells(3, 3, cx);
+                });
+                assert_eq!(resize(rows, cols, cx), 1, "{rows} rows, {cols} columns");
+                table.read_with(cx, |table, _| {
+                    assert_eq!(table.selected_cells(), None);
+                    assert_eq!(table.selection(), TableSelection::None);
+                });
+            }
+        }
+
+        #[gpui::test]
+        fn selecting_no_rows_drops_the_cells(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, true);
+            table.update(cx, |table, cx| table.set_selected_rows([], cx));
+            table.read_with(cx, |table, _| assert_eq!(table.selected_cells(), None));
+            assert_eq!(changes.get(), 1);
+            table.update(cx, |table, cx| table.set_selected_rows([], cx));
+            assert_eq!(changes.get(), 1);
         }
 
         #[cfg(feature = "test-support")]
