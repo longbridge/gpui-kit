@@ -261,13 +261,13 @@ pub fn init(cx: &mut App) {
         #[cfg(target_os = "macos")]
         KeyBinding::new(
             "cmd-/",
-            gpui_kit::component::input::ToggleComment,
+            gpui_kit::component::input::ToggleComments,
             Some("Input && mode == editor"),
         ),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new(
             "ctrl-/",
-            gpui_kit::component::input::ToggleComment,
+            gpui_kit::component::input::ToggleComments,
             Some("Input && mode == editor"),
         ),
         #[cfg(target_os = "macos")]

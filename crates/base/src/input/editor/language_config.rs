@@ -83,11 +83,6 @@ pub struct LanguageConfig {
     /// Automatic insertion is allowed before these characters, whitespace, or EOF.
     pub auto_close_before: SharedString,
     pub indentation_rules: Option<IndentationRules>,
-    /// What starts a comment that runs to the end of the line, such as `//`.
-    /// [`ToggleComment`](super::ToggleComment) uses it before `block_comment`.
-    pub line_comment: Option<SharedString>,
-    /// The delimiters of a comment, such as `/*` and `*/`.
-    pub block_comment: Option<BracketPair>,
 }
 
 impl Default for LanguageConfig {
@@ -117,8 +112,6 @@ impl Default for LanguageConfig {
             auto_closing_pairs: Some(pairs),
             auto_close_before: ";:.,=}])>".into(),
             indentation_rules: None,
-            line_comment: None,
-            block_comment: None,
         }
     }
 }
@@ -138,18 +131,6 @@ impl LanguageConfig {
     }
     pub fn indentation_rules(mut self, rules: IndentationRules) -> Self {
         self.indentation_rules = Some(rules);
-        self
-    }
-    pub fn line_comment(mut self, start: impl Into<SharedString>) -> Self {
-        self.line_comment = Some(start.into());
-        self
-    }
-    pub fn block_comment(
-        mut self,
-        open: impl Into<SharedString>,
-        close: impl Into<SharedString>,
-    ) -> Self {
-        self.block_comment = Some(BracketPair::new(open, close));
         self
     }
 

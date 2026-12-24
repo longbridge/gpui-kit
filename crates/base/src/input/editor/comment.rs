@@ -4,10 +4,60 @@ use gpui::{Context, Window};
 use ropey::Rope;
 use std::ops::Range;
 
-use super::{
-    EditorMode, InputBaseState, LanguageConfig, RopeExt as _, ToggleComment,
-    cursor::CursorSelection,
-};
+use super::{EditorMode, InputBaseState, RopeExt as _, ToggleComments, cursor::CursorSelection};
+
+/// How a language comments a line out.
+enum CommentSyntax {
+    /// What starts a comment that runs to the end of the line.
+    Line(&'static str),
+    /// The pair to wrap the lines in, for a language without line comments.
+    Block(&'static str, &'static str),
+}
+
+/// The comment syntax of the languages the editor knows, by canonical name. JSON
+/// has it for JSONC, which shares its name.
+const COMMENTS: &[(CommentSyntax, &[&str])] = &[
+    (
+        CommentSyntax::Line("//"),
+        &[
+            "c",
+            "cpp",
+            "csharp",
+            "go",
+            "java",
+            "javascript",
+            "json",
+            "kotlin",
+            "php",
+            "proto",
+            "rust",
+            "scala",
+            "swift",
+            "tsx",
+            "typescript",
+            "zig",
+        ],
+    ),
+    (
+        CommentSyntax::Line("#"),
+        &[
+            "bash", "cmake", "elixir", "graphql", "make", "python", "ruby", "toml", "yaml",
+        ],
+    ),
+    (CommentSyntax::Line("--"), &["lua", "sql"]),
+    (CommentSyntax::Block("/*", "*/"), &["css"]),
+    (
+        CommentSyntax::Block("<!--", "-->"),
+        &["astro", "ejs", "erb", "html", "markdown", "svelte"],
+    ),
+];
+
+fn comment_syntax(language: &str) -> Option<&'static CommentSyntax> {
+    COMMENTS
+        .iter()
+        .find(|(_, languages)| languages.contains(&language))
+        .map(|(syntax, _)| syntax)
+}
 
 /// One replacement, and how far into the new text a caret at its start moves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,16 +86,16 @@ impl CommentEdit {
 }
 
 impl InputBaseState<EditorMode> {
-    pub(super) fn on_action_toggle_comment(
+    pub(super) fn on_action_toggle_comments(
         &mut self,
-        _: &ToggleComment,
+        _: &ToggleComments,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(config) = self
+        let Some(syntax) = self
             .mode
-            .language_config()
-            .filter(|config| config.line_comment.is_some() || config.block_comment.is_some())
+            .canonical_language()
+            .and_then(|language| comment_syntax(&language))
             .filter(|_| self.is_editable())
         else {
             cx.propagate();
@@ -55,7 +105,7 @@ impl InputBaseState<EditorMode> {
         let edits: Vec<CommentEdit> = self
             .selected_row_blocks()
             .into_iter()
-            .flat_map(|rows| toggle_comment(&self.text, rows, &config))
+            .flat_map(|rows| toggle_comment(&self.text, rows, syntax))
             .collect();
         if edits.is_empty() {
             return;
@@ -95,16 +145,12 @@ impl InputBaseState<EditorMode> {
 
 /// The edits that comment `rows` out, or back in when they all are comments.
 ///
-/// The edits are disjoint and in order. A language with line comments uses
-/// them; one with only a block comment wraps the rows in it.
-fn toggle_comment(text: &Rope, rows: Range<usize>, config: &LanguageConfig) -> Vec<CommentEdit> {
+/// The edits are disjoint and in order.
+fn toggle_comment(text: &Rope, rows: Range<usize>, syntax: &CommentSyntax) -> Vec<CommentEdit> {
     let lines: Vec<Line> = rows.map(|row| Line::new(text, row)).collect();
-    if let Some(token) = &config.line_comment {
-        toggle_line_comments(&lines, token)
-    } else if let Some(pair) = &config.block_comment {
-        toggle_block_comment(text, &lines, &pair.open, &pair.close)
-    } else {
-        Vec::new()
+    match syntax {
+        CommentSyntax::Line(token) => toggle_line_comments(&lines, token),
+        CommentSyntax::Block(open, close) => toggle_block_comment(text, &lines, open, close),
     }
 }
 
@@ -263,7 +309,7 @@ fn offsets_after(edits: &[CommentEdit]) -> impl Fn(usize) -> usize + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::EditorState;
+    use crate::input::{EditorState, LanguageConfig};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     /// Reads `marked`, where `|` is a caret and `«»` a selection.
@@ -298,15 +344,12 @@ mod tests {
         text
     }
 
-    fn editor(
-        cx: &mut TestAppContext,
-        config: LanguageConfig,
-    ) -> (Entity<EditorState>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            crate::init(cx);
-            crate::input::set_language_config("test", config, cx);
-        });
-        cx.add_window_view(|window, cx| EditorState::new(window, cx).language("test"))
+    fn editor<'a>(
+        cx: &'a mut TestAppContext,
+        language: &'static str,
+    ) -> (Entity<EditorState>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        cx.add_window_view(|window, cx| EditorState::new(window, cx).language(language))
     }
 
     /// Toggles `before` into `after`, undoes it, and does it again.
@@ -323,7 +366,7 @@ mod tests {
                 })
                 .collect();
             editor.selections.replace_all(selections);
-            editor.on_action_toggle_comment(&ToggleComment, window, cx);
+            editor.on_action_toggle_comments(&ToggleComments, window, cx);
             assert_eq!(mark(editor), after, "toggled {before:?}");
             editor.undo(&crate::input::Undo, window, cx);
             assert_eq!(mark(editor), before, "undone");
@@ -334,12 +377,7 @@ mod tests {
 
     #[gpui::test]
     fn line_comments(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(
-            cx,
-            LanguageConfig::default()
-                .line_comment("//")
-                .block_comment("/*", "*/"),
-        );
+        let (editor, cx) = editor(cx, "rust");
         let mut check = |before, after| check(&editor, cx, before, after);
 
         check("  a|b\nc", "  // a|b\nc");
@@ -376,7 +414,7 @@ mod tests {
 
     #[gpui::test]
     fn each_selection_toggles_its_lines(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(cx, LanguageConfig::default().line_comment("#"));
+        let (editor, cx) = editor(cx, "python");
         let mut check = |before, after| check(&editor, cx, before, after);
 
         check("a|\nb\n# c|", "# a|\nb\nc|");
@@ -388,7 +426,7 @@ mod tests {
 
     #[gpui::test]
     fn block_comments(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(cx, LanguageConfig::default().block_comment("<!--", "-->"));
+        let (editor, cx) = editor(cx, "html");
         let mut check = |before, after| check(&editor, cx, before, after);
 
         check("  <a>|  \nb", "  <!-- <a>| -->  \nb");
@@ -408,7 +446,7 @@ mod tests {
     /// ends like one.
     #[gpui::test]
     fn a_block_comment_around_others(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(cx, LanguageConfig::default().block_comment("<!--", "-->"));
+        let (editor, cx) = editor(cx, "html");
         let mut check = |before, after| {
             check(&editor, cx, before, after);
             check(&editor, cx, after, before);
@@ -428,29 +466,49 @@ mod tests {
     }
 
     /// The two ends look the same, so any in between ends the comment.
-    #[gpui::test]
-    fn block_comments_with_one_token(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(cx, LanguageConfig::default().block_comment("%%", "%%"));
-        let mut check = |before, after| check(&editor, cx, before, after);
+    #[test]
+    fn block_comments_with_one_token() {
+        let toggle = |before: &str| {
+            let text = Rope::from(before);
+            let mut after = before.to_string();
+            let edits = toggle_block_comment(&text, &[Line::new(&text, 0)], "%%", "%%");
+            for edit in edits.into_iter().rev() {
+                after.replace_range(edit.range, &edit.text);
+            }
+            after
+        };
 
-        check("%% |a %%", "|a");
-        check("%% a %% |x %% b %%", "%% %% a %% |x %% b %% %%");
+        assert_eq!(toggle("%% a %%"), "a");
+        assert_eq!(toggle("%% a %% x %% b %%"), "%% %% a %% x %% b %% %%");
+    }
+
+    /// The comments are not among the rules that an application sets.
+    #[gpui::test]
+    fn a_language_with_other_rules_keeps_its_comments(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx, "rust");
+        cx.update(|_, cx| {
+            let rules = LanguageConfig::default().brackets([]);
+            crate::input::set_language_config("rust", rules, cx);
+        });
+        check(&editor, cx, "a|", "// a|");
     }
 
     #[gpui::test]
     fn leaves_the_text_alone(cx: &mut TestAppContext) {
-        let (editor, cx) = editor(cx, LanguageConfig::default().line_comment("//"));
+        let (editor, cx) = editor(cx, "rust");
         editor.update_in(cx, |editor, window, cx| {
             editor.set_value("a", window, cx);
             editor.set_readonly(true, cx);
-            editor.on_action_toggle_comment(&ToggleComment, window, cx);
+            editor.on_action_toggle_comments(&ToggleComments, window, cx);
             assert_eq!(editor.value(), "a");
 
-            // A language without comments.
+            // Languages without comments, and one the editor doesn't know.
             editor.set_readonly(false, cx);
-            editor.set_highlighter("other", cx);
-            editor.on_action_toggle_comment(&ToggleComment, window, cx);
-            assert_eq!(editor.value(), "a");
+            for language in ["text", "diff", "ini"] {
+                editor.set_highlighter(language, cx);
+                editor.on_action_toggle_comments(&ToggleComments, window, cx);
+                assert_eq!(editor.value(), "a", "{language}");
+            }
         });
     }
 }

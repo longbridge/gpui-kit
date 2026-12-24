@@ -31,13 +31,8 @@ impl gpui_base::input::LanguageProvider for ComponentLanguages {
 pub(crate) fn init(cx: &mut gpui::App) {
     gpui_base::input::set_language_provider(
         std::rc::Rc::new(ComponentLanguages {
-            defaults: std::iter::once("text")
-                .chain(
-                    COMMENTS
-                        .iter()
-                        .flat_map(|(_, languages)| *languages)
-                        .copied(),
-                )
+            defaults: ["text", "json", "python"]
+                .into_iter()
                 .map(|name| (name, std::rc::Rc::new(default_language_config(name))))
                 .collect(),
             fallback: std::rc::Rc::new(LanguageConfig::default()),
@@ -45,51 +40,6 @@ pub(crate) fn init(cx: &mut gpui::App) {
         cx,
     );
 }
-
-/// How a language comments a line out.
-enum Comment {
-    Line(&'static str),
-    /// The pair to wrap the line in, for a language without line comments.
-    Block(&'static str, &'static str),
-}
-
-/// The comment syntax of the built-in languages. JSON has it for JSONC, which
-/// shares its name.
-const COMMENTS: &[(Comment, &[&str])] = &[
-    (
-        Comment::Line("//"),
-        &[
-            "c",
-            "cpp",
-            "csharp",
-            "go",
-            "java",
-            "javascript",
-            "json",
-            "kotlin",
-            "php",
-            "proto",
-            "rust",
-            "scala",
-            "swift",
-            "tsx",
-            "typescript",
-            "zig",
-        ],
-    ),
-    (
-        Comment::Line("#"),
-        &[
-            "bash", "cmake", "elixir", "graphql", "make", "python", "ruby", "toml", "yaml",
-        ],
-    ),
-    (Comment::Line("--"), &["lua", "sql"]),
-    (Comment::Block("/*", "*/"), &["css"]),
-    (
-        Comment::Block("<!--", "-->"),
-        &["astro", "ejs", "erb", "html", "markdown", "svelte"],
-    ),
-];
 
 /// Language editing defaults. Editor preferences are stored separately on EditorState.
 /// Unknown languages use structural bracket indentation; only Python treats a colon
@@ -101,8 +51,7 @@ fn default_language_config(language: &str) -> LanguageConfig {
             Regex::new(r"^\s*[\}\)\]]").unwrap(),
         )
     });
-    let language = language.to_lowercase();
-    let config = match language.as_str() {
+    match language.to_lowercase().as_str() {
         "text" => LanguageConfig::default()
             .brackets([])
             .auto_closing_pairs([]),
@@ -119,14 +68,6 @@ fn default_language_config(language: &str) -> LanguageConfig {
             ),
         "python" => LanguageConfig::default().indentation_rules(PYTHON_INDENT.clone()),
         _ => LanguageConfig::default(),
-    };
-    let comment = COMMENTS
-        .iter()
-        .find(|(_, languages)| languages.contains(&language.as_str()));
-    match comment {
-        Some((Comment::Line(start), _)) => config.line_comment(*start),
-        Some((Comment::Block(open, close), _)) => config.block_comment(*open, *close),
-        None => config,
     }
 }
 
@@ -152,24 +93,6 @@ mod tests {
                 .iter()
                 .all(|p| p.open.as_ref() != "'" && p.open.as_ref() != "(")
         );
-    }
-
-    #[test]
-    fn comments_follow_the_language() {
-        for (name, start) in [("rust", "//"), ("jsonc", "//"), ("py", "#"), ("sql", "--")] {
-            let config = default_language_config(&crate::highlighter::language_name(name));
-            assert_eq!(config.line_comment.as_deref(), Some(start), "{name}");
-        }
-        for (name, open) in [("css", "/*"), ("html", "<!--"), ("md", "<!--")] {
-            let config = default_language_config(&crate::highlighter::language_name(name));
-            assert_eq!(config.line_comment, None, "{name}");
-            assert_eq!(config.block_comment.unwrap().open, open, "{name}");
-        }
-        for name in ["text", "diff", "unknown"] {
-            let config = default_language_config(name);
-            assert_eq!(config.line_comment, None, "{name}");
-            assert_eq!(config.block_comment, None, "{name}");
-        }
     }
 
     #[test]
