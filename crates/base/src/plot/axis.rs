@@ -4,8 +4,7 @@ use gpui::{
 };
 
 use super::{
-    label::PlotLabel, label::TEXT_GAP, label::TEXT_HEIGHT, label::TEXT_SIZE, label::Text,
-    origin_point,
+    label::PlotLabel, label::TEXT_GAP, label::TEXT_SIZE, label::Text, origin_point,
 };
 
 /// The x-axis gutter for labels at the default [`TEXT_SIZE`].
@@ -185,7 +184,7 @@ impl PlotAxis {
             .map(|t| {
                 let y = match self.x_label_side {
                     AxisLabelSide::End => x + px(TEXT_GAP * 3.),
-                    AxisLabelSide::Start => x - px(TEXT_GAP + TEXT_HEIGHT),
+                    AxisLabelSide::Start => x - t.font_size - px(TEXT_GAP * 2.),
                 };
                 axis_text(t, point(t.tick, y))
             })
@@ -255,7 +254,7 @@ fn axis_text(label: &AxisText, origin: Point<Pixels>) -> Text {
 mod tests {
     use gpui::{Hsla, px};
 
-    use super::*;
+    use super::{super::label::TEXT_HEIGHT, *};
 
     fn labels() -> Vec<AxisText> {
         vec![
@@ -303,5 +302,22 @@ mod tests {
     #[test]
     fn axis_gutter_fits_default_labels() {
         assert_eq!(axis_gutter(px(TEXT_SIZE)), 18.);
+    }
+
+    /// The top of an x label above the line is its own font size and the gap
+    /// away from it, so the gap is the same at any size.
+    #[test]
+    fn x_labels_above_the_line_keep_their_gap_at_any_size() {
+        let labels = [px(TEXT_SIZE), px(16.), px(7.)]
+            .map(|size| AxisText::new("a", px(10.), Hsla::default()).font_size(size));
+        let tops: Vec<_> = PlotAxis::new()
+            .x_label(labels)
+            .x_label_side(AxisLabelSide::Start)
+            .x_texts(px(50.))
+            .into_iter()
+            .map(|t| t.origin.y)
+            .collect();
+
+        assert_eq!(tops, [px(36.), px(30.), px(39.)]);
     }
 }
