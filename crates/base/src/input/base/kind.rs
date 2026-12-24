@@ -352,6 +352,20 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
         false
     }
 
+    /// Whether the cursor is in a tab stop that a snippet has in several places.
+    fn is_in_repeated_stop(_state: &mut InputBaseState<Self>) -> bool {
+        false
+    }
+
+    /// Gives the other places of the current tab stop the text of the one the
+    /// cursor is in, and puts a cursor in each of them.
+    fn repeat_snippet_stop(
+        _state: &mut InputBaseState<Self>,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+    }
+
     /// Whether an inline completion is waiting to be accepted.
     fn has_inline_completion(_state: &InputBaseState<Self>) -> bool {
         false

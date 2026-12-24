@@ -220,6 +220,18 @@ impl InputModeKind for EditorMode {
         state.leave_snippets(cx)
     }
 
+    fn is_in_repeated_stop(state: &mut InputBaseState<Self>) -> bool {
+        state.is_in_repeated_stop()
+    }
+
+    fn repeat_snippet_stop(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.repeat_snippet_stop(window, cx);
+    }
+
     fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
         state.has_inline_completion()
     }

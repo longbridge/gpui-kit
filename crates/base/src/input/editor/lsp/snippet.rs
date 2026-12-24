@@ -2,7 +2,10 @@
 //!
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#snippet_syntax
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use gpui::{Context, Window};
 
@@ -28,9 +31,13 @@ struct Field {
     stop: u64,
     /// `None` once an edit replaced the text around the field.
     range: Option<Range<usize>>,
-    /// The index of the field this one is nested in.
+    /// The index of the field this one is nested in. The field of a whole snippet
+    /// is its own parent.
     parent: usize,
 }
+
+/// How often the stops are filled in with each other's texts before giving up.
+const MAX_PASSES: usize = 4;
 
 /// What a snippet needs to know about the place it is inserted at.
 #[derive(Default)]
@@ -44,17 +51,23 @@ struct Surroundings {
 
 impl Snippet {
     fn parse(source: &str, surroundings: &Surroundings) -> Self {
+        let closing_braces = closing_braces(source);
         // `$1` takes the text another `${1:text}` gives the same stop, which
-        // may come later. The first pass finds those texts.
-        let first = Parser::new(source, surroundings, HashMap::new()).run();
+        // may come later, and may hold such stops itself. Each pass finds the
+        // texts for the next one, until they stay the same.
         let mut defaults = HashMap::new();
-        for field in &first.fields {
-            let text = &first.text[field.range.clone().unwrap_or_default()];
-            if !text.is_empty() {
-                defaults.entry(field.stop).or_insert(text.to_string());
+        for _ in 0..MAX_PASSES {
+            let parser = Parser::new(source, surroundings, &closing_braces, &defaults);
+            let (snippet, texts) = parser.run();
+            if texts == defaults {
+                return snippet;
             }
+            defaults = texts;
         }
-        Parser::new(source, surroundings, defaults).run()
+        // Stops that hold each other have no end, and stay empty.
+        let defaults = HashMap::new();
+        let parser = Parser::new(source, surroundings, &closing_braces, &defaults);
+        parser.run().0
     }
 }
 
@@ -69,11 +82,15 @@ enum Open {
 }
 
 struct Parser<'a> {
+    source: &'a str,
     rest: &'a str,
     surroundings: &'a Surroundings,
-    defaults: HashMap<u64, String>,
+    closing_braces: &'a HashMap<usize, usize>,
+    defaults: &'a HashMap<u64, String>,
     text: String,
     fields: Vec<Field>,
+    /// The fields without a text of their own, which got the default.
+    filled_in: HashSet<usize>,
     open: Vec<Open>,
     /// Whether the text ends in the leading whitespace of a further line.
     indenting: bool,
@@ -83,12 +100,16 @@ impl<'a> Parser<'a> {
     fn new(
         source: &'a str,
         surroundings: &'a Surroundings,
-        defaults: HashMap<u64, String>,
+        closing_braces: &'a HashMap<usize, usize>,
+        defaults: &'a HashMap<u64, String>,
     ) -> Self {
         Self {
+            source,
             rest: source,
             surroundings,
+            closing_braces,
             defaults,
+            filled_in: HashSet::new(),
             text: String::new(),
             fields: vec![Field {
                 stop: WHOLE,
@@ -100,7 +121,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn run(mut self) -> Snippet {
+    /// The snippet, and the text that each stop is given somewhere in it.
+    fn run(mut self) -> (Snippet, HashMap<u64, String>) {
         while let Some(ch) = self.rest.chars().next() {
             if ch == '$'
                 && let Some(rest) = self.reference(&self.rest[1..])
@@ -132,10 +154,18 @@ impl<'a> Parser<'a> {
                 parent: 0,
             });
         }
-        Snippet {
+        let mut texts = HashMap::new();
+        for (ix, field) in self.fields.iter().enumerate() {
+            let text = &self.text[field.range.clone().unwrap_or_default()];
+            if field.stop != WHOLE && !text.is_empty() && !self.filled_in.contains(&ix) {
+                texts.entry(field.stop).or_insert(text.to_string());
+            }
+        }
+        let snippet = Snippet {
             text: self.text,
             fields: self.fields,
-        }
+        };
+        (snippet, texts)
     }
 
     fn push(&mut self, text: &str) {
@@ -188,9 +218,10 @@ impl<'a> Parser<'a> {
             }
             // A transform is dropped, and the text goes in as it is.
             '/' => {
-                let rest = after_closing_brace(rest)?;
+                let open = self.source.len() - source.len();
+                let close = self.closing_braces.get(&open)?;
                 self.open(name, stop, true);
-                Some(rest)
+                Some(&self.source[close + 1..])
             }
             _ => None,
         }
@@ -242,6 +273,7 @@ impl<'a> Parser<'a> {
                     {
                         self.text.push_str(default);
                         self.indenting = false;
+                        self.filled_in.insert(ix);
                     }
                     range.end = self.text.len();
                 }
@@ -249,6 +281,7 @@ impl<'a> Parser<'a> {
             Some(Open::Variable(value, text, fields)) => {
                 self.text.truncate(text);
                 self.fields.truncate(fields);
+                self.filled_in.retain(|ix| *ix < fields);
                 self.push(&value);
             }
             Some(Open::Default) | None => {}
@@ -288,22 +321,20 @@ fn first_choice(source: &str) -> Option<(String, &str)> {
     None
 }
 
-/// Skip to after the brace that closes the one `source` is in.
-fn after_closing_brace(source: &str) -> Option<&str> {
-    let mut depth = 1;
+/// Where the brace that closes each `{` is.
+fn closing_braces(source: &str) -> HashMap<usize, usize> {
+    let mut open = Vec::new();
+    let mut closing = HashMap::new();
     let mut chars = source.char_indices();
     while let Some((ix, ch)) = chars.next() {
         match ch {
             '\\' => _ = chars.next(),
-            '{' => depth += 1,
-            '}' => depth -= 1,
+            '{' => open.push(ix),
+            '}' => _ = open.pop().map(|open| closing.insert(open, ix)),
             _ => {}
         }
-        if depth == 0 {
-            return Some(&source[ix + 1..]);
-        }
     }
-    None
+    closing
 }
 
 /// An inserted snippet that still has stops to visit.
@@ -360,8 +391,10 @@ impl ActiveSnippet {
     /// Move the fields along with an edit. Returns false when the edit replaced
     /// the whole snippet, as undoing it does.
     fn adjust(&mut self, edit: &Range<usize>, inserted_len: usize) -> bool {
-        let whole = self.fields[0].range.clone().unwrap_or_default();
-        if !whole.is_empty() && edit.start <= whole.start && whole.end <= edit.end {
+        if self
+            .ranges(WHOLE)
+            .any(|whole| !whole.is_empty() && edit.start <= whole.start && whole.end <= edit.end)
+        {
             return false;
         }
 
@@ -378,7 +411,7 @@ impl ActiveSnippet {
         let mut next = typed_in;
         while let Some(ix) = next {
             growing.push(ix);
-            next = (ix > 0).then(|| self.fields[ix].parent);
+            next = Some(self.fields[ix].parent).filter(|parent| *parent != ix);
         }
 
         let moved = |offset: usize| offset - edit.len() + inserted_len;
@@ -424,16 +457,35 @@ impl InputBaseState<EditorMode> {
         if !self.is_editable() {
             return;
         }
-        let Snippet { text, mut fields } = self.parse_snippet(source, range.start, as_is);
+        let Snippet { text, fields } = self.parse_snippet(source, range.start, as_is);
         let selection_before = *self.active_selection();
         let len = text.len();
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
         self.replace_completion(range, text, additional, window, cx);
 
-        let start = self.cursor() - len;
-        for range in fields.iter_mut().filter_map(|field| field.range.as_mut()) {
-            *range = range.start + start..range.end + start;
-        }
+        // In a repeated stop of another snippet, every place has got the text, and
+        // the stops in it are repeated too.
+        let mut ends: Vec<_> = self
+            .selections
+            .iter()
+            .map(|selection| selection.end)
+            .collect();
+        ends.sort();
+        let fields = ends
+            .iter()
+            .enumerate()
+            .flat_map(|(copy, end)| {
+                let (start, first) = (end - len, copy * fields.len());
+                fields.iter().map(move |field| Field {
+                    stop: field.stop,
+                    range: field
+                        .range
+                        .as_ref()
+                        .map(|range| range.start + start..range.end + start),
+                    parent: field.parent + first,
+                })
+            })
+            .collect();
         self.extras.snippets.push(ActiveSnippet {
             fields,
             stop: WHOLE,
@@ -502,6 +554,73 @@ impl InputBaseState<EditorMode> {
         }
         self.set_selections(selections, cx);
         true
+    }
+
+    /// Whether the selections are in a stop that has more than one place.
+    pub(crate) fn is_in_repeated_stop(&mut self) -> bool {
+        self.is_in_snippet()
+            && self
+                .extras
+                .snippets
+                .last()
+                .is_some_and(|snippet| snippet.ranges(snippet.stop).nth(1).is_some())
+    }
+
+    /// Give the other places of the current stop the text of the one the active
+    /// cursor is in, after an edit that reached only that one, and put a cursor
+    /// in each of them.
+    pub(crate) fn repeat_snippet_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_in_repeated_stop() {
+            return;
+        }
+        let Some(snippet) = self.extras.snippets.last() else {
+            return;
+        };
+        let cursor = *self.active_selection();
+        let mut places: Vec<_> = snippet.ranges(snippet.stop).collect();
+        let Some(source) = places
+            .iter()
+            .find(|place| place.start <= cursor.start && cursor.end <= place.end)
+            .cloned()
+        else {
+            return;
+        };
+        let text = self.text.slice(source.clone()).to_string();
+
+        // A place inside another one, as in `${1:a$1}`, goes with that.
+        let mut last_end = 0;
+        places.retain(|place| {
+            let is_apart =
+                last_end <= place.start && (place.end <= source.start || source.end <= place.start);
+            let is_kept = *place == source || is_apart;
+            if is_kept {
+                last_end = last_end.max(place.end);
+            }
+            is_kept
+        });
+        let edits: Vec<_> = places
+            .iter()
+            .filter(|place| **place != source && self.text.slice((*place).clone()) != text.as_str())
+            .map(|place| (place.clone(), text.clone()))
+            .collect();
+        self.replace_text_in_ranges(&edits, window, cx);
+
+        let mut selections = Vec::with_capacity(places.len());
+        // Each place moves by what the ones before it have grown.
+        let mut growth = 0;
+        for place in &places {
+            let start = place.start.saturating_add_signed(growth);
+            let selection = start + cursor.start - source.start..start + cursor.end - source.start;
+            selections.push((selection, cursor.reversed));
+            growth += text.len() as isize - place.len() as isize;
+        }
+        // The cursor that was active stays it.
+        let active = places.iter().position(|place| *place == source);
+        selections.swap(0, active.unwrap_or(0));
+        self.set_selections(selections, cx);
+        let selections: Vec<_> = self.selections.iter().copied().collect();
+        self.undo_manager
+            .record_selections(selections.clone(), selections);
     }
 
     /// Whether a snippet still has stops to visit.
@@ -632,6 +751,29 @@ mod tests {
         check(r"\$1 \} \\ \n }", r"$1 } \ \n }", &[(0, &[""])]);
         check(r"${1:a\}b}", "a}b", &[(1, &["a}b"]), (0, &[""])]);
         check("${1:ç}é$1", "çéç", &[(1, &["ç", "ç"]), (0, &[""])]);
+        // That text may hold other stops, before or after they have one.
+        check(
+            "$1 ${1:a$2} ${2:b}",
+            "ab ab b",
+            &[(1, &["ab", "ab"]), (2, &["b", "b"]), (0, &[""])],
+        );
+        check(
+            "${1:$2}${2:<$3>}$1 ${3:c}",
+            "<c><c><c> c",
+            &[
+                (1, &["<c>", "<c>"]),
+                (2, &["<c>", "<c>"]),
+                (3, &["c", "c"]),
+                (0, &[""]),
+            ],
+        );
+        // Stops in each other have no end.
+        check("${1:a$1}", "a", &[(1, &["a", ""]), (0, &[""])]);
+        check(
+            "${1:a$2} ${2:b$1}",
+            "a b",
+            &[(1, &["a", ""]), (2, &["", "b"]), (0, &[""])],
+        );
     }
 
     #[test]
@@ -666,6 +808,9 @@ mod tests {
         ] {
             check(text, text, &[(0, &[""])]);
         }
+        // Many transforms without an end are read once each.
+        let text = "${1/".repeat(50_000);
+        check(&text, &text, &[(0, &[""])]);
         check(
             "${1:a ${2:b",
             "a b",
@@ -725,6 +870,7 @@ mod tests {
         Type(&'static str),
         /// Text an input method is still composing.
         Compose(&'static str),
+        Unmark,
         Tab,
         ShiftTab,
         Escape,
@@ -765,6 +911,7 @@ mod tests {
                     Compose(text) => {
                         editor.replace_and_mark_text_in_range(None, text, None, window, cx)
                     }
+                    Unmark => editor.unmark_text(window, cx),
                     Tab => editor.indent_inline(&crate::input::IndentInline, window, cx),
                     ShiftTab => editor.outdent_inline(&crate::input::OutdentInline, window, cx),
                     Escape => editor.escape(&crate::input::Escape, window, cx),
@@ -919,6 +1066,132 @@ mod tests {
                 (Tab, "f(你好|, c)"),
                 (Type("!"), "f(你好!|, c)"),
                 (ShiftTab, "f(‹你好›!, c)"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn a_completion_reaches_every_place_of_a_stop(cx: &mut TestAppContext) {
+        const LOOP: &str = "for ${1:item} in ${2:items} { use($1); }";
+        run(
+            cx,
+            "",
+            &[
+                (Accept(LOOP), "for ‹item› in items { use(‹item›); }"),
+                (Type("i"), "for i| in items { use(i|); }"),
+                (
+                    AcceptWith("index", |item| item.insert_text_format = None),
+                    "for index| in items { use(index|); }",
+                ),
+                (Type("s"), "for indexs| in items { use(indexs|); }"),
+                (Undo, "for index| in items { use(index|); }"),
+                (Undo, "for i| in items { use(i|); }"),
+                (Redo, "for index| in items { use(index|); }"),
+                (Tab, "for index in ‹items› { use(index); }"),
+                (ShiftTab, "for ‹index› in items { use(‹index›); }"),
+            ],
+        );
+        // The same with an import at the top.
+        run(
+            cx,
+            "\n",
+            &[
+                (Accept("[$1, $1]"), "\n[|, |]"),
+                (Type("a"), "\n[a|, a|]"),
+                (
+                    AcceptWith("abc", |item| {
+                        item.insert_text_format = None;
+                        item.additional_text_edits = Some(vec![TextEdit::new(
+                            lsp_types::Range::default(),
+                            "use abc;".into(),
+                        )]);
+                    }),
+                    "use abc;\n[abc|, abc|]",
+                ),
+                (Type("d"), "use abc;\n[abcd|, abcd|]"),
+                (Undo, "use abc;\n[abc|, abc|]"),
+                (Undo, "\n[a|, a|]"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn a_snippet_accepted_in_a_repeated_stop_is_filled_in_everywhere(cx: &mut TestAppContext) {
+        run(
+            cx,
+            "",
+            &[
+                (Accept("[$1, $1]$0;"), "[|, |];"),
+                (Type("f"), "[f|, f|];"),
+                (Accept("f(${1:x}, ${2:y})"), "[f(‹x›, y), f(‹x›, y)];"),
+                (Type("1"), "[f(1|, y), f(1|, y)];"),
+                (Tab, "[f(1, ‹y›), f(1, ‹y›)];"),
+                (Type("2"), "[f(1, 2|), f(1, 2|)];"),
+                (ShiftTab, "[f(‹1›, 2), f(‹1›, 2)];"),
+                (Tab, "[f(1, ‹2›), f(1, ‹2›)];"),
+                (Tab, "[f(1, 2)|, f(1, 2)|];"),
+                // The outer stop goes on in both places.
+                (Type("?"), "[f(1, 2)?|, f(1, 2)?|];"),
+                (Tab, "[f(1, 2)?, f(1, 2)?]|;"),
+            ],
+        );
+        // It goes away in one step.
+        run(
+            cx,
+            "",
+            &[
+                (Accept("[$1, $1]$0;"), "[|, |];"),
+                (Type("f"), "[f|, f|];"),
+                (Accept("f($1)"), "[f(|), f(|)];"),
+                (Undo, "[f|, f|];"),
+                (Type("g"), "[fg|, fg|];"),
+                (Tab, "[fg, fg]|;"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn composed_text_reaches_every_place_of_a_stop(cx: &mut TestAppContext) {
+        run(
+            cx,
+            "",
+            &[
+                (Accept("[${1:a}, $1, ${2:b}]"), "[‹a›, ‹a›, b]"),
+                (Compose("ni"), "[ni|, a, b]"),
+                (Compose("ni'hao"), "[ni'hao|, a, b]"),
+                (Type("你好"), "[你好|, 你好|, b]"),
+                (Type("!"), "[你好!|, 你好!|, b]"),
+                (Compose("a"), "[你好!a|, 你好!, b]"),
+                // Some platforms end a composition without the text.
+                (Unmark, "[你好!a|, 你好!a|, b]"),
+                (Undo, "[你好!|, 你好!|, b]"),
+                (Undo, "[你好|, 你好|, b]"),
+                (Undo, "[‹a›, ‹a›, b]"),
+                // A canceled one has taken the selected text away.
+                (Compose("x"), "[x|, a, b]"),
+                (Compose(""), "[|, |, b]"),
+                (Type("c"), "[c|, c|, b]"),
+                (Tab, "[c, c, ‹b›]"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn an_edit_at_one_place_of_a_stop_reaches_the_others(cx: &mut TestAppContext) {
+        run(
+            cx,
+            "",
+            &[
+                (Accept("$1 é$1; $1"), "| é|; |"),
+                (Type("ab"), "ab| éab|; ab|"),
+                // The cursor is in the second place now, which stays the active one.
+                (Select(6..6), "ab éa|b; ab"),
+                (Type("語"), "a語|b éa語|b; a語|b"),
+                (Type("c"), "a語c|b éa語c|b; a語c|b"),
+                (Undo, "a語|b éa語|b; a語|b"),
+                (Undo, "ab éa|b; ab"),
+                (Escape, "ab éa|b; ab"),
+                (Type("x"), "ab éax|b; ab"),
             ],
         );
     }
