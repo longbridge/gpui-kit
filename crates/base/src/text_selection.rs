@@ -29,7 +29,7 @@ use crate::{AutoScroll, GlobalState};
 
 mod scrolled_out;
 
-use scrolled_out::{KeptParticipant, ScrolledOut, SettledGeometry};
+use scrolled_out::{KeptParticipant, ScrolledOut, SettledGeometry, SpanEnd};
 
 /// An opaque selection layer identifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1952,10 +1952,8 @@ impl TouchSelection {
 /// The window selection resolved to the participants it reaches between.
 struct SelectionSpan {
     snapshot: TextSelectionSnapshot,
-    anchor: EntityId,
-    cursor: EntityId,
-    anchor_order: u64,
-    cursor_order: u64,
+    anchor: SpanEnd,
+    cursor: SpanEnd,
     containment: Containment,
 }
 
@@ -1967,21 +1965,21 @@ impl SelectionSpan {
         id: EntityId,
         registration: &ParticipantRegistration,
     ) -> Option<TextSelectionCoverage> {
-        let (is_anchor, is_cursor) = (id == self.anchor, id == self.cursor);
-        if self.anchor == self.cursor {
+        let (is_anchor, is_cursor) = (id == self.anchor.id, id == self.cursor.id);
+        if self.anchor.id == self.cursor.id {
             return is_anchor.then_some(TextSelectionCoverage::Bounded);
         }
         if registration.registration.containment != self.containment {
             return None;
         }
         if !is_anchor && !is_cursor {
-            let start = self.anchor_order.min(self.cursor_order);
-            let end = self.anchor_order.max(self.cursor_order);
+            let start = self.anchor.order.min(self.cursor.order);
+            let end = self.anchor.order.max(self.cursor.order);
             return (start..=end)
                 .contains(&registration.document_order)
                 .then_some(TextSelectionCoverage::Full);
         }
-        Some(if is_anchor == (self.anchor_order < self.cursor_order) {
+        Some(if is_anchor == (self.anchor.order < self.cursor.order) {
             TextSelectionCoverage::ToEnd
         } else {
             TextSelectionCoverage::FromStart
@@ -3365,20 +3363,23 @@ impl WindowSelectionState {
     fn span(&self) -> Option<SelectionSpan> {
         let snapshot = self.snapshot()?;
         let participants = self.participants.borrow();
-        let end = |endpoint: TextSelectionEndpoint| {
+        let end = |endpoint: &Option<SelectionEndpoint>| {
+            let endpoint = endpoint.as_ref()?;
             let id = endpoint.entity_id()?;
-            let participant = participants.get(&id)?;
-            Some((id, participant.document_order, participant))
+            let point = endpoint.resolve(&participants)?;
+            Some(SpanEnd::new(id, point, participants.get(&id)?))
         };
-        let (anchor, anchor_order, anchor_participant) = end(snapshot.anchor)?;
-        let (cursor, cursor_order, _) = end(snapshot.cursor)?;
+        let anchor = end(&self.anchor)?;
+        let containment = participants
+            .get(&anchor.id)?
+            .registration
+            .containment
+            .clone();
         Some(SelectionSpan {
             snapshot,
             anchor,
-            cursor,
-            anchor_order,
-            cursor_order,
-            containment: anchor_participant.registration.containment.clone(),
+            cursor: end(&self.cursor)?,
+            containment,
         })
     }
 

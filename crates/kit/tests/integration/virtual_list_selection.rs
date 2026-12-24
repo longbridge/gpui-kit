@@ -1,14 +1,14 @@
 //! Text selected across the rows of a virtual list, which draws only those in
 //! view.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use crate::common;
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, ListAlignment, ListState, LongPressEvent,
-    Modifiers, MouseButton, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
-    TouchPhase, UniformListScrollHandle, VisualTestContext, Window,
+    AnyElement, AnyWindowHandle, AppContext as _, Context, ElementId, Entity, ListAlignment,
+    ListState, LongPressEvent, Modifiers, MouseButton, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, TestAppContext, TouchPhase, UniformListScrollHandle, VisualTestContext, Window,
     base::{ElementExt as _, SelectableText, SelectionEdge, TextSelection, TextViewStyle},
     div, list, point,
     prelude::*,
@@ -175,9 +175,41 @@ impl Render for Rows {
     }
 }
 
-struct Fixture {
-    view: Entity<Rows>,
+/// Any other layout.
+struct Page(Rc<dyn Fn() -> AnyElement>);
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        (self.0)()
+    }
+}
+
+fn text(kind: RowText, id: impl Into<ElementId>, text: String) -> AnyElement {
+    let color = gpui_kit::rgb(SELECTION).into();
+    match kind {
+        RowText::Plain => SelectableText::new(id, text)
+            .in_paint_order()
+            .selection_color(color)
+            .into_any_element(),
+        _ => TextView::markdown(id, text)
+            .selectable(true)
+            .style(TextViewStyle::default().with_selection(color))
+            .into_any_element(),
+    }
+}
+
+struct Fixture<V = Rows> {
+    view: Entity<V>,
     cx: VisualTestContext,
+}
+
+impl Fixture<Page> {
+    fn page(content: impl Fn() -> AnyElement + 'static, cx: &mut TestAppContext) -> Self {
+        cx.update(gpui_kit::init);
+        let (window, view) =
+            common::open_window(cx, None, |_, cx| cx.new(|_| Page(Rc::new(content))));
+        Self::open(window.into(), view, cx)
+    }
 }
 
 impl Fixture {
@@ -212,7 +244,17 @@ impl Fixture {
                 }
             })
         });
-        let cx = VisualTestContext::from_window(window.into(), cx);
+        Self::open(window.into(), view, cx)
+    }
+
+    fn set_rows(&mut self, rows: Vec<usize>) {
+        self.change(|view| view.rows = Rc::new(rows));
+    }
+}
+
+impl<V: Render> Fixture<V> {
+    fn open(window: AnyWindowHandle, view: Entity<V>, cx: &mut TestAppContext) -> Self {
+        let cx = VisualTestContext::from_window(window, cx);
         cx.simulate_resize(size(px(600.), px(400.)));
         let mut this = Self { view, cx };
         this.draw();
@@ -313,17 +355,13 @@ impl Fixture {
         })
     }
 
-    fn change(&mut self, change: impl FnOnce(&mut Rows)) {
+    fn change(&mut self, change: impl FnOnce(&mut V)) {
         self.view.update(&mut self.cx, |view, cx| {
             change(view);
             cx.notify();
         });
         self.draw();
         self.draw();
-    }
-
-    fn set_rows(&mut self, rows: Vec<usize>) {
-        self.change(|view| view.rows = Rc::new(rows));
     }
 
     fn has_selection(&mut self) -> bool {
@@ -692,7 +730,8 @@ fn scrolling_something_else_leaves_the_rows_out_of_view_alone(cx: &mut TestAppCo
     }
 }
 
-/// Without a scroll, a row pushed out cannot be told from one removed.
+/// Once a list scrolled rows out, others that go without a scroll may belong
+/// between those and the ones in view.
 #[gpui_kit::test]
 fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
     for kind in KINDS {
@@ -721,8 +760,10 @@ fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
                 list.select(px(1.), px(330.));
                 let selected = list.copy();
                 assert!(selected.starts_with("Header"));
+                list.scroll(60.);
+                assert_eq!(list.copy(), selected);
                 list.change(|view| match &view.list {
-                    Some(list) => list.scroll_by(px(110.)),
+                    Some(list) => list.scroll_by(px(60.)),
                     None => view
                         .uniform
                         .scroll_to_item_strict(3, gpui_kit::ScrollStrategy::Top),
@@ -762,5 +803,232 @@ fn the_last_row_removed_ends_the_selection(cx: &mut TestAppContext) {
         assert_eq!(list.copy(), lines(1..=4));
         list.set_rows((0..4).collect());
         assert!(!list.has_selection());
+    }
+}
+
+/// A row may hold text the selection passes beside, which is not highlighted
+/// and must not be copied once the row is out of view either.
+#[gpui_kit::test]
+fn a_row_out_of_view_copies_only_what_it_had_highlighted(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let mut list = Fixture::page(
+            move || {
+                uniform_list("rows", 200, move |range, _, _| {
+                    let row = |ix: usize| {
+                        let column = |name: &'static str| {
+                            div().w_1_2().children((0..2usize).map(|line| {
+                                div().h(ROW_HEIGHT).child(text(
+                                    kind,
+                                    (name, line),
+                                    format!("{ix}{name}{line}"),
+                                ))
+                            }))
+                        };
+                        div()
+                            .id(("row", ix))
+                            .h(ROW_HEIGHT * 2.)
+                            .flex()
+                            .child(column("L"))
+                            .child(column("R"))
+                    };
+                    range.map(row).collect::<Vec<_>>()
+                })
+                .size_full()
+                .into_any_element()
+            },
+            cx,
+        );
+        // From the second line on the left of row 0 to the first of row 2, and
+        // from the second line on the right of row 1 up to the same.
+        for (from, to) in [
+            (point(px(1.), px(45.)), point(px(290.), px(170.))),
+            (point(px(590.), px(130.)), point(px(1.), px(45.))),
+        ] {
+            list.press(from);
+            list.move_to(to);
+            list.release(to);
+            let (selected, highlights) = (list.copy(), list.highlights());
+            assert!(selected.starts_with("0L1\n0R1\n1L0"), "{selected}");
+            for distance in [90., 400., -400., -90.] {
+                list.scroll(distance);
+                assert_eq!(list.copy(), selected, "after scrolling by {distance}");
+            }
+            assert_eq!(list.highlights(), highlights);
+        }
+    }
+}
+
+/// Two lists that scroll together, as the sides of a diff.
+#[gpui_kit::test]
+fn rows_of_a_list_beside_stay_out_of_the_selection(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let handle = UniformListScrollHandle::new();
+        let mut lists = Fixture::page(
+            move || {
+                let side = |name: &'static str| {
+                    uniform_list(name, 200, move |range, _, _| {
+                        let row = |ix| {
+                            div().h(ROW_HEIGHT).child(text(
+                                kind,
+                                ("row", ix),
+                                format!("{name}{ix}"),
+                            ))
+                        };
+                        range.map(row).collect::<Vec<_>>()
+                    })
+                    .track_scroll(&handle)
+                    .w_1_2()
+                    .h_full()
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .child(side("L"))
+                    .child(side("R"))
+                    .into_any_element()
+            },
+            cx,
+        );
+        let rows = |name: &str, rows: std::ops::RangeInclusive<usize>| {
+            rows.map(|ix| format!("{name}{ix}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // A drag down the left side, held while it scrolls.
+        lists.press(point(px(1.), px(41.)));
+        lists.move_to(point(px(200.), px(330.)));
+        assert_eq!(lists.copy(), rows("L", 1..=8));
+        lists.scroll(200.);
+        lists.move_to(point(px(200.), px(331.)));
+        assert_eq!(lists.copy(), rows("L", 1..=13));
+        lists.release(point(px(200.), px(331.)));
+        for distance in [600., -600., -200.] {
+            lists.scroll(distance);
+            assert_eq!(lists.copy(), rows("L", 1..=13), "after {distance}");
+        }
+
+        // The same up the right side, where the rows leave by the bottom.
+        lists.scroll(800.);
+        lists.press(point(px(590.), px(330.)));
+        lists.move_to(point(px(301.), px(41.)));
+        lists.scroll(-200.);
+        lists.move_to(point(px(301.), px(42.)));
+        lists.release(point(px(301.), px(42.)));
+        assert_eq!(lists.copy(), rows("R", 16..=28));
+        lists.scroll(-600.);
+        assert_eq!(lists.copy(), rows("R", 16..=28));
+        lists.scroll(-200.);
+
+        // Across both.
+        lists.press(point(px(1.), px(41.)));
+        lists.move_to(point(px(590.), px(130.)));
+        lists.release(point(px(590.), px(130.)));
+        let selected = lists.copy();
+        assert_eq!(
+            selected,
+            format!("{}\n{}", rows("L", 1..=3), rows("R", 1..=3))
+        );
+        for distance in [60., 60., 600., -600., -120.] {
+            lists.scroll(distance);
+            assert_eq!(lists.copy(), selected, "after {distance}");
+        }
+    }
+}
+
+/// Messages that each may start with a line that goes away.
+fn messages(kind: RowText, thinking: usize) -> impl Fn(usize) -> AnyElement {
+    move |ix| {
+        div()
+            .id(("message", ix))
+            .w_full()
+            .when(thinking == ix, |this| {
+                this.child(
+                    div()
+                        .h(px(30.))
+                        .child(text(kind, "thinking", "Thinking".into())),
+                )
+            })
+            .child(
+                div()
+                    .h(ROW_HEIGHT)
+                    .child(text(kind, "body", format!("Body {ix}"))),
+            )
+            .into_any_element()
+    }
+}
+
+fn bodies(rows: std::ops::RangeInclusive<usize>) -> String {
+    rows.map(|ix| format!("Body {ix}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[gpui_kit::test]
+fn text_removed_outside_a_virtual_list_leaves_the_rest_selected(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        // At rest, scrolled so that its place is out of view once it is gone,
+        // and in a frame that scrolls.
+        for (scrolled, scrolls) in [(0., false), (60., false), (30., true)] {
+            let thinking = Rc::new(Cell::new(1));
+            let shown = thinking.clone();
+            let mut page = Fixture::page(
+                move || {
+                    div()
+                        .id("messages")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .children((0..30).map(messages(kind, shown.get())))
+                        .into_any_element()
+                },
+                cx,
+            );
+            page.select(px(1.), px(185.));
+            assert_eq!(
+                page.copy(),
+                format!("{}\nThinking\n{}", bodies(0..=0), bodies(1..=3))
+            );
+            page.scroll(scrolled);
+            thinking.set(usize::MAX);
+            if scrolls {
+                page.view.update(&mut page.cx, |_, cx| cx.notify());
+                page.scroll_at_once(20.);
+            } else {
+                page.change(|_| {});
+            }
+            assert_eq!(page.copy(), bodies(0..=3), "scrolled by {scrolled}");
+        }
+    }
+}
+
+/// The row is still drawn, so the line did not scroll out with it.
+#[gpui_kit::test]
+fn text_removed_from_a_row_in_view_leaves_the_rest_selected(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let thinking = Rc::new(Cell::new(6));
+        let shown = thinking.clone();
+        let state = ListState::new(200, ListAlignment::Top, px(0.));
+        let rows = state.clone();
+        let mut list = Fixture::page(
+            move || {
+                let message = messages(kind, shown.get());
+                list(rows.clone(), move |ix, _, _| message(ix))
+                    .size_full()
+                    .into_any_element()
+            },
+            cx,
+        );
+        list.select(px(1.), px(385.));
+        list.scroll(120.);
+        assert_eq!(
+            list.copy(),
+            format!("{}\nThinking\n{}", bodies(0..=5), bodies(6..=8))
+        );
+        thinking.set(usize::MAX);
+        state.remeasure_items(6..7);
+        list.change(|_| {});
+        assert_eq!(list.copy(), bodies(0..=8));
+        list.scroll(-120.);
+        assert_eq!(list.copy(), bodies(0..=8));
     }
 }
