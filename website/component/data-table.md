@@ -388,7 +388,8 @@ itself and ignores `select_on_modifier_click`.
 
 ### Multiple Selection
 
-`multiple(true)` lets users select more than one row. Columns and cells stay
+`multiple(true)` lets users select more than one row, and a
+[range of cells](#cell-ranges) with `cell_selectable(true)`. Columns stay
 single-selection.
 
 ```rust
@@ -779,6 +780,40 @@ When cell selection is enabled:
 - **Right-click support**: Show context menus specific to cell content
 - **Visual feedback**: Selected cells show highlight with border
 
+#### Cell Ranges
+
+With `multiple(true)` as well, users can select a rectangle of cells:
+
+```rust
+let state = cx.new(|cx| {
+    TableState::new(delegate, window, cx)
+        .multiple(true)
+        .cell_selectable(true)
+});
+```
+
+| Gesture | Result |
+| --- | --- |
+| Shift-click, `Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | Selects the cells from the anchor, the cell last selected without Shift |
+| ⌘A / Ctrl+A | Selects every cell while a cell is selected |
+| Click, or an arrow key | Selects one cell again |
+| `Escape` | Clears the selection |
+
+`selected_cells()` returns the rows and columns of the range, and
+`selected_cell()` the cell the keyboard is on, one of its corners.
+`selection_events()` emits `SelectionChange` when either changes. The cells of a
+column with `selectable(false)` inside the range are not selected.
+
+The range stays in its place when the rows are sorted, also with
+`TableDelegate::row_key`. When rows or columns are gone after `refresh`, it keeps
+the ones that are left.
+
+```rust
+if let Some((rows, cols)) = state.read(cx).selected_cells() {
+    println!("rows {rows:?}, columns {cols:?}");
+}
+```
+
 #### Programmatic Cell Selection
 
 ```rust
@@ -889,7 +924,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `cell_selectable(bool)` - Enable/disable cell selection
 - `row_selectable(bool)` - Enable/disable row selection
 - `col_selectable(bool)` - Enable/disable column selection
-- `multiple(bool)` - Allow more than one selected row
+- `multiple(bool)` - Allow more than one selected row, and a range of cells with `cell_selectable(true)`
 - `selected_rows(cx)` - Get every selected row in display order
 - `set_selected_rows(rows, cx)` - Replace the selected rows
 - `is_row_selected(row_ix, cx)` - Whether a row is selected, in O(1)
@@ -898,6 +933,7 @@ Tab and Shift+Tab move focus out of the table in both modes: the table is one ta
 - `selection()` - Get the current selection as a `TableSelection`
 - `set_selection(selection, cx)` - Set the selection from a `TableSelection`; `TableSelection::None` clears it
 - `selected_cell()` - Get the selected cell; `None` unless a cell is selected
+- `selected_cells()` - Get the rows and columns of the selected cells; `None` unless a cell is selected
 - `set_selected_cell(row_ix, col_ix, cx)` - Select a specific cell
 - `selected_row()` - Get the selected row; `None` unless a row itself is selected
 - `selected_col()` - Get the selected column; `None` unless a column itself is selected

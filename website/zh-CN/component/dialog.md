@@ -119,6 +119,21 @@ Dialog 不会超出窗口。宽度最多为视口宽度减去两侧各 16px 的�
 调用 `.centered()` 可让 Dialog 垂直居中，替代 `margin_top` 指定的位置。
 居中后仍受窗口边距限制。
 
+用 `child` 添加的内容会自动滚动。`content` 里可能有需要固定的标题和底部操作区，因此不会自动滚动，
+需要让中间的部分自己滚动：
+
+```rust
+use gpui_kit::component::{scroll::ScrollableElement, v_flex};
+
+dialog.content(|content, _, _| {
+    content
+        .min_h_0()
+        .child(DialogHeader::new().child(DialogTitle::new().child("Settings")))
+        .child(v_flex().flex_1().overflow_y_scrollbar().child(form.clone()))
+        .child(DialogFooter::new().child(Button::new("close").label("Close")))
+})
+```
+
 ### 常用选项
 
 ```rust
