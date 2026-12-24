@@ -476,6 +476,10 @@ impl Dialog {
     }
 
     /// Sets the content of the dialog.
+    ///
+    /// Unlike what [`ParentElement::child`] adds, it does not scroll in a window
+    /// shorter than the dialog, as it may hold a header and a footer: give the
+    /// part between them a scroll area, and the content `min_h_0()`.
     pub fn content<F>(mut self, builder: F) -> Self
     where
         F: Fn(DialogContent, &mut Window, &mut App) -> DialogContent + 'static,

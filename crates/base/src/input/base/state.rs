@@ -138,6 +138,8 @@ actions!(
         Search,
         Replace,
         GoToDefinition,
+        /// Opens a field to rename the symbol at the caret of an editor.
+        Rename,
     ]
 );
 
@@ -9595,7 +9597,7 @@ mod tests {
                 assert_eq!(matcher.matched_ranges().as_ref(), &[0..3, 9..12]);
 
                 state.set_value("a foo", window, cx);
-                state.set_search_query("fo+", true, cx);
+                state.set_search_query("f.+", true, cx);
                 let matcher = &state.search_session().matcher;
                 assert_eq!(matcher.matched_ranges().as_ref(), &[2..5]);
             });
@@ -17675,6 +17677,139 @@ mod tests {
                 "{direction:?}"
             );
         }
+    }
+
+    /// A placeholder wider than its field ends in an ellipsis, each line on its
+    /// own, and is whole again once there is room. Typed text is never shortened.
+    #[gpui::test]
+    fn test_long_placeholder_ends_in_an_ellipsis(cx: &mut TestAppContext) {
+        use crate::LayoutDirection::{Ltr, Rtl};
+
+        /// The lines drawn in a field `width` wide, and whether they all fit in it.
+        fn drawn<M: InputModeKind>(
+            input: &Entity<InputBaseState<M>>,
+            width: Pixels,
+            cx: &mut VisualTestContext,
+        ) -> (Vec<String>, bool) {
+            cx.simulate_resize(size(width, px(100.)));
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let layout = input.read(cx).last_layout.as_ref().unwrap();
+                assert_eq!(layout.content_width, width);
+                let line = &layout.lines[0];
+                let rows = line.wrapped_lines.iter();
+                let fit = rows.clone().enumerate().all(|(ix, row)| {
+                    let x = line.row_x(ix, width);
+                    x >= px(0.) && x + row.width <= layout.text_width + px(1.)
+                });
+                (rows.map(|row| row.text.to_string()).collect(), fit)
+            })
+        }
+
+        fn set_placeholder<M: InputModeKind>(
+            input: &Entity<InputBaseState<M>>,
+            placeholder: &'static str,
+            cx: &mut VisualTestContext,
+        ) {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx);
+                });
+            });
+        }
+
+        cx.update(crate::init);
+        let view = InputView::build(cx, |state| state);
+        let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = &view.input;
+        for (placeholder, direction) in [
+            ("Search by name or number", Ltr),
+            ("ابحث عن اسم أو رقم هاتف", Ltr),
+            ("ابحث عن اسم أو رقم هاتف", Rtl),
+        ] {
+            window.update(|_, cx| direction.set_global(cx));
+            set_placeholder(input, placeholder, &mut window);
+            for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+                input.update(&mut window, |state, cx| state.set_text_align(align, cx));
+
+                let (rows, fit) = drawn(input, px(100.), &mut window);
+                let start = rows[0].strip_suffix('…').expect("an ellipsis");
+                assert!(!start.is_empty() && placeholder.starts_with(start));
+                assert!(fit, "{placeholder} {direction:?} {align:?}: {rows:?}");
+
+                // Without any room, and with room again.
+                assert_eq!(drawn(input, px(0.), &mut window).0, ["…"]);
+                let whole = (vec![placeholder.to_string()], true);
+                assert_eq!(drawn(input, px(600.), &mut window), whole);
+            }
+        }
+        input.read_with(&window, |state, _| {
+            assert_eq!(
+                state.presentation().placeholder().as_ref(),
+                "ابحث عن اسم أو رقم هاتف"
+            );
+        });
+
+        // The pattern of a mask stays whole.
+        window.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_mask_pattern("(999) 999-9999", window, cx);
+            });
+        });
+        assert_eq!(drawn(input, px(50.), &mut window).0, ["(___) ___-____"]);
+
+        let typed = "Typed text wider than the field";
+        window.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_mask_pattern(MaskPattern::None, window, cx);
+                state.set_value(typed, window, cx);
+            });
+        });
+        assert_eq!(drawn(input, px(100.), &mut window).0, [typed]);
+
+        // IME preedit in an empty field is never shortened either, and cancelling
+        // it brings back the shortened placeholder.
+        let preedit = "Composed text wider than the field";
+        window.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.set_placeholder("Search by name or number", window, cx);
+                state.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            });
+        });
+        assert_eq!(drawn(input, px(100.), &mut window).0, [preedit]);
+        window.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "", None, window, cx);
+            });
+        });
+        assert!(drawn(input, px(100.), &mut window).0[0].ends_with('…'));
+
+        // Each line of a text area's placeholder has the width to itself.
+        let view = multi_line(cx);
+        let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
+        set_placeholder(&view.input, "Notes\n\nWrite them down here", &mut window);
+        let (rows, fit) = drawn(&view.input, px(100.), &mut window);
+        assert_eq!(rows[..2], ["Notes", ""]);
+        assert!(rows[2].starts_with("Write") && rows[2].ends_with('…'));
+        assert!(rows.len() == 3 && fit);
+        assert_eq!(
+            drawn(&view.input, px(600.), &mut window).0,
+            ["Notes", "", "Write them down here"]
+        );
+
+        // A text area keeps its placeholder's direction even if shortening drops
+        // the first strong letter.
+        let rtl_after_digits = "12345678901234567890 ابحث عن اسم";
+        set_placeholder(&view.input, rtl_after_digits, &mut window);
+        let (rows, fit) = drawn(&view.input, px(100.), &mut window);
+        assert!(rows[0].starts_with("1234") && rows[0].ends_with('…') && fit);
+        view.input.read_with(&window, |state, _| {
+            assert_eq!(
+                state.last_layout.as_ref().unwrap().lines[0].align,
+                TextAlign::Right
+            );
+        });
     }
 
     #[gpui::test]

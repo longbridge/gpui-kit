@@ -187,6 +187,7 @@ impl InputModeKind for EditorMode {
     ) {
         let text = state.text().clone();
         state.extras.lsp.update(&text, window, cx);
+        state.dismiss_rename(cx);
     }
 
     fn accept_completion_menu(
@@ -258,6 +259,7 @@ impl InputModeKind for EditorMode {
         // provider again once the change is done, and closes when the answer
         // is empty or the editor lost focus.
         state.schedule_signature_help_refresh(cx);
+        state.dismiss_rename(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -281,8 +283,10 @@ impl InputModeKind for EditorMode {
         if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SignatureHelpNext) {
             return state.signature_help_next(cx);
         }
-        // With no menu or overloads to take it, Escape closes signature help.
-        action.partial_eq(&super::Escape) && state.escape_signature_help(cx)
+        // With no menu or overloads to take it, Escape closes signature help,
+        // or the message of a refused rename.
+        action.partial_eq(&super::Escape)
+            && (state.escape_signature_help(cx) || state.escape_rename(cx))
     }
 
     fn on_hover_definition(
@@ -349,12 +353,19 @@ impl InputModeKind for EditorMode {
                 window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
             )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_rename))
     }
 }
 
 impl crate::input::kind::sealed::Sealed for EditorMode {
-    fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
-        &state.extras.lsp.inlay_hints.inlays
+    fn inlay_hints(
+        state: &InputBaseState<Self>,
+    ) -> (
+        &[super::lsp::Inlay],
+        Option<std::rc::Rc<dyn super::lsp::InlayHintProvider>>,
+    ) {
+        let lsp = &state.extras.lsp;
+        (&lsp.inlay_hints.inlays, lsp.inlay_color_provider())
     }
 
     fn sync_inlay_hint_widths(
@@ -390,6 +401,23 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.repeat_snippet_stop(window, cx);
+    }
+
+    fn sync_document_highlights(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_document_highlights(window, cx);
+    }
+
+    fn document_highlight_fills(
+        state: &InputBaseState<Self>,
+        spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
+        state.document_highlight_fills(spans, window, cx)
     }
 }
 
