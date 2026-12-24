@@ -1278,3 +1278,180 @@ fn a_selection_from_a_pane_above_keeps_its_rows(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// A drag that ends in the space below a long message, whose first lines are
+/// already out of view above a title.
+#[gpui_kit::test]
+fn a_message_above_the_end_of_the_selection_stays_out_of_it(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for down in [false, true] {
+            let state = ListState::new(30, ListAlignment::Top, px(60.));
+            let mut chat =
+                Fixture::page(
+                    move || {
+                        let message = move |ix: usize| {
+                            let (height, body) = match ix {
+                                1 => (px(300.), ["Long"; 5].join("\n\n")),
+                                _ => (px(60.), format!("Message {ix}")),
+                            };
+                            div()
+                                .h(height)
+                                .w_full()
+                                .child(text(kind, ("message", ix), body))
+                                .into_any_element()
+                        };
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(div().h(ROW_HEIGHT).flex_none().child(text(
+                                kind,
+                                "title",
+                                "Title".into(),
+                            )))
+                            .child(div().flex_1().min_h_0().child(
+                                list(state.clone(), move |ix, _, _| message(ix)).size_full(),
+                            ))
+                            .into_any_element()
+                    },
+                    cx,
+                );
+            chat.scroll(120.);
+            // Message 1 shows down to 280 px, its text ending well before.
+            let (blank, message_3) = (point(px(400.), px(260.)), point(px(1.), px(350.)));
+            let (from, to) = match down {
+                true => (blank, message_3),
+                false => (message_3, blank),
+            };
+            chat.press(from);
+            chat.move_to(to);
+            chat.release(to);
+            let (selected, highlights) = (chat.copy(), chat.highlights());
+            assert_eq!(selected.trim(), "Message 2");
+            for distance in [60., 60., 60., 60., 60., 400., -400., -300.] {
+                chat.scroll(distance);
+                assert_eq!(chat.copy(), selected, "after scrolling by {distance}");
+            }
+            assert_eq!(chat.highlights(), highlights);
+        }
+    }
+}
+
+/// A drag from the space above the first text in view of a list, with a title
+/// over the list that is nearer upwards.
+#[gpui_kit::test]
+fn a_selection_from_the_space_above_a_row_starts_at_that_row(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let mut list = Fixture::page(
+            move || {
+                let row = move |ix: usize| {
+                    div()
+                        .h(px(60.))
+                        .pt(px(20.))
+                        .child(text(kind, ("row", ix), row_text(ix)))
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(ROW_HEIGHT).flex_none().child(text(
+                        kind,
+                        "title",
+                        "Title".into(),
+                    )))
+                    .child(
+                        uniform_list("rows", 200, move |range, _, _| {
+                            range.map(row).collect::<Vec<_>>()
+                        })
+                        .flex_1()
+                        .w_full(),
+                    )
+                    .into_any_element()
+            },
+            cx,
+        );
+        list.scroll(120.);
+        // Row 2 is on top, its text from 60 px on, up to before row 5.
+        let (from, to) = (point(px(1.), px(50.)), point(px(1.), px(245.)));
+        list.press(from);
+        list.move_to(to);
+        list.release(to);
+        assert_eq!(list.copy(), lines(2..=4));
+        let highlights = list.highlights();
+        for distance in [-30., 30., -120., 120., 100., 400., -400., -100.] {
+            list.scroll(distance);
+            assert_eq!(list.copy(), lines(2..=4), "after scrolling by {distance}");
+        }
+        assert_eq!(list.highlights(), highlights);
+    }
+}
+
+/// A drag that ends on a picture that fills the view of a scroll area, between
+/// a title and a footer that do not scroll.
+#[gpui_kit::test]
+fn a_selection_ending_on_a_picture_scrolls_along(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for title in [false, true] {
+            let mut page = Fixture::page(
+                move || {
+                    let line = |ix: usize| {
+                        div().h(ROW_HEIGHT).flex_none().child(text(
+                            kind,
+                            ("line", ix),
+                            row_text(ix),
+                        ))
+                    };
+                    let bar = |name: &'static str| {
+                        div()
+                            .h(ROW_HEIGHT)
+                            .flex_none()
+                            .child(text(kind, name, name.into()))
+                    };
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .when(title, |this| this.child(bar("Title")))
+                        .child(
+                            div()
+                                .id("article")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children((0..2).map(line))
+                                .child(div().h(px(600.)).flex_none())
+                                .children((2..20).map(line)),
+                        )
+                        .child(bar("Footer"))
+                        .into_any_element()
+                },
+                cx,
+            );
+            // From before line 1 on to the picture.
+            page.press(point(px(1.), px(if title { 85. } else { 45. })));
+            page.scroll(180.);
+            let end = point(px(300.), px(200.));
+            page.move_to(end);
+            page.release(end);
+            assert_eq!(page.copy(), lines(1..=1));
+            for distance in [300., -300., -180.] {
+                page.scroll(distance);
+                assert_eq!(page.copy(), lines(1..=1), "after scrolling by {distance}");
+            }
+
+            // From the picture on to before line 4.
+            page.scroll(180.);
+            page.press(end);
+            page.scroll(420.);
+            let end = point(px(1.), px(if title { 205. } else { 165. }));
+            page.move_to(end);
+            page.release(end);
+            for distance in [0., 100., -520., 420.] {
+                page.scroll(distance);
+                assert_eq!(page.copy(), lines(2..=3), "after scrolling by {distance}");
+            }
+        }
+    }
+}

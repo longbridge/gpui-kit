@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    cmp::Reverse,
     collections::HashMap,
     ops::Range,
     rc::Rc,
@@ -3208,8 +3209,10 @@ impl WindowSelectionState {
         self.publish_snapshots(cx);
     }
 
-    /// The participant under `position`, or the nearest one before it. With
-    /// `within`, only participants in that containment count.
+    /// The participant under `position`, or the nearest one before it. In the
+    /// space above the first text of a scroll area that is the text after it,
+    /// which scrolls along, not one before the area. With `within`, only
+    /// participants in that containment count.
     fn endpoint(
         &mut self,
         position: Point<Pixels>,
@@ -3218,56 +3221,40 @@ impl WindowSelectionState {
         cx: &App,
     ) -> SelectionEndpoint {
         self.prune_dead_participants();
-        let mut hit: Option<(ParticipantRegistration, f32)> = None;
-        let mut predecessor: Option<ParticipantRegistration> = None;
-        let mut first: Option<ParticipantRegistration> = None;
-
-        for registration in self.participants.borrow().values() {
-            if registration.registration.scope != self.active_scope
-                || registration.is_scrolled_out()
-                || within.is_some_and(|within| registration.registration.containment != *within)
-                || registration.participant.upgrade().is_none()
-            {
-                continue;
-            }
-            let participant_geometry = &registration.registration;
-            let hovered = window.map_or_else(
-                || participant_geometry.bounds.contains(&position),
-                |window| participant_geometry.hitbox.is_hovered(window),
-            );
-            if hovered {
-                let area = f32::from(participant_geometry.bounds.size.width)
-                    * f32::from(participant_geometry.bounds.size.height);
-                if hit.as_ref().is_none_or(|(best, best_area)| {
-                    area < *best_area
-                        || (area == *best_area && registration.document_order < best.document_order)
-                }) {
-                    hit = Some((registration.clone(), area));
-                }
-            }
-            if participant_geometry.bounds.top() <= position.y
-                && predecessor.as_ref().is_none_or(|best| {
-                    participant_geometry.bounds.top() > best.registration.bounds.top()
-                        || (participant_geometry.bounds.top() == best.registration.bounds.top()
-                            && registration.document_order < best.document_order)
-                })
-            {
-                predecessor = Some(registration.clone());
-            }
-            if first.as_ref().is_none_or(|best| {
-                participant_geometry.bounds.top() < best.registration.bounds.top()
-                    || (participant_geometry.bounds.top() == best.registration.bounds.top()
-                        && registration.document_order < best.document_order)
-            }) {
-                first = Some(registration.clone());
-            }
-        }
-
-        let selection = hit.map(|(participant, _)| (participant, true)).or_else(|| {
-            predecessor
-                .or(first)
-                .map(|participant| (participant, false))
-        });
+        let participants = self.participants.borrow();
+        let candidates = participants
+            .values()
+            .filter(|participant| {
+                let registration = &participant.registration;
+                registration.scope == self.active_scope
+                    && !participant.is_scrolled_out()
+                    && within.is_none_or(|within| registration.containment == *within)
+                    && participant.participant.upgrade().is_some()
+            })
+            .collect::<Vec<_>>();
+        let hit = candidates
+            .iter()
+            .filter(|participant| {
+                let registration = &participant.registration;
+                window.map_or_else(
+                    || registration.bounds.contains(&position),
+                    |window| registration.hitbox.is_hovered(window),
+                )
+            })
+            .min_by(|a, b| {
+                let area = |participant: &ParticipantRegistration| {
+                    let size = participant.registration.bounds.size;
+                    f32::from(size.width) * f32::from(size.height)
+                };
+                area(a)
+                    .total_cmp(&area(b))
+                    .then(a.document_order.cmp(&b.document_order))
+            });
+        let selection = hit
+            .map(|participant| (*participant, true))
+            .or_else(|| Some((Self::nearest(&candidates, position)?, false)))
+            .map(|(participant, inside)| (participant.clone(), inside));
+        drop(participants);
         match selection {
             Some((participant, inside)) => {
                 let registration = participant.registration;
@@ -3302,6 +3289,67 @@ impl WindowSelectionState {
                 content_key_resolver: None,
             },
         }
+    }
+
+    /// The one of `participants` that a `position` outside of all of them
+    /// belongs to.
+    fn nearest<'a>(
+        participants: &[&'a ParticipantRegistration],
+        position: Point<Pixels>,
+    ) -> Option<&'a ParticipantRegistration> {
+        struct Candidate<'a> {
+            participant: &'a ParticipantRegistration,
+            visible: Bounds<Pixels>,
+            /// Whether `position` is in what clips it, as its scroll area.
+            is_around: bool,
+            /// Where it starts to show. Of those that one clip cuts, the ones
+            /// that show come last, and the one that starts last.
+            top: (Pixels, bool, Pixels),
+            order: u64,
+        }
+
+        let mut candidates = participants
+            .iter()
+            .map(|participant| {
+                let (bounds, viewport) = (participant.bounds(), participant.viewport());
+                let visible = bounds.intersect(&viewport);
+                Candidate {
+                    participant,
+                    visible,
+                    is_around: viewport.contains(&position),
+                    top: (visible.top(), !visible.is_empty(), bounds.top()),
+                    order: participant.document_order,
+                }
+            })
+            .collect::<Vec<_>>();
+        // Text scrolled out of view elsewhere is not next to `position`, unless
+        // there is no other.
+        let is_near = |text: &Candidate| text.is_around || !text.visible.is_empty();
+        if candidates.iter().any(is_near) {
+            candidates.retain(is_near);
+        }
+
+        let before = candidates
+            .iter()
+            .filter(|text| text.visible.top() <= position.y)
+            .max_by_key(|text| (text.top, Reverse(text.order)));
+        let Some(before) = before else {
+            return candidates
+                .iter()
+                .min_by_key(|text| (text.top, text.order))
+                .map(|text| text.participant);
+        };
+        let after = candidates
+            .iter()
+            .filter(|text| {
+                text.is_around && text.visible.top() > position.y && !text.visible.is_empty()
+            })
+            .min_by_key(|text| (text.top, text.order))
+            .filter(|after| {
+                !before.visible.is_empty()
+                    && before.visible.bottom() <= after.participant.viewport().top()
+            });
+        Some(after.unwrap_or(before).participant)
     }
 
     fn publish_snapshots(&mut self, cx: &mut App) {
