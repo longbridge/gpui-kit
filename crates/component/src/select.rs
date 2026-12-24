@@ -19,6 +19,7 @@ use crate::{
     list::List,
     searchable_list::{
         SearchableListChange, SearchableListDelegate, SearchableListItem, SearchableListState,
+        keyboard::{LeaveMenu, LeaveMenuPrev, focus_to_leave},
         state::menu_popup,
     },
     sizing::DROPDOWN_LIST_PADDING,
@@ -403,7 +404,8 @@ where
 
         self.clear_query_and_restore_cursor(window, cx);
         self.set_open(false, cx);
-        cx.notify();
+        // GPUI reports a blur while it draws, when a notify schedules no frame.
+        cx.defer_in(window, |_, _, cx| cx.notify());
     }
 
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,6 +433,28 @@ where
         self.set_open(false, cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Close the menu for Tab or Shift-Tab, which then move on from the trigger.
+    fn leave_menu(
+        &mut self,
+        advance: fn(&mut Window, &mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.open {
+            self.clear_query_and_restore_cursor(window, cx);
+            self.set_open(false, cx);
+            focus_to_leave(
+                &self.state.focus_handle,
+                &self.state.popup_focus_handle,
+                advance,
+                window,
+                cx,
+            );
+        }
+
+        cx.propagate();
     }
 
     /// Drop the search query and move the cursor back to the committed
@@ -560,6 +584,12 @@ where
         div().size_full().relative().child(
             div()
                 .relative()
+                .on_action(cx.listener(|this, _: &LeaveMenu, window, cx| {
+                    this.leave_menu(Window::focus_next, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &LeaveMenuPrev, window, cx| {
+                    this.leave_menu(Window::focus_prev, window, cx)
+                }))
                 .on_prepaint({
                     let state = cx.entity();
                     move |bounds, _, cx| state.update(cx, |r, _| r.state.bounds = bounds)
@@ -640,43 +670,48 @@ where
                         ),
                 )
                 .when(self.state.open, |this| {
+                    // Has no height, so a click in the popup does not focus it.
                     this.child(
-                        deferred(menu_popup(
-                            &menu_side,
-                            ("select-popup", cx.entity_id()),
-                            bounds,
-                            self.state.list.read(cx).items_height(),
-                            v_flex()
-                                .occlude()
-                                .map(|this| match self.state.menu_width {
-                                    Length::Auto => this.w(bounds.size.width),
-                                    Length::Definite(w) => this.w(w),
-                                })
-                                .popover_style(cx)
-                                .child(
-                                    List::new(&self.state.list)
-                                        .when_some(
-                                            self.state.search_placeholder.clone(),
-                                            |this, placeholder| {
-                                                this.search_placeholder(placeholder)
-                                            },
-                                        )
-                                        .with_size(self.state.size)
-                                        .max_h(menu_side.items_max_h(self.state.menu_max_h))
-                                        .hold_items_height(menu_side.is_above())
-                                        .variable_item_width(self.state.variable_item_width(window))
-                                        .when_some(self.state.scroll_bounce, |list, on| {
-                                            list.scroll_bounce(on)
-                                        })
-                                        .paddings(Edges::all(DROPDOWN_LIST_PADDING)),
-                                )
-                                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                                    this.escape(&Cancel, window, cx);
-                                })),
-                            cx,
-                        ))
-                        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
-                        .extend_beyond_window(cx),
+                        div().track_focus(&self.state.popup_focus_handle).child(
+                            deferred(menu_popup(
+                                &menu_side,
+                                ("select-popup", cx.entity_id()),
+                                bounds,
+                                self.state.list.read(cx).items_height(),
+                                v_flex()
+                                    .occlude()
+                                    .map(|this| match self.state.menu_width {
+                                        Length::Auto => this.w(bounds.size.width),
+                                        Length::Definite(w) => this.w(w),
+                                    })
+                                    .popover_style(cx)
+                                    .child(
+                                        List::new(&self.state.list)
+                                            .when_some(
+                                                self.state.search_placeholder.clone(),
+                                                |this, placeholder| {
+                                                    this.search_placeholder(placeholder)
+                                                },
+                                            )
+                                            .with_size(self.state.size)
+                                            .max_h(menu_side.items_max_h(self.state.menu_max_h))
+                                            .hold_items_height(menu_side.is_above())
+                                            .variable_item_width(
+                                                self.state.variable_item_width(window),
+                                            )
+                                            .when_some(self.state.scroll_bounce, |list, on| {
+                                                list.scroll_bounce(on)
+                                            })
+                                            .paddings(Edges::all(DROPDOWN_LIST_PADDING)),
+                                    )
+                                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                        this.escape(&Cancel, window, cx);
+                                    })),
+                                cx,
+                            ))
+                            .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
+                            .extend_beyond_window(cx),
+                        ),
                     )
                 }),
         )

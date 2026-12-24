@@ -159,6 +159,7 @@ pub fn init(cx: &mut App) {
     sheet::init(cx);
     dialog::init(cx);
     list::init(cx);
+    searchable_list::keyboard::init(cx);
     command::init(cx);
     carousel::init(cx);
     notification::init(cx);
