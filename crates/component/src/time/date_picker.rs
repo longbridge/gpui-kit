@@ -151,13 +151,19 @@ impl DateRangePreset {
     }
 }
 
+enum DateFormat {
+    Default,
+    Pattern(SharedString),
+    Custom(Box<dyn Fn(DateTime) -> SharedString>),
+}
+
 /// Use to store the state of the date picker.
 pub struct DatePickerState {
     focus_handle: FocusHandle,
     date: Date,
     open: bool,
     calendar: Entity<CalendarState>,
-    date_format: Option<SharedString>,
+    date_format: DateFormat,
     number_of_months: usize,
     disabled_matcher: Option<Rc<Matcher>>,
     /// `None` edits dates only.
@@ -237,7 +243,7 @@ impl DatePickerState {
             date,
             calendar,
             open: false,
-            date_format: None,
+            date_format: DateFormat::Default,
             number_of_months: 1,
             disabled_matcher: None,
             time_precision: None,
@@ -259,7 +265,20 @@ impl DatePickerState {
     /// Default: `%Y/%m/%d`, followed by the time in the configured precision
     /// and hour cycle when the picker edits times, e.g. `%H:%M` or `%I:%M %p`.
     pub fn date_format(mut self, format: impl Into<SharedString>) -> Self {
-        self.date_format = Some(format.into());
+        self.date_format = DateFormat::Pattern(format.into());
+        self
+    }
+
+    /// Set the field text and accessibility value from a complete date or range, including its times.
+    ///
+    /// Empty or incomplete selections show the placeholder. By default the picker
+    /// uses the pattern described in [`Self::date_format`]. If both builders are
+    /// called, the last one wins.
+    pub fn date_formatter<S>(mut self, format: impl Fn(DateTime) -> S + 'static) -> Self
+    where
+        S: Into<SharedString> + 'static,
+    {
+        self.date_format = DateFormat::Custom(Box::new(move |value| format(value).into()));
         self
     }
 
@@ -559,13 +578,21 @@ impl DatePickerState {
         self.focus_handle.focus(window, cx);
     }
 
-    fn display_format(&self) -> SharedString {
-        if let Some(format) = &self.date_format {
-            return format.clone();
+    fn display_value(&self) -> Option<SharedString> {
+        if !self.date.is_complete() {
+            return None;
         }
-        match self.edited_time_precision() {
-            Some(precision) => format!("%Y/%m/%d {}", precision.format(self.hour_cycle)).into(),
-            None => "%Y/%m/%d".into(),
+
+        let value = self.date_time();
+        match &self.date_format {
+            DateFormat::Default => match self.edited_time_precision() {
+                Some(precision) => {
+                    value.format(&format!("%Y/%m/%d {}", precision.format(self.hour_cycle)))
+                }
+                None => value.format("%Y/%m/%d"),
+            },
+            DateFormat::Pattern(pattern) => value.format(pattern),
+            DateFormat::Custom(format) => Some(format(value)),
         }
     }
 }
@@ -736,14 +763,10 @@ impl RenderOnce for DatePicker {
             .max(1);
         let month_count = number_of_months as f32;
         let show_clean = self.cleanable && state.date.is_some();
-        let placeholder = self
-            .placeholder
-            .clone()
-            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
         let display_title = state
-            .date_time()
-            .format(&state.display_format())
-            .unwrap_or(placeholder);
+            .display_value()
+            .or(self.placeholder)
+            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
 
         let (bg, fg) = input_style(self.disabled, cx);
 

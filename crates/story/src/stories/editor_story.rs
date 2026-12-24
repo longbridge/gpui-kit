@@ -33,6 +33,15 @@ const COMPLETION_WORDS: [&str; 6] = [
     "catalog",
 ];
 
+/// Snippets, offered next to the words: their label and what they insert.
+const COMPLETION_SNIPPETS: [(&str, &str); 2] = [
+    ("clamp", "clamp(${1:value}, ${2:min}, ${3:max})"),
+    (
+        "for",
+        "for ${1:item} in ${2:items} {\n\tprintln!(\"{$1}\");$0\n}",
+    ),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StoryCompletionHighlight {
     Prefix,
@@ -536,7 +545,9 @@ impl Render for EditorStory {
                         .size_full()
                         .gap_2()
                         .child(
-                            Label::new("Type fl or log to compare highlights.")
+                            Label::new(
+                                "Type fl or log to compare highlights, or for to insert a snippet.",
+                            )
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground),
                         )
@@ -558,14 +569,31 @@ struct StoryCompletions {
 impl CompletionProvider for StoryCompletions {
     fn completions(
         &self,
-        _text: &Rope,
-        _offset: usize,
+        text: &Rope,
+        offset: usize,
         trigger: lsp_types::CompletionContext,
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
         let query = trigger.trigger_character.unwrap_or_default();
-        let items = completion_items(self.highlight.get(), &query);
+        let mode = self.highlight.get();
+        let mut items = completion_items(mode, &query);
+        let word = lsp_types::Range::new(
+            text.offset_to_position(offset.saturating_sub(query.len())),
+            text.offset_to_position(offset),
+        );
+        items.extend(
+            COMPLETION_SNIPPETS
+                .into_iter()
+                .filter(|(label, _)| mode.matches(&query, label))
+                .map(|(label, snippet)| lsp_types::CompletionItem {
+                    insert_text_format: Some(lsp_types::InsertTextFormat::SNIPPET),
+                    text_edit: Some(lsp_types::CompletionTextEdit::Edit(
+                        lsp_types::TextEdit::new(word, snippet.into()),
+                    )),
+                    ..completion_item(label)
+                }),
+        );
         Task::ready(Ok(lsp_types::CompletionResponse::Array(items)))
     }
 

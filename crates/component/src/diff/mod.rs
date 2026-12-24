@@ -763,7 +763,11 @@ fn render_diff(
         .map(|file| {
             let next_header = state.header_rows().get(file + 1).copied();
             let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
-            let placement = HeaderPlacement::resolve(state, code.files[file].path());
+            // Pinned, nothing sits right above the bar: it keeps its top line.
+            let placement = HeaderPlacement {
+                after_collapsed: false,
+                ..HeaderPlacement::resolve(state, &code.files, file)
+            };
             // The bar must be opaque over the rows it covers, with whatever
             // background the application gave the Diff itself.
             let background = props
@@ -1451,7 +1455,7 @@ fn render_file_header(
             .children(file_annotations(file, code, window, cx))
             .into_any_element();
     }
-    let placement = HeaderPlacement::resolve(code.state.read(cx), code.files[file].path());
+    let placement = HeaderPlacement::resolve(code.state.read(cx), &code.files, file);
     // Only the row is observed; the pinned copy shares its id and would
     // make the header ambiguous to test queries.
     file_header_bar(file, code, placement, window, cx)
@@ -1469,14 +1473,22 @@ struct HeaderPlacement {
     pin: Pixels,
     viewport: Pixels,
     collapsed: bool,
+    /// The file before is collapsed: its header's bottom border is the line
+    /// above this one, which then draws no top border of its own.
+    after_collapsed: bool,
 }
 
 impl HeaderPlacement {
-    fn resolve(state: &DiffState, path: &str) -> Self {
+    fn resolve(state: &DiffState, files: &[DiffFile], file: usize) -> Self {
+        let collapsed = |file: &DiffFile| state.is_file_collapsed(file.path());
         Self {
             pin: -state.horizontal_scroll().offset().x,
             viewport: state.viewport().width,
-            collapsed: state.is_file_collapsed(path),
+            collapsed: files.get(file).is_some_and(collapsed),
+            after_collapsed: file
+                .checked_sub(1)
+                .and_then(|before| files.get(before))
+                .is_some_and(collapsed),
         }
     }
 }
@@ -1638,7 +1650,9 @@ fn file_header_bar(
                 this.w_full()
             }
         })
-        .when(file > 0, |this| this.border_t_1())
+        .when(file > 0 && !placement.after_collapsed, |this| {
+            this.border_t_1()
+        })
         .border_b_1()
         .border_color(border)
         .child(

@@ -132,6 +132,7 @@ impl InputModeKind for EditorMode {
     fn reset_annotations(state: &mut InputBaseState<Self>) {
         state.extras.hover_popover = None;
         state.reset_signature_help();
+        state.extras.snippets.clear();
         state.extras.decorations.clear();
         state.extras.range_decorations.clear();
         state.extras.gutter_decorations.clear();
@@ -161,6 +162,7 @@ impl InputModeKind for EditorMode {
             .overview_ruler_decorations
             .adjust_for_edit(range, new_len);
         state.extras.lsp.inlay_hints.adjust(range, new_len);
+        state.adjust_snippets(&[(range.clone(), new_len)]);
     }
 
     fn adjust_annotations_batch(
@@ -175,6 +177,7 @@ impl InputModeKind for EditorMode {
             .overview_ruler_decorations
             .adjust_for_edits(edits);
         state.extras.lsp.inlay_hints.adjust_batch(edits);
+        state.adjust_snippets(edits);
     }
 
     fn refresh_language_features(
@@ -250,6 +253,8 @@ impl InputModeKind for EditorMode {
         // The popover belongs to the text and caret it was asked about, so the
         // edits, caret moves and blur that close the menus close it too.
         state.dismiss_hover_popover(cx);
+        // A caret move that leaves the current tab stop ends its snippet.
+        state.follow_snippets();
         // Signature help belongs to the call being typed instead: it asks the
         // provider again once the change is done, and closes when the answer
         // is empty or the editor lost focus.
@@ -363,6 +368,33 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.sync_inlay_hint_widths(window, cx);
+    }
+
+    fn move_to_snippet_stop(
+        state: &mut InputBaseState<Self>,
+        forward: bool,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.move_to_snippet_stop(forward, cx)
+    }
+
+    fn leave_snippets(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.leave_snippets(cx)
+    }
+
+    fn is_in_repeated_stop(state: &mut InputBaseState<Self>) -> bool {
+        state.is_in_repeated_stop()
+    }
+
+    fn repeat_snippet_stop(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.repeat_snippet_stop(window, cx);
     }
 }
 

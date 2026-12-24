@@ -16,6 +16,7 @@ mod pointer_modifiers;
 mod rename;
 mod semantic_tokens;
 mod signature_help;
+mod snippet;
 
 pub use code_actions::*;
 pub use completions::*;
@@ -30,6 +31,7 @@ pub(crate) use pointer_modifiers::set_test_current_modifiers;
 pub use rename::*;
 pub use semantic_tokens::*;
 pub use signature_help::*;
+pub(crate) use snippet::ActiveSnippet;
 
 /// Host hook to show a document when following an LSP location
 /// (Go to Definition), modeled after the `window/showDocument` request.

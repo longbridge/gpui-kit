@@ -221,6 +221,35 @@ Otherwise it cancels the previous overlay request and inline suggestion and
 closes code actions before requesting completions. Late results cannot reopen
 suggestions after editing, moving the caret, dismissing, or losing focus.
 
+## Snippets in completions
+
+A completion item with `insert_text_format` set to `InsertTextFormat::SNIPPET`
+is inserted as an [LSP snippet](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#snippet_syntax):
+
+```rust
+CompletionItem {
+    label: "clamp".into(),
+    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+        range, // The word before the caret.
+        new_text: "clamp(${1:min}, ${2:max})$0".into(),
+    })),
+    insert_text_format: Some(InsertTextFormat::SNIPPET),
+    ..Default::default()
+}
+```
+
+Accepting it inserts `clamp(min, max)` with `min` selected. Tab goes to the next
+stop and Shift+Tab back to the previous one, `$0` is the last, and a number used
+in several places is edited in all of them at once. Reaching the last stop,
+pressing Escape, or moving the caret out of the stops ends the snippet, and Tab
+indents again. An open completion menu takes Tab first, and inline suggestions
+wait until the snippet has ended.
+
+A snippet accepted inside a stop goes back to the outer one when it is done.
+Further lines take the indent of the current line, unless `insert_text_mode` is
+`AS_IS`. `${1|one,two|}` inserts its first choice without a menu, and transforms
+are not applied. In such an item, write `\$` for a plain dollar sign.
+
 ## Hover from the keyboard
 
 `ShowHover` asks the `HoverProvider` about the caret and opens the same hover
@@ -412,6 +441,13 @@ The editor has a built-in search panel. Press `Ctrl-F` (Windows/Linux) or
 `Cmd-F` (macOS) while the editor is focused to open it. `Enter` jumps to the
 next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 
+`Alt-R` (Windows/Linux) or `Cmd-Option-R` (macOS), like the last toggle in the
+search field, reads the query as a regular expression in the syntax of the
+[`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
+match at every line unless the pattern sets other flags, and matches of no characters are left out. A pattern that
+is not valid matches nothing and marks the field. Replacements stay literal:
+`$1` inserts `$1`.
+
 ```rust
 // Open the find panel programmatically
 editor.update(cx, |state, cx| {
@@ -463,6 +499,15 @@ let matcher = &editor.read(cx).search_session().matcher;
 let label = matcher.label();
 let count = matcher.len();
 let current = matcher.current(); // None without matches
+
+// Search for a regular expression instead
+editor.update(cx, |state, cx| {
+    state.set_search_regex(true, cx);
+    state.set_search_query(r"fn \w+\(", true, cx);
+});
+
+// True while the pattern is not valid, for example half typed
+let invalid = editor.read(cx).search_session().matcher.is_invalid();
 
 // Replace, when the editor is editable
 editor.update(cx, |state, cx| {
