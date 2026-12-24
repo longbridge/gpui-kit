@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, ListAlignment, ListState, LongPressEvent,
     Modifiers, MouseButton, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
     TouchPhase, UniformListScrollHandle, VisualTestContext, Window,
-    base::{SelectableText, SelectionEdge, TextSelection, TextViewStyle},
+    base::{ElementExt as _, SelectableText, SelectionEdge, TextSelection, TextViewStyle},
     div, list, point,
     prelude::*,
     px, size, uniform_list,
@@ -44,6 +44,12 @@ struct Rows {
     overlay: bool,
     /// Draws every row, in a plain scroll container.
     draws_all: bool,
+    /// Draws every row, clipped to just as many.
+    fits_rows: bool,
+    /// Other text that scrolls, beside the list.
+    sidebar: bool,
+    /// What the list gives up at the bottom.
+    composer: Pixels,
 }
 
 fn row_text(row: usize) -> String {
@@ -79,6 +85,13 @@ impl Render for Rows {
         let (kind, rows, states) = (self.kind, self.rows.clone(), self.states.clone());
         let (uniform_height, clipped) = (self.row_height, self.clipped);
         let content = match &self.list {
+            _ if self.fits_rows => div()
+                .overflow_hidden()
+                .children(
+                    rows.iter()
+                        .map(|row| div().h(ROW_HEIGHT).child(Self::row(kind, *row, &states))),
+                )
+                .into_any_element(),
             _ if self.draws_all => div()
                 .id("all-rows")
                 .size_full()
@@ -124,7 +137,32 @@ impl Render for Rows {
                     ),
                 )
             })
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(self.composer)
+                    .flex()
+                    .flex_row()
+                    .child(div().flex_1().h_full().child(content))
+                    .when(self.sidebar, |this| {
+                        this.child(
+                            div()
+                                .id("sidebar")
+                                .w(px(120.))
+                                .h_full()
+                                .overflow_y_scroll()
+                                .contain_text_selection("sidebar-text")
+                                .children((0..30usize).map(|ix| {
+                                    div().h(ROW_HEIGHT).flex_none().child(
+                                        TextView::markdown(("side", ix), format!("Side {ix}"))
+                                            .selectable(true)
+                                            .style(TextViewStyle::default()),
+                                    )
+                                })),
+                        )
+                    }),
+            )
             .when(self.overlay, |this| {
                 this.child(
                     div().absolute().right_0().bottom_0().child(
@@ -168,6 +206,9 @@ impl Fixture {
                     clipped: false,
                     overlay: false,
                     draws_all: false,
+                    fits_rows: false,
+                    sidebar: false,
+                    composer: px(0.),
                 }
             })
         });
@@ -219,8 +260,12 @@ impl Fixture {
     }
 
     fn scroll_at_once(&mut self, distance: f32) {
+        self.wheel(point(px(300.), px(200.)), distance);
+    }
+
+    fn wheel(&mut self, position: Point<Pixels>, distance: f32) {
         self.cx.simulate_event(ScrollEvent {
-            position: point(px(300.), px(200.)),
+            position,
             delta: ScrollDelta::Pixels(point(px(0.), px(-distance))),
             ..Default::default()
         });
@@ -619,6 +664,99 @@ fn a_row_removed_out_of_view_of_a_plain_container_ends_the_selection(cx: &mut Te
         assert!(list.copy().ends_with("Row 29: some text to select"));
         list.scroll(-800.);
         list.set_rows((0..29).collect());
+        assert!(!list.has_selection());
+    }
+}
+
+#[gpui_kit::test]
+fn scrolling_something_else_leaves_the_rows_out_of_view_alone(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        for clipped in [false, true] {
+            let mut list = Fixture::build(kind, true, false, cx);
+            list.change(|view| {
+                view.sidebar = true;
+                view.clipped = clipped;
+            });
+            list.select(px(51.), px(330.));
+            let selected = list.copy();
+            list.scroll(160.);
+            for distance in [60., 60., 60., 60., -60., -60., -60., -60., -60.] {
+                list.wheel(point(px(540.), px(200.)), distance);
+                assert_eq!(list.copy(), selected);
+            }
+            list.scroll(20.);
+            assert_eq!(list.copy(), selected);
+            list.scroll(-180.);
+            assert_eq!(list.copy(), selected);
+        }
+    }
+}
+
+/// Without a scroll, a row pushed out cannot be told from one removed.
+#[gpui_kit::test]
+fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        for clipped in [false, true] {
+            // Both ends out of view, and the last row in view pushed out.
+            let mut list = Fixture::new(kind, cx);
+            list.change(|view| view.clipped = clipped);
+            list.press(point(px(1.), px(1.)));
+            list.move_to(point(px(400.), px(50.)));
+            list.scroll(800.);
+            list.move_to(point(px(400.), px(390.)));
+            list.release(point(px(400.), px(390.)));
+            list.scroll(-400.);
+            assert_eq!(list.copy(), lines(0..=29));
+            list.change(|view| view.composer = px(100.));
+            let copied = list.copy();
+            assert!(
+                copied == COPY_SENTINEL || copied == lines(0..=29),
+                "{copied}"
+            );
+
+            // The application scrolls under a selection from the header.
+            let mut list = Fixture::build(kind, false, true, cx);
+            list.change(|view| view.clipped = clipped);
+            list.select(px(1.), px(330.));
+            let selected = list.copy();
+            assert!(selected.starts_with("Header"));
+            list.change(|view| {
+                view.uniform
+                    .scroll_to_item_strict(3, gpui_kit::ScrollStrategy::Top)
+            });
+            let copied = list.copy();
+            assert!(copied == COPY_SENTINEL || copied == selected, "{copied}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_drag_goes_on_when_a_row_it_never_reached_is_pushed_out(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        let mut list = Fixture::new(kind, cx);
+        list.press(point(px(1.), px(201.)));
+        list.move_to(point(px(400.), px(210.)));
+        list.scroll(60.);
+        // The last rows in view leave, below the pointer.
+        list.change(|view| view.composer = px(100.));
+        list.move_to(point(px(400.), px(250.)));
+        list.release(point(px(400.), px(250.)));
+        assert_eq!(list.copy(), lines(5..=7));
+    }
+}
+
+/// A container as tall as its rows shrinks along when it loses the last one.
+#[gpui_kit::test]
+fn the_last_row_removed_ends_the_selection(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        let mut list = Fixture::new(kind, cx);
+        list.change(|view| {
+            view.fits_rows = true;
+            view.rows = Rc::new((0..5).collect());
+        });
+        list.select(px(41.), px(190.));
+        assert_eq!(list.copy(), lines(1..=4));
+        list.set_rows((0..4).collect());
         assert!(!list.has_selection());
     }
 }

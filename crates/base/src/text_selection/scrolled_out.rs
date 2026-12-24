@@ -13,9 +13,9 @@
 //!
 //! The rows have to be followed from frame to frame for this. A jump that
 //! leaves none of the previous rows in view does not tell which rows it
-//! skipped, and rows that move without a wheel or a finger, as when the
-//! application scrolls, may do so because others were removed. A selection that
-//! needs a row lost this way is cleared rather than copied with a hole.
+//! skipped. The first or last rows that go without a wheel or a finger may have
+//! been removed, or pushed out by the application or a change of layout. A
+//! selection that needs such a row is cleared rather than copied with a hole.
 
 use std::{
     cmp::Ordering,
@@ -53,7 +53,7 @@ pub(super) struct ScrolledOut {
 /// Where a participant was when the last frame finished.
 #[derive(Clone, Copy)]
 pub(super) struct SettledGeometry {
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     viewport: Bounds<Pixels>,
 }
 
@@ -130,7 +130,7 @@ impl ParticipantRegistration {
 
     pub(super) fn settle(&mut self) {
         self.settled = Some(SettledGeometry {
-            origin: self.bounds().origin,
+            bounds: self.bounds(),
             viewport: self.viewport(),
         });
     }
@@ -206,6 +206,15 @@ impl WindowSelectionState {
         }
     }
 
+    /// Tells the frame being drawn whether a scroll led to it.
+    pub(super) fn note_scroll_frame(&self, cx: &App) {
+        if let Some(at) = self.scrolled_at.take()
+            && cx.background_executor().now() - at < SCROLL_FRAME_LIMIT
+        {
+            self.scrolled.set(true);
+        }
+    }
+
     /// Moves the participants scrolled out of view along with the rows still
     /// drawn, matches those drawn again, and takes the ones that just scrolled
     /// out off `stale`.
@@ -214,10 +223,8 @@ impl WindowSelectionState {
         stale: &mut Vec<(EntityId, WeakEntity<SelectableTextState>)>,
         cx: &App,
     ) -> FollowedRows {
-        let scrolled = self
-            .scrolled_at
-            .take()
-            .is_some_and(|at| cx.background_executor().now() - at < SCROLL_FRAME_LIMIT);
+        self.note_scroll_frame(cx);
+        let scrolled = self.scrolled.replace(false);
         let mut participants = self.participants.borrow_mut();
         if !self.is_active() {
             participants.retain(|_, participant| !participant.is_scrolled_out());
@@ -252,7 +259,7 @@ impl WindowSelectionState {
                 Some(Survivor {
                     path: registration.path.as_ref()?,
                     before: *before,
-                    delta: registration.bounds.origin - before.origin,
+                    delta: registration.bounds.origin - before.bounds.origin,
                     viewport: registration.hitbox.content_mask.bounds,
                     document_order: *document_order,
                 })
@@ -284,7 +291,7 @@ impl WindowSelectionState {
             else {
                 continue;
             };
-            let above = settled.origin.y < scrolled_out.viewport.top();
+            let above = settled.bounds.top() < scrolled_out.viewport.top();
             let key = (scrolled_out.viewport, above, scrolled_out.depth);
             let known = movements.iter().find(|(known, _)| *known == key);
             let movement = known.map(|(_, movement)| *movement).unwrap_or_else(|| {
@@ -303,7 +310,7 @@ impl WindowSelectionState {
             participant.scrolled_out = Some(scrolled_out);
             // Back in view, yet not drawn: the list no longer has it.
             if is_shown(participant.bounds(), viewport) {
-                followed.lost |= is_endpoint;
+                followed.lost |= is_endpoint || is_selected;
                 removed.push(*id);
             }
         }
@@ -316,7 +323,6 @@ impl WindowSelectionState {
             .filter_map(|end| Some(participants.get(&end.entity_id()?)?.document_order))
             .collect::<Vec<_>>();
         let mut following = following;
-        let mut missing = false;
         stale.retain(|(id, _)| {
             let is_endpoint = self.is_endpoint(*id);
             let Some(participant) = participants.get_mut(id) else {
@@ -334,7 +340,7 @@ impl WindowSelectionState {
                 .map(|(path, settled)| {
                     departure(path, settled, participant.bounds(), scrolled, &survivors)
                 })
-                .unwrap_or(Departure::Unknown);
+                .unwrap_or(Departure::Unknown(None));
             let order = participant.document_order;
             match departure {
                 Departure::Removed => return true,
@@ -353,22 +359,21 @@ impl WindowSelectionState {
                     following = true;
                     return false;
                 }
-                // A drag only comes to need a row it passed on its way from
-                // the end it holds.
-                Departure::ScrolledOut { neighbor, .. } => {
+                // The text between the rows out of view and those in view would
+                // have a hole where this one was.
+                Departure::ScrolledOut { neighbor, .. } | Departure::Unknown(Some(neighbor)) => {
                     let beside = survivors[neighbor].document_order;
-                    missing |= is_selected
+                    // A drag only comes to need a row it passed on its way
+                    // from the end it holds.
+                    followed.lost |= is_selected
                         || end_orders
                             .iter()
                             .any(|end| (*end < order) == (order < beside) && *end != order);
                 }
-                Departure::Unknown => missing = true,
+                Departure::Unknown(None) => followed.lost |= is_selected || following,
             }
             true
         });
-        // The text between the rows out of view and those in view would have a
-        // hole where these were.
-        followed.lost |= missing && (following || scrolled);
         followed
     }
 
@@ -599,16 +604,18 @@ impl WindowSelectionState {
     }
 }
 
-/// Why a participant is no longer drawn.
+/// Why a participant is no longer drawn. Neighbors index the survivors.
 enum Departure {
-    /// It would still be in view.
+    /// The rows on both sides of it are still there.
     Removed,
     ScrolledOut {
         neighbor: usize,
         depth: usize,
         viewport: Bounds<Pixels>,
     },
-    Unknown,
+    /// Removing the first or last rows looks like the application scrolling
+    /// them out, or a layout change pushing them out.
+    Unknown(Option<usize>),
 }
 
 /// Tells why the row at `path`, last painted at `bounds`, is no longer drawn.
@@ -619,28 +626,36 @@ fn departure(
     scrolled: bool,
     survivors: &[Survivor],
 ) -> Departure {
-    // Text that stands still while a list scrolls, such as its header, tells
-    // nothing about the rows.
-    let Some((neighbor, depth)) = nearest_survivor(path, settled, 0, scrolled, survivors) else {
-        return Departure::Unknown;
+    let rows = ListRows::beside(path, settled, 0, survivors);
+    let Some(nearest) = rows.nearest(settled, false) else {
+        return Departure::Unknown(None);
     };
-    let row = &survivors[neighbor];
-    let viewport = viewport_of_list(row, settled.viewport, depth, path, scrolled, survivors);
-    if !is_outside(bounds + row.delta, viewport) {
-        return Departure::Removed;
-    }
-    // Removing the first rows in view moves the others up as a scroll would,
-    // and a row that was out of view before may be removed there.
-    let resized =
-        !row.moved() && row.before.viewport == settled.viewport && row.viewport != settled.viewport;
-    if scrolled || resized {
-        Departure::ScrolledOut {
-            neighbor,
-            depth,
-            viewport,
+    if scrolled {
+        // Text that stands still while the list scrolls, as over it, tells
+        // nothing about the rows.
+        let Some(neighbor) = rows.nearest(settled, true) else {
+            return Departure::Unknown(None);
+        };
+        let viewport = rows.viewport(neighbor, settled.viewport);
+        if is_outside(bounds + survivors[neighbor].delta, viewport) {
+            return Departure::ScrolledOut {
+                neighbor,
+                depth: rows.depth,
+                viewport,
+            };
         }
+    }
+    let start = |bounds: Bounds<Pixels>| (bounds.top(), bounds.left());
+    let starts = || {
+        rows.rows
+            .iter()
+            .map(|row| start(survivors[*row].before.bounds))
+    };
+    let own = start(settled.bounds);
+    if starts().any(|start| start < own) && starts().any(|start| start > own) {
+        Departure::Removed
     } else {
-        Departure::Unknown
+        Departure::Unknown(Some(nearest))
     }
 }
 
@@ -653,65 +668,89 @@ fn movement_of_list(
     scrolled: bool,
     survivors: &[Survivor],
 ) -> Option<(Point<Pixels>, Bounds<Pixels>)> {
-    if let Some((row, _)) = nearest_survivor(path, settled, depth, scrolled, survivors) {
-        let row = &survivors[row];
-        let viewport = viewport_of_list(row, settled.viewport, depth, path, scrolled, survivors);
-        return Some((row.delta, viewport));
-    }
-    nearest_survivor(path, settled, depth, false, survivors)
-        .map(|_| (Point::default(), settled.viewport))
+    let rows = ListRows::beside(path, settled, depth, survivors);
+    let row = scrolled
+        .then(|| rows.nearest(settled, true))
+        .flatten()
+        .or_else(|| rows.nearest(settled, false))?;
+    Some((survivors[row].delta, rows.viewport(row, settled.viewport)))
 }
 
-/// The viewport, `before` until now, of the list `row` is in. A row that clips
-/// its own text reports that clip instead, and then the rows together tell.
-fn viewport_of_list(
-    row: &Survivor,
-    before: Bounds<Pixels>,
+/// The survivors in the same list as a row that is no longer drawn.
+struct ListRows<'a> {
+    survivors: &'a [Survivor<'a>],
+    rows: Vec<usize>,
+    /// How many elements they share with the row.
     depth: usize,
-    path: &GlobalElementId,
-    scrolled: bool,
-    survivors: &[Survivor],
-) -> Bounds<Pixels> {
-    if row.before.viewport == before {
-        return row.viewport;
-    }
-    if !scrolled {
-        return before;
-    }
-    survivors
-        .iter()
-        .filter(|row| row.moved() && common_ancestors(row.path, path) >= depth)
-        .fold(row.viewport, |viewport, row| viewport.union(&row.viewport))
 }
 
-/// The row still drawn that is most closely related to the one at `path`, by
-/// the elements around both, and of those the nearest to it, with how many
-/// elements they share.
-fn nearest_survivor(
-    path: &GlobalElementId,
-    settled: SettledGeometry,
-    depth: usize,
-    moved: bool,
-    survivors: &[Survivor],
-) -> Option<(usize, usize)> {
-    let distance = |survivor: &Survivor| {
-        let gap = survivor.before.origin - settled.origin;
-        f32::from(gap.x.abs() + gap.y.abs())
-    };
-    survivors
-        .iter()
-        .enumerate()
-        .filter(|(_, survivor)| !moved || survivor.moved())
-        .map(|(ix, survivor)| {
-            (
-                ix,
-                common_ancestors(survivor.path, path),
-                distance(survivor),
-            )
-        })
-        .filter(|(_, common, _)| *common >= depth)
-        .max_by(|a, b| a.1.cmp(&b.1).then(b.2.total_cmp(&a.2)))
-        .map(|(ix, common, _)| (ix, common))
+impl<'a> ListRows<'a> {
+    /// A list need not have an element id, so its rows are told by the clip of
+    /// its viewport. A row that clips its own text reports that clip instead;
+    /// then the rows are those in one column with it.
+    fn beside(
+        path: &GlobalElementId,
+        settled: SettledGeometry,
+        depth: usize,
+        survivors: &'a [Survivor<'a>],
+    ) -> Self {
+        let related = || {
+            survivors
+                .iter()
+                .enumerate()
+                .map(|(ix, row)| (ix, row, common_ancestors(row.path, path)))
+                .filter(move |(_, _, common)| *common >= depth)
+        };
+        let mut rows = related()
+            .filter(|(_, row, _)| row.before.viewport == settled.viewport)
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            let own = settled.bounds;
+            rows.extend(related().filter(|(_, row, _)| {
+                let bounds = row.before.bounds;
+                bounds.left() < own.right() && own.left() < bounds.right()
+            }));
+        }
+        let depth = rows.iter().map(|(_, _, common)| *common).max().unwrap_or(0);
+        Self {
+            survivors,
+            rows: rows
+                .into_iter()
+                .filter(|(_, _, common)| *common == depth)
+                .map(|(ix, ..)| ix)
+                .collect(),
+            depth,
+        }
+    }
+
+    /// The row nearest to where the missing one was, of those that `moved`.
+    fn nearest(&self, settled: SettledGeometry, moved: bool) -> Option<usize> {
+        let distance = |row: usize| {
+            let gap = self.survivors[row].before.bounds.origin - settled.bounds.origin;
+            f32::from(gap.x.abs() + gap.y.abs())
+        };
+        self.rows
+            .iter()
+            .copied()
+            .filter(|row| !moved || self.survivors[*row].moved())
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+    }
+
+    /// The viewport of the list, `before` until now, as `row` tells it.
+    fn viewport(&self, row: usize, before: Bounds<Pixels>) -> Bounds<Pixels> {
+        let row = &self.survivors[row];
+        if row.before.viewport == before {
+            return row.viewport;
+        }
+        if !row.moved() {
+            return before;
+        }
+        self.rows
+            .iter()
+            .map(|row| &self.survivors[*row])
+            .filter(|row| row.moved())
+            .fold(row.viewport, |viewport, row| viewport.union(&row.viewport))
+    }
 }
 
 fn common_ancestors(a: &GlobalElementId, b: &GlobalElementId) -> usize {

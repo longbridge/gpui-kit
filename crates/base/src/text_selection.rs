@@ -2027,6 +2027,8 @@ struct WindowSelectionState {
     refresh_held_cursor: Cell<bool>,
     /// When a wheel or a finger last scrolled since the last frame finished.
     scrolled_at: Cell<Option<Instant>>,
+    /// Whether that scroll led to the frame being drawn.
+    scrolled: Cell<bool>,
     touch_edges_moved: Cell<bool>,
     #[cfg(test)]
     snapshot_visits: Cell<usize>,
@@ -4203,6 +4205,7 @@ impl Element for TextSelectionLayer {
     ) -> Self::PrepaintState {
         GlobalState::init(cx);
         let state = retain_text_selection_state(global_id, window, cx);
+        state.read(cx).note_scroll_frame(cx);
         state.read(cx).layer_painted.set(true);
         // The handles and the menu register again as they paint this frame.
         if state.read(cx).touch.painted_any() {
@@ -4597,6 +4600,9 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             let moves = match event.delta {
                 ScrollDelta::Pixels(delta) => delta != Point::default(),
                 ScrollDelta::Lines(delta) => delta != Point::default(),
+                // GPUI Fast adds other units.
+                #[allow(unreachable_patterns)]
+                _ => true,
             };
             if moves {
                 let now = cx.background_executor().now();
