@@ -57,7 +57,7 @@ html5ever = "0.27"
 markup5ever_rcdom = "0.3.0"
 num-traits = "0.2"
 ropey.workspace = true
-regex = "1"
+regex = "1.10"
 rustc-hash = "2"
 rust_decimal = { version = "1.37.0", optional = true }
 schemars.workspace = true

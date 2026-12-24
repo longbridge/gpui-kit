@@ -785,6 +785,16 @@ Input:
     zh-CN: 全字匹配
     zh-HK: 全字匹配
     zh-TW: 全字相符
+  Regular Expression:
+    en: Regular Expression
+    zh-CN: 正则表达式
+    zh-HK: 正則表達式
+    zh-TW: 正規表示式
+  Invalid:
+    en: Invalid
+    zh-CN: 无效
+    zh-HK: 無效
+    zh-TW: 無效
   Clear:
     en: Clear
     ar: "مسح"

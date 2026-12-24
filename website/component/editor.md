@@ -370,6 +370,13 @@ The editor has a built-in search panel. Press `Ctrl-F` (Windows/Linux) or
 `Cmd-F` (macOS) while the editor is focused to open it. `Enter` jumps to the
 next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 
+`Alt-R` (Windows/Linux) or `Cmd-Option-R` (macOS), like the last toggle in the
+search field, reads the query as a regular expression in the syntax of the
+[`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
+match at every line unless the pattern sets other flags, and matches of no characters are left out. A pattern that
+is not valid matches nothing and marks the field. Replacements stay literal:
+`$1` inserts `$1`.
+
 ```rust
 // Open the find panel programmatically
 editor.update(cx, |state, cx| {
@@ -421,6 +428,15 @@ let matcher = &editor.read(cx).search_session().matcher;
 let label = matcher.label();
 let count = matcher.len();
 let current = matcher.current(); // None without matches
+
+// Search for a regular expression instead
+editor.update(cx, |state, cx| {
+    state.set_search_regex(true, cx);
+    state.set_search_query(r"fn \w+\(", true, cx);
+});
+
+// True while the pattern is not valid, for example half typed
+let invalid = editor.read(cx).search_session().matcher.is_invalid();
 
 // Replace, when the editor is editable
 editor.update(cx, |state, cx| {
