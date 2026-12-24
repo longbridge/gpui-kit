@@ -3,7 +3,6 @@
 use gpui::{Context, Window};
 use ropey::Rope;
 use std::ops::Range;
-use sum_tree::Bias;
 
 use super::{
     CopyLineDown, CopyLineUp, DeleteLine, EditorMode, FoldRange, InputBaseState, MoveLineDown,
@@ -19,6 +18,8 @@ struct MovedRows {
     by: isize,
     /// The same for a copy of the lines, which their selections don't go to.
     copy_by: Option<isize>,
+    /// The same for the lines from here to the next ones of the command.
+    below_by: isize,
 }
 
 impl InputBaseState<EditorMode> {
@@ -111,11 +112,13 @@ impl InputBaseState<EditorMode> {
                 rows: upper,
                 by: upper_by,
                 copy_by: None,
+                below_by: 0,
             });
             moved.push(MovedRows {
                 rows: lower,
                 by: lower_by,
                 copy_by: None,
+                below_by: 0,
             });
         }
         self.edit_lines(edits, &moved, window, cx);
@@ -149,13 +152,14 @@ impl InputBaseState<EditorMode> {
                 rows,
                 by,
                 copy_by: Some(copy_by),
+                below_by: lower,
             });
         }
         self.edit_lines(edits, &moved, window, cx);
     }
 
     /// Applies `edits` in one undo step, and puts the selections and the folds
-    /// where their lines went.
+    /// where their lines went. `moved` is in order.
     fn edit_lines(
         &mut self,
         edits: Vec<(Range<usize>, String)>,
@@ -166,12 +170,7 @@ impl InputBaseState<EditorMode> {
         if edits.is_empty() {
             return;
         }
-        let moved_by = |row: usize| {
-            moved
-                .iter()
-                .find(|moved| moved.rows.contains(&row))
-                .map_or(0, |moved| moved.by)
-        };
+        let moved_by = |row| moved_rows_at(moved, row).map_or(0, |moved| moved.by);
 
         let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
         // The end of a selection goes with its start, also when it is at the
@@ -189,19 +188,25 @@ impl InputBaseState<EditorMode> {
                 (place(start), place(end))
             })
             .collect();
-        let folded: Vec<usize> = self
+        // The lines took in every fold they touch, so a fold is among them as a
+        // whole or not at all.
+        let folds: Vec<FoldRange> = self
             .display_map
             .folded_ranges()
             .iter()
             .flat_map(|fold| {
-                let moved = moved
-                    .iter()
-                    .find(|moved| moved.rows.contains(&fold.start_line));
-                moved
-                    .into_iter()
-                    .flat_map(|moved| [Some(moved.by), moved.copy_by])
-                    .flatten()
-                    .map(|by| fold.start_line.saturating_add_signed(by))
+                let by = match moved_rows_at(moved, fold.start_line) {
+                    Some(moved) => [Some(moved.by), moved.copy_by],
+                    None => {
+                        let above =
+                            moved.partition_point(|moved| moved.rows.end <= fold.start_line);
+                        [
+                            Some(above.checked_sub(1).map_or(0, |ix| moved[ix].below_by)),
+                            None,
+                        ]
+                    }
+                };
+                by.into_iter().flatten().map(|by| fold_moved_by(fold, by))
             })
             .collect();
 
@@ -220,10 +225,9 @@ impl InputBaseState<EditorMode> {
         self.selections.replace_all(after.clone());
         self.undo_manager.record_selections(before, after);
         self.undo_manager.commit_transaction();
-        // The edits open the folds they touch.
-        if !folded.is_empty() {
-            self.display_map.set_initial_folded_lines(folded);
-        }
+        // The edits open the folds they touch. The next command may come before
+        // the highlighter finds them again.
+        self.display_map.insert_folds(&folds);
 
         self.scroll_to(self.cursor(), None, cx);
         cx.notify();
@@ -268,23 +272,45 @@ impl InputBaseState<EditorMode> {
             return;
         }
 
+        // How many rows each block, and the end, has deleted above it.
+        let mut deleted = Vec::with_capacity(blocks.len() + 1);
+        deleted.push(0);
+        deleted.extend(blocks.iter().scan(0, |deleted, rows| {
+            *deleted += rows.len();
+            Some(*deleted)
+        }));
+        // The row `row` is in after the edit, and whether it is still the same.
+        let row_after = |row: usize| {
+            let above = blocks.partition_point(|rows| rows.end <= row);
+            match blocks.get(above).filter(|rows| rows.contains(&row)) {
+                Some(rows) => (rows.start - deleted[above], false),
+                None => (row - deleted[above], true),
+            }
+        };
+
         let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
-        let carets: Vec<Point> = before
+        let carets: Vec<(usize, usize)> = before
             .iter()
             .map(|selection| {
                 let first = self.text.offset_to_point(selection.start).row;
-                let deleted_above = blocks
-                    .iter()
-                    .take_while(|rows| rows.end <= first)
-                    .map(|rows| rows.len())
-                    .sum::<usize>();
-                let row = blocks
-                    .iter()
-                    .find(|rows| rows.contains(&first))
-                    .map_or(first, |rows| rows.start);
-                let caret = self.text.offset_to_point(selection.cursor_offset());
-                Point::new(row - deleted_above, caret.column)
+                let caret = selection.cursor_offset();
+                let line = self
+                    .text
+                    .line_start_offset(self.text.offset_to_point(caret).row);
+                let column = self.text.slice(line..caret).chars().count();
+                (row_after(first).0, column)
             })
+            .collect();
+        let folds: Vec<FoldRange> = self
+            .display_map
+            .folded_ranges()
+            .iter()
+            .filter_map(
+                |fold| match (row_after(fold.start_line), row_after(fold.end_line)) {
+                    ((start, true), (end, true)) => Some(FoldRange::new(start, end)),
+                    _ => None,
+                },
+            )
             .collect();
 
         self.undo_manager.begin_transaction();
@@ -292,9 +318,9 @@ impl InputBaseState<EditorMode> {
         let after = before
             .iter()
             .zip(carets)
-            .map(|(selection, caret)| {
+            .map(|(selection, (row, column))| {
                 let mut selection = *selection;
-                selection.place_at(clip_point(&self.text, caret), None);
+                selection.place_at(offset_in_row(&self.text, row, column), None);
                 selection
             })
             .collect();
@@ -304,10 +330,24 @@ impl InputBaseState<EditorMode> {
         let after = self.selections.iter().copied().collect();
         self.undo_manager.record_selections(before, after);
         self.undo_manager.commit_transaction();
+        // An edit that ends at the start of a line opens the fold there.
+        self.display_map.insert_folds(&folds);
 
         self.scroll_to(self.cursor(), None, cx);
         cx.notify();
     }
+}
+
+fn moved_rows_at(moved: &[MovedRows], row: usize) -> Option<&MovedRows> {
+    let ix = moved.partition_point(|moved| moved.rows.end <= row);
+    moved.get(ix).filter(|moved| moved.rows.contains(&row))
+}
+
+fn fold_moved_by(fold: &FoldRange, by: isize) -> FoldRange {
+    FoldRange::new(
+        fold.start_line.saturating_add_signed(by),
+        fold.end_line.saturating_add_signed(by),
+    )
 }
 
 /// `rows`, extended to the whole of each fold that starts above their end and
@@ -383,11 +423,13 @@ fn line_break_after(text: &Rope, row: usize) -> String {
         .to_string()
 }
 
-/// The offset of `point`, moved into the text and out of any character.
-fn clip_point(text: &Rope, point: Point) -> usize {
-    let row = point.row.min(text.lines_len() - 1);
-    let offset = (text.line_start_offset(row) + point.column).min(content_end(text, row));
-    let offset = text.clip_offset(offset, Bias::Left);
+/// The offset after `column` characters of `row`, moved into the text and out of
+/// any grapheme.
+fn offset_in_row(text: &Rope, row: usize, column: usize) -> usize {
+    let row = row.min(text.lines_len() - 1);
+    let line = text.slice(text.line_start_offset(row)..content_end(text, row));
+    let len: usize = line.chars().take(column).map(char::len_utf8).sum();
+    let offset = text.line_start_offset(row) + len;
     let previous = previous_grapheme_boundary(text, offset);
     if next_grapheme_boundary(text, previous) == offset {
         offset
@@ -579,8 +621,10 @@ mod tests {
         // The caret keeps its column as far as the line goes.
         check(Delete, "abcd|\nef\n", "ef|\n");
         check(Delete, "abcd|\nef\r\n", "ef|\r\n");
-        check(Delete, "ab|\n语", "|语");
-        check(Delete, "ab|\ne\u{301}", "|e\u{301}");
+        check(Delete, "ab|\n语", "语|");
+        check(Delete, "语言|文\nabcd", "ab|cd");
+        check(Delete, "ab\n语言|文\n语abc", "ab\n语a|bc");
+        check(Delete, "a|\ne\u{301}", "|e\u{301}");
         check(Delete, "a\nb«b\nc»c\nd", "a\nd|");
         check(Delete, "a«a\n»b", "|b");
         check(Delete, "a|\nb\nc|\nd|\ne", "b|\ne|");
@@ -637,6 +681,92 @@ mod tests {
         check(Delete, "a\n{|\n1\n2\n}\nb", "a\nb|", &[]);
         // Only the last line of the fold is selected, and it is visible.
         check(Delete, "a\n{\n1\n2\n}|\nb", "a\n{\n1\n2\nb|", &[]);
+        check(CopyDown, "{\n1\n2\n}|", "{\n1\n2\n}\n}|", &[0]);
+        // The lines above and below a fold leave it closed.
+        check(Delete, "a|\n{\n1\n2\n}", "{|\n1\n2\n}", &[0]);
+        check(Delete, "{\n1\n2\n}\na|", "{\n1\n2\n}|", &[0]);
+        check(CopyDown, "a|\n{\n1\n2\n}", "a\na|\n{\n1\n2\n}", &[2]);
+    }
+
+    /// The highlighter parses a while after an edit, and the next command often
+    /// comes before it.
+    #[gpui::test]
+    fn the_next_command_finds_the_folds_of_the_last_one(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        let mut check = |commands: &[Command], before: &str, after: &str, folds: &[usize]| {
+            editor.update_in(cx, |editor, window, cx| {
+                set(editor, before, window, cx);
+                let start = before.lines().position(|line| line.contains('{')).unwrap();
+                editor
+                    .apply_highlighter_fold_candidates(vec![FoldRange::new(start, start + 3)], cx);
+                editor.display_map.set_folded(start, true);
+                for command in commands {
+                    command.run(editor, window, cx);
+                }
+                assert_eq!(mark(editor), after, "{commands:?} on {before:?}");
+                let folds: Vec<_> = folds
+                    .iter()
+                    .map(|row| FoldRange::new(*row, row + 3))
+                    .collect();
+                assert_eq!(
+                    editor.display_map.folded_ranges(),
+                    folds,
+                    "{commands:?} on {before:?}"
+                );
+                // Unfolding and folding works before the parse too.
+                for fold in folds {
+                    editor.display_map.set_folded(fold.start_line, false);
+                    editor.display_map.set_folded(fold.start_line, true);
+                    assert!(editor.display_map.is_folded_at(fold.start_line));
+                }
+            });
+        };
+
+        let fold = "{|\n1\n2\n}\na\nb";
+        check(&[MoveDown, MoveDown], fold, "a\nb\n{|\n1\n2\n}", &[2]);
+        check(&[MoveDown, MoveUp], fold, fold, &[0]);
+        check(
+            &[CopyDown, MoveDown],
+            fold,
+            "{\n1\n2\n}\na\n{|\n1\n2\n}\nb",
+            &[0, 5],
+        );
+        check(
+            &[CopyUp, CopyUp],
+            "{|\n1\n2\n}",
+            "{|\n1\n2\n}\n{\n1\n2\n}\n{\n1\n2\n}",
+            &[0, 4, 8],
+        );
+        check(&[CopyDown, Delete], fold, "{\n1\n2\n}\na|\nb", &[0]);
+        check(&[MoveDown, Delete], fold, "a\nb|", &[]);
+        // A line that passes the fold comes back over it.
+        check(
+            &[MoveDown, MoveUp],
+            "a|\n{\n1\n2\n}",
+            "a|\n{\n1\n2\n}",
+            &[1],
+        );
+        check(&[Delete, Delete], "a|\n{\n1\n2\n}\nb", "b|", &[]);
+    }
+
+    /// Each selection is placed without looking at every other one.
+    #[gpui::test]
+    fn many_cursors_are_placed_in_order(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        let mut check = |command, before: &str, after: &str| {
+            check(
+                &editor,
+                cx,
+                command,
+                &before.repeat(100),
+                &after.repeat(100),
+            );
+        };
+
+        check(MoveUp, "a\nb|\n", "b|\na\n");
+        check(MoveDown, "a|\nb\n", "b\na|\n");
+        check(CopyDown, "a|\nb\n", "a\na|\nb\n");
+        check(Delete, "a\n12|\nbcd\n", "a\nbc|d\n");
     }
 
     #[gpui::test]

@@ -313,6 +313,13 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Fold ranges that an edit moved, before the highlighter reports them in
+    /// their new place.
+    pub(crate) fn insert_folds(&mut self, ranges: &[FoldRange]) {
+        self.fold_map.insert_folds(ranges);
+        self.rebuild_fold_projection();
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub fn set_folded(&mut self, start_line: usize, folded: bool) {
         self.fold_map.set_folded(start_line, folded);
