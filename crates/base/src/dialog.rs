@@ -16,6 +16,7 @@ use crate::actions::{Cancel, Confirm};
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
+const TRIGGER_CONTEXT: &str = "DialogTrigger";
 type Decision = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type Closed = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type CloseRequest = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -121,6 +122,8 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
+        KeyBinding::new("enter", Confirm { secondary: false }, Some(TRIGGER_CONTEXT)),
+        KeyBinding::new("space", Confirm { secondary: false }, Some(TRIGGER_CONTEXT)),
     ]);
 }
 
@@ -206,16 +209,35 @@ impl DialogTrigger {
 
 impl RenderOnce for DialogTrigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(handle) = self.handle.as_ref() {
-                    handle.set_open(true, DialogChangeReason::TriggerPress, window, cx);
-                }
-                (self.open)(window, cx);
-                cx.stop_propagation();
-            })
-            .child(self.trigger)
+        trigger_element(self.trigger, self.handle, self.open)
     }
+}
+
+/// The element of a dialog trigger: a press opens the dialog, and so do Enter
+/// and Space while the focus is inside it.
+pub(crate) fn trigger_element(
+    trigger: AnyElement,
+    handle: Option<DialogHandle>,
+    open: OpenRequest,
+) -> impl IntoElement {
+    let open: OpenRequest = Rc::new(move |window, cx| {
+        if let Some(handle) = handle.as_ref() {
+            handle.set_open(true, DialogChangeReason::TriggerPress, window, cx);
+        }
+        open(window, cx);
+    });
+
+    div()
+        .key_context(TRIGGER_CONTEXT)
+        .on_action({
+            let open = open.clone();
+            move |_: &Confirm, window, cx| open(window, cx)
+        })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            open(window, cx);
+            cx.stop_propagation();
+        })
+        .child(trigger)
 }
 
 macro_rules! dialog_part {
@@ -1040,6 +1062,61 @@ mod tests {
             &*changes.borrow(),
             &[(true, DialogChangeReason::TriggerPress)]
         );
+    }
+
+    #[gpui::test]
+    fn a_trigger_opens_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        struct Harness {
+            focus: FocusHandle,
+            dialog: DialogHandle,
+            alert: DialogHandle,
+            alert_trigger: bool,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let button = crate::button::Button::new("trigger")
+                    .track_focus(&self.focus)
+                    .size(px(100.));
+                if self.alert_trigger {
+                    crate::AlertDialogTrigger::new(button)
+                        .handle(self.alert.clone())
+                        .into_any_element()
+                } else {
+                    DialogTrigger::new(button)
+                        .handle(self.dialog.clone())
+                        .into_any_element()
+                }
+            }
+        }
+
+        cx.update(crate::init);
+        for alert_trigger in [false, true] {
+            for key in ["enter", "space"] {
+                let (view, cx) = cx.add_window_view(|_, cx| Harness {
+                    focus: cx.focus_handle(),
+                    dialog: DialogHandle::new(false),
+                    alert: DialogHandle::new(false),
+                    alert_trigger,
+                });
+                let (focus, handle) = view.read_with(cx, |view, _| {
+                    let handle = if alert_trigger {
+                        &view.alert
+                    } else {
+                        &view.dialog
+                    };
+                    (view.focus.clone(), handle.clone())
+                });
+                cx.update(|window, cx| {
+                    focus.focus(window, cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.simulate_keystrokes("a");
+                assert!(!handle.is_open());
+
+                cx.simulate_keystrokes(key);
+                assert!(handle.is_open(), "{key} opens, alert: {alert_trigger}");
+            }
+        }
     }
 
     /// The backdrop is the dimming surface every caller hands over as an
