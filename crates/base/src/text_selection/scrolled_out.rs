@@ -92,7 +92,7 @@ impl SpanEnd {
             place: if participant.is_scrolled_out() {
                 viewport
             } else {
-                participant.bounds()
+                participant.bounds().intersect(&viewport)
             },
             viewport,
         }
@@ -293,16 +293,21 @@ impl WindowSelectionState {
             participants.retain(|_, participant| !participant.is_scrolled_out());
             return FollowedRows::default();
         }
-        let mut lists = Vec::<FollowedList>::new();
-        for participant in participants.values() {
-            if let Some(list) = FollowedList::of(participant)
-                && !lists.iter().any(|known| known.is_same(&list))
-            {
-                lists.push(list);
-            }
-        }
-        if lists.is_empty() && stale.is_empty() {
+        let following = participants
+            .values()
+            .any(ParticipantRegistration::is_scrolled_out);
+        if !following && stale.is_empty() {
             return FollowedRows::default();
+        }
+        let mut lists = Vec::<FollowedList>::new();
+        if following && !stale.is_empty() {
+            for participant in participants.values() {
+                if let Some(list) = FollowedList::of(participant)
+                    && !lists.iter().any(|known| known.is_same(&list))
+                {
+                    lists.push(list);
+                }
+            }
         }
 
         let mut followed = FollowedRows {
@@ -370,7 +375,7 @@ impl WindowSelectionState {
             Some(EndMovement {
                 path,
                 delta: bounds.origin - settled.bounds.origin,
-                place: bounds,
+                place: bounds.intersect(&participant.viewport()),
                 viewport: participant.viewport(),
             })
         })
@@ -382,7 +387,7 @@ impl WindowSelectionState {
 
         // The rows already out of view, on one side of a viewport together,
         // move with the row in view next to them.
-        type Movement = Option<(Point<Pixels>, Bounds<Pixels>)>;
+        type Movement = Option<(Point<Pixels>, Bounds<Pixels>, bool)>;
         let mut movements: Vec<((Bounds<Pixels>, bool, usize), Movement)> = Vec::new();
         let mut removed = Vec::new();
         for (id, participant) in participants.iter_mut() {
@@ -404,11 +409,16 @@ impl WindowSelectionState {
             let known = movements.iter().find(|(known, _)| *known == key);
             let movement = known.map(|(_, movement)| *movement).unwrap_or_else(|| {
                 let movement =
-                    movement_of_list(path, settled, scrolled_out.depth, scrolled, &survivors);
+                    movement_of_list(path, settled, scrolled_out.depth, scrolled, &survivors).map(
+                        |(delta, viewport)| {
+                            scrolled_out.viewport = viewport;
+                            (delta, viewport, is_adrift(path, &scrolled_out, delta))
+                        },
+                    );
                 movements.push((key, movement));
                 movement
             });
-            let Some((delta, viewport)) = movement else {
+            let Some((delta, viewport, is_adrift)) = movement else {
                 followed.lost |= is_endpoint || is_selected;
                 removed.push(*id);
                 continue;
@@ -416,7 +426,7 @@ impl WindowSelectionState {
             scrolled_out.offset += delta;
             scrolled_out.viewport = viewport;
             participant.scrolled_out = Some(scrolled_out);
-            if is_adrift(path, &scrolled_out, delta) {
+            if is_adrift {
                 followed.lost |= is_endpoint;
                 removed.push(*id);
                 continue;
@@ -772,7 +782,8 @@ impl FollowedList {
         survivors: &[Survivor],
     ) -> bool {
         // What the text shares more with than the list may be its row, or a
-        // group of rows. A row has its place out of view when it is dropped.
+        // group of rows. A row has its place out of view when it is dropped, so
+        // text removed there from a row partly in view counts as dropped too.
         let is_in_view_beside = |row: &Survivor| {
             common_ancestors(row.path, path) > self.depth
                 && !is_outside(settled.bounds + row.delta, row.viewport)

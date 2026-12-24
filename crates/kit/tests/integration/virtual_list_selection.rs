@@ -1228,3 +1228,53 @@ fn rows_of_a_list_below_stay_in_order(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Text in a pane of its own reaches down past the list, but does not show
+/// there.
+#[gpui_kit::test]
+fn a_selection_from_a_pane_above_keeps_its_rows(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        let mut list = Fixture::page(
+            move || {
+                let intro = (0..40)
+                    .map(|_| "introduction ")
+                    .collect::<String>()
+                    .repeat(4);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("intro")
+                            .h(px(100.))
+                            .flex_none()
+                            .overflow_y_scroll()
+                            .child(text(kind, "text", intro)),
+                    )
+                    .child(
+                        uniform_list("rows", 200, move |range, _, _| {
+                            let row = |ix| {
+                                div()
+                                    .h(ROW_HEIGHT)
+                                    .child(text(kind, ("row", ix), row_text(ix)))
+                            };
+                            range.map(row).collect::<Vec<_>>()
+                        })
+                        .flex_1()
+                        .w_full(),
+                    )
+                    .into_any_element()
+            },
+            cx,
+        );
+        list.select(px(5.), px(330.));
+        for distance in [0., 45., 100., 400., -400., -145.] {
+            list.scroll(distance);
+            let copied = list.copy();
+            let (intro, rows) = copied.split_once('\n').unwrap_or_default();
+            assert!(intro.starts_with("introduction"), "{intro}");
+            assert_eq!(rows, lines(0..=5), "after scrolling by {distance}");
+        }
+    }
+}
