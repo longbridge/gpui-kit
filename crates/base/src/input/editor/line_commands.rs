@@ -92,11 +92,13 @@ impl InputBaseState<EditorMode> {
             // attached to the moved text goes with it.
             let line_break = line_break_after(&self.text, upper.end - 1);
             if down {
+                // Both are at one offset when a blank line moves. The removal
+                // comes first, or it would take the line that is added there.
+                let end = content_end(&self.text, upper.end - 1);
+                edits.push((end..content_end(&self.text, lower.end - 1), String::new()));
                 let start = self.text.line_start_offset(upper.start);
                 let below = rows_text(&self.text, &lower);
                 edits.push((start..start, below + &line_break));
-                let end = content_end(&self.text, upper.end - 1);
-                edits.push((end..content_end(&self.text, lower.end - 1), String::new()));
             } else {
                 let start = self.text.line_start_offset(upper.start);
                 let above = rows_text(&self.text, &upper);
@@ -560,6 +562,16 @@ mod tests {
         check(MoveDown, "a|\n", "\na|");
         check(MoveUp, "a\r\nb|\r\nc", "b|\r\na\r\nc");
         check(MoveDown, "a|\r\nb", "b\r\na|");
+        // A blank line moves too, and lines move past one.
+        check(MoveDown, "a\n|\nbcd\ne", "a\nbcd\n|\ne");
+        check(MoveDown, "a\r\n|\r\nbcd\r\ne", "a\r\nbcd\r\n|\r\ne");
+        check(MoveDown, "|\na", "a\n|");
+        check(MoveDown, "«\n»a\nb", "a\n«\n»b");
+        check(MoveDown, "a|\n\nb", "\na|\nb");
+        check(MoveUp, "a\n|\nb", "|\na\nb");
+        check(MoveUp, "a\r\n|\r\nb", "|\r\na\r\nb");
+        check(MoveUp, "a\n|", "|\na");
+        check(MoveUp, "\na|\nb", "a|\n\nb");
         // The lines of a selection move together.
         check(MoveUp, "a\nb«b\nc»c\nd", "b«b\nc»c\na\nd");
         check(MoveDown, "b«b\nc»c\nd\ne", "d\nb«b\nc»c\ne");
@@ -576,6 +588,7 @@ mod tests {
 
         check(MoveUp, "a\nb|\nc\nd|\ne", "b|\na\nd|\nc\ne");
         check(MoveDown, "a|\nb\nc|\nd", "b\na|\nd\nc|");
+        check(MoveDown, "|\nb\n|\nd", "b\n|\nd\n|");
         // Lines next to each other keep their order.
         check(MoveUp, "a\nb|\nc|", "b|\nc|\na");
         check(MoveDown, "a|\n|b|\nc", "c\na|\n|b|");
