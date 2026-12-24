@@ -13531,6 +13531,33 @@ mod tests {
 
     /// fold_all, fold_at_level and unfold_all change only the folded set; the
     /// candidates stay. A level counts the candidates that contain a range.
+    /// The next edit clamps the rows to the limits, which panics when the
+    /// maximum is below the minimum.
+    #[gpui::test]
+    fn test_auto_grow_accepts_a_maximum_below_the_minimum(cx: &mut TestAppContext) {
+        fn rows_after_typing(view: &InputView<TextareaMode>, cx: &mut TestAppContext) -> usize {
+            view.window_handle
+                .update(cx, |_, window, cx| {
+                    view.input.update(cx, |state, cx| {
+                        state.replace_text_in_range(None, "a", window, cx);
+                        state.mode.rows()
+                    })
+                })
+                .unwrap()
+        }
+
+        let view = InputView::build_textarea(cx, |state| state.auto_grow(3, 2));
+        assert_eq!(rows_after_typing(&view, cx), 3);
+
+        view.input
+            .update(cx, |state, cx| state.set_auto_grow(3, 6, cx));
+        view.input.update(cx, |state, cx| state.set_rows(2, cx));
+        assert_eq!(rows_after_typing(&view, cx), 2);
+
+        let view = InputView::build_textarea(cx, |state| state.auto_grow(3, 6).rows(2));
+        assert_eq!(rows_after_typing(&view, cx), 2);
+    }
+
     #[gpui::test]
     fn test_fold_all_and_fold_at_level(cx: &mut TestAppContext) {
         use crate::input::FoldRange;
@@ -18103,7 +18130,7 @@ impl InputBaseState<crate::input::TextareaMode> {
     }
 
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {
-        self.mode = LayoutMode::auto_grow(min_rows, max_rows.max(min_rows));
+        self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self.mode.update_auto_grow(&self.display_map);
         cx.notify();
     }
@@ -18121,11 +18148,12 @@ impl InputBaseState<crate::input::TextareaMode> {
                 *r = rows
             }
             LayoutMode::AutoGrow {
+                min_rows: min_r,
                 max_rows: max_r,
                 rows: r,
-                ..
             } => {
                 *r = rows;
+                *min_r = rows.min(*min_r);
                 *max_r = rows;
             }
         }
@@ -18138,10 +18166,11 @@ impl InputBaseState<crate::input::TextareaMode> {
             | LayoutMode::CodeEditor { rows: value, .. } => *value = rows,
             LayoutMode::AutoGrow {
                 rows: value,
+                min_rows,
                 max_rows,
-                ..
             } => {
                 *value = rows;
+                *min_rows = rows.min(*min_rows);
                 *max_rows = rows;
             }
         }

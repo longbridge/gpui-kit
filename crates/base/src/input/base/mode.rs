@@ -95,12 +95,13 @@ impl LayoutMode {
         }
     }
 
-    /// Create an auto grow input mode with given min and max rows.
+    /// Create an auto grow input mode with given min and max rows. A maximum
+    /// below the minimum is raised to it.
     pub(super) fn auto_grow(min_rows: usize, max_rows: usize) -> Self {
         LayoutMode::AutoGrow {
             rows: min_rows,
             min_rows,
-            max_rows,
+            max_rows: max_rows.max(min_rows),
         }
     }
 
