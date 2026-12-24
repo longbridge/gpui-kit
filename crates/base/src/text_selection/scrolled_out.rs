@@ -76,11 +76,14 @@ pub(super) struct SpanEnd {
     /// Where the participant it is in shows, or left the view.
     place: Bounds<Pixels>,
     viewport: Bounds<Pixels>,
+    /// Whether it is in blank space, and only counted to that participant.
+    is_blank: bool,
 }
 
 impl SpanEnd {
     pub(super) fn new(
         id: EntityId,
+        endpoint: &SelectionEndpoint,
         point: Point<Pixels>,
         participant: &ParticipantRegistration,
     ) -> Self {
@@ -95,6 +98,7 @@ impl SpanEnd {
                 participant.bounds().intersect(&viewport)
             },
             viewport,
+            is_blank: !endpoint.inside,
         }
     }
 
@@ -104,6 +108,9 @@ impl SpanEnd {
     /// Between the rows of one list, or beside it, that is as far as they are
     /// apart now. Text above or below the list, as a header, does not scroll
     /// with it: the row may have moved past, yet comes after it.
+    ///
+    /// An end in blank space is just where it is, as if the list drew all of its
+    /// rows. The text it counts to may be a header, however far down it is.
     fn seen_from(
         &self,
         id: EntityId,
@@ -114,7 +121,7 @@ impl SpanEnd {
         let list = scrolled_out.viewport;
         let is_beside = self.place.top() < list.bottom() - EDGE_TOLERANCE
             && list.top() < self.place.bottom() - EDGE_TOLERANCE;
-        if self.id == id || self.viewport == list || is_beside {
+        if self.id == id || self.viewport == list || self.is_blank || is_beside {
             return self.point - scrolled_out.offset;
         }
         let bounds = participant.registration.bounds;
@@ -627,8 +634,15 @@ impl WindowSelectionState {
             Ordering::Equal => false,
         };
         if passed {
-            for (owner, end) in [(anchor_owner, &mut anchor), (cursor_owner, &mut cursor)] {
-                if let Some(scrolled_out) = owner.scrolled_out {
+            let in_text =
+                |end: &Option<SelectionEndpoint>| end.as_ref().is_some_and(|end| end.inside);
+            for (owner, end, other) in [
+                (anchor_owner, &mut anchor, &self.cursor),
+                (cursor_owner, &mut cursor, &self.anchor),
+            ] {
+                if let Some(scrolled_out) = owner.scrolled_out
+                    && in_text(other)
+                {
                     let viewport = scrolled_out.viewport;
                     end.y = end.y.clamp(viewport.top(), viewport.bottom());
                 }

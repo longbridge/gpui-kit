@@ -1161,7 +1161,7 @@ fn rows_of_a_group_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
             move || {
                 list(rows.clone(), move |ix, _, _| {
                     div()
-                        .id(("group", (ix + 4) / 5))
+                        .id(("group", ix.div_ceil(5)))
                         .h(ROW_HEIGHT)
                         .child(text(kind, ("row", ix), row_text(ix)))
                         .into_any_element()
@@ -1279,76 +1279,81 @@ fn a_selection_from_a_pane_above_keeps_its_rows(cx: &mut TestAppContext) {
     }
 }
 
-/// A drag that ends in the space below a long message, whose first lines are
-/// already out of view above a title.
+/// A drag that ends in a blank space of a list may end in the text before it, a
+/// title over the list. The list then selects what it would if it drew all of
+/// its rows, whatever that is after a scroll.
 #[gpui_kit::test]
-fn a_message_above_the_end_of_the_selection_stays_out_of_it(cx: &mut TestAppContext) {
-    for kind in [RowText::Markdown, RowText::Plain] {
-        for down in [false, true] {
-            let state = ListState::new(30, ListAlignment::Top, px(60.));
-            let mut chat =
-                Fixture::page(
-                    move || {
-                        let message = move |ix: usize| {
-                            let (height, body) = match ix {
-                                1 => (px(300.), ["Long"; 5].join("\n\n")),
-                                _ => (px(60.), format!("Message {ix}")),
-                            };
-                            div()
-                                .h(height)
-                                .w_full()
-                                .child(text(kind, ("message", ix), body))
-                                .into_any_element()
-                        };
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .child(div().h(ROW_HEIGHT).flex_none().child(text(
-                                kind,
-                                "title",
-                                "Title".into(),
-                            )))
-                            .child(div().flex_1().min_h_0().child(
-                                list(state.clone(), move |ix, _, _| message(ix)).size_full(),
-                            ))
-                            .into_any_element()
-                    },
-                    cx,
-                );
-            chat.scroll(120.);
-            // Message 1 shows down to 280 px, its text ending well before.
-            let (blank, message_3) = (point(px(400.), px(260.)), point(px(1.), px(350.)));
-            let (from, to) = match down {
-                true => (blank, message_3),
-                false => (message_3, blank),
-            };
-            chat.press(from);
-            chat.move_to(to);
-            chat.release(to);
-            let (selected, highlights) = (chat.copy(), chat.highlights());
-            assert_eq!(selected.trim(), "Message 2");
-            for distance in [60., 60., 60., 60., 60., 400., -400., -300.] {
-                chat.scroll(distance);
-                assert_eq!(chat.copy(), selected, "after scrolling by {distance}");
-            }
-            assert_eq!(chat.highlights(), highlights);
-        }
+fn a_selection_ending_in_a_blank_space_is_that_of_a_plain_container(cx: &mut TestAppContext) {
+    /// Rows with a space above their text.
+    fn padded(kind: RowText, ix: usize) -> AnyElement {
+        div()
+            .h(px(60.))
+            .w_full()
+            .flex_none()
+            .pt(px(20.))
+            .child(text(kind, ("row", ix), row_text(ix)))
+            .into_any_element()
     }
-}
 
-/// A drag from the space above the first text in view of a list, with a title
-/// over the list that is nearer upwards.
-#[gpui_kit::test]
-fn a_selection_from_the_space_above_a_row_starts_at_that_row(cx: &mut TestAppContext) {
-    for kind in [RowText::Markdown, RowText::Plain] {
-        let mut list = Fixture::page(
+    /// Messages, one of them long, which ends well before its row does.
+    fn message(kind: RowText, ix: usize) -> AnyElement {
+        let (height, body) = match ix {
+            1 => (px(300.), ["Long"; 5].join("\n\n")),
+            _ => (px(60.), row_text(ix)),
+        };
+        div()
+            .h(height)
+            .w_full()
+            .flex_none()
+            .child(text(kind, ("row", ix), body))
+            .into_any_element()
+    }
+
+    /// Cards that clip their text, with a space around each.
+    fn card(kind: RowText, ix: usize) -> AnyElement {
+        div()
+            .h(px(70.))
+            .w_full()
+            .flex_none()
+            .p(px(5.))
+            .child(
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(text(kind, ("row", ix), row_text(ix))),
+            )
+            .into_any_element()
+    }
+
+    /// Rows of which every other one clips its text.
+    fn mixed(kind: RowText, ix: usize) -> AnyElement {
+        div()
+            .h(px(60.))
+            .w_full()
+            .flex_none()
+            .when(ix % 2 == 1, |this| this.overflow_hidden())
+            .child(text(kind, ("row", ix), row_text(ix)))
+            .into_any_element()
+    }
+
+    type Row = fn(RowText, usize) -> AnyElement;
+    let page = |row: Row, kind: RowText, draws_all: bool, cx: &mut TestAppContext| {
+        let state = ListState::new(40, ListAlignment::Top, px(60.));
+        Fixture::page(
             move || {
-                let row = move |ix: usize| {
+                let rows = if draws_all {
                     div()
-                        .h(px(60.))
-                        .pt(px(20.))
-                        .child(text(kind, ("row", ix), row_text(ix)))
+                        .id("all-rows")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children((0..40).map(|ix| row(kind, ix)))
+                        .into_any_element()
+                } else {
+                    list(state.clone(), move |ix, _, _| row(kind, ix))
+                        .size_full()
+                        .into_any_element()
                 };
                 div()
                     .size_full()
@@ -1359,98 +1364,57 @@ fn a_selection_from_the_space_above_a_row_starts_at_that_row(cx: &mut TestAppCon
                         "title",
                         "Title".into(),
                     )))
-                    .child(
-                        uniform_list("rows", 200, move |range, _, _| {
-                            range.map(row).collect::<Vec<_>>()
-                        })
-                        .flex_1()
-                        .w_full(),
-                    )
+                    .child(div().flex_1().min_h_0().child(rows))
                     .into_any_element()
             },
             cx,
-        );
-        list.scroll(120.);
-        // Row 2 is on top, its text from 60 px on, up to before row 5.
-        let (from, to) = (point(px(1.), px(50.)), point(px(1.), px(245.)));
-        list.press(from);
-        list.move_to(to);
-        list.release(to);
-        assert_eq!(list.copy(), lines(2..=4));
-        let highlights = list.highlights();
-        for distance in [-30., 30., -120., 120., 100., 400., -400., -100.] {
-            list.scroll(distance);
-            assert_eq!(list.copy(), lines(2..=4), "after scrolling by {distance}");
-        }
-        assert_eq!(list.highlights(), highlights);
-    }
-}
+        )
+    };
 
-/// A drag that ends on a picture that fills the view of a scroll area, between
-/// a title and a footer that do not scroll.
-#[gpui_kit::test]
-fn a_selection_ending_on_a_picture_scrolls_along(cx: &mut TestAppContext) {
+    // How far the list is scrolled, and where the blank space and the text at
+    // the other end are in the window.
+    let layouts: [(&str, Row, f32, f32, f32); 6] = [
+        ("padded", padded, 120., 50., 245.),
+        ("messages", message, 120., 260., 350.),
+        ("cards", card, 410., 45., 270.),
+        ("cards", card, 415., 42., 265.),
+        ("cards", card, 350., 43., 270.),
+        // Below the title, over the list.
+        ("mixed", mixed, 120., 36., 225.),
+    ];
     for kind in [RowText::Markdown, RowText::Plain] {
-        for title in [false, true] {
-            let mut page = Fixture::page(
-                move || {
-                    let line = |ix: usize| {
-                        div().h(ROW_HEIGHT).flex_none().child(text(
-                            kind,
-                            ("line", ix),
-                            row_text(ix),
-                        ))
-                    };
-                    let bar = |name: &'static str| {
-                        div()
-                            .h(ROW_HEIGHT)
-                            .flex_none()
-                            .child(text(kind, name, name.into()))
-                    };
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .when(title, |this| this.child(bar("Title")))
-                        .child(
-                            div()
-                                .id("article")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .children((0..2).map(line))
-                                .child(div().h(px(600.)).flex_none())
-                                .children((2..20).map(line)),
-                        )
-                        .child(bar("Footer"))
-                        .into_any_element()
-                },
-                cx,
-            );
-            // From before line 1 on to the picture.
-            page.press(point(px(1.), px(if title { 85. } else { 45. })));
-            page.scroll(180.);
-            let end = point(px(300.), px(200.));
-            page.move_to(end);
-            page.release(end);
-            assert_eq!(page.copy(), lines(1..=1));
-            for distance in [300., -300., -180.] {
-                page.scroll(distance);
-                assert_eq!(page.copy(), lines(1..=1), "after scrolling by {distance}");
-            }
-
-            // From the picture on to before line 4.
-            page.scroll(180.);
-            page.press(end);
-            page.scroll(420.);
-            let end = point(px(1.), px(if title { 205. } else { 165. }));
-            page.move_to(end);
-            page.release(end);
-            for distance in [0., 100., -520., 420.] {
-                page.scroll(distance);
-                assert_eq!(page.copy(), lines(2..=3), "after scrolling by {distance}");
+        for (name, row, scrolled, blank, last) in layouts {
+            for down in [false, true] {
+                for wheel_in_drag in [false, true] {
+                    let copies = [false, true].map(|draws_all| {
+                        let mut page = page(row, kind, draws_all, cx);
+                        page.scroll(scrolled);
+                        let blank = point(px(400.), px(blank));
+                        let (from, to) = match down {
+                            true => (blank, point(px(6.), px(last))),
+                            false => (point(px(6.), px(last)), blank),
+                        };
+                        page.press(from);
+                        page.move_to(to);
+                        if wheel_in_drag {
+                            page.scroll(-90.);
+                            page.scroll(90.);
+                        }
+                        page.release(to);
+                        let mut copies = vec![page.copy()];
+                        for distance in [30., 30., 200., 300., -300., -200., -260., 200.] {
+                            page.scroll(distance);
+                            copies.push(page.copy());
+                        }
+                        copies
+                    });
+                    let [in_list, in_container] = copies;
+                    assert!(in_list.iter().any(|copy| copy != COPY_SENTINEL));
+                    assert_eq!(
+                        in_list, in_container,
+                        "{name} scrolled by {scrolled}, down: {down}, wheel: {wheel_in_drag}"
+                    );
+                }
             }
         }
     }
