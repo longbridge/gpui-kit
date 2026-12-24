@@ -134,8 +134,9 @@ pub use line_decorations::{LineDecoration, LineDecorationCollection, LineDecorat
 pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
-    DocumentColorProvider, DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider,
-    InlayHintProvider, InputOverlayKind, Lsp, ShowDocumentHandler, SignatureHelpProvider,
+    DocumentColorProvider, DocumentHighlightProvider, DocumentRangeSemanticTokensProvider,
+    HoverPopoverState, HoverProvider, InlayHintProvider, InputOverlayKind, Lsp, RenameError,
+    RenameProvider, RenameSession, ShowDocumentHandler, SignatureHelpProvider,
     highlight_characters, highlight_contains, highlight_prefix,
 };
 pub use lsp_types::Position;

@@ -40,4 +40,4 @@ pub(crate) fn init(cx: &mut gpui::App) {
 /// Keep it to close that dialog later with [`crate::WindowExt::close_dialog_by_id`],
 /// even when other dialogs have been opened above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DialogId(pub(crate) usize);
+pub struct DialogId(pub(crate) gpui::WindowId, pub(crate) usize);

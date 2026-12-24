@@ -2,6 +2,7 @@ pub(crate) mod adapter;
 pub mod change;
 mod delegate;
 mod item;
+pub(crate) mod keyboard;
 pub mod state;
 mod vec;
 

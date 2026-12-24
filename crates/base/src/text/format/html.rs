@@ -650,6 +650,10 @@ fn parse_node(
             }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
+                let start = ordered
+                    .then(|| attr_value(attrs, local_name!("start")))
+                    .flatten()
+                    .and_then(|start| start.trim().parse().ok());
                 let mut before = vec![];
                 consume_paragraph(&mut before, paragraph);
                 let children = consume_children_nodes(node, paragraph, cx);
@@ -658,7 +662,7 @@ fn parse_node(
                     BlockNode::List {
                         children,
                         ordered,
-                        start: None,
+                        start,
                         span: None,
                     },
                 ))
@@ -1026,6 +1030,21 @@ mod tests {
             ("Before<blockquote>Quote</blockquote>", "Before\n\n> Quote"),
         ] {
             let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+    }
+
+    #[test]
+    fn test_an_ordered_list_counts_from_its_start_attribute() {
+        for (attributes, markdown) in [
+            (r#" start="3""#, "3. A\n4. B"),
+            (r#" start="0""#, "0. A\n1. B"),
+            // Without a number it can count from, the list starts at 1.
+            (r#" start="x""#, "1. A\n2. B"),
+            ("", "1. A\n2. B"),
+        ] {
+            let html = format!("<ol{attributes}><li>A</li><li>B</li></ol>");
+            let document = super::parse(&html, &mut NodeContext::default()).unwrap();
             assert_eq!(document.to_markdown(), markdown, "{html}");
         }
     }

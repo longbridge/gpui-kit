@@ -196,9 +196,10 @@ impl ParentElement for OtpInput {
 impl RenderOnce for OtpInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state;
+        let focus_handle = state.read(cx).focus_handle.clone();
         div()
             .id(("base-otp-input", state.entity_id()))
-            .track_focus(&state.read(cx).focus_handle)
+            .track_focus(&focus_handle.tab_stop(!self.disabled))
             .when(!self.disabled, |this| {
                 this.on_key_down(window.listener_for(&state, OtpState::on_key_down))
             })
@@ -209,7 +210,7 @@ impl RenderOnce for OtpInput {
 
 #[cfg(test)]
 mod tests {
-    use super::OtpState;
+    use super::*;
 
     #[test]
     fn keyboard_editing_backspaces_and_stops_at_length() {
@@ -233,5 +234,47 @@ mod tests {
         let value: gpui::SharedString = "token-over-length".into();
         assert_eq!(value.as_ref(), "token-over-length");
         assert_eq!(OtpState::edit_value("token", "x", None, 2), None);
+    }
+
+    struct Fields {
+        otp: Entity<OtpState>,
+        disabled: bool,
+        next: FocusHandle,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(OtpInput::new(&self.otp).disabled(self.disabled))
+                .child(div().track_focus(&self.next))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_input_unless_it_is_disabled(cx: &mut gpui::TestAppContext) {
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            otp: cx.new(|cx| OtpState::new(6, window, cx)),
+            disabled: false,
+            next: cx.focus_handle().tab_stop(true),
+        });
+        let focus_next = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.blur(cx);
+                window.focus_next(cx);
+                let fields = fields.read(cx);
+                (
+                    fields.otp.focus_handle(cx).is_focused(window),
+                    fields.next.is_focused(window),
+                )
+            })
+        };
+        assert_eq!(focus_next(cx), (true, false));
+
+        fields.update(cx, |fields, cx| {
+            fields.disabled = true;
+            cx.notify();
+        });
+        assert_eq!(focus_next(cx), (false, true));
     }
 }
