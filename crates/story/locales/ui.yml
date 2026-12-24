@@ -1,4 +1,20 @@
 _version: 2
+date_picker:
+  date:
+    en: "%{month} %{day}, %{year}"
+    zh-CN: "%{year}年%{month}月%{day}日"
+    zh-HK: "%{year}年%{month}月%{day}日"
+    fr: "%{day} %{month} %{year}"
+  same_month:
+    en: "%{month} %{start} to %{end}, %{year}"
+    zh-CN: "%{year}年%{month}月%{start}日至%{end}日"
+    zh-HK: "%{year}年%{month}月%{start}日至%{end}日"
+    fr: "Du %{start} au %{end} %{month} %{year}"
+  range:
+    en: "%{start} to %{end}"
+    zh-CN: "%{start}至%{end}"
+    zh-HK: "%{start}至%{end}"
+    fr: "Du %{start} au %{end}"
 gpui_component:
   Calendar:
     week.0:

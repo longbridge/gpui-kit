@@ -578,6 +578,13 @@ mod tests {
                 0..3,
                 "re-invoking search must select the query again"
             );
+
+            // A query cleared from code clears the field, which must not put the
+            // old one back.
+            state.update(cx, |state, cx| state.set_search_query("", true, cx));
+            host.sync(&state, window, cx);
+            assert_eq!(search_input.read(cx).value(), "");
+            assert_eq!(state.read(cx).search_session().query, "");
         });
     }
 

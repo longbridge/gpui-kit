@@ -1,11 +1,12 @@
 //! Styled editor workflows driven through the production window and native events.
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::{
     App, AppContext, Background, ClipboardItem, Context, Entity, InputEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, TestAppContext, Window,
     WindowHandle,
     component::{
-        ActiveTheme,
+        ActiveTheme as _,
         input::{Editor, EditorState, FoldRange},
     },
     div, point,
@@ -1217,6 +1218,163 @@ fn search_whole_word_replace_all_uses_only_filtered_matches(cx: &mut TestAppCont
         window.within("search-panel").click("replace-all", cx);
         assert_eq!(state.read(cx).value(), "fox catalog fox cat_2 fox");
         assert!(state.read(cx).search_session().matcher.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_regex_key_keeps_the_field_focused_while_a_pattern_is_typed(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "a.b axb a.b");
+    // The field is the bordered box around the toggle that leaves out the
+    // buttons beside it.
+    let field_is_invalid = |window: &mut Window, cx: &App| {
+        let scale = window.scale_factor();
+        let panel = window.within("search-panel");
+        let toggle = panel.find("regex").bounds().scale(scale);
+        let next = panel.find("next").bounds().scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == cx.theme().danger
+                && quad.bounds.contains(&toggle.origin)
+                && !quad.bounds.contains(&next.origin)
+        })
+    };
+    let says = |window: &Window, status: &str| {
+        texts(window)
+            .iter()
+            .any(|text| text.path().contains(&"search-panel".into()) && text.text() == status)
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    // What is typed, the counter it leaves, and whether it is a pattern.
+    for (typed, status, invalid) in [
+        ("a.b", "1/2", false),
+        ("[", "Invalid", true),
+        ("[z]", "0/0", false),
+        ("a.b", "1/3", false),
+    ] {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("secondary-a", cx);
+            window.input(typed, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(state.read(cx).search_session().query, typed);
+            assert!(says(window, status), "{typed}");
+            assert_eq!(field_is_invalid(window, cx), invalid, "{typed}");
+            if !state.read(cx).search_session().is_regex() {
+                window.press(platform_shortcut("cmd-alt-r", "alt-r"), cx);
+                assert!(state.read(cx).search_session().is_regex());
+            }
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.within("search-panel").click("next", cx);
+        assert_eq!(state.read(cx).search_session().matcher.current(), Some(1));
+
+        // The button changes the same option, and follows the application.
+        window.within("search-panel").click("regex", cx);
+        for regex in [false, true] {
+            state.update(cx, |state, cx| {
+                assert!(!state.search_session().is_regex());
+                state.set_search_regex(regex, cx);
+            });
+            window.render_frame(cx);
+            let button = window.within("search-panel").find("regex");
+            assert_eq!(button.checked(), Some(regex));
+        }
+        assert_eq!(state.read(cx).value(), "a.b axb a.b");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_regex_panel_keeps_a_pattern_of_several_lines(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "foo foobar foobar");
+    let pattern = "(?x)foo # comment\nbar";
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        state.update(cx, |state, cx| {
+            state.set_search_regex(true, cx);
+            state.set_search_query(pattern, true, cx);
+            state.next_search_match(cx);
+        });
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).search_session().query, pattern);
+        window.press("tab", cx);
+        window.input("-", cx);
+        window.within("search-panel").click("replace-one", cx);
+        assert_eq!(state.read(cx).value(), "foo foobar -");
+
+        // Without its line break, the comment would hide what is not valid.
+        state.update(cx, |state, cx| {
+            state.set_search_query("(?x)foo # comment\n[", true, cx);
+        });
+        window.render_frame(cx);
+        assert!(state.read(cx).search_session().matcher.is_invalid());
+        for button in ["prev", "next", "replace-one", "replace-all"] {
+            let button = window.within("search-panel").find(button);
+            assert_eq!(button.disabled(), Some(true));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_panel_finds_a_selection_of_several_lines_until_its_field_is_edited(
+    cx: &mut TestAppContext,
+) {
+    let (handle, state) = editor(cx, "plaintext", "a\n\tb ab");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| state.set_selected_range(0..4, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let matcher = &state.read(cx).search_session().matcher;
+        assert_eq!(matcher.matched_ranges().as_ref(), &[0..4]);
+        // The one-line field already shows this text.
+        window.input("ab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, _, cx| {
+        let matcher = &state.read(cx).search_session().matcher;
+        assert_eq!(matcher.matched_ranges().as_ref(), &[5..7]);
+    })
+    .unwrap();
+
+    // The field would look empty with a line break and a tab alone.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("escape", cx);
+        state.update(cx, |state, cx| state.set_selected_range(1..3, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let session = state.read(cx).search_session();
+        assert!(session.open);
+        assert_eq!(session.query, "");
+        assert!(session.matcher.matched_ranges().is_empty());
     })
     .unwrap();
 }

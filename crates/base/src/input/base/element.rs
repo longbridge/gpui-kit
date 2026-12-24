@@ -1860,6 +1860,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 offset = end;
                 y += last_layout.line_height;
             }
+            if let Some((ghost_row, ghost_height)) = last_layout.ghost_lines
+                && last_layout.visible_buffer_lines.get(ix) == Some(&ghost_row)
+            {
+                y += ghost_height;
+            }
             y += spacer_below;
         }
         (!corners.is_empty()).then_some(corners)
@@ -5449,14 +5454,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 // After the cursor row, paint ghost lines (which shifts subsequent content down)
                 if has_ghost_lines && Some(row) == prepaint.current_row {
                     let mut ghost_y = line_y + height;
+                    let view = window.content_mask().bounds;
 
                     for ghost_line in ghost_lines {
                         let ghost_p = point(text_x, ghost_y);
 
-                        // Paint semi-transparent background for ghost line
+                        // Paint background for ghost line. It is as wide as the view,
+                        // however far the text is scrolled, because a mark that goes from
+                        // the line above to the one below passes behind it.
                         let ghost_bounds = Bounds::new(
-                            ghost_p,
-                            size(prepaint.last_layout.text_width, line_height),
+                            point(view.origin.x, ghost_y),
+                            size(view.size.width, line_height),
                         );
                         window.paint_quad(fill(ghost_bounds, editor_background));
 
@@ -6659,6 +6667,17 @@ mod tests {
                 assert_eq!(bounds.size, before[row].size);
             }
 
+            // Selections, search matches and range decorations take these corners.
+            for (row, range) in [(0, 0..3), (1, 4..7), (2, 8..13), (3, 14..18)] {
+                let corners =
+                    TextElement::<EditorMode>::layout_range_corners(&range, &layout).unwrap();
+                assert_eq!(
+                    bounds.origin.y + corners[0].top_left.y,
+                    editor.read(cx).row_bounds(row).unwrap().origin.y,
+                    "row {row}"
+                );
+            }
+
             let decorations = TextElement::new(editor.clone()).layout_line_decorations(
                 input_bounds.origin.x,
                 &bounds,
@@ -6774,6 +6793,53 @@ mod tests {
             assert!(state.set_folded(0, true, cx));
         });
         assert_eq!(bracket_outlines(&editor, &mut cx), open[..1]);
+    }
+
+    #[gpui::test]
+    fn the_lines_of_an_inline_completion_cover_the_view_when_scrolled(cx: &mut TestAppContext) {
+        let line = "wide ".repeat(40);
+        let (editor, window) = decoration_editor(cx, &format!("{line}\n{line}"), false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_editor_style(crate::input::InputEditorStyle {
+                    background: gpui::red(),
+                    editor_gutter_background: Some(gpui::black()),
+                    ..Default::default()
+                });
+                state.focus(window, cx);
+                state.extras.inline_completion.item = Some(lsp_types::InlineCompletionItem {
+                    insert_text: "\nghost\nghost".into(),
+                    filter_text: None,
+                    range: None,
+                    command: None,
+                    insert_text_format: None,
+                });
+                state.set_scroll_offset(point(px(-40.), px(0.)), cx);
+            });
+            window.draw(cx).clear(cx);
+
+            let state = editor.read(cx);
+            assert_eq!(state.scroll_offset().x, px(-40.));
+            let red = gpui::Background::from(gpui::red());
+            let rows = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == red)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 2, "one for each line below the caret");
+            for row in rows {
+                // A quad snaps to the nearest pixel, and the mask to the one outside.
+                let mask = row.content_mask.bounds;
+                let pixel = gpui::ScaledPixels::from(1.);
+                assert!(
+                    row.bounds.left() <= mask.left() + pixel
+                        && row.bounds.right() >= mask.right() - pixel,
+                    "{:?} leaves a part of {mask:?}",
+                    row.bounds
+                );
+            }
+        });
     }
 
     #[gpui::test]

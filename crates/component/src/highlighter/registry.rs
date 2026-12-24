@@ -13,6 +13,7 @@ use std::{
 
 use anyhow::Result;
 
+use super::highlighter::CompiledHighlightQuery;
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
 pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
@@ -534,10 +535,19 @@ impl gpui_base::input::HighlightStyleResolver for HighlightTheme {
 pub type LanguageParserFactory =
     Arc<dyn Fn() -> Result<(tree_sitter::Parser, tree_sitter::Language)> + Send + Sync>;
 
+/// A language's compiled highlight query, `None` if it does not compile.
+struct CachedHighlightQuery {
+    /// [`LanguageRegistry::generation`] from before the query was compiled.
+    generation: u64,
+    query: Option<Arc<CompiledHighlightQuery>>,
+}
+
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
     languages: Mutex<HashMap<SharedString, GrammarConfig>>,
     parser_factories: Mutex<HashMap<SharedString, LanguageParserFactory>>,
+    /// Highlight queries of injected languages; see [`Self::highlight_query`].
+    highlight_queries: Mutex<HashMap<SharedString, CachedHighlightQuery>>,
     /// Bumped by every registration; see [`Self::generation`].
     generation: AtomicU64,
 }
@@ -551,6 +561,7 @@ impl LanguageRegistry {
                     .collect(),
             ),
             parser_factories: Mutex::new(HashMap::new()),
+            highlight_queries: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
         }
     }
@@ -581,7 +592,7 @@ impl LanguageRegistry {
             .lock()
             .unwrap()
             .insert(lang.to_string().into(), config.clone());
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Registers a parser factory for a dynamically loaded language.
@@ -593,14 +604,14 @@ impl LanguageRegistry {
             .lock()
             .unwrap()
             .insert(lang.to_string().into(), factory);
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// A counter that changes whenever a language or parser factory is
     /// registered, so caches of highlighted output can tell when a language
     /// they could not resolve before may now resolve.
     pub(crate) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Returns a fresh parser and grammar for `name`, preferring a registered
@@ -652,6 +663,49 @@ impl LanguageRegistry {
         Ok(self.parser(name)?.1)
     }
 
+    /// Returns the canonical name and compiled highlight query of `name`.
+    ///
+    /// Compiling takes milliseconds and cannot be interrupted, so the query is
+    /// kept until the next registration: a parse that runs out of time and is
+    /// retried on every keystroke must not compile it again.
+    pub(crate) fn highlight_query(
+        &self,
+        name: &str,
+    ) -> Option<(SharedString, Arc<CompiledHighlightQuery>)> {
+        // Read before the language, so a registration during the compile makes
+        // the cached query stale.
+        let generation = self.generation();
+        let config = self.language(name)?;
+        // Not `config.name`, which two registrations can share.
+        let key = self.editing_language_name(name);
+        if let Some(cached) = self.highlight_queries.lock().unwrap().get(&key)
+            && cached.generation == generation
+        {
+            return Some((config.name, cached.query.clone()?));
+        }
+
+        // Compiled without the lock, since a parser factory may re-enter the registry.
+        let grammar = self.grammar(name).ok()?;
+        let query = tree_sitter::Query::new(&grammar, &config.highlights)
+            .inspect_err(|error| {
+                tracing::error!(
+                    "failed to build injection query for {:?}: {:?}",
+                    config.name,
+                    error
+                );
+            })
+            .ok()
+            .map(|query| Arc::new(CompiledHighlightQuery::new(query)));
+        self.highlight_queries.lock().unwrap().insert(
+            key,
+            CachedHighlightQuery {
+                generation,
+                query: query.clone(),
+            },
+        );
+        Some((config.name, query?))
+    }
+
     pub(crate) fn editing_language_name(&self, name: &str) -> SharedString {
         self.languages
             .lock()
@@ -685,6 +739,7 @@ mod tests {
         let registry = super::LanguageRegistry {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
+            highlight_queries: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
         };
         registry.register("json", &GrammarConfig::plain("canonical"));
@@ -709,6 +764,7 @@ mod tests {
         let registry = super::LanguageRegistry {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
+            highlight_queries: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
         };
         registry.register("typescript", &GrammarConfig::plain("typescript"));
@@ -765,6 +821,37 @@ mod tests {
             assert!(registry.language("javascript").is_none());
             assert!(registry.language("js").is_none());
         }
+    }
+
+    #[test]
+    fn highlight_query_is_compiled_once_until_a_registration() {
+        use std::sync::Arc;
+
+        // Not the singleton, which other tests register languages in.
+        let registry = super::LanguageRegistry::with_default_languages();
+        let (name, first) = registry.highlight_query("json").unwrap();
+        assert_eq!(name, "json");
+        let (name, alias) = registry.highlight_query("jsonc").unwrap();
+        assert_eq!(name, "json");
+        assert!(Arc::ptr_eq(&first, &alias));
+
+        let json = |highlights| {
+            GrammarConfig::new(
+                "json",
+                tree_sitter_json::LANGUAGE.into(),
+                vec![],
+                highlights,
+                "",
+                "",
+            )
+        };
+        registry.register("json", &json("(string) @string"));
+        let (_, replaced) = registry.highlight_query("json").unwrap();
+        assert!(!Arc::ptr_eq(&first, &replaced));
+
+        registry.register("json", &json("(not_a_node) @string"));
+        assert!(registry.highlight_query("json").is_none());
+        assert!(registry.highlight_query("json").is_none());
     }
 
     #[test]

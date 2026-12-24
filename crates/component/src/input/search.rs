@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use gpui::{
     App, AppContext as _, Context, Empty, Entity, FocusHandle, Focusable, Half,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled, Subscription,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Styled,
+    Subscription, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -30,8 +30,23 @@ actions!(
         ReplaceNext,
         /// Replace every search match, as the search panel's Replace All button does.
         ReplaceAll,
+        /// Treat the search query as a regular expression or as literal text,
+        /// as the search panel's toggle does.
+        ToggleSearchRegex,
     ]
 );
+
+pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        if cx.platform_info().is_mac() {
+            "cmd-alt-r"
+        } else {
+            "alt-r"
+        },
+        ToggleSearchRegex,
+        Some(CONTEXT),
+    )]);
+}
 
 #[cfg(test)]
 use gpui_base::input::SearchMatcher;
@@ -71,6 +86,9 @@ pub(super) struct SearchPanel<M: crate::input::overlay::OverlayMode> {
     editor: WeakEntity<InputBaseState<M>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
+    /// The query the search input was given, until the user edits it: the
+    /// input is one line and drops the line breaks and tabs.
+    given_query: Option<gpui::SharedString>,
     session: gpui_base::input::SearchSession,
     input_width: Pixels,
 
@@ -86,9 +104,11 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         self.session = session.clone();
     }
 
-    /// The query the panel's search input currently holds.
+    /// The query the panel's search input stands for.
     pub(super) fn query(&self, cx: &App) -> gpui::SharedString {
-        self.search_input.read(cx).value()
+        self.given_query
+            .clone()
+            .unwrap_or_else(|| self.search_input.read(cx).value())
     }
 
     /// The panel's search input, so a test can assert what re-invoking search
@@ -119,6 +139,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                         // Handle search input changes
                         match ev {
                             InputEvent::Change => {
+                                this.given_query = None;
                                 this.update_search_query(None, cx);
                             }
                             _ => {}
@@ -130,6 +151,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                 editor: editor.downgrade(),
                 search_input,
                 replace_input,
+                given_query: None,
                 session: gpui_base::input::SearchSession::default(),
                 input_width: Pixels::ZERO,
                 _subscriptions,
@@ -153,19 +175,22 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                 .update(cx, |input, cx| input.focus(window, cx));
         }
 
+        let query = gpui::SharedString::from(selected_text.to_string());
         self.search_input.update(cx, |this, cx| {
-            if selected_text.len() > 0 {
-                this.set_value(selected_text.to_string(), window, cx);
-            }
+            this.set_value(query.clone(), window, cx);
             this.select_all(window, cx);
         });
+        // Of line breaks and tabs alone the input shows nothing, so nobody could
+        // see or clear that query.
+        let is_shown = self.search_input.read(cx).text().len() > 0;
+        self.given_query = is_shown.then_some(query);
 
         // The `set_value` does not emit `InputEvent::Change`, so update the query
-        // here to match the value of the search input.
+        // here to match the search input.
         self.update_search_query(visible_range_offset, cx);
     }
 
-    /// Update the matcher by the value of the search input.
+    /// Update the matcher by the query of the search input.
     ///
     /// The `visible_range_offset` is to select the nearest match of the visible range,
     /// it is passed in, because the editor may be borrowed by the caller.
@@ -174,30 +199,38 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         visible_range_offset: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) {
-        let query = self.search_input.read(cx).value();
-        let editor = self.editor.clone();
-        let _ = editor.update(cx, |state, cx| {
-            state.set_search_query(query.clone(), self.session.case_insensitive, cx);
-        });
-        if let Ok(session) = editor.read_with(cx, |state, _| state.search_session().clone()) {
-            self.session = session;
-        }
+        let query = self.query(cx);
+        let case_insensitive = self.session.case_insensitive;
+        self.change_search(
+            |state, cx| state.set_search_query(query, case_insensitive, cx),
+            cx,
+        );
         if let Some(visible_range_offset) = visible_range_offset {
             self.session
                 .matcher
                 .update_cursor_by_offset(visible_range_offset.start);
         }
-        cx.notify();
     }
 
-    /// Toggle whole-word matching in the editor and mirror its recomputed
-    /// session back into the panel.
     fn toggle_whole_word(&mut self, cx: &mut Context<Self>) {
         let whole_word = !self.session.is_whole_word();
+        self.change_search(|state, cx| state.set_search_whole_word(whole_word, cx), cx);
+    }
+
+    fn toggle_regex(&mut self, cx: &mut Context<Self>) {
+        let regex = !self.session.is_regex();
+        self.change_search(|state, cx| state.set_search_regex(regex, cx), cx);
+    }
+
+    /// Change the search of the editor and mirror its recomputed session back
+    /// into the panel.
+    fn change_search(
+        &mut self,
+        change: impl FnOnce(&mut InputBaseState<M>, &mut Context<InputBaseState<M>>),
+        cx: &mut Context<Self>,
+    ) {
         let editor = self.editor.clone();
-        let _ = editor.update(cx, |state, cx| {
-            state.set_search_whole_word(whole_word, cx);
-        });
+        let _ = editor.update(cx, change);
         if let Ok(session) = editor.read_with(cx, |state, _| state.search_session().clone()) {
             self.session = session;
         }
@@ -349,6 +382,12 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
         }
 
         let has_matches = !self.session.matcher.is_empty();
+        let invalid = self.session.matcher.is_invalid();
+        let status = if invalid {
+            t!("Input.Invalid").to_string()
+        } else {
+            self.session.matcher.label()
+        };
         let allow_replace = self.replaceable(cx);
         if !allow_replace {
             self.session.replace_mode = false;
@@ -364,6 +403,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
             .on_action(cx.listener(Self::on_action_tab))
             .on_action(cx.listener(Self::on_action_tab_prev))
             .on_action(cx.listener(Self::on_action_replace))
+            .on_action(cx.listener(|this, _: &ToggleSearchRegex, _, cx| this.toggle_regex(cx)))
             .font_family(cx.theme().font_family.clone())
             .items_center()
             .py_2()
@@ -416,11 +456,29 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.toggle_whole_word(cx);
                                                     })),
+                                            )
+                                            .child(
+                                                Button::new("regex")
+                                                    .selected(self.session.is_regex())
+                                                    .toggled(self.session.is_regex())
+                                                    .xsmall()
+                                                    .compact()
+                                                    .text()
+                                                    .icon(IconName::Regex)
+                                                    .tooltip_with_action(
+                                                        t!("Input.Regular Expression"),
+                                                        &ToggleSearchRegex,
+                                                        Some(CONTEXT),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_regex(cx);
+                                                    })),
                                             ),
                                     )
                                     .small()
                                     .w_full()
-                                    .shadow_none(),
+                                    .shadow_none()
+                                    .when(invalid, |this| this.border_color(cx.theme().danger)),
                             )
                             .on_prepaint({
                                 let view = cx.entity();
@@ -463,7 +521,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                             })),
                     )
                     .child(
-                        Label::new(self.session.matcher.label())
+                        Label::new(status)
                             .when(!has_matches, |this| {
                                 this.text_color(cx.theme().muted_foreground)
                             })

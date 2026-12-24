@@ -8,7 +8,8 @@ use gpui::{
 use gpui_base::TestTextExt as _;
 
 use super::{
-    Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide, DiffState, document::fixture,
+    Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide, DiffState, HeaderPlacement,
+    document::fixture,
 };
 
 #[gpui::test]
@@ -357,4 +358,33 @@ fn a_full_width_annotation_is_shown_once_in_split_mode(cx: &mut TestAppContext) 
         gpui_base::test_support::find_all(window, &[], &"card-content".into()).len()
     });
     assert_eq!(cards, 1);
+}
+
+#[gpui::test]
+fn a_header_after_a_collapsed_file_draws_no_top_border(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+
+    let files = DiffFile::parse(
+        "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n+new\n\
+         --- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )
+    .unwrap();
+    assert_eq!(files.len(), 2, "the patch describes two files");
+    let state = cx.new(|cx| DiffState::new(files.clone(), cx));
+    let after_collapsed = |cx: &mut TestAppContext, file| {
+        cx.read(|cx| HeaderPlacement::resolve(state.read(cx), &files, file).after_collapsed)
+    };
+
+    // An open file's rows separate its header from the next one.
+    assert!(!after_collapsed(cx, 1));
+
+    // A collapsed file's bottom border is the line above the next header.
+    state.update(cx, |state, cx| {
+        state.set_file_collapsed("one.txt", true, cx)
+    });
+    assert!(after_collapsed(cx, 1));
+    assert!(
+        !after_collapsed(cx, 0),
+        "the first header has nothing above"
+    );
 }
