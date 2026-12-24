@@ -28,18 +28,25 @@ pub trait RenameProvider {
     /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_rename>
     ///
     /// A language server answers with a `WorkspaceEdit`. Check its URI, its
-    /// version and the confirmations it asks for before returning the edits of
-    /// this document, and return an error if other files would have to change.
+    /// version and the confirmations it asks for, and return the edits of this
+    /// document. If the rename changes other files, apply those edits yourself
+    /// from the returned task, or return an error if you do not support them.
+    ///
+    /// Change the other files as the last step before the task returns, after
+    /// everything that can fail or wait. The task is dropped when the text or the
+    /// typed name changes and when the field closes, so one that awaits between
+    /// files can stop halfway. The two parts are not atomic: if the text or the
+    /// name changes or the field closes right then, or the returned edits are
+    /// refused, the other files have changed and this document has not. Undo in
+    /// this editor restores only this document.
     ///
     /// The caret ends after the new name, or after the whole replacement when
     /// an edit rewrites more than the name.
     ///
     /// Edits that overlap, or none of which touches the symbol, are refused as
     /// a whole. A refusal or an error is shown under the field, which stays
-    /// open to correct the name. The task is dropped when the text or the typed
-    /// name changes, and when the field closes. When `set_value` or an IME
-    /// that is still composing changes the name, the task goes on and its
-    /// answer is discarded.
+    /// open to correct the name. When `set_value` or an IME that is still
+    /// composing changes the name, the task goes on and its answer is discarded.
     fn rename(
         &self,
         text: &Rope,
@@ -377,11 +384,16 @@ impl InputBaseState<EditorMode> {
         edits: Vec<TextEdit>,
         symbol: &Range<usize>,
     ) -> Option<Vec<(Range<usize>, String)>> {
-        let mut edits = (edits.into_iter())
+        let edits = (edits.into_iter())
             .map(|edit| Some((self.rename_range(edit.range)?, edit.new_text)))
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>();
+        let Some(mut edits) = edits else {
+            tracing::warn!("refused a rename: an edit of the provider ends before it starts");
+            return None;
+        };
         edits.sort_by_key(|(range, _)| (range.start, range.end));
         if (edits.windows(2)).any(|pair| pair[0].0.end > pair[1].0.start) {
+            tracing::warn!("refused a rename: two edits of the provider overlap");
             return None;
         }
 
