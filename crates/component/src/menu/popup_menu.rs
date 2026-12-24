@@ -30,11 +30,16 @@ const CONTEXT: &str = "PopupMenu";
 /// measured before it gives up scrolling to the checked item.
 const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 
-/// Menus with more items than this scroll instead of growing past the window.
-///
-/// The height cap and the scroll container are only applied to scrollable
-/// menus, so this is the point at which a menu has to become one.
+/// Menus with more items than this are scrollable: at most half of the window
+/// high. Shorter ones scroll only where the window has no room for them.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
+
+/// The room kept between a submenu and the window's edges.
+const EDGE_PADDING: Pixels = px(4.);
+
+/// The room between a menu and the window's edges, above and below it: what
+/// the popovers that show menus keep, and the menu's border.
+const MARGIN_Y: Pixels = px(2. * (8. + 1.));
 
 /// The longest pause between two typed letters that keeps them in one prefix.
 /// After a longer pause, the next letter starts a new prefix.
@@ -563,14 +568,16 @@ impl PopupMenu {
         self
     }
 
-    /// Set max height of the popup menu, default is half of the window height,
-    /// at most 28.125rem (450px at the default 16px rem)
+    /// Set max height of the popup menu. By default it fits the window, and a
+    /// scrollable menu half of the window height, at most 28.125rem (450px at
+    /// the default 16px rem)
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
     }
 
-    /// Set the menu to be scrollable to show vertical scrollbar.
+    /// Set the menu to be scrollable: it scrolls past half of the window
+    /// height, as a menu of more than 20 items does.
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
@@ -1526,7 +1533,6 @@ impl PopupMenu {
         };
 
         let selected = self.selected_index == Some(ix);
-        const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Rems = rems(0.5);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
@@ -1877,10 +1883,8 @@ fn danger_text_color(danger: bool, disabled: bool, theme: &crate::Theme) -> Opti
 impl Render for PopupMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Menus assembled item by item (a dropdown's, say) never pass through
-        // `with_menu_items`, so they stayed non-scrollable however long they
-        // grew: no height cap, no scroll container, and trailing items ran off
-        // the window with no way to reach them. Decided here, on every render,
-        // so every way of filling a menu is covered.
+        // `with_menu_items`. Decided here, on every render, so every way of
+        // filling a menu is covered.
         if self.menu_items.len() > SCROLLABLE_ITEM_COUNT {
             self.scrollable = true;
         }
@@ -1927,6 +1931,9 @@ impl Render for PopupMenu {
         let mut position = 0;
 
         let max_height = self.max_height.unwrap_or_else(|| {
+            if !self.scrollable {
+                return (window.viewport_size().height - MARGIN_Y).max(px(0.));
+            }
             let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
             window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
         });
@@ -1980,11 +1987,9 @@ impl Render for PopupMenu {
                         Some(max_width) => this.max_w(max_width),
                         None => this.max_w(rems(31.25)),
                     })
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                    })
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
                     .children(
                         self.menu_items
                             .iter()
@@ -1997,6 +2002,8 @@ impl Render for PopupMenu {
                                     position += 1;
                                 }
                                 self.render_item(ix, item, options, window, cx)
+                                    // Items past the window's height keep theirs.
+                                    .when(!self.scrollable, |this| this.flex_shrink_0())
                                     .when(is_menu_item, |this| {
                                         this.position_in_set(position, set_size)
                                     })
@@ -2015,9 +2022,7 @@ impl Render for PopupMenu {
                     }
                 });
             })
-            .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
-            })
+            .vertical_scrollbar(&self.scroll_handle)
     }
 }
 
@@ -2250,6 +2255,54 @@ mod tests {
 
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.scroll_handle.max_offset(), gpui::Point::default());
+        });
+    }
+
+    /// A menu of 20 items or fewer scrolls where the window is too short for
+    /// it, and not where it fits.
+    #[gpui::test]
+    fn short_menu_scrolls_only_past_the_window(cx: &mut gpui::TestAppContext) {
+        struct MenuHost(Entity<PopupMenu>);
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.0.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            MenuHost(cx.new(|cx| {
+                (1..=SCROLLABLE_ITEM_COUNT).fold(PopupMenu::new(cx), |menu, ix| {
+                    menu.item(PopupMenuItem::new(format!("Item {ix}")))
+                })
+            }))
+        });
+        let menu = host.read_with(cx, |host, _| host.0.clone());
+        let menu_in = |height: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_resize(gpui::size(px(750.), px(height)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            menu.read_with(cx, |menu, _| {
+                (menu.bounds.size.height, menu.scroll_handle.max_offset().y)
+            })
+        };
+
+        let (height, scrolls) = menu_in(1000., cx);
+        assert!(height > px(320.), "{height:?}");
+        assert_eq!(scrolls, px(0.));
+
+        let (height, scrolls) = menu_in(320., cx);
+        assert!(height <= px(320. - 2. * 8.), "{height:?}");
+        assert!(scrolls > px(0.));
+
+        // The arrow keys bring the last item into view, all but the padding
+        // below it.
+        menu.update(cx, |menu, cx| {
+            menu.set_selected_index(SCROLLABLE_ITEM_COUNT - 1, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.scroll_handle.offset().y, px(4.) - scrolls);
         });
     }
 
