@@ -17336,6 +17336,13 @@ mod tests {
         let view = InputView::build(cx, |state| state);
         let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
         let input = &view.input;
+
+        // Shortening drops punctuation, so a pattern made of it is cut instead.
+        for pattern in ["(___) ___-____", "-- / -- / ----", "********"] {
+            set_placeholder(input, pattern, &mut window);
+            assert_eq!(drawn(input, px(50.), &mut window).0, [pattern]);
+        }
+
         for (placeholder, direction) in [
             ("Search by name or number", Ltr),
             ("ابحث عن اسم أو رقم هاتف", Ltr),
@@ -17351,9 +17358,9 @@ mod tests {
                 assert!(!start.is_empty() && placeholder.starts_with(start));
                 assert!(fit, "{placeholder} {direction:?} {align:?}: {rows:?}");
 
-                // Without any room, and with room again.
-                assert_eq!(drawn(input, px(0.), &mut window).0, ["…"]);
+                // Without room for a letter it is cut, and with room it is whole.
                 let whole = (vec![placeholder.to_string()], true);
+                assert_eq!(drawn(input, px(0.), &mut window).0, whole.0);
                 assert_eq!(drawn(input, px(600.), &mut window), whole);
             }
         }
@@ -17367,10 +17374,10 @@ mod tests {
         // The pattern of a mask stays whole.
         window.update(|window, cx| {
             input.update(cx, |state, cx| {
-                state.set_mask_pattern("(999) 999-9999", window, cx);
+                state.set_mask_pattern("+1 (999) 999-9999", window, cx);
             });
         });
-        assert_eq!(drawn(input, px(50.), &mut window).0, ["(___) ___-____"]);
+        assert_eq!(drawn(input, px(50.), &mut window).0, ["+1 (___) ___-____"]);
 
         let typed = "Typed text wider than the field";
         window.update(|window, cx| {
