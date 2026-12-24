@@ -781,9 +781,20 @@ Input:
     fr: "Mot entier"
     ko: "단어 단위로 일치"
     pt-BR: "Palavra inteira"
+    uk: "Ціле слово"
     zh-CN: 全字匹配
     zh-HK: 全字匹配
     zh-TW: 全字相符
+  Regular Expression:
+    en: Regular Expression
+    zh-CN: 正则表达式
+    zh-HK: 正則表達式
+    zh-TW: 正規表示式
+  Invalid:
+    en: Invalid
+    zh-CN: 无效
+    zh-HK: 無效
+    zh-TW: 無效
   Clear:
     en: Clear
     ar: "مسح"
@@ -1065,6 +1076,7 @@ Pagination:
     ko: "페이지 더 보기"
     pt-BR: "Mais páginas"
     ru: "Больше страниц"
+    uk: "Інші сторінки"
     zh-CN: 更多页码
     zh-HK: 更多頁碼
     zh-TW: 更多頁碼
@@ -1962,6 +1974,7 @@ Inspector:
     ar: "الأنماط"
     fr: "Styles"
     pt-BR: "Estilos"
+    uk: "Стилі"
     zh-CN: 样式
     zh-HK: 樣式
     zh-TW: 樣式
@@ -1970,6 +1983,7 @@ Inspector:
     ar: "إمكانية الوصول"
     fr: "Accessibilité"
     pt-BR: "Acessibilidade"
+    uk: "Доступність"
     zh-CN: 无障碍
     zh-HK: 無障礙
     zh-TW: 無障礙
@@ -1978,6 +1992,7 @@ Inspector:
     ar: "الدور"
     fr: "Rôle"
     pt-BR: "Função"
+    uk: "Роль"
     zh-CN: 角色
     zh-HK: 角色
     zh-TW: 角色
@@ -1986,6 +2001,7 @@ Inspector:
     ar: "الاسم"
     fr: "Nom"
     pt-BR: "Nome"
+    uk: "Назва"
     zh-CN: 名称
     zh-HK: 名稱
     zh-TW: 名稱
@@ -1994,6 +2010,7 @@ Inspector:
     ar: "بلا تسمية صريحة"
     fr: "Aucun libellé explicite"
     pt-BR: "Sem rótulo explícito"
+    uk: "Без явної мітки"
     zh-CN: 未设置标签
     zh-HK: 未設定標籤
     zh-TW: 未設定明確的標籤
@@ -2002,6 +2019,7 @@ Inspector:
     ar: "قابل للتركيز"
     fr: "Peut recevoir le focus"
     pt-BR: "Pode receber foco"
+    uk: "Може отримати фокус"
     zh-CN: 可获取焦点
     zh-HK: 可取得焦點
     zh-TW: 可取得焦點
@@ -2010,6 +2028,7 @@ Inspector:
     ar: "مركّز عليه"
     fr: "A le focus"
     pt-BR: "Com foco"
+    uk: "У фокусі"
     zh-CN: 已聚焦
     zh-HK: 已聚焦
     zh-TW: 已取得焦點
@@ -2018,6 +2037,7 @@ Inspector:
     ar: "نعم"
     fr: "Oui"
     pt-BR: "Sim"
+    uk: "Так"
     zh-CN: 是
     zh-HK: 是
     zh-TW: 是
@@ -2026,6 +2046,7 @@ Inspector:
     ar: "لا"
     fr: "Non"
     pt-BR: "Não"
+    uk: "Ні"
     zh-CN: 否
     zh-HK: 否
     zh-TW: 否
@@ -2034,6 +2055,7 @@ Inspector:
     ar: "وصّل تقنية مساعدة لفحص شجرة إمكانية الوصول."
     fr: "Activez une technologie d’assistance pour inspecter l’arbre d’accessibilité."
     pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade."
+    uk: "Підключіть допоміжну технологію, щоб переглянути дерево доступності."
     zh-CN: 请连接辅助技术以检查无障碍树。
     zh-HK: 請連接輔助技術以檢查無障礙樹。
     zh-TW: 請連接輔助技術以檢視無障礙樹。
@@ -2042,120 +2064,140 @@ Inspector:
     ar: "لا توجد عقدة في شجرة إمكانية الوصول تطابق هذا العنصر."
     fr: "Aucun nœud de l’arbre d’accessibilité ne correspond à cet élément."
     pt-BR: "Nenhum nó da árvore de acessibilidade corresponde a este elemento."
+    uk: "Цьому елементу не відповідає жоден вузол доступності."
     zh-CN: 无法找到与此元素匹配的无障碍节点。
     zh-HK: 無法找到與此元素相符的無障礙節點。
     zh-TW: 沒有與此元素相符的無障礙節點。
   tree:
     en: Tree
     ar: "الشجرة"
+    uk: "Дерево"
     zh-CN: 节点树
     zh-HK: 節點樹
     zh-TW: 節點樹
   focus_order:
     en: Focus order
     ar: "ترتيب التركيز"
+    uk: "Порядок фокусування"
     zh-CN: 焦点顺序
     zh-HK: 焦點順序
     zh-TW: 焦點順序
   active_descendant:
     en: Active descendant
     ar: "سليل نشط"
+    uk: "Активний нащадок"
     zh-CN: 活动后代
     zh-HK: 活動後代
     zh-TW: 作用中後代
   active:
     en: Active
     ar: "نشط"
+    uk: "Активний"
     zh-CN: 活动
     zh-HK: 活動
     zh-TW: 作用中
   picked:
     en: Picked
     ar: "منتقى"
+    uk: "Вибраний"
     zh-CN: 已选取
     zh-HK: 已選取
     zh-TW: 已選取
   empty_selection:
     en: Pick an element or select a node below.
     ar: "انتقِ عنصرًا أو حدد عقدة أدناه."
+    uk: "Виберіть елемент або вузол нижче."
     zh-CN: 请选取一个元素或在下方选择一个节点。
     zh-HK: 請選取一個元素或在下方選擇一個節點。
     zh-TW: 請選取一個元素或在下方選擇一個節點。
   no_nodes:
     en: No accessibility nodes in this window.
     ar: "لا توجد عُقد في شجرة إمكانية الوصول لهذه النافذة."
+    uk: "У цьому вікні немає вузлів доступності."
     zh-CN: 此窗口中没有无障碍节点。
     zh-HK: 此視窗中沒有無障礙節點。
     zh-TW: 此視窗中沒有無障礙節點。
   no_focusable_nodes:
     en: No focusable nodes in this window.
     ar: "لا توجد عُقد قابلة للتركيز في هذه النافذة."
+    uk: "У цьому вікні немає вузлів, які можуть отримати фокус."
     zh-CN: 此窗口中没有可获取焦点的节点。
     zh-HK: 此視窗中沒有可取得焦點的節點。
     zh-TW: 此視窗中沒有可取得焦點的節點。
   nodes_summary:
     en: "%{count} nodes · %{focusable} focusable"
     ar: "العُقد: %{count} · القابلة للتركيز: %{focusable}"
+    uk: "Вузлів: %{count} · можуть отримати фокус: %{focusable}"
     zh-CN: "%{count} 个节点 · %{focusable} 个可聚焦"
     zh-HK: "%{count} 個節點 · %{focusable} 個可聚焦"
     zh-TW: "%{count} 個節點 · %{focusable} 個可聚焦"
   unlabeled_count:
     en: "%{count} unlabeled"
     ar: "بلا تسمية: %{count}"
+    uk: "Без мітки: %{count}"
     zh-CN: "%{count} 个未标注"
     zh-HK: "%{count} 個未標註"
     zh-TW: "%{count} 個未標註"
   value:
     en: Value
     ar: "القيمة"
+    uk: "Значення"
     zh-CN: 值
     zh-HK: 值
     zh-TW: 值
   description:
     en: Description
     ar: "الوصف"
+    uk: "Опис"
     zh-CN: 描述
     zh-HK: 描述
     zh-TW: 描述
   placeholder:
     en: Placeholder
     ar: "النص الإرشادي"
+    uk: "Заповнювач"
     zh-CN: 占位符
     zh-HK: 佔位符
     zh-TW: 預留位置
   shortcut:
     en: Shortcut
     ar: "الاختصار"
+    uk: "Комбінація клавіш"
     zh-CN: 快捷键
     zh-HK: 快速鍵
     zh-TW: 快速鍵
   expanded:
     en: Expanded
     ar: "موسّع"
+    uk: "Розгорнуто"
     zh-CN: 已展开
     zh-HK: 已展開
     zh-TW: 已展開
   selected:
     en: Selected
     ar: "محدد"
+    uk: "Вибрано"
     zh-CN: 已选中
     zh-HK: 已選取
     zh-TW: 已選取
   toggled:
     en: Toggled
     ar: "حالة التبديل"
+    uk: "Увімкнено"
     zh-CN: 切换状态
     zh-HK: 切換狀態
     zh-TW: 切換狀態
   actions:
     en: Actions
     ar: "الإجراءات"
+    uk: "Дії"
     zh-CN: 操作
     zh-HK: 操作
     zh-TW: 操作
   element_id:
     en: Element ID
     ar: "معرّف العنصر"
+    uk: "ID елемента"
     zh-CN: 元素 ID
     zh-HK: 元素 ID
     zh-TW: 元素 ID
@@ -2163,12 +2205,14 @@ SignatureHelp:
   Previous:
     en: Previous signature
     ar: "التوقيع السابق"
+    uk: "Попередня сигнатура"
     zh-CN: 上一个签名
     zh-HK: 上一個簽名
     zh-TW: 上一個簽名
   Next:
     en: Next signature
     ar: "التوقيع التالي"
+    uk: "Наступна сигнатура"
     zh-CN: 下一个签名
     zh-HK: 下一個簽名
     zh-TW: 下一個簽名

@@ -361,12 +361,33 @@ impl UndoManager {
         self.ignoring || !self.enabled
     }
 
-    /// Disabling history discards both stacks and any open transaction.
+    /// Suspend or resume history.
+    ///
+    /// The recorded steps stay while history is suspended, so they are still
+    /// there when it resumes. An edit made in between is not recorded and
+    /// leaves them stale: it has to call [`Self::discard_steps`].
     pub(super) fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
-        if !enabled {
-            self.clear();
+        if self.enabled == enabled {
+            return;
         }
+        if !enabled {
+            self.commit_all_transactions();
+            self.pending_intent = None;
+            self.coalescing_boundary = true;
+        }
+        self.enabled = enabled;
+    }
+
+    /// Whether an edit made now, while history is suspended, would leave
+    /// recorded steps that no longer match the document.
+    pub(super) fn has_suspended_steps(&self) -> bool {
+        !self.enabled && !(self.undo_transactions.is_empty() && self.redo_transactions.is_empty())
+    }
+
+    /// Drop every recorded step, keeping any open transaction.
+    pub(super) fn discard_steps(&mut self) {
+        self.undo_transactions.clear();
+        self.redo_transactions.clear();
     }
 
     pub(super) fn set_ignoring(&mut self, ignoring: bool) {
@@ -377,8 +398,7 @@ impl UndoManager {
     }
 
     pub(super) fn clear(&mut self) {
-        self.undo_transactions.clear();
-        self.redo_transactions.clear();
+        self.discard_steps();
         self.transaction_depth = 0;
         self.pending = None;
         self.pending_intent = None;

@@ -137,11 +137,14 @@ AlertDialog::new(cx)
 Open a dialog imperatively using `WindowExt::open_alert_dialog`:
 
 ```rust
+use gpui_kit::component::button::ButtonVariant;
+
 window.open_alert_dialog(cx, |alert, _, _| {
     alert
         .title("Delete File")
         .description("Are you sure you want to delete this file? This action cannot be undone.")
         .show_cancel(true)
+        .ok_variant(ButtonVariant::Danger)
         .on_ok(|_, window, cx| {
             window.push_notification("File deleted", cx);
             true // Return true to close dialog
@@ -191,6 +194,19 @@ window.open_alert_dialog(cx, move |alert, _, _| {
         )
 })
 ```
+
+### Initial Focus and Enter
+
+A dialog opened with `open_alert_dialog` that shows the default OK and Cancel
+buttons focuses the one that is safe to run with Enter:
+
+- With the default `Primary` OK button, OK takes focus and Enter confirms.
+- With any other `ok_variant`, such as `ButtonVariant::Danger`, Cancel takes
+  focus, so a stray Enter does not run a destructive action.
+
+A control in the dialog body takes focus before either button. A custom
+`footer` focuses its first control. Escape always cancels unless
+`keyboard(false)` is set.
 
 ### AlertDialog with Icon
 

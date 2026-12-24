@@ -50,7 +50,7 @@ const MAX_SCRATCH_CAPTURES: usize = 16 * 1024;
 
 /// A compiled tree-sitter highlight query with pre-interned capture names and
 /// per-pattern metadata, shared across injection layers of the same language.
-struct CompiledHighlightQuery {
+pub(crate) struct CompiledHighlightQuery {
     query: Query,
     capture_names: Vec<SharedString>,
     allow_overlap_patterns: Vec<bool>,
@@ -278,7 +278,7 @@ pub(crate) struct CombinedMatchEntry {
 }
 
 impl CompiledHighlightQuery {
-    fn new(query: Query) -> Self {
+    pub(super) fn new(query: Query) -> Self {
         let capture_names = query
             .capture_names()
             .iter()
@@ -1775,25 +1775,9 @@ impl SyntaxHighlighter {
         language_name: &str,
         query_cache: &mut HashMap<SharedString, Arc<CompiledHighlightQuery>>,
     ) -> Option<(SharedString, Arc<CompiledHighlightQuery>)> {
-        let config = LanguageRegistry::singleton().language(language_name)?;
-        if let Some(query) = query_cache.get(&config.name) {
-            return Some((config.name, query.clone()));
-        }
-
-        let grammar = LanguageRegistry::singleton().grammar(language_name).ok()?;
-        let query = match Query::new(&grammar, &config.highlights) {
-            Ok(query) => Arc::new(CompiledHighlightQuery::new(query)),
-            Err(error) => {
-                tracing::error!(
-                    "failed to build injection query for {:?}: {:?}",
-                    config.name,
-                    error
-                );
-                return None;
-            }
-        };
-        query_cache.insert(config.name.clone(), query.clone());
-        Some((config.name, query))
+        let (name, query) = LanguageRegistry::singleton().highlight_query(language_name)?;
+        let query = query_cache.entry(name.clone()).or_insert(query).clone();
+        Some((name, query))
     }
 
     #[allow(clippy::type_complexity)]
@@ -1924,9 +1908,8 @@ impl SyntaxHighlighter {
         let mut old_non_combined: HashMap<(SharedString, LayerRangesKey), usize> =
             HashMap::with_capacity(old_layers.len());
         let mut old_combined: HashMap<SharedString, usize> = HashMap::new();
-        // Query objects are relatively expensive. Reuse one Arc per language
-        // from the previous parse and compile only languages present in this
-        // document, rather than eagerly retaining every registered grammar.
+        // Reuse one query per language from the previous parse. The registry
+        // compiles the others when a match first needs them.
         let mut highlight_queries: HashMap<SharedString, Arc<CompiledHighlightQuery>> =
             HashMap::new();
         for (ix, layer) in old_layers.iter().enumerate() {

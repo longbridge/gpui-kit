@@ -2,7 +2,7 @@ use super::CONTENT_CONTEXT;
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
-use std::{rc::Rc, sync::LazyLock, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
@@ -148,7 +148,13 @@ impl DialogButtonProps {
             .unwrap_or_else(|| Rc::new(|_, _, _| {}))
     }
 
-    pub(crate) fn render_ok(&self, _: &mut Window, _: &mut App) -> AnyElement {
+    /// Whether OK is the default action, the one Enter runs on opening. Only
+    /// the primary variant claims that role; a destructive one never does.
+    pub(crate) fn is_ok_default(&self) -> bool {
+        self.ok_variant.unwrap_or(ButtonVariant::Primary) == ButtonVariant::Primary
+    }
+
+    pub(crate) fn render_ok(&self, focus: Option<&FocusHandle>) -> AnyElement {
         let ok_text = self
             .ok_text
             .clone()
@@ -158,13 +164,14 @@ impl DialogButtonProps {
             anchor_key: "dialog-ok-anchor",
             button: Button::new("ok")
                 .label(ok_text)
-                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary)),
+                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary))
+                .when_some(focus, |button, focus| button.track_focus(focus)),
             action: Rc::new(Confirm { secondary: false }),
         }
         .into_any_element()
     }
 
-    pub(crate) fn render_cancel(&self, _: &mut Window, _: &mut App) -> AnyElement {
+    pub(crate) fn render_cancel(&self, focus: Option<&FocusHandle>) -> AnyElement {
         let cancel_text = self
             .cancel_text
             .clone()
@@ -174,10 +181,28 @@ impl DialogButtonProps {
             anchor_key: "dialog-cancel-anchor",
             button: Button::new("cancel")
                 .label(cancel_text)
-                .with_variant(self.cancel_variant.unwrap_or_default()),
+                .with_variant(self.cancel_variant.unwrap_or_default())
+                .when_some(focus, |button, focus| button.track_focus(focus)),
             action: Rc::new(Cancel),
         }
         .into_any_element()
+    }
+}
+
+/// Focus handles of the default footer's buttons, kept by the open dialog so
+/// they outlive the rebuilt elements.
+#[derive(Clone)]
+pub(crate) struct DefaultButtonFocus {
+    pub(crate) cancel: FocusHandle,
+    pub(crate) ok: FocusHandle,
+}
+
+impl DefaultButtonFocus {
+    pub(crate) fn new(cx: &App) -> Self {
+        Self {
+            cancel: cx.focus_handle(),
+            ok: cx.focus_handle(),
+        }
     }
 }
 
@@ -196,6 +221,14 @@ impl RenderOnce for DialogButton {
         let anchor = DialogDispatchAnchor::new(self.anchor_key, window, cx);
         self.button
             .child(anchor.element())
+            // The key press that opened the dialog may still be held when it
+            // appears. Its repeats must not arm the button, or releasing the
+            // key would activate it.
+            .capture_key_down(|event, window, _| {
+                if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                }
+            })
             .on_click(move |_, window, cx| anchor.dispatch(&*self.action, window, cx))
     }
 }
@@ -351,6 +384,13 @@ pub struct Dialog {
 
     pub(super) button_props: DialogButtonProps,
 
+    /// Set by the window dialog layer. After an alert is built, it remains only
+    /// when the default footer should open with OK focused instead of Cancel.
+    pub(crate) default_button_focus: Option<DefaultButtonFocus>,
+    /// Shared with the window dialog layer: set until the initial focus has
+    /// settled.
+    pub(crate) initial_focus_pending: Rc<Cell<bool>>,
+
     /// This will be change when open the dialog, the focus handle is create when open the dialog.
     pub(crate) focus_handle: FocusHandle,
     pub(crate) layer_ix: usize,
@@ -420,6 +460,8 @@ impl Dialog {
             stack_depth: 0,
             selection_scope: TextSelectionScopeId::default(),
             button_props: DialogButtonProps::default(),
+            default_button_focus: None,
+            initial_focus_pending: Rc::default(),
             motion: None,
             id: 0,
         }
@@ -699,6 +741,7 @@ impl RenderOnce for Dialog {
         let selection_scope = self.selection_scope;
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
+        let initial_focus_pending = self.initial_focus_pending.clone();
         let on_cancel = self.button_props.cancel_handler();
 
         let window_paddings = crate::window_border::window_paddings(window);
@@ -809,7 +852,12 @@ impl RenderOnce for Dialog {
                                         .window_control_area(WindowControlArea::Drag),
                                 )
                             })
-                            .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))
+                            // Until the initial focus settles, Enter reaches the
+                            // host instead of the button it will focus, and the
+                            // user has not seen the dialog yet.
+                            .on_ok(move |event, window, cx| {
+                                !closing && !initial_focus_pending.get() && on_ok(event, window, cx)
+                            })
                             .on_cancel(move |event, window, cx| {
                                 !closing && on_cancel(event, window, cx)
                             })
@@ -1016,6 +1064,7 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::dialog::AlertDialog;
     use gpui::{
         AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
         StatefulInteractiveElement as _, TestAppContext, VisualTestContext, size,
@@ -2385,11 +2434,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// A confirm alert focuses its Cancel button first, so Enter there must
-    /// cancel: confirming would run the destructive action the user backed out of.
-    #[gpui::test]
-    fn enter_on_the_focused_cancel_button_of_an_alert_cancels(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+    /// Opens a confirm alert, presses `keys` in it, and returns how many times
+    /// it was confirmed and canceled.
+    fn press_in_confirm_alert(
+        cx: &mut VisualTestContext,
+        keys: &[&str],
+        build: impl Fn(AlertDialog) -> AlertDialog + 'static,
+    ) -> (usize, usize) {
         let ok = Rc::new(Cell::new(0usize));
         let cancel = Rc::new(Cell::new(0usize));
         let ok_cb = ok.clone();
@@ -2398,9 +2449,7 @@ pub(crate) mod tests {
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let ok_cb = ok_cb.clone();
                 let cancel_cb = cancel_cb.clone();
-                alert
-                    .title("Delete file?")
-                    .confirm()
+                build(alert.title("Continue?").confirm())
                     .on_ok(move |_, _, _| {
                         ok_cb.set(ok_cb.get() + 1);
                         true
@@ -2412,12 +2461,212 @@ pub(crate) mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        frame(cx);
+        frame(cx);
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "the button focused on opening draws no ring"
+        );
+        for key in keys {
+            press_key(cx, key);
+            frame(cx);
+        }
+        (ok.get(), cancel.get())
+    }
 
-        press_key(cx, "enter");
-        let (ok, cancel) = (ok.get(), cancel.get());
-        assert_eq!((ok, cancel), (0, 1), "enter: ok={ok} cancel={cancel}");
+    /// The primary OK button is the default action of a confirm alert, so it
+    /// takes focus on opening and Enter confirms.
+    #[gpui::test]
+    fn enter_confirms_an_alert_with_a_primary_ok_button(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["enter"], |alert| alert),
+            (1, 0)
+        );
+    }
+
+    /// Cancel stays reachable with Tab and keeps the Enter that activates it.
+    #[gpui::test]
+    fn enter_on_the_cancel_button_reached_with_tab_cancels(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["shift-tab", "enter"], |alert| alert),
+            (0, 1)
+        );
+    }
+
+    /// A destructive OK button is not the default action: Cancel takes focus,
+    /// so a stray Enter backs out instead of running it.
+    #[gpui::test]
+    fn enter_cancels_an_alert_with_a_danger_ok_button(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["enter"], |alert| alert
+                .ok_variant(ButtonVariant::Danger)),
+            (0, 1)
+        );
+    }
+
+    /// A control in the body still takes focus before the footer buttons.
+    #[gpui::test]
+    fn opening_a_confirm_alert_focuses_a_control_in_its_body_first(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let clicked = Rc::new(Cell::new(0usize));
+        let click_cb = clicked.clone();
+        let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+            let click_cb = click_cb.clone();
+            alert.child(
+                Button::new("details")
+                    .label("Details")
+                    .on_click(move |_, _, _| click_cb.set(click_cb.get() + 1)),
+            )
+        });
+        assert_eq!((clicked.get(), result), (1, (0, 0)));
+    }
+
+    /// The Enter that opened the alert, for example from a menu item, is
+    /// released over the OK button and must not confirm.
+    #[gpui::test]
+    fn releasing_the_enter_that_opened_an_alert_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert.title("Continue?").confirm().on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        assert_eq!(confirmed.get(), 0);
+    }
+
+    /// The Enter that opened the alert, held until it repeats, must not confirm
+    /// on release; a fresh press does, even when it is held too.
+    #[gpui::test]
+    fn holding_the_enter_that_opened_an_alert_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert.title("Continue?").confirm().on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    false
+                })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let down = |is_held| KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let up = || KeyUpEvent {
+            keystroke: keystroke.clone(),
+        };
+
+        cx.simulate_event(down(true));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 0, "the held Enter does not confirm");
+
+        cx.simulate_event(down(false));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 1, "a fresh press confirms once");
+    }
+
+    /// An Enter that arrives before the dialog's first frame settles focus must
+    /// not confirm a dialog the user has not seen, whatever its OK variant.
+    #[gpui::test]
+    fn enter_before_the_first_frame_does_not_confirm(cx: &mut TestAppContext) {
+        for (variant, expected) in [
+            (ButtonVariant::Danger, (0, 1)),
+            (ButtonVariant::Primary, (1, 0)),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let (ok, cancel) = (counts.clone(), counts.clone());
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (ok.clone(), cancel.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(variant)
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                });
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            });
+            assert_eq!(counts.get(), (0, 0), "{variant:?} before the first frame");
+            assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(counts.get(), expected, "{variant:?} once drawn");
+        }
+    }
+
+    /// Changing the OK variant while the alert is open keeps the focused
+    /// button focused, so Enter still runs that button.
+    #[gpui::test]
+    fn changing_the_ok_variant_keeps_the_focused_button(cx: &mut TestAppContext) {
+        for (from, to, expected) in [
+            (ButtonVariant::Danger, ButtonVariant::Primary, (0, 1)),
+            (ButtonVariant::Primary, ButtonVariant::Danger, (1, 0)),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let variant = Rc::new(Cell::new(from));
+            let current = variant.clone();
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let result = counts.clone();
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (counts.clone(), counts.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(current.get())
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                })
+            });
+            cx.run_until_parked();
+            frame(cx);
+            frame(cx);
+            variant.set(to);
+            cx.update(|window, _| window.refresh());
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(result.get(), expected, "{from:?} to {to:?}");
+        }
     }
 
     /// Only a control that acts on Enter keeps it: a focused element with no

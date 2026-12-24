@@ -442,6 +442,11 @@ line is revealed. Invalid or missing-side positions are not rendered. Unified
 context rows can display annotations from either source side, even though the
 code is shown once.
 
+In Split mode, a line annotation sits in the column of its side. Call
+`full_width()` on it for content about the change as a whole, such as actions
+for a hunk: it then spans both columns beneath the row. Unified mode and file
+annotations always use the full width.
+
 Annotation content may change height freely. Visible rows are measured on every
 frame, and rows are measured again when annotations are added, moved, removed or
 replaced. In Split mode, the paired row stretches to the taller side. Annotation

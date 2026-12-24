@@ -29,6 +29,11 @@ impl ExtendBeyondWindow for Deferred {
     }
 }
 
+/// Whether [`ExtendBeyondWindow`] asks for layers to be shown beyond the window.
+pub(crate) fn extends_beyond_window(cx: &App) -> bool {
+    cfg!(feature = "gpui-fast") && gpui_base::popups_beyond_window(cx)
+}
+
 /// While a layer shown beyond its window prepaints: the area it may be placed
 /// in, in window coordinates. `None` for a layer in the window.
 #[cfg(feature = "gpui-fast")]

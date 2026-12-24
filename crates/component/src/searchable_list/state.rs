@@ -112,6 +112,8 @@ where
     <D::Item as SearchableListItem>::Value: PartialEq + Clone,
 {
     pub focus_handle: FocusHandle,
+    /// Contains the focus while it is anywhere in the popup. Never focused itself.
+    pub(crate) popup_focus_handle: FocusHandle,
     pub(crate) list: Entity<ListState<SearchableListAdapter<D>>>,
     pub(crate) selection: Vec<(IndexPath, D::Item)>,
     pub(crate) open: bool,
@@ -207,6 +209,7 @@ where
 
         Self {
             focus_handle,
+            popup_focus_handle: cx.focus_handle(),
             list,
             selection,
             open: false,

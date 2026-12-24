@@ -547,6 +547,39 @@ impl TableDelegate for MyTableDelegate {
 `TableState::fit_col(col_ix, window, cx)` does the same from code, and
 `TableState::col_width(col_ix)` reads the width a column is drawn at now.
 
+#### Filling the Remaining Width
+
+Return `true` from `TableDelegate::fill_column` for a column that should take
+the width the other columns leave, such as a trailing path or description. It
+follows the table as the table is resized:
+
+```rust
+impl TableDelegate for MyTableDelegate {
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        match col_ix {
+            0 => Column::new("name", "Name").width(px(180.)),
+            1 => Column::new("size", "Size").width(px(80.)),
+            _ => Column::new("path", "Path").min_width(px(120.)),
+        }
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        col_ix == 2
+    }
+}
+```
+
+- The column is never narrower than its `min_width`; the table scrolls
+  horizontally instead. Its `width` and `max_width` do not limit it, though
+  `max_width` still limits a resize.
+- Several such columns share the width evenly.
+- A column the user resizes keeps that width until `TableState::refresh`. To
+  restore a saved width, set it as the column's `width` and return `false` from
+  `fill_column` for that column.
+- Fixed columns keep their own width.
+- The table leaves out `render_last_empty_col` while a column fills, so the last
+  column ends at the table's edge.
+
 ### Infinite Loading / Pagination
 
 Implement loading more data as user scrolls:
