@@ -19,6 +19,7 @@ use gpui::{
     point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
+use web_time::Instant;
 
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
@@ -1818,6 +1819,8 @@ struct ParticipantRegistration {
     /// Set once a virtual list stopped drawing the participant because it
     /// scrolled out of view: see [`scrolled_out`].
     scrolled_out: Option<ScrolledOut>,
+    /// Whether `document_order` comes from a complete frame.
+    is_ordered: bool,
     kept: Option<Rc<KeptParticipant>>,
 }
 
@@ -1982,8 +1985,8 @@ struct WindowSelectionState {
     /// run after the frame, including adapters which registered after paint.
     draw_changed: RefCell<HashMap<EntityId, WeakEntity<SelectableTextState>>>,
     refresh_held_cursor: Cell<bool>,
-    /// Whether a wheel or a finger scrolled since the last frame finished.
-    scrolled: Cell<bool>,
+    /// When a wheel or a finger last scrolled since the last frame finished.
+    scrolled_at: Cell<Option<Instant>>,
     touch_edges_moved: Cell<bool>,
     #[cfg(test)]
     snapshot_visits: Cell<usize>,
@@ -2243,6 +2246,7 @@ impl WindowSelectionState {
                 {
                     next += 1;
                     participant.document_order = next;
+                    participant.is_ordered = true;
                 }
             }
             order.next = next;
@@ -2291,6 +2295,7 @@ impl WindowSelectionState {
         let mut participants = self.participants.borrow_mut();
         let previous = participants.get(&selection.entity_id());
         let settled = previous.and_then(|previous| previous.settled);
+        let is_ordered = previous.is_some_and(|previous| previous.is_ordered);
         if self.is_selecting
             && registration.self_scroll
             && self.anchor.as_ref().and_then(SelectionEndpoint::entity_id)
@@ -2357,6 +2362,7 @@ impl WindowSelectionState {
                 generation,
                 settled,
                 scrolled_out: None,
+                is_ordered,
                 kept: None,
             },
         );
@@ -4568,7 +4574,14 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         // stretched past its end swallows the whole stream, the lift
         // included, and the menu would never come back.
         if phase.capture() {
-            state.read(cx).scrolled.set(true);
+            let moves = match event.delta {
+                ScrollDelta::Pixels(delta) => delta != Point::default(),
+                ScrollDelta::Lines(delta) => delta != Point::default(),
+            };
+            if moves {
+                let now = cx.background_executor().now();
+                state.read(cx).scrolled_at.set(Some(now));
+            }
             if state.read(cx).touch.active {
                 state.update(cx, |state, cx| {
                     state.edit_menu_on_scroll(event.touch_phase, cx)
