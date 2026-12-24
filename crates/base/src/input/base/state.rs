@@ -2828,6 +2828,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        if M::leave_snippets(self, cx) {
+            return;
+        }
+
         // Collapse extra cursors back to the active one first.
         if !self.selections.is_single() {
             self.undo_manager.break_transaction_coalescing();
@@ -5650,11 +5654,31 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Open an undo step for an edit that reaches one cursor, when a snippet has
+    /// the tab stop there in other places too. Returns whether it did;
+    /// [`Self::finish_repeated_edit`] brings the edit to those places.
+    fn begin_repeated_edit(&mut self) -> bool {
+        if !M::is_in_repeated_stop(self) {
+            return false;
+        }
+        let selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
+        self.undo_manager.begin_transaction();
+        self.undo_manager
+            .record_selections(selections.clone(), selections);
+        true
+    }
+
+    fn finish_repeated_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        M::repeat_snippet_stop(self, window, cx);
+        self.undo_manager.commit_transaction();
+    }
+
     /// Apply an accepted completion and the edits that come with it, such as an
     /// import at the top of the file, as one undo step.
     ///
     /// `additional` must not overlap `range`. Text it inserts right at the start
-    /// of `range` goes before the completed word. The cursor ends after the word.
+    /// of `range` goes before the completed word. The cursor ends after the word,
+    /// and so does one in every other place of a repeated tab stop.
     pub(crate) fn replace_completion(
         &mut self,
         range: Range<usize>,
@@ -5666,6 +5690,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        let repeats = self.begin_repeated_edit();
         self.selections.remove_all_but_active();
         let selection_before = *self.active_selection();
         let mut cursor = range.start + new_text.len();
@@ -5687,6 +5712,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             vec![selection_before],
             self.selections.iter().copied().collect(),
         );
+        if repeats {
+            self.finish_repeated_edit(window, cx);
+        }
     }
 
     /// Replacing the whole text can change how many digits the line-number gutter shows, and so
@@ -5867,12 +5895,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             .map(|range| self.range_to_utf16(&range.into()))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_marked_range = self.ime_marked_range.take().is_some();
         // Only a composition has a transaction to close. Platforms also send this
         // without one, and committing then would close a group the host opened.
         if had_marked_range {
-            self.undo_manager.commit_transaction();
+            self.finish_repeated_edit(window, cx);
         }
         // Unmarking keeps the preedit as committed text, which marked edits
         // never reported. Android keyboards compose every word and often end
@@ -5972,6 +6000,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 self.replace_text_in_ranges(&edits, window, cx);
                 self.undo_manager.commit_transaction();
             } else {
+                let repeats = self.begin_repeated_edit();
                 if range_utf16.is_some() {
                     self.selections.remove_all_but_active();
                 }
@@ -6001,6 +6030,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         window,
                         cx,
                     );
+                }
+                if repeats {
+                    self.finish_repeated_edit(window, cx);
                 }
             }
             if ends_composition {
@@ -6169,6 +6201,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             // side; its no-op transaction must not reconnect those gestures.
             self.undo_manager.break_transaction_coalescing();
             self.undo_manager.begin_transaction();
+            // Undo brings back every cursor, not only the one composed at.
+            let selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
+            self.undo_manager
+                .record_selections(selections.clone(), selections);
         }
 
         // Collapse any extra cursors so we never leave stale secondary cursors behind.
@@ -6281,7 +6317,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             );
         }
         if new_text.is_empty() {
-            self.undo_manager.commit_transaction();
+            self.finish_repeated_edit(window, cx);
         }
         cx.notify();
     }
