@@ -13,6 +13,14 @@ use gpui_kit::component::{
 
 use crate::story_toolbar_group;
 
+pub fn init(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "f2",
+        Rename,
+        Some("Input && mode == editor"),
+    )]);
+}
+
 const EXAMPLE_CODE: &str = include_str!("./editor_preview.rs");
 
 /// Words chosen so `fl` and `log` light up different spans under each highlighter.
@@ -129,7 +137,7 @@ impl super::Story for EditorStory {
     }
 
     fn description() -> &'static str {
-        "Code editor with theme-aware syntax highlighting and folding."
+        "Code editor with theme-aware syntax highlighting and folding. Press F2 to rename a word."
     }
 
     fn closable() -> bool {
@@ -148,14 +156,16 @@ impl EditorStory {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor_state = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language("rust")
                 .folding(true)
                 .tab_size(TabSize {
                     tab_size: 4,
                     ..Default::default()
                 })
-                .default_value(EXAMPLE_CODE)
+                .default_value(EXAMPLE_CODE);
+            state.lsp_mut().rename_provider = Some(Rc::new(StoryNames));
+            state
         });
 
         // WASM ships without tree-sitter grammars, so it swaps in the `syntect`
@@ -682,6 +692,39 @@ impl SignatureHelpProvider for StorySignatures {
 
     fn is_signature_help_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
         new_text == "(" || new_text == ","
+    }
+}
+
+/// Renames every word of the text that is the same as the one at the caret.
+struct StoryNames;
+
+impl RenameProvider for StoryNames {
+    fn rename(
+        &self,
+        text: &Rope,
+        offset: usize,
+        new_name: &str,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::TextEdit>>> {
+        // It looks for the name on the UI thread, unlike a language server.
+        if text.len() > 10_000 {
+            return Task::ready(Err(anyhow::anyhow!("This text is too long to search.")));
+        }
+        if Rope::from(new_name).word_range(0) != Some(0..new_name.len()) {
+            return Task::ready(Err(anyhow::anyhow!("A name has no spaces or symbols.")));
+        }
+        let name = text.word_at(offset);
+        let edits = (text.to_string().match_indices(&name))
+            .map(|(start, name)| start..start + name.len())
+            .filter(|word| text.word_range(word.start).as_ref() == Some(word))
+            .map(|word| {
+                let start = text.offset_to_position(word.start);
+                let range = lsp_types::Range::new(start, text.offset_to_position(word.end));
+                lsp_types::TextEdit::new(range, new_name.into())
+            })
+            .collect();
+        Task::ready(Ok(edits))
     }
 }
 

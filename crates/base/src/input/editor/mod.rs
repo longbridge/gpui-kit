@@ -187,6 +187,7 @@ impl InputModeKind for EditorMode {
     ) {
         let text = state.text().clone();
         state.extras.lsp.update(&text, window, cx);
+        state.dismiss_rename(cx);
     }
 
     fn accept_completion_menu(
@@ -258,6 +259,7 @@ impl InputModeKind for EditorMode {
         // provider again once the change is done, and closes when the answer
         // is empty or the editor lost focus.
         state.schedule_signature_help_refresh(cx);
+        state.dismiss_rename(cx);
     }
 
     fn is_context_menu_open(state: &InputBaseState<Self>, cx: &App) -> bool {
@@ -281,8 +283,10 @@ impl InputModeKind for EditorMode {
         if action.partial_eq(&super::MoveDown) || action.partial_eq(&super::SignatureHelpNext) {
             return state.signature_help_next(cx);
         }
-        // With no menu or overloads to take it, Escape closes signature help.
-        action.partial_eq(&super::Escape) && state.escape_signature_help(cx)
+        // With no menu or overloads to take it, Escape closes signature help,
+        // or the message of a refused rename.
+        action.partial_eq(&super::Escape)
+            && (state.escape_signature_help(cx) || state.escape_rename(cx))
     }
 
     fn on_hover_definition(
@@ -349,6 +353,7 @@ impl InputModeKind for EditorMode {
                 window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
             )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_rename))
     }
 }
 
