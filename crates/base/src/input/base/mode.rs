@@ -2,7 +2,7 @@ use crate::input::InputModeKind;
 use std::rc::Rc;
 use std::{cell::RefCell, ops::Range};
 
-use gpui::{Context, Window};
+use gpui::{Context, SharedString, Window};
 use ropey::Rope;
 
 use super::DisplayMap;
@@ -112,6 +112,14 @@ impl LayoutMode {
         }
 
         matches!(self, LayoutMode::CodeEditor { folding: true, .. })
+    }
+
+    /// The canonical identifier of the language, such as `rust` for `rs`.
+    pub(crate) fn canonical_language(&self) -> Option<SharedString> {
+        match self {
+            Self::CodeEditor { language, .. } => Some(language.canonical_name()),
+            _ => None,
+        }
     }
 
     pub(super) fn language_config(&self) -> Option<Rc<LanguageConfig>> {

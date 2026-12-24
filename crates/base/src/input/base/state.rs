@@ -99,6 +99,7 @@ actions!(
         Outdent,
         IndentInline,
         OutdentInline,
+        ToggleComments,
         MoveUp,
         MoveDown,
         MoveLeft,
