@@ -18,6 +18,10 @@
 //! application or a change of layout. A selection that needs such a row is
 //! cleared rather than copied with a hole.
 //!
+//! The same goes for a row that clips its text itself, as a card or a cell of a
+//! table does: only the clip of the list tells which list text is in, and so
+//! where it belongs in the copy.
+//!
 //! A selection that ends beside the list, in text that does not scroll with it,
 //! takes in other rows with every scroll. Its rows are not followed.
 //!
@@ -55,9 +59,6 @@ pub(super) struct ScrolledOut {
     leads: bool,
     /// How many elements it shares with the rows of its list.
     depth: usize,
-    /// Whether `viewport` is the clip of the list itself, not the extent of
-    /// rows that clip their own text.
-    is_list_clip: bool,
 }
 
 /// Where a participant was when the last frame finished.
@@ -212,11 +213,7 @@ impl ParticipantRegistration {
                 return false;
             };
             common_ancestors(path, row_path) >= scrolled_out.depth
-                && is_clip_of_row(
-                    row.viewport(),
-                    scrolled_out.viewport,
-                    scrolled_out.is_list_clip,
-                )
+                && row.viewport() == scrolled_out.viewport
         })
     }
 
@@ -484,7 +481,7 @@ impl WindowSelectionState {
             let order = participant.document_order;
             match departure {
                 Departure::Removed => return true,
-                Departure::ScrolledOut { row, .. }
+                Departure::ScrolledOut { row: Some(row), .. }
                     if participant
                         .registration
                         .path
@@ -493,7 +490,10 @@ impl WindowSelectionState {
                 {
                     return true;
                 }
-                Departure::ScrolledOut { neighbor, mut row } if participant.kept.is_some() => {
+                Departure::ScrolledOut {
+                    neighbor,
+                    row: Some(mut row),
+                } if participant.kept.is_some() => {
                     row.leads = order < survivors[neighbor].document_order;
                     participant.scrolled_out = Some(row);
                     return false;
@@ -771,7 +771,6 @@ struct FollowedList {
     path: GlobalElementId,
     depth: usize,
     viewport: Bounds<Pixels>,
-    is_list_clip: bool,
 }
 
 impl FollowedList {
@@ -779,7 +778,6 @@ impl FollowedList {
         let scrolled_out = participant.scrolled_out?;
         Some(Self {
             depth: scrolled_out.depth,
-            is_list_clip: scrolled_out.is_list_clip,
             path: participant.registration.path.clone()?,
             viewport: participant.settled?.viewport,
         })
@@ -807,7 +805,7 @@ impl FollowedList {
                 && !is_outside(settled.bounds + row.delta, row.viewport)
         };
         common_ancestors(&self.path, path) >= self.depth
-            && is_clip_of_row(settled.viewport, self.viewport, self.is_list_clip)
+            && is_clip_of_row(settled.viewport, self.viewport)
             && !survivors.iter().any(is_in_view_beside)
     }
 }
@@ -840,7 +838,7 @@ impl EndMovement {
             self.path
                 .as_ref()
                 .is_some_and(|own| common_ancestors(own, path) >= scrolled_out.depth)
-                && is_clip_of_row(self.viewport, list, scrolled_out.is_list_clip)
+                && is_clip_of_row(self.viewport, list)
         };
         apart.x.abs().max(apart.y.abs()) > EDGE_TOLERANCE && is_beside && !is_row()
     }
@@ -852,7 +850,9 @@ enum Departure {
     Removed,
     ScrolledOut {
         neighbor: usize,
-        row: ScrolledOut,
+        /// `None` for text that a row clips itself: nothing tells for sure
+        /// which list it is in, and so where it belongs once out of view.
+        row: Option<ScrolledOut>,
     },
     /// Removing the first or last rows looks like the application scrolling
     /// them out, or a layout change pushing them out.
@@ -900,13 +900,12 @@ fn departure(
         if is_outside(bounds + survivors[neighbor].delta, viewport) {
             return Departure::ScrolledOut {
                 neighbor,
-                row: ScrolledOut {
+                row: rows.share_viewport.then(|| ScrolledOut {
                     offset: survivors[neighbor].delta,
                     viewport,
                     leads: false,
                     depth: rows.depth,
-                    is_list_clip: rows.share_viewport,
-                },
+                }),
             };
         }
     }
@@ -935,6 +934,9 @@ fn movement_of_list(
     survivors: &[Survivor],
 ) -> Option<(Point<Pixels>, Bounds<Pixels>)> {
     let rows = ListRows::beside(path, settled, depth, survivors);
+    if !rows.share_viewport {
+        return None;
+    }
     let row = scrolled
         .then(|| rows.nearest(settled, true))
         .flatten()
@@ -1044,10 +1046,7 @@ fn common_ancestors(a: &GlobalElementId, b: &GlobalElementId) -> usize {
 
 /// Whether text clipped to `clip` may be in a list clipped to `list`: a row may
 /// clip its own text to itself, but shows nothing outside of its list.
-///
-/// Without `is_list_clip`, `list` is only as far as its rows reached, and a new
-/// one may lie next to them.
-fn is_clip_of_row(clip: Bounds<Pixels>, list: Bounds<Pixels>, is_list_clip: bool) -> bool {
+fn is_clip_of_row(clip: Bounds<Pixels>, list: Bounds<Pixels>) -> bool {
     let is_within = clip.is_empty()
         || clip.top() >= list.top() - EDGE_TOLERANCE
             && clip.bottom() <= list.bottom() + EDGE_TOLERANCE;
@@ -1055,7 +1054,7 @@ fn is_clip_of_row(clip: Bounds<Pixels>, list: Bounds<Pixels>, is_list_clip: bool
         || clip.left() < list.right()
             && list.left() < clip.right()
             && (clip.top() > list.top() || clip.bottom() < list.bottom())
-            && (is_within || !is_list_clip)
+            && is_within
 }
 
 /// Whether a list no longer draws a row at `bounds`, no part of it being in

@@ -686,8 +686,10 @@ fn a_touch_handle_dragged_to_a_header_keeps_the_rows(cx: &mut TestAppContext) {
     }
 }
 
+/// Nothing tells for sure which list text is in that its row clips, so it is
+/// not followed out of view.
 #[gpui_kit::test]
-fn rows_that_clip_their_text_keep_their_selection(cx: &mut TestAppContext) {
+fn rows_that_clip_their_text_end_the_selection_out_of_view(cx: &mut TestAppContext) {
     for kind in KINDS {
         for uneven in [false, true] {
             let mut list = Fixture::build(kind, uneven, true, cx);
@@ -695,12 +697,12 @@ fn rows_that_clip_their_text_keep_their_selection(cx: &mut TestAppContext) {
             list.select(px(41.), px(330.));
             let selected = list.copy();
             assert!(selected.starts_with("Row 0"), "{selected}");
-            let highlights = list.highlights();
+            list.scroll(20.);
+            assert_eq!(list.copy(), selected);
             for distance in [120., 700., -700., -120.] {
                 list.scroll(distance);
-                assert_eq!(list.copy(), selected, "after scrolling by {distance}");
+                assert!(!list.has_selection(), "after scrolling by {distance}");
             }
-            assert_eq!(list.highlights(), highlights);
         }
     }
 }
@@ -749,24 +751,19 @@ fn a_row_removed_out_of_view_of_a_plain_container_ends_the_selection(cx: &mut Te
 #[gpui_kit::test]
 fn scrolling_something_else_leaves_the_rows_out_of_view_alone(cx: &mut TestAppContext) {
     for kind in KINDS {
-        for clipped in [false, true] {
-            let mut list = Fixture::build(kind, true, false, cx);
-            list.change(|view| {
-                view.sidebar = true;
-                view.clipped = clipped;
-            });
-            list.select(px(51.), px(330.));
-            let selected = list.copy();
-            list.scroll(160.);
-            for distance in [60., 60., 60., 60., -60., -60., -60., -60., -60.] {
-                list.wheel(point(px(540.), px(200.)), distance);
-                assert_eq!(list.copy(), selected);
-            }
-            list.scroll(20.);
-            assert_eq!(list.copy(), selected);
-            list.scroll(-180.);
+        let mut list = Fixture::build(kind, true, false, cx);
+        list.change(|view| view.sidebar = true);
+        list.select(px(51.), px(330.));
+        let selected = list.copy();
+        list.scroll(160.);
+        for distance in [60., 60., 60., 60., -60., -60., -60., -60., -60.] {
+            list.wheel(point(px(540.), px(200.)), distance);
             assert_eq!(list.copy(), selected);
         }
+        list.scroll(20.);
+        assert_eq!(list.copy(), selected);
+        list.scroll(-180.);
+        assert_eq!(list.copy(), selected);
     }
 }
 
@@ -785,7 +782,7 @@ fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
             list.move_to(point(px(400.), px(390.)));
             list.release(point(px(400.), px(390.)));
             list.scroll(-400.);
-            assert_eq!(list.copy(), lines(0..=29));
+            assert_eq!(list.copy() == lines(0..=29), !clipped);
             list.change(|view| view.composer = px(100.));
             let copied = list.copy();
             assert!(
@@ -801,7 +798,7 @@ fn rows_pushed_out_never_leave_a_hole(cx: &mut TestAppContext) {
                 let selected = list.copy();
                 assert!(selected.starts_with("Header"));
                 list.scroll(60.);
-                assert_eq!(list.copy(), selected);
+                assert_eq!(list.copy() == selected, !clipped);
                 list.change(|view| match &view.list {
                     Some(list) => list.scroll_by(px(60.)),
                     None => view
@@ -1325,6 +1322,94 @@ fn a_selection_from_a_pane_above_keeps_its_rows(cx: &mut TestAppContext) {
     }
 }
 
+/// Asserts that a list copied the same as a container that draws all of its
+/// rows, up to where it gave the selection up.
+fn assert_same_until_cleared(in_list: &[String], in_container: &[String], case: &str) {
+    let cleared = in_list.iter().rposition(|copy| copy != COPY_SENTINEL);
+    let kept = cleared.map_or(0, |last| last + 1);
+    assert_eq!(in_list[..kept], in_container[..kept], "{case}");
+}
+
+/// The cells of a row may clip their text, each to itself, as in a list of
+/// files. A copy never mixes them up.
+#[gpui_kit::test]
+fn cells_that_clip_their_text_are_never_copied_out_of_order(cx: &mut TestAppContext) {
+    fn file(kind: RowText, ix: usize, clips_size: bool) -> AnyElement {
+        div()
+            .h(px(30.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .child(div().flex_1().min_w_0().overflow_hidden().child(text(
+                kind,
+                ("name", ix),
+                format!("name {ix}"),
+            )))
+            .child(
+                div()
+                    .w(px(100.))
+                    .when(clips_size, |this| this.overflow_hidden())
+                    .child(text(kind, ("size", ix), format!("size {ix}"))),
+            )
+            .into_any_element()
+    }
+
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for clips_size in [false, true] {
+            for uniform in [false, true] {
+                for (start, from, to) in [(0., 5., 95.), (240., 65., 185.), (240., 185., 65.)] {
+                    let copies = [false, true].map(|draws_all| {
+                        let state = ListState::new(60, ListAlignment::Top, px(60.));
+                        let row = move |ix| file(kind, ix, clips_size);
+                        let mut page = Fixture::page(
+                            move || {
+                                if draws_all {
+                                    div()
+                                        .id("all-rows")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .flex()
+                                        .flex_col()
+                                        .children((0..60).map(row))
+                                        .into_any_element()
+                                } else if uniform {
+                                    uniform_list("files", 60, move |range, _, _| {
+                                        range.map(row).collect::<Vec<_>>()
+                                    })
+                                    .size_full()
+                                    .into_any_element()
+                                } else {
+                                    list(state.clone(), move |ix, _, _| row(ix))
+                                        .size_full()
+                                        .into_any_element()
+                                }
+                            },
+                            cx,
+                        );
+                        page.scroll(start);
+                        page.press(point(px(1.), px(from)));
+                        page.move_to(point(px(590.), px(to)));
+                        page.release(point(px(590.), px(to)));
+                        let mut copies = vec![page.copy()];
+                        for distance in [30., 330., -30., -30., -60., -240., 300., -60.] {
+                            page.scroll(distance);
+                            copies.push(page.copy());
+                        }
+                        copies
+                    });
+                    let [in_list, in_container] = copies;
+                    assert!(in_list[0].contains("size"), "{in_list:?}");
+                    assert_same_until_cleared(
+                        &in_list,
+                        &in_container,
+                        &format!("{start} {from} {to}, uniform: {uniform}, both: {clips_size}"),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A drag that ends in a blank space of a list may end in the text before it, a
 /// title over the list. The list then selects what it would if it drew all of
 /// its rows, whatever that is after a scroll.
@@ -1455,11 +1540,15 @@ fn a_selection_ending_in_a_blank_space_is_that_of_a_plain_container(cx: &mut Tes
                         copies
                     });
                     let [in_list, in_container] = copies;
-                    assert!(in_list.iter().any(|copy| copy != COPY_SENTINEL));
-                    assert_eq!(
-                        in_list, in_container,
+                    let case = format!(
                         "{name} scrolled by {scrolled}, down: {down}, wheel: {wheel_in_drag}"
                     );
+                    if matches!(name, "cards" | "mixed") {
+                        assert_same_until_cleared(&in_list, &in_container, &case);
+                        continue;
+                    }
+                    assert!(in_list.iter().any(|copy| copy != COPY_SENTINEL));
+                    assert_eq!(in_list, in_container, "{case}");
                 }
             }
         }
