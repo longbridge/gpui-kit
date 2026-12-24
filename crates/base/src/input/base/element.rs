@@ -13,8 +13,8 @@ use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Path,
     Pixels, Point, Position, ShapedLine, SharedString, Size, StrikethroughStyle, Style,
-    Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
-    fill, point, px, relative, size,
+    Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent, TouchPhase, TruncateFrom,
+    UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -3489,9 +3489,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let text: SharedString = display_text.to_string().into();
             let aligned_runs = align_runs_to_char_boundaries(&text, runs);
             let line_runs = aligned_runs.as_deref().unwrap_or(runs);
-            let mut shaped_line = window
-                .text_system()
-                .shape_line(text, font_size, line_runs, None);
+            // A mask's placeholder is the pattern to fill in, so it is not shortened.
+            let mut shaped_line = if state.text.len() == 0
+                && state.mask_pattern.placeholder().as_deref() != Some(text.as_ref())
+            {
+                shape_placeholder_line(text, last_layout.text_width, font_size, line_runs, window)
+            } else {
+                window
+                    .text_system()
+                    .shape_line(text, font_size, line_runs, None)
+            };
             expand_tabs(&mut shaped_line, tab_stop);
 
             let line_layout = LineLayout::new()
@@ -3508,11 +3515,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let mut line_has_background = false;
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
-                let shaped_line = window.text_system().shape_line(
+                let shaped_line = shape_placeholder_line(
                     line.to_string().into(),
+                    last_layout.text_width,
                     font_size,
                     &line_runs,
-                    None,
+                    window,
                 );
                 line_has_background |= has_background(&line_runs);
                 placeholder_lines.push(shaped_line);
@@ -4621,6 +4629,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             if state.is_single_line() || state.is_code_editor() {
                 line.align = state.text_align;
                 line.caret_at_left = caret_at_left;
+            } else if is_empty {
+                // Keep the direction of the whole placeholder even when
+                // shortening drops its first strong letter.
+                line.align = if unicode_bidi::get_base_direction_full(placeholder.as_ref())
+                    == unicode_bidi::Direction::Rtl
+                {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                };
             } else {
                 line.align = line.start_align();
             }
@@ -5533,6 +5551,29 @@ fn placeholder_line_runs<'a>(
     }
 
     result
+}
+
+/// Shape a line of the placeholder, which ends in an ellipsis when it is wider
+/// than `width`.
+fn shape_placeholder_line(
+    line: SharedString,
+    width: Pixels,
+    font_size: Pixels,
+    runs: &[TextRun],
+    window: &Window,
+) -> ShapedLine {
+    let text_system = window.text_system();
+    // The wrapper adds up single characters, which can be wider than the shaped
+    // text (joined Arabic letters), so it is only asked about a line that is too wide.
+    let shaped_line = text_system.shape_line(line.clone(), font_size, runs, None);
+    if line.is_empty() || shaped_line.width.floor() <= width {
+        return shaped_line;
+    }
+
+    let (line, runs) = text_system
+        .line_wrapper(window.text_style().font(), font_size)
+        .truncate_line(line, width, "…", runs, TruncateFrom::End);
+    text_system.shape_line(line, font_size, &runs, None)
 }
 
 /// Get the runs for the given range.
