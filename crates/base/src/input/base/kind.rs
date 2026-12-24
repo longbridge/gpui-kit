@@ -29,7 +29,7 @@ use ropey::Rope;
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
 use super::lsp::{
-    ActiveSnippet, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion,
+    ActiveSnippet, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion, RenameSession,
     SignatureHelpSession,
 };
 use super::spacers::SpacerProvider;
@@ -591,6 +591,7 @@ pub struct EditorExtras {
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
     pub(crate) signature_help: SignatureHelpSession,
+    pub(crate) rename: Option<RenameSession>,
     /// The snippets being filled in, each inside a stop of the one before it.
     pub(crate) snippets: Vec<ActiveSnippet>,
     pub(crate) hover_definition: HoverDefinition,
@@ -612,6 +613,7 @@ impl Default for EditorExtras {
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
             signature_help: SignatureHelpSession::default(),
+            rename: None,
             snippets: Vec::new(),
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),

@@ -1083,7 +1083,7 @@ mod tests {
                     AcceptWith("index", |item| item.insert_text_format = None),
                     "for index| in items { use(index|); }",
                 ),
-                (Type("s"), "for indexs| in items { use(indexs|); }"),
+                (Type("2"), "for index2| in items { use(index2|); }"),
                 (Undo, "for index| in items { use(index|); }"),
                 (Undo, "for i| in items { use(i|); }"),
                 (Redo, "for index| in items { use(index|); }"),

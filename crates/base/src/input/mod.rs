@@ -133,9 +133,9 @@ pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
     DocumentColorProvider, DocumentHighlightProvider, DocumentRangeSemanticTokensProvider,
-    HoverPopoverState, HoverProvider, InlayHintProvider, InputOverlayKind, Lsp,
-    ShowDocumentHandler, SignatureHelpProvider, highlight_characters, highlight_contains,
-    highlight_prefix,
+    HoverPopoverState, HoverProvider, InlayHintProvider, InputOverlayKind, Lsp, RenameError,
+    RenameProvider, RenameSession, ShowDocumentHandler, SignatureHelpProvider,
+    highlight_characters, highlight_contains, highlight_prefix,
 };
 pub use lsp_types::Position;
 pub use mask_pattern::MaskPattern;

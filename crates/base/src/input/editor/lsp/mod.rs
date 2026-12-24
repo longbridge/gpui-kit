@@ -14,6 +14,7 @@ mod hover;
 mod inlay_hints;
 mod overlay;
 mod pointer_modifiers;
+mod rename;
 mod semantic_tokens;
 mod signature_help;
 mod snippet;
@@ -29,6 +30,7 @@ pub use overlay::*;
 pub(crate) use pointer_modifiers::pointer_modifiers;
 #[cfg(test)]
 pub(crate) use pointer_modifiers::set_test_current_modifiers;
+pub use rename::*;
 pub use semantic_tokens::*;
 pub use signature_help::*;
 pub(crate) use snippet::ActiveSnippet;
@@ -68,6 +70,9 @@ pub struct Lsp {
     pub inlay_hint_provider: Option<Rc<dyn InlayHintProvider>>,
     /// The signature help provider.
     pub signature_help_provider: Option<Rc<dyn SignatureHelpProvider>>,
+    /// Renames the symbol at the caret for [`Rename`](crate::input::Rename),
+    /// which does nothing without one.
+    pub rename_provider: Option<Rc<dyn RenameProvider>>,
     /// Optional host hook to show documents for Go to Definition locations,
     /// following the `window/showDocument` request (see [`ShowDocumentHandler`]).
     ///
@@ -94,6 +99,8 @@ pub struct Lsp {
     /// The request made by `ShowHover`, cancelled with the popover.
     pub(crate) _show_hover_task: Task<Result<()>>,
     pub(crate) _definition_task: Task<Result<()>>,
+    /// The request made by `Rename` or by its field, cancelled with the field.
+    pub(crate) _rename_task: Task<Result<()>>,
     pub(crate) _document_color_task: Task<()>,
     pub(crate) _semantic_tokens_task: Task<()>,
     pub(crate) _inlay_hint_task: Task<()>,
@@ -114,6 +121,7 @@ impl Default for Lsp {
             semantic_tokens_provider: None,
             inlay_hint_provider: None,
             signature_help_provider: None,
+            rename_provider: None,
             show_document: None,
             document_colors: vec![],
             semantic_tokens: vec![],
@@ -122,6 +130,7 @@ impl Default for Lsp {
             _hover_task: Task::ready(Ok(())),
             _show_hover_task: Task::ready(Ok(())),
             _definition_task: Task::ready(Ok(())),
+            _rename_task: Task::ready(Ok(())),
             _document_color_task: Task::ready(()),
             _semantic_tokens_task: Task::ready(()),
             _inlay_hint_task: Task::ready(()),
@@ -172,6 +181,7 @@ impl Lsp {
         self._hover_task = Task::ready(Ok(()));
         self._show_hover_task = Task::ready(Ok(()));
         self._definition_task = Task::ready(Ok(()));
+        self._rename_task = Task::ready(Ok(()));
         self._document_color_task = Task::ready(());
         self._semantic_tokens_task = Task::ready(());
         self._inlay_hint_task = Task::ready(());

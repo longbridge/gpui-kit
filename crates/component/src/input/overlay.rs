@@ -7,7 +7,8 @@ use ropey::Rope;
 use super::{
     InputBaseState, InputModeKind,
     popovers::{
-        CodeActionMenu, CompletionMenu, DiagnosticPopover, HoverPopover, SignatureHelpPopover,
+        CodeActionMenu, CompletionMenu, DiagnosticPopover, HoverPopover, RenamePopover,
+        SignatureHelpPopover,
     },
     search::SearchPanel,
 };
@@ -103,6 +104,7 @@ pub(crate) struct LspSnapshot {
     code_action: OverlaySignature,
     hover: Option<std::ops::Range<usize>>,
     signature_help: Option<Rc<lsp_types::SignatureHelp>>,
+    rename: bool,
     diagnostic: Option<std::rc::Rc<gpui_base::input::DiagnosticEntry>>,
     cursor: usize,
 }
@@ -113,6 +115,7 @@ impl LspSnapshot {
             || self.code_action.open
             || self.hover.is_some()
             || self.signature_help.is_some()
+            || self.rename
             || self.diagnostic.is_some()
     }
 }
@@ -199,6 +202,7 @@ impl OverlayMode for crate::input::EditorMode {
                 .hover_popover()
                 .map(|popover| popover.symbol_range.clone()),
             signature_help: state.signature_help(),
+            rename: state.rename_session().is_some(),
             diagnostic: state.diagnostic_popover(),
             cursor: state.cursor(),
         })
@@ -323,7 +327,7 @@ impl OverlayMode for crate::input::EditorMode {
                 .map(|entry| DiagnosticPopover::new(entry, state.clone(), cx));
         }
 
-        let mut floating = Vec::with_capacity(5);
+        let mut floating = Vec::with_capacity(6);
         // Signature help goes first, so a completion menu over it stays on top.
         if let Some(signature_help) = lsp.signature_help.as_ref() {
             floating.push(signature_help.clone().into_any_element());
@@ -339,6 +343,9 @@ impl OverlayMode for crate::input::EditorMode {
         }
         if let Some(diagnostic) = lsp.diagnostic.as_ref() {
             floating.push(diagnostic.clone().into_any_element());
+        }
+        if snapshot.rename {
+            floating.push(RenamePopover::new(state.clone()).into_any_element());
         }
         floating
     }
@@ -426,6 +433,7 @@ impl<M: OverlayMode> InputOverlayHost<M> {
             // that as a new session selects the field, so the next character
             // replaces the one just typed.
             let was = &self.search_signature;
+            let was_open = was.open;
             let query_echo = search_open
                 && was.open
                 && (was.replace_mode == search_signature.replace_mode
@@ -446,7 +454,9 @@ impl<M: OverlayMode> InputOverlayHost<M> {
                             window,
                             cx,
                         );
-                    } else {
+                    } else if was_open {
+                        // A new host, made for another overlay, has no panel to
+                        // hide. Hiding focuses the editor, which ends a rename.
                         panel.hide_with_focus(!cfg!(test), window, cx);
                     }
                 });
