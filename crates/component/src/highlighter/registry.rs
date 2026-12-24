@@ -1,4 +1,4 @@
-use gpui::{App, FontWeight, HighlightStyle, Hsla, SharedString};
+use gpui::{App, FontWeight, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
@@ -237,6 +237,12 @@ impl From<ThemeStyle> for HighlightStyle {
             color: style.color,
             font_weight: style.font_weight.map(Into::into),
             font_style: style.font_style.map(Into::into),
+            underline: matches!(style.font_style, Some(FontStyle::Underline)).then(|| {
+                UnderlineStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                }
+            }),
             ..Default::default()
         }
     }
@@ -932,5 +938,23 @@ mod tests {
 
         assert!(called.load(Ordering::Relaxed));
         assert_eq!(highlighter.language().as_ref(), "__dynamic_factory_only__");
+    }
+
+    #[test]
+    fn test_font_style_underline_underlines() {
+        use super::ThemeStyle;
+        use gpui::HighlightStyle;
+
+        let style = |json: &str| -> HighlightStyle {
+            serde_json::from_str::<ThemeStyle>(json).unwrap().into()
+        };
+
+        let underlined = style(r##"{ "color": "#ff0000", "font_style": "underline" }"##);
+        assert_eq!(underlined.underline.map(|line| line.color), Some(None));
+        assert_eq!(underlined.font_style, Some(gpui::FontStyle::Normal));
+
+        let italic = style(r#"{ "font_style": "italic" }"#);
+        assert_eq!(italic.underline, None);
+        assert_eq!(italic.font_style, Some(gpui::FontStyle::Italic));
     }
 }
