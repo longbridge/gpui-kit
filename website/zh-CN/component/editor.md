@@ -285,6 +285,69 @@ cx.bind_keys([KeyBinding::new("f2", Rename, Some("Input && mode == editor"))]);
 
 禁用、只读、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。没有设置 `set_overlay_action_handler` 的 Editor 也不会，例如单独使用的 `gpui_base` 无样式 `Editor`。
 
+## 高亮同名引用
+
+在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 为它们加上浅色背景。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // 搜索长文本需要时间，因此不在主线程上进行。
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // 在文本末尾，取光标前的单词。
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // 更长的单词只读取一次：它可能多次包含该单词。
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。背景由编辑器的前景色淡化而来，类型为 `WRITE` 的范围更明显，绘制在选区和搜索匹配之下，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
+
+把光标移到另一处已高亮的范围时，高亮保持不变。移到别处或编辑文本会清除高亮，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
+
+返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会高亮任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。

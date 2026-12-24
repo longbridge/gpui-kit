@@ -398,6 +398,83 @@ Disabled and readonly editors, editors without a provider, and IME preedit issue
 no request. Neither does an editor without `set_overlay_action_handler`, as the
 unstyled `Editor` of `gpui_base` by itself.
 
+## Document highlights
+
+A `DocumentHighlightProvider` on `Lsp::document_highlight_provider` finds the
+uses of the name at the caret, and the editor gives them a faint background. It
+is the editor's counterpart of the LSP `textDocument/documentHighlight` request.
+This one finds the same word in the rest of the text:
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // A long text takes a while to search, so it leaves the main thread.
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // At the end of the text, the word is the one before the caret.
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // Read a longer word once: it can contain this one many times.
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+The editor asks when the caret has rested for a moment on or beside a word, or a
+selection inside one word has. `offset` is the byte offset of the caret, or of
+the start of that selection. The background is a tint of the editor's foreground
+color, stronger for a range of kind `WRITE`, below the selection and the search
+matches. It shows while the editor, or a popup that keeps its selection such as
+the context menu, has focus in the active window.
+
+Moving the caret to another highlighted range keeps them all. Moving it
+elsewhere or editing the text removes them, and the editor asks again once the
+caret is at a word. Late answers are dropped. Disabled editors and IME preedit
+issue no request.
+
+The columns of the ranges count characters, so convert them from a language
+server that counts UTF-16 code units. An empty answer or an error highlights
+nothing. After replacing the provider of an editor, call `refresh` to ask the new
+one.
+
 ## Keyboard shortcuts and column selection
 
 These defaults apply while the editor is focused. On macOS, Option is the Alt

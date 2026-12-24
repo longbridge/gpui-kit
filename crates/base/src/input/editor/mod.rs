@@ -396,6 +396,23 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
     ) {
         state.repeat_snippet_stop(window, cx);
     }
+
+    fn sync_document_highlights(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_document_highlights(window, cx);
+    }
+
+    fn document_highlight_fills(
+        state: &InputBaseState<Self>,
+        spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
+        state.document_highlight_fills(spans, window, cx)
+    }
 }
 
 impl EditorState {
