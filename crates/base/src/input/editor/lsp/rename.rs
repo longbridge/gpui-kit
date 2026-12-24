@@ -651,7 +651,7 @@ mod tests {
             (vec![(0, 3, "size")], Some(("size;!\r\n", 4))),
             (vec![(3, 3, "bar")], Some(("foobar;!\r\n", 6))),
             (vec![(0, 0, "bar")], Some(("barfoo;!\r\n", 6))),
-            (vec![(1, 2, "")], Some(("fo;!\r\n", 2))),
+            (vec![(1, 3, "")], Some(("f;!\r\n", 1))),
             // After all of a replacement that is more than the name.
             (vec![(0, 3, "bar: foo")], Some(("bar: foo;!\r\n", 8))),
             (vec![(0, 4, "bar,")], Some(("bar,!\r\n", 4))),
