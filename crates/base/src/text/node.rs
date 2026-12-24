@@ -3983,66 +3983,18 @@ fn measure_table_text_columns(
 
 impl Paragraph {
     fn to_markdown(&self) -> String {
-        if self.children.iter().any(|node| node.custom.is_some()) {
-            let mut source = MarkdownSource::default();
-            for node in &self.children {
-                if node.custom.is_some() {
-                    source.push_object(node);
-                } else {
-                    source.push_text(&node.text, &node.marks, 0..node.text.len());
-                    if let Some(image) = &node.image {
-                        source.push_str(&image_markdown(image));
-                    }
+        let mut source = MarkdownSource::default();
+        for node in &self.children {
+            if node.custom.is_some() {
+                source.push_object(node);
+            } else {
+                source.push_text(&node.text, &node.marks, 0..node.text.len());
+                if let Some(image) = &node.image {
+                    source.push_str(&image_markdown(image));
                 }
             }
-            let mut text = source.finish();
-            text.push_str("\n\n");
-            return text;
         }
-        let mut text = self
-            .children
-            .iter()
-            .map(|text_node| {
-                let mut text = text_node.text.to_string();
-                for (range, style) in &text_node.marks {
-                    if style.bold {
-                        text = format!("**{}**", &text_node.text[range.clone()]);
-                    }
-                    if style.italic {
-                        text = format!("*{}*", &text_node.text[range.clone()]);
-                    }
-                    if style.strikethrough {
-                        text = format!("~~{}~~", &text_node.text[range.clone()]);
-                    }
-                    if style.code {
-                        text = code_span(&text_node.text[range.clone()]);
-                    }
-                    if style.highlight.is_some() {
-                        text = format!("=={}==", &text_node.text[range.clone()]);
-                    }
-                    if style.script.is_some() {
-                        text = wrap_with_mark(&text_node.text[range.clone()], style);
-                        continue;
-                    }
-                    if let Some(link) = &style.link {
-                        text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
-                    }
-                }
-
-                if let Some(image) = &text_node.image {
-                    let alt = image.alt.clone().unwrap_or_default();
-                    let title = image
-                        .title
-                        .clone()
-                        .map_or(String::new(), |t| format!(" \"{}\"", t));
-                    text.push_str(&format!("![{}]({}{})", alt, image.url, title))
-                }
-
-                text
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
+        let mut text = source.finish();
         text.push_str("\n\n");
         text
     }
@@ -7212,6 +7164,22 @@ mod tests {
             table.to_markdown(),
             "| a \\| b | plain |\n| :-- | :-- |\n| c | **bold** |"
         );
+    }
+
+    #[test]
+    fn table_to_markdown_keeps_every_style_of_a_cell() {
+        for cell in [
+            "[**bold link**](https://example.com)",
+            "***bold italic***",
+            "~~**gone**~~",
+            "see **bold with `code`** and *more*",
+            "[link](https://example.com \"Title\")",
+        ] {
+            let source = format!("| {cell} | b |\n| :-- | :-- |\n| c | d |");
+            let document =
+                crate::text::format::markdown::parse(&source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), source);
+        }
     }
 
     #[test]
