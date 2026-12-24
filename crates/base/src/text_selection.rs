@@ -1949,6 +1949,46 @@ impl TouchSelection {
     }
 }
 
+/// The window selection resolved to the participants it reaches between.
+struct SelectionSpan {
+    snapshot: TextSelectionSnapshot,
+    anchor: EntityId,
+    cursor: EntityId,
+    anchor_order: u64,
+    cursor_order: u64,
+    containment: Containment,
+}
+
+impl SelectionSpan {
+    /// How much of the participant `id` is selected, `None` when it takes no
+    /// part.
+    fn coverage_of(
+        &self,
+        id: EntityId,
+        registration: &ParticipantRegistration,
+    ) -> Option<TextSelectionCoverage> {
+        let (is_anchor, is_cursor) = (id == self.anchor, id == self.cursor);
+        if self.anchor == self.cursor {
+            return is_anchor.then_some(TextSelectionCoverage::Bounded);
+        }
+        if registration.registration.containment != self.containment {
+            return None;
+        }
+        if !is_anchor && !is_cursor {
+            let start = self.anchor_order.min(self.cursor_order);
+            let end = self.anchor_order.max(self.cursor_order);
+            return (start..=end)
+                .contains(&registration.document_order)
+                .then_some(TextSelectionCoverage::Full);
+        }
+        Some(if is_anchor == (self.anchor_order < self.cursor_order) {
+            TextSelectionCoverage::ToEnd
+        } else {
+            TextSelectionCoverage::FromStart
+        })
+    }
+}
+
 /// Automatic order is committed only after all live TextViews have painted.
 /// A partial frame is a subsequence of that order, not a new document.
 #[derive(Default)]
@@ -3274,90 +3314,70 @@ impl WindowSelectionState {
     }
 
     fn participant_snapshot(&self, id: EntityId) -> Option<TextSelectionSnapshot> {
+        let span = self.span()?;
+        self.snapshot_in(&span, id, self.participants.borrow().get(&id)?)
+    }
+
+    /// What of `span` the participant `id` takes part in.
+    fn snapshot_in(
+        &self,
+        span: &SelectionSpan,
+        id: EntityId,
+        registration: &ParticipantRegistration,
+    ) -> Option<TextSelectionSnapshot> {
         #[cfg(test)]
         self.snapshot_visits.set(self.snapshot_visits.get() + 1);
 
-        let participants = self.participants.borrow();
-        let registration = participants.get(&id)?;
-        (registration.registration.scope == self.active_scope
-            && self.participates(id, registration)
-            && self.single_participant().is_none_or(|single| single == id))
-        .then(|| self.snapshot())
-        .flatten()
-        .map(|mut snapshot| {
-            snapshot.coverage = self.coverage_for(id);
-            if registration.is_scrolled_out() {
-                self.project_out_of_view(id, registration, &mut snapshot);
-            }
-            snapshot
-        })
+        if registration.registration.scope != self.active_scope {
+            return None;
+        }
+        let coverage = span.coverage_of(id, registration)?;
+        let mut snapshot = span.snapshot;
+        snapshot.coverage = coverage;
+        if registration.is_scrolled_out() {
+            span.project_out_of_view(id, registration, &mut snapshot);
+        }
+        Some(snapshot)
     }
 
     fn changed_snapshots(
         &self,
         cx: &App,
     ) -> Vec<(Entity<SelectableTextState>, Option<TextSelectionSnapshot>)> {
+        let span = self.span();
         self.participants
             .borrow()
             .iter()
             .filter_map(|(id, registration)| {
                 let participant = registration.participant.upgrade()?;
-                let snapshot = self.participant_snapshot(*id);
+                let snapshot = span
+                    .as_ref()
+                    .and_then(|span| self.snapshot_in(span, *id, registration));
                 (participant.read(cx).snapshot != snapshot).then_some((participant, snapshot))
             })
             .collect()
     }
 
-    fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
-        let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return TextSelectionCoverage::Bounded;
+    /// The selection with the participants at its ends, the same for every
+    /// participant in it.
+    fn span(&self) -> Option<SelectionSpan> {
+        let snapshot = self.snapshot()?;
+        let participants = self.participants.borrow();
+        let end = |endpoint: TextSelectionEndpoint| {
+            let id = endpoint.entity_id()?;
+            let participant = participants.get(&id)?;
+            Some((id, participant.document_order, participant))
         };
-        let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return TextSelectionCoverage::Bounded;
-        };
-        if anchor == cursor {
-            return TextSelectionCoverage::Bounded;
-        }
-        let anchor_order = self.participants.borrow()[&anchor].document_order;
-        let cursor_order = self.participants.borrow()[&cursor].document_order;
-        if id != anchor && id != cursor {
-            TextSelectionCoverage::Full
-        } else if (id == anchor) == (anchor_order < cursor_order) {
-            TextSelectionCoverage::ToEnd
-        } else {
-            TextSelectionCoverage::FromStart
-        }
-    }
-
-    fn single_participant(&self) -> Option<EntityId> {
-        let anchor = self.anchor.as_ref()?.entity_id()?;
-        let cursor = self.cursor.as_ref()?.entity_id()?;
-        (anchor == cursor).then_some(anchor)
-    }
-
-    fn participates(&self, id: EntityId, registration: &ParticipantRegistration) -> bool {
-        let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return false;
-        };
-        let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return false;
-        };
-        let Some(anchor_registration) = self.participants.borrow().get(&anchor).cloned() else {
-            return false;
-        };
-        let Some(cursor_registration) = self.participants.borrow().get(&cursor).cloned() else {
-            return false;
-        };
-        if registration.registration.containment != anchor_registration.registration.containment {
-            return false;
-        }
-        let start = anchor_registration
-            .document_order
-            .min(cursor_registration.document_order);
-        let end = anchor_registration
-            .document_order
-            .max(cursor_registration.document_order);
-        (start..=end).contains(&registration.document_order) || id == anchor || id == cursor
+        let (anchor, anchor_order, anchor_participant) = end(snapshot.anchor)?;
+        let (cursor, cursor_order, _) = end(snapshot.cursor)?;
+        Some(SelectionSpan {
+            snapshot,
+            anchor,
+            cursor,
+            anchor_order,
+            cursor_order,
+            containment: anchor_participant.registration.containment.clone(),
+        })
     }
 
     fn update_auto_scroll(

@@ -26,7 +26,7 @@ use std::{
 use gpui::{AnyEntity, App, Bounds, Entity, EntityId, GlobalElementId, Pixels, Point, WeakEntity};
 
 use super::{
-    ParticipantRegistration, SelectableTextState, SelectionEdge, SelectionEndpoint,
+    ParticipantRegistration, SelectableTextState, SelectionEdge, SelectionEndpoint, SelectionSpan,
     TextSelectionCoverage, TextSelectionSnapshot, WindowSelectionState,
 };
 
@@ -133,6 +133,48 @@ impl ParticipantRegistration {
             origin: self.bounds().origin,
             viewport: self.viewport(),
         });
+    }
+}
+
+impl SelectionSpan {
+    /// Moves the points of `snapshot` to where `participant`, now out of view,
+    /// last painted, which is where it reads its text from.
+    ///
+    /// An end in another participant only tells that all the text on its side
+    /// is selected. The row may have scrolled past that end, as under a header
+    /// the selection starts in.
+    pub(super) fn project_out_of_view(
+        &self,
+        id: EntityId,
+        participant: &ParticipantRegistration,
+        snapshot: &mut TextSelectionSnapshot,
+    ) {
+        const BEYOND: Pixels = gpui::px(1e5);
+        let is_anchor = snapshot.anchor.entity_id() == Some(id);
+        let coverage = snapshot.coverage;
+        let Some(points) = snapshot.window_points.as_mut() else {
+            return;
+        };
+        points.anchor -= participant.offset();
+        points.cursor -= participant.offset();
+        // Participants that were given no order all share the same one.
+        if self.anchor_order == self.cursor_order {
+            return;
+        }
+        let bounds = participant.registration.bounds;
+        let before = bounds.origin - gpui::point(BEYOND, BEYOND);
+        let after = bounds.bottom_right() + gpui::point(BEYOND, BEYOND);
+        let other_end = if is_anchor {
+            &mut points.cursor
+        } else {
+            &mut points.anchor
+        };
+        match coverage {
+            TextSelectionCoverage::Bounded => {}
+            TextSelectionCoverage::FromStart => *other_end = before,
+            TextSelectionCoverage::ToEnd => *other_end = after,
+            TextSelectionCoverage::Full => (points.anchor, points.cursor) = (before, after),
+        }
     }
 }
 
@@ -423,45 +465,6 @@ impl WindowSelectionState {
             .retain(|_, participant| !participant.is_scrolled_out());
     }
 
-    /// Moves the points of `snapshot` to where `participant`, now out of view,
-    /// last painted, which is where it reads its text from.
-    ///
-    /// An end in another participant only tells that all the text on its side
-    /// is selected. The row may have scrolled past that end, as under a header
-    /// the selection starts in.
-    pub(super) fn project_out_of_view(
-        &self,
-        id: EntityId,
-        participant: &ParticipantRegistration,
-        snapshot: &mut TextSelectionSnapshot,
-    ) {
-        const BEYOND: Pixels = gpui::px(1e5);
-        let is_anchor = snapshot.anchor.entity_id() == Some(id);
-        let coverage = snapshot.coverage;
-        let Some(points) = snapshot.window_points.as_mut() else {
-            return;
-        };
-        points.anchor -= participant.offset();
-        points.cursor -= participant.offset();
-        if !self.ends_are_ordered() {
-            return;
-        }
-        let bounds = participant.registration.bounds;
-        let before = bounds.origin - gpui::point(BEYOND, BEYOND);
-        let after = bounds.bottom_right() + gpui::point(BEYOND, BEYOND);
-        let other_end = if is_anchor {
-            &mut points.cursor
-        } else {
-            &mut points.anchor
-        };
-        match coverage {
-            TextSelectionCoverage::Bounded => {}
-            TextSelectionCoverage::FromStart => *other_end = before,
-            TextSelectionCoverage::ToEnd => *other_end = after,
-            TextSelectionCoverage::Full => (points.anchor, points.cursor) = (before, after),
-        }
-    }
-
     /// Stops an end that scrolled out of view at the edge of its list where it
     /// would pass the other end, as one under a header the selection starts in.
     pub(super) fn hold_out_of_view_ends(
@@ -492,20 +495,6 @@ impl WindowSelectionState {
             }
         }
         (anchor, cursor)
-    }
-
-    /// Whether the document order tells which end of the selection is first.
-    /// Participants that were given no order all share the same one.
-    fn ends_are_ordered(&self) -> bool {
-        let participants = self.participants.borrow();
-        let order = |end: &Option<SelectionEndpoint>| {
-            Some(
-                participants
-                    .get(&end.as_ref()?.entity_id()?)?
-                    .document_order,
-            )
-        };
-        order(&self.anchor) != order(&self.cursor)
     }
 
     /// The end of the selection at `edge`, if it is out of view.
