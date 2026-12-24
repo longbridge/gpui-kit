@@ -1800,7 +1800,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         bounds: &Bounds<Pixels>,
     ) -> Option<Path> {
         let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
+        Self::fill_path(&corners, last_layout, bounds)
+    }
+
+    /// The filled shape around the `corners` of the rows of a range.
+    fn fill_path(
+        corners: &[Corners<Point<Pixels>>],
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+    ) -> Option<Path> {
+        let points = frame_outline_points(corners);
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
         let mut builder = gpui::PathBuilder::fill();
         builder.move_to(origin + *points.first()?);
@@ -1937,7 +1946,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     ) -> Vec<(Vec<Corners<Point<Pixels>>>, Hsla)> {
         let spans = || Self::spans_in_view(last_layout, bounds, content_mask);
         let (ranges, colors): (Vec<_>, Vec<_>) =
-            M::document_highlight_outlines(state, spans, window, cx)
+            M::document_highlight_fills(state, spans, window, cx)
                 .into_iter()
                 .unzip();
         // An inlay hint beside a name is not a part of it.
@@ -1974,33 +1983,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 visible_spans.push(offset..end);
             }
         }
-        let mut push_frame = |corners: &[Corners<Point<Pixels>>], color| {
-            let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
-            let corners = pad_frame_corners(corners, px(1.));
-            let points = frame_outline_points(&corners)
-                .into_iter()
-                .map(|point| origin + point)
-                .collect::<Vec<_>>();
-            let (stroke_width, points) = snap_frame_outline(&points, px(1.), window.scale_factor());
-            let points = clamp_frame_to_content_mask(points, stroke_width, content_mask);
-            let Some(first) = points.first().copied() else {
-                return;
-            };
-            let mut builder = gpui::PathBuilder::stroke(stroke_width);
-            builder.move_to(first);
-            for point in points.iter().skip(1) {
-                builder.line_to(*point);
-            }
-            builder.close();
-            if let Ok(path) = builder.build() {
-                frames.push((path, color));
-            }
-        };
-
+        // Below the fills of the application, which can stand for more than a name.
         let highlights =
             Self::layout_document_highlights(state, last_layout, bounds, content_mask, window, cx);
         for (corners, color) in highlights {
-            push_frame(&corners, color);
+            if let Some(path) = Self::fill_path(&corners, last_layout, bounds) {
+                fills.push((path, color));
+            }
         }
 
         for decoration in state.extras.range_decorations(&visible_spans) {
@@ -2017,10 +2006,30 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
                 RangeDecorationStyle::Frame => {
                     let color = decoration.color().unwrap_or(state.editor_style.foreground);
-                    if let Some(corners) =
-                        Self::layout_range_corners(decoration.range(), last_layout)
-                    {
-                        push_frame(&corners, color);
+                    let Some(corners) = Self::layout_range_corners(decoration.range(), last_layout)
+                    else {
+                        continue;
+                    };
+                    let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
+                    let corners = pad_frame_corners(&corners, px(1.));
+                    let points = frame_outline_points(&corners)
+                        .into_iter()
+                        .map(|point| origin + point)
+                        .collect::<Vec<_>>();
+                    let (stroke_width, points) =
+                        snap_frame_outline(&points, px(1.), window.scale_factor());
+                    let points = clamp_frame_to_content_mask(points, stroke_width, content_mask);
+                    let Some(first) = points.first().copied() else {
+                        continue;
+                    };
+                    let mut builder = gpui::PathBuilder::stroke(stroke_width);
+                    builder.move_to(first);
+                    for point in points.iter().skip(1) {
+                        builder.line_to(*point);
+                    }
+                    builder.close();
+                    if let Ok(path) = builder.build() {
+                        frames.push((path, color));
                     }
                 }
             }
@@ -9989,7 +9998,7 @@ mod tests {
     }
 
     /// How many rows the layout of the highlights goes over. Of the names on
-    /// shaped rows, those in view sideways have to be painted, and no other.
+    /// shaped rows, those in view have to be painted, and no other.
     fn rows_walked_for_document_highlights(
         editor: &Entity<EditorState>,
         cx: &mut VisualTestContext,
@@ -10003,33 +10012,39 @@ mod tests {
             let mut bounds = view;
             bounds.origin.x += state.scroll_offset().x;
 
-            let origin_x = bounds.left() + layout.text_origin_x;
+            let origin = bounds.origin + point(layout.text_origin_x, px(0.));
             let text = state.text.to_string();
-            let in_view = text.match_indices("name").filter(|(ix, name)| {
-                let range = *ix..ix + name.len();
-                TextElement::<EditorMode>::layout_range_corners(&range, layout).is_some_and(
-                    |rows| {
-                        // A frame is a pixel wider than its name on each side, and
-                        // a row that is not shaped has no width.
-                        let left = origin_x + rows[0].top_left.x - px(1.);
-                        let right = origin_x + rows[0].top_right.x + px(1.);
-                        right - left > px(2.) && left < view.right() && right > view.left()
-                    },
-                )
+            let names = text.match_indices("name").filter_map(|(ix, name)| {
+                let range = ix..ix + name.len();
+                let rows = TextElement::<EditorMode>::layout_range_corners(&range, layout)?;
+                Some(Bounds::from_corners(
+                    origin + rows[0].top_left,
+                    origin + rows[0].bottom_right,
+                ))
             });
-            let in_view = in_view.count();
-
-            // Those in the margin of each side are placed, and then not painted.
-            let placed = TextElement::<EditorMode>::layout_document_highlights(
-                state, layout, &bounds, view, window, cx,
-            );
-            assert!(placed.len() <= in_view + 2, "{} of {in_view}", placed.len());
+            // A row that is not shaped has no width.
+            let is_in_columns = |name: &Bounds<Pixels>| {
+                name.size.width > px(0.) && name.left() < view.right() && name.right() > view.left()
+            };
+            let shaped = names.filter(is_in_columns).collect::<Vec<_>>();
+            // A name scrolled below the line numbers is not painted.
+            let mut text_area = view;
+            text_area.origin.x += layout.line_number_width;
+            text_area.size.width -= layout.line_number_width;
+            let in_view = shaped.iter().filter(|name| name.intersects(&text_area));
+            assert_eq!(window.rendered_scene().paths.len(), in_view.count());
+            assert!(!shaped.is_empty());
 
             WALKED_ROWS.set(0);
-            let (_, painted) = TextElement::new(editor.clone())
+            let (fills, frames) = TextElement::new(editor.clone())
                 .layout_range_decorations(layout, &bounds, window, view, cx);
-            assert!(!painted.is_empty());
-            assert_eq!(painted.len(), in_view);
+            assert!(frames.is_empty());
+            // Those in the margin of each side are placed, and then not painted.
+            let (placed, shaped) = (fills.len(), shaped.len());
+            assert!(
+                (shaped..=shaped + 2).contains(&placed),
+                "{placed} of {shaped}"
+            );
             WALKED_ROWS.get()
         })
     }
@@ -10110,25 +10125,25 @@ mod tests {
     #[gpui::test]
     fn document_highlights_leave_out_the_hints_beside_a_name(cx: &mut TestAppContext) {
         let (editor, mut cx) = document_highlight_editor(cx, "f(name)".into(), false);
-        // The left edge and the width of the only outline.
-        let outline = |cx: &mut VisualTestContext| {
+        // The left edge and the width of the only highlight.
+        let highlight = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
                 assert_eq!(window.rendered_scene().paths.len(), 1);
                 let state = editor.read(cx);
                 let (layout, bounds) = (state.last_layout.as_ref().unwrap(), state.input_bounds);
-                let outlines = TextElement::<EditorMode>::layout_document_highlights(
+                let highlights = TextElement::<EditorMode>::layout_document_highlights(
                     state, layout, &bounds, bounds, window, cx,
                 );
-                let [(corners, _)] = &outlines[..] else {
-                    panic!("{} outlines", outlines.len());
+                let [(corners, _)] = &highlights[..] else {
+                    panic!("{} highlights", highlights.len());
                 };
                 let (left, right) = (corners[0].top_left.x, corners[0].top_right.x);
                 (left, right - left)
             })
         };
-        let (left, width) = outline(&mut cx);
+        let (left, width) = highlight(&mut cx);
 
         editor.update(&mut cx, |state, cx| {
             state.lsp_mut().inlay_hint_provider = Some(Rc::new(HintsBesideName));
@@ -10139,11 +10154,11 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(100));
             cx.run_until_parked();
         }
-        let (moved, same_width) = outline(&mut cx);
+        let (moved, same_width) = highlight(&mut cx);
         assert!(moved > left);
         assert!((same_width - width).abs() < px(0.01), "{same_width}");
 
-        // Away from the name, its outline is no longer painted.
+        // Away from the name, its highlight is no longer painted.
         editor.update(&mut cx, |state, cx| state.set_selected_range(1..1, cx));
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);

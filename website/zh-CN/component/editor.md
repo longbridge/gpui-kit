@@ -243,7 +243,7 @@ editor.update(cx, |state, _| {
 
 ## 高亮同名引用
 
-在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 用外框标出它们。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
+在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 为它们加上浅色背景。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
 
 ```rust
 use std::rc::Rc;
@@ -298,11 +298,11 @@ editor.update(cx, |state, _| {
 });
 ```
 
-光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。外框使用编辑器的前景色，类型为 `WRITE` 的范围更明显，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
+光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。背景由编辑器的前景色淡化而来，类型为 `WRITE` 的范围更明显，绘制在选区和搜索匹配之下，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
 
-把光标移到另一处已标出的范围时，外框保持不变。移到别处或编辑文本会清除外框，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
+把光标移到另一处已高亮的范围时，高亮保持不变。移到别处或编辑文本会清除高亮，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
 
-返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会标出任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
+返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会高亮任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
 
 ## 快捷键与矩形列选
 

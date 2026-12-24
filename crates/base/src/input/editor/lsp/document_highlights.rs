@@ -17,15 +17,15 @@ const MAX_NAME_LEN: usize = 1024;
 ///
 /// This is the editor counterpart of the LSP `textDocument/documentHighlight`
 /// request. The editor asks when the caret has rested for a moment on or beside
-/// a word, or a selection inside one word has, and outlines the ranges of the
-/// answer while it has focus in the active window. A range of kind
-/// [`WRITE`](DocumentHighlightKind::WRITE) gets a stronger outline.
+/// a word, or a selection inside one word has, and fills the background of the
+/// ranges of the answer while it has focus in the active window. A range of kind
+/// [`WRITE`](DocumentHighlightKind::WRITE) gets a stronger fill.
 ///
-/// Moving the caret to another outlined range keeps the outlines. Moving it
+/// Moving the caret to another highlighted range keeps them all. Moving it
 /// elsewhere, or editing the text, removes them, and the editor asks again when
 /// the caret is at a word. A late answer for the old caret or text is dropped.
 pub trait DocumentHighlightProvider {
-    /// Fetches the ranges to outline for the name at the byte `offset`.
+    /// Fetches the ranges to highlight for the name at the byte `offset`.
     ///
     /// The offset is the caret, or the start of a selection inside the name. A
     /// caret can be right after the name, also at the end of `text`. The columns
@@ -33,7 +33,7 @@ pub trait DocumentHighlightProvider {
     /// [`RopeExt::offset_to_position`] do; convert the ones of a language server
     /// that counts UTF-16 code units. The ranges should not overlap: of two that
     /// do, the one that starts later loses the part they share. An empty answer,
-    /// such as for the `null` of a language server, outlines nothing, and so does
+    /// such as for the `null` of a language server, highlights nothing, and so does
     /// an error.
     ///
     /// textDocument/documentHighlight
@@ -232,8 +232,8 @@ impl InputBaseState<EditorMode> {
     }
 
     /// The highlights that reach the sorted, disjoint `spans`, with the color of
-    /// their outline.
-    pub(crate) fn document_highlight_outlines(
+    /// their fill.
+    pub(crate) fn document_highlight_fills(
         &self,
         spans: impl FnOnce() -> Vec<Range<usize>>,
         window: &Window,
@@ -244,22 +244,22 @@ impl InputBaseState<EditorMode> {
             return Vec::new();
         }
 
-        // An outline, as the selection and the search matches are fills: it is
-        // told apart from both, and both stay visible inside it.
+        // Without the hue of the selection, which the search matches share. Both
+        // are painted above these fills.
         let color = self.editor_style.foreground;
-        let mut outlines = Vec::new();
+        let mut fills = Vec::new();
         let mut next = 0;
         for span in spans() {
             next = next.max(ranges.partition_point(|(range, _)| range.end <= span.start));
             while let Some((range, is_write)) =
                 ranges.get(next).filter(|(range, _)| range.start < span.end)
             {
-                let opacity = if *is_write { 0.7 } else { 0.35 };
-                outlines.push((range.clone(), color.opacity(opacity)));
+                let opacity = if *is_write { 0.24 } else { 0.12 };
+                fills.push((range.clone(), color.opacity(opacity)));
                 next += 1;
             }
         }
-        outlines
+        fills
     }
 }
 
@@ -432,17 +432,17 @@ mod tests {
             self.provider.requests.take()
         }
 
-        /// The ranges that are outlined now, and whether in the color of a write.
-        fn outlined(&self, cx: &mut VisualTestContext) -> Vec<(Range<usize>, bool)> {
+        /// The ranges that are highlighted now, and whether in the color of a write.
+        fn highlighted(&self, cx: &mut VisualTestContext) -> Vec<(Range<usize>, bool)> {
             cx.update(|window, cx| {
                 let state = self.editor.read(cx);
                 let foreground = state.editor_style.foreground;
                 state
-                    .document_highlight_outlines(|| vec![0..state.text.len()], window, cx)
+                    .document_highlight_fills(|| vec![0..state.text.len()], window, cx)
                     .into_iter()
                     .map(|(range, color)| {
-                        let is_write = color == foreground.opacity(0.7);
-                        assert!(is_write || color == foreground.opacity(0.35));
+                        let is_write = color == foreground.opacity(0.24);
+                        assert!(is_write || color == foreground.opacity(0.12));
                         (range, is_write)
                     })
                     .collect()
@@ -460,9 +460,9 @@ mod tests {
         wait(1, cx);
         wait(100, cx);
         assert_eq!(fixture.requests(), [0]);
-        assert_eq!(fixture.outlined(cx), USES);
+        assert_eq!(fixture.highlighted(cx), USES);
 
-        // A selection, whether the outlines stay, and the offset asked about.
+        // A selection, whether the highlights stay, and the offset asked about.
         for (selection, stays, asked) in [
             // The end of another use, a place in it beside no word, a double
             // click on it, and a part of it.
@@ -482,7 +482,7 @@ mod tests {
             (16..16, false, None),
         ] {
             fixture.select(selection.clone(), cx);
-            assert_eq!(!fixture.outlined(cx).is_empty(), stays, "{selection:?}");
+            assert_eq!(!fixture.highlighted(cx).is_empty(), stays, "{selection:?}");
             wait(100, cx);
             assert_eq!(fixture.requests(), Vec::from_iter(asked), "{selection:?}");
         }
@@ -496,7 +496,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_an_enabled_editor_with_focus_asks_and_outlines(cx: &mut TestAppContext) {
+    fn only_an_enabled_editor_with_focus_asks_and_highlights(cx: &mut TestAppContext) {
         type Switch = fn(&Fixture, bool, &mut VisualTestContext);
         let switches: [(&str, Switch); 3] = [
             ("focus", |fixture, on, cx| {
@@ -532,9 +532,9 @@ mod tests {
             wait(100, cx);
             assert_eq!(fixture.requests(), [18], "{name}");
             switch(&fixture, false, cx);
-            assert!(fixture.outlined(cx).is_empty(), "{name}");
+            assert!(fixture.highlighted(cx).is_empty(), "{name}");
             switch(&fixture, true, cx);
-            assert_eq!(fixture.outlined(cx), USES, "{name}");
+            assert_eq!(fixture.highlighted(cx), USES, "{name}");
 
             // Off while the caret rests, which leaves the request for later.
             fixture.select(6..6, cx);
@@ -553,16 +553,16 @@ mod tests {
         let (fixture, cx) = Fixture::new(Duration::ZERO, cx);
         wait(100, cx);
         assert_eq!(fixture.requests(), [0]);
-        assert_eq!(fixture.outlined(cx), USES);
+        assert_eq!(fixture.highlighted(cx), USES);
 
         let asks_again_at = |offset: usize, cx: &mut VisualTestContext| {
             wait(0, cx);
-            assert!(fixture.outlined(cx).is_empty());
+            assert!(fixture.highlighted(cx).is_empty());
             wait(100, cx);
             assert_eq!(fixture.requests(), [offset]);
             let text = fixture.editor.read_with(cx, |state, _| state.text.clone());
             assert_eq!(*fixture.provider.text.borrow(), text);
-            assert_eq!(fixture.outlined(cx), USES);
+            assert_eq!(fixture.highlighted(cx), USES);
         };
         cx.simulate_input("n");
         asks_again_at(1, cx);
@@ -573,7 +573,7 @@ mod tests {
         fixture.update(cx, |state, window, cx| {
             state.replace_and_mark_text_in_range(None, "に", None, window, cx)
         });
-        assert!(fixture.outlined(cx).is_empty());
+        assert!(fixture.highlighted(cx).is_empty());
         wait(100, cx);
         assert!(fixture.requests().is_empty());
         fixture.update(cx, |state, window, cx| {
@@ -586,15 +586,15 @@ mod tests {
             state.lsp_mut().document_highlight_provider = Some(other.clone());
             state.refresh(cx);
         });
-        assert!(fixture.outlined(cx).is_empty());
+        assert!(fixture.highlighted(cx).is_empty());
         wait(100, cx);
         assert_eq!(other.requests.take(), [1]);
-        assert_eq!(fixture.outlined(cx), USES);
+        assert_eq!(fixture.highlighted(cx), USES);
         fixture.update(cx, |state, _, cx| {
             state.lsp_mut().document_highlight_provider = None;
             cx.notify();
         });
-        assert!(fixture.outlined(cx).is_empty());
+        assert!(fixture.highlighted(cx).is_empty());
     }
 
     #[gpui::test]
@@ -612,7 +612,7 @@ mod tests {
         // The caret moves on while the answer is on its way.
         fixture.select(18..18, cx);
         wait(50, cx);
-        assert!(fixture.outlined(cx).is_empty());
+        assert!(fixture.highlighted(cx).is_empty());
         wait(50, cx);
         assert_eq!(fixture.requests(), [18]);
 
@@ -621,7 +621,7 @@ mod tests {
             .editor
             .update(cx, |state, _| state.set_cursor_to(13));
         wait(50, cx);
-        assert!(fixture.outlined(cx).is_empty());
+        assert!(fixture.highlighted(cx).is_empty());
 
         // Without focus, the caret leaves its place and comes back while the
         // answer is on its way. The request is gone, and focus makes another.
@@ -635,7 +635,7 @@ mod tests {
         wait(100, cx);
         assert_eq!(fixture.requests(), [18]);
         wait(50, cx);
-        assert_eq!(fixture.outlined(cx), USES);
+        assert_eq!(fixture.highlighted(cx), USES);
     }
 
     #[gpui::test]

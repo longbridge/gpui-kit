@@ -129,9 +129,9 @@ pub(crate) mod sealed {
         }
 
         /// The uses of the name at the caret that reach the sorted, disjoint
-        /// `spans`, with the color of their outline. The spans are only computed
+        /// `spans`, with the color of their fill. The spans are only computed
         /// when there are any.
-        fn document_highlight_outlines(
+        fn document_highlight_fills(
             _state: &InputBaseState<Self>,
             _spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
             _window: &Window,

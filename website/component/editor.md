@@ -330,9 +330,9 @@ again.
 ## Document highlights
 
 A `DocumentHighlightProvider` on `Lsp::document_highlight_provider` finds the
-uses of the name at the caret, and the editor outlines them. It is the editor's
-counterpart of the LSP `textDocument/documentHighlight` request. This one finds
-the same word in the rest of the text:
+uses of the name at the caret, and the editor gives them a faint background. It
+is the editor's counterpart of the LSP `textDocument/documentHighlight` request.
+This one finds the same word in the rest of the text:
 
 ```rust
 use std::rc::Rc;
@@ -389,17 +389,18 @@ editor.update(cx, |state, _| {
 
 The editor asks when the caret has rested for a moment on or beside a word, or a
 selection inside one word has. `offset` is the byte offset of the caret, or of
-the start of that selection. The outlines use the editor's foreground color,
-stronger for a range of kind `WRITE`, and show while the editor, or a popup that
-keeps its selection such as the context menu, has focus in the active window.
+the start of that selection. The background is a tint of the editor's foreground
+color, stronger for a range of kind `WRITE`, below the selection and the search
+matches. It shows while the editor, or a popup that keeps its selection such as
+the context menu, has focus in the active window.
 
-Moving the caret to another outlined range keeps the outlines. Moving it
+Moving the caret to another highlighted range keeps them all. Moving it
 elsewhere or editing the text removes them, and the editor asks again once the
 caret is at a word. Late answers are dropped. Disabled editors and IME preedit
 issue no request.
 
 The columns of the ranges count characters, so convert them from a language
-server that counts UTF-16 code units. An empty answer or an error outlines
+server that counts UTF-16 code units. An empty answer or an error highlights
 nothing. After replacing the provider of an editor, call `refresh` to ask the new
 one.
 
