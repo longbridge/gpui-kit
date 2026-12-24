@@ -758,6 +758,11 @@ impl InputAccessibility {
     pub fn value_exposed(&self) -> bool {
         self.value_exposed
     }
+
+    /// Whether the tree has the text: a presentational field has no node to hold it.
+    pub(super) fn is_read(&self) -> bool {
+        self.value_exposed && self.role.is_some()
+    }
 }
 
 /// Read-only styling data exposed to presentation facades.
@@ -6472,7 +6477,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .as_ref()
             .is_some_and(|accessibility| {
                 expose_full_text
-                    && accessibility.value_exposed
+                    && accessibility.is_read()
                     && !self.masked
                     && (window.is_a11y_active() || cfg!(feature = "test-support"))
             })

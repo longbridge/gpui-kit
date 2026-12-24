@@ -49,7 +49,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &Window,
     ) -> Option<A11yTextRuns> {
         let accessibility = self.accessibility.as_ref()?;
-        if !window.is_a11y_active() || !accessibility.value_exposed() || self.masked {
+        if !window.is_a11y_active() || !accessibility.is_read() || self.masked {
             return None;
         }
         let range = self.selected_range();
