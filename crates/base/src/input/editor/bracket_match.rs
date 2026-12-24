@@ -25,8 +25,8 @@ const MAX_SEARCH_DISTANCE: usize = 100_000;
 /// key pays for it.
 pub(super) const SEARCH_DELAY: Duration = Duration::from_millis(50);
 
-/// How long a search may take, about a frame at 120 Hz.
-const SEARCH_BUDGET: Duration = Duration::from_millis(8);
+/// How long a search may take, about half a frame at 120 Hz.
+const SEARCH_BUDGET: Duration = Duration::from_millis(4);
 
 /// The brackets outlined at the carets.
 #[derive(Clone, Default)]
@@ -34,10 +34,25 @@ pub(crate) struct BracketMatches {
     /// The text and the carets that the search is for.
     revision: u64,
     carets: Vec<usize>,
-    /// In document order. While only the carets move, those of the last search.
+    /// In document order. Those of the last search, moved with the edits after it.
     ranges: Vec<Range<usize>>,
     /// The search to come, once the text and the carets rest.
     search: Option<Rc<Task<()>>>,
+}
+
+impl BracketMatches {
+    /// Move the outlines over an edit into `new_len` bytes. The brackets that it
+    /// changes lose theirs.
+    pub(super) fn adjust(&mut self, edit: &Range<usize>, new_len: usize) {
+        self.ranges.retain_mut(|range| {
+            if edit.end <= range.start {
+                let start = range.start - edit.len() + new_len;
+                *range = start..start + range.len();
+                return true;
+            }
+            range.end <= edit.start
+        });
+    }
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
@@ -51,8 +66,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// Search again after an edit or a caret move, once both rest. Brackets of an
-    /// earlier text are dropped at once, and without focus in the active window
+    /// Search again after an edit or a caret move, once both rest. Until then the
+    /// outlines stay at their brackets, and without focus in the active window
     /// there are none.
     pub(super) fn sync_bracket_matches(&mut self, window: &Window, cx: &mut Context<Self>) {
         let LayoutMode::CodeEditor {
@@ -94,7 +109,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             bracket_matches, ..
         } = &mut self.mode
         {
-            if !is_same_text || carets.is_empty() {
+            if carets.is_empty() {
                 bracket_matches.ranges.clear();
             }
             bracket_matches.revision = self.document_revision;

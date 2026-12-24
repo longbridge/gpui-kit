@@ -173,14 +173,23 @@ impl TreeSitterSyntaxContext {
 #[cfg(feature = "tree-sitter")]
 impl SyntaxContextProvider for TreeSitterSyntaxContext {
     fn context_at(&self, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
+        use ropey::extra::esoterica::ropes_are_instances;
         use std::ops::ControlFlow;
 
         let offset = offset.min(text.len());
         let mut cached = self.tree.borrow_mut();
-        if cached
-            .as_ref()
-            .is_none_or(|(cached_text, _)| cached_text != text)
-        {
+        let is_cached = cached.as_mut().is_some_and(|(cached_text, _)| {
+            // `==` reads both texts whole, and bracket matching asks about many
+            // offsets of one text.
+            if !ropes_are_instances(cached_text, text) {
+                if cached_text != text {
+                    return false;
+                }
+                *cached_text = text.clone();
+            }
+            true
+        });
+        if !is_cached {
             let start = web_time::Instant::now();
             let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
                 if start.elapsed() > Self::PARSE_BUDGET {
@@ -420,6 +429,20 @@ mod tests {
             super::TreeSitterSyntaxContext::contexts_in(&tree, &(deep - 100..deep + 100));
         let marked = contexts.iter().map(|(range, _)| range.len()).sum::<usize>();
         assert_eq!((contexts[0].0.start, marked), (deep, 3));
+    }
+
+    #[test]
+    fn a_copy_of_the_text_is_compared_once() {
+        use gpui_base::input::{Rope, SyntaxContext};
+        use ropey::extra::esoterica::ropes_are_instances;
+        let provider =
+            super::TreeSitterSyntaxContext::new(tree_sitter_json::LANGUAGE.into()).unwrap();
+        // As after an edit and its undo: another rope with the same text.
+        for text in ["[\"a\"]", "[\"a\"]"].map(Rope::from_str) {
+            assert_eq!(provider.context_at(&text, 2), SyntaxContext::String);
+            let cached = provider.tree.borrow();
+            assert!(ropes_are_instances(&cached.as_ref().unwrap().0, &text));
+        }
     }
 
     #[test]

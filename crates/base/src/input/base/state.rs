@@ -4022,6 +4022,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let token_delta = self.edit_tokens(range, new_text.len());
         let range =
             text.clip_offset(range.start, Bias::Left)..text.clip_offset(range.end, Bias::Right);
+        self.mode.adjust_bracket_matches(&range, new_text.len());
         if self.undo_manager.has_suspended_steps()
             && (token_delta.is_some() || text.slice(range.clone()) != new_text)
         {
@@ -4270,6 +4271,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             let old_text = self.text.clone();
             self.text.replace(range.clone(), new_text);
             self.document_revision = self.document_revision.wrapping_add(1);
+            self.mode.adjust_bracket_matches(&range, new_text.len());
             if token_aware {
                 self.replay_tokens(
                     &raw_range,
@@ -15789,16 +15791,33 @@ mod tests {
             cx.run_until_parked();
             input.read_with(cx, |state, _| state.bracket_matches().to_vec())
         };
+        // Until the search, the outlines move with the text.
         queries.set(0);
-        for _ in 0..3 {
+        for close in 3..=5 {
             input.update_in(&mut cx, |state, window, cx| {
                 state.replace_text_in_range(None, "a", window, cx);
             });
-            assert!(shown(&mut cx).is_empty(), "outlines of an earlier text");
+            assert_eq!(shown(&mut cx), [1..2, close..close + 1]);
             cx.executor().advance_clock(SEARCH_DELAY / 2);
-            assert!(shown(&mut cx).is_empty());
+            assert_eq!(shown(&mut cx), [1..2, close..close + 1]);
         }
+        input.update_in(&mut cx, |state, window, cx| state.undo(&Undo, window, cx));
+        assert_eq!(shown(&mut cx), [1..2, 2..3], "undo");
+        input.update_in(&mut cx, |state, window, cx| state.redo(&Redo, window, cx));
+        assert_eq!(shown(&mut cx), [1..2, 5..6], "redo");
         assert_eq!(queries.get(), 0, "typing pays for a search");
+        assert_eq!(bracket_matches(input, &mut cx), [1..2, 5..6]);
+
+        // An edited bracket loses its outline, and so does all of a new text.
+        input.update_in(&mut cx, |state, window, cx| {
+            state.replace_ranges([(0..2, "g")], window, cx);
+        });
+        assert_eq!(shown(&mut cx), [4..5]);
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_value("f(aaa) [b]", window, cx);
+            state.set_selected_range(5..5, cx);
+        });
+        assert!(shown(&mut cx).is_empty(), "a new text");
         assert_eq!(bracket_matches(input, &mut cx), [1..2, 5..6]);
 
         // A caret on its way to another bracket does not make the outlines blink.
@@ -15843,7 +15862,7 @@ mod tests {
         setup_cursors(&mut cx, input, &format!("|() |{nested}"));
         assert!(bracket_matches(input, &mut cx).is_empty());
         // The last query is the one that takes too long.
-        query_time.set(4);
+        query_time.set(2);
         setup_cursors(&mut cx, input, "|()");
         assert!(bracket_matches(input, &mut cx).is_empty());
     }

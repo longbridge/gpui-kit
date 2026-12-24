@@ -214,6 +214,15 @@ impl LayoutMode {
         auto_closed_pairs.adjust(edit, new_len);
     }
 
+    pub(super) fn adjust_bracket_matches(&mut self, edit: &Range<usize>, new_len: usize) {
+        if let Self::CodeEditor {
+            bracket_matches, ..
+        } = self
+        {
+            bracket_matches.adjust(edit, new_len);
+        }
+    }
+
     #[inline]
     pub(super) fn is_auto_grow(&self) -> bool {
         matches!(self, LayoutMode::AutoGrow { .. })
