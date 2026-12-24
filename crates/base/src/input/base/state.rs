@@ -6741,13 +6741,53 @@ impl<M: InputModeKind> InputBaseState<M> {
         // `Self` is concrete enough to name its own entity type.
         M::register_actions(element, &entity, window)
             .test_support()
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.focus_handle.clone().tab_stop(!self.disabled))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn test_tab_skips_a_disabled_input(cx: &mut TestAppContext) {
+        struct Fields([Entity<crate::input::InputState>; 3]);
+
+        impl Render for Fields {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (fields, cx) = cx.add_window_view(|window, cx| {
+            Fields([(); 3].map(|_| cx.new(|cx| crate::input::InputState::new(window, cx))))
+        });
+        let [first, middle, last] = cx.update(|_, cx| fields.read(cx).0.clone());
+        let next_to_first = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                first.update(cx, |state, cx| state.focus(window, cx));
+                window.focus_next(cx);
+                [&middle, &last].map(|state| state.read(cx).focus_handle.is_focused(window))
+            })
+        };
+        assert_eq!(next_to_first(cx), [true, false]);
+
+        middle.update(cx, |state, cx| state.set_readonly(true, cx));
+        assert_eq!(
+            next_to_first(cx),
+            [true, false],
+            "read-only text can be copied"
+        );
+
+        middle.update(cx, |state, cx| state.set_disabled(true, cx));
+        assert_eq!(next_to_first(cx), [false, true]);
+
+        middle.update(cx, |state, cx| state.set_disabled(false, cx));
+        assert_eq!(next_to_first(cx), [true, false]);
+    }
 
     #[gpui::test]
     fn test_set_value_waits_for_the_first_layout(cx: &mut TestAppContext) {
