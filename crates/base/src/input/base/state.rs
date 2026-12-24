@@ -5654,6 +5654,43 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Replace each of the ascending `ranges` with `new_text` as one undo step.
+    ///
+    /// The text between them is not part of the edit, so the folds there stay
+    /// closed. The cursor stays where it is in the text, after the replacement if
+    /// it was inside of one.
+    pub(crate) fn replace_ranges_in_place(
+        &mut self,
+        ranges: &[Range<usize>],
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_text = self.normalize_input(new_text).into_owned();
+        self.selections.remove_all_but_active();
+        let selection_before = *self.active_selection();
+        let mut cursor = self.cursor();
+        for range in ranges.iter().rev() {
+            if range.start < cursor {
+                cursor = cursor.max(range.end) - range.len() + new_text.len();
+            }
+        }
+        let edits: Vec<_> = ranges
+            .iter()
+            .map(|range| (range.clone(), new_text.clone()))
+            .collect();
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.replace_text_in_ranges(&edits, window, cx);
+
+        self.selections.remove_all_but_active();
+        self.set_cursor_to(cursor);
+        self.update_preferred_column();
+        self.undo_manager.record_selections(
+            vec![selection_before],
+            self.selections.iter().copied().collect(),
+        );
+    }
+
     /// Open an undo step for an edit that reaches one cursor, when a snippet has
     /// the tab stop there in other places too. Returns whether it did;
     /// [`Self::finish_repeated_edit`] brings the edit to those places.
@@ -9506,6 +9543,45 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[gpui::test]
+    fn test_replace_all_edits_only_the_matches(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let text = "foo\nb {\n  c\n}\nfoo foo\nlast";
+                state.set_value(text, window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 3)], cx);
+                assert!(state.set_folded(1, true, cx));
+                let last = text.find("last").unwrap();
+                state.set_selected_range(last..last, cx);
+
+                state.set_search_query("foo", true, cx);
+                assert_eq!(state.replace_all_search_matches("quux", window, cx), 3);
+
+                let replaced = "quux\nb {\n  c\n}\nquux quux\nlast";
+                assert_eq!(state.text().to_string(), replaced);
+                let folded = |state: &InputBaseState<EditorMode>| {
+                    let folds = state.display_map.folded_ranges().iter();
+                    folds.map(|fold| fold.start_line).collect::<Vec<_>>()
+                };
+                assert_eq!(folded(state), [1]);
+                let last = replaced.find("last").unwrap();
+                assert_eq!(state.selected_range(), last..last);
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), text);
+                assert_eq!(folded(state), [1]);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.text().to_string(), replaced);
+            });
+        });
     }
 
     #[gpui::test]
