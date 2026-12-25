@@ -10,7 +10,7 @@ use gpui_kit::test::{ClickOptions, TestAppContextExt, TestSupportExt, TestWindow
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Menu, MenuItem, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, TestAppContext,
     TouchPhase, Window, WindowHandle, actions, base::Root, div, point, prelude::*, px, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -689,6 +689,28 @@ fn a_scrollable_context_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
         assert!(menu.find(0usize).visible(), "{:?}", menu.find(0usize));
         assert!(!menu.find(46usize).visible());
         assert_eq!(menu_item_top(window, 0), top);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_menu_bar_title_is_a_menu_item_that_says_whether_it_is_open(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        GlobalState::global_mut(cx).set_app_menus(vec![Menu::new("File").owned()]);
+    });
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|cx| CheckedMenuBar {
+            menu_bar: AppMenuBar::new(cx),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("menu").role(), Some(Role::MenuItem));
+        assert_eq!(window.find("menu").expanded(), Some(false));
+        window.click("menu", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("menu").expanded(), Some(true));
     })
     .unwrap();
 }

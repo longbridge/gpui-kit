@@ -284,6 +284,8 @@ impl Render for AppMenu {
                     .py_0p5()
                     .compact()
                     .ghost()
+                    .role(Role::MenuItem)
+                    .aria_expanded(is_open)
                     .label(self.name.clone())
                     .open(is_open)
                     .on_mouse_down(
