@@ -57,6 +57,8 @@ mod language;
 pub mod language_config;
 #[path = "base/layout.rs"]
 mod layout;
+#[path = "editor/line_commands.rs"]
+mod line_commands;
 #[path = "editor/line_decorations.rs"]
 mod line_decorations;
 #[path = "base/long_lines.rs"]

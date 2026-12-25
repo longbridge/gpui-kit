@@ -47,6 +47,7 @@ pub use gpui_base::input::{
     TextDecorationCollection, TextareaState, ToggleCodeActions, ToggleComments, Undo,
     WrappingIndent, highlight_characters, highlight_contains, highlight_prefix,
 };
+pub use gpui_base::input::{CopyLineDown, CopyLineUp, DeleteLine, MoveLineDown, MoveLineUp};
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
 pub use gutter_style::GutterStyle;

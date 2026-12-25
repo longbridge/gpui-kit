@@ -541,6 +541,38 @@ them. In particular, Ctrl+Alt+Up / Down is not bound by default on Linux because
 some desktops use it to switch workspaces. The shortcuts above refer to logical
 modifiers after any keyboard remapping.
 
+## Line commands
+
+These actions work on whole lines, on the ones that the selections cover:
+
+| Action | Effect |
+| --- | --- |
+| `MoveLineUp`, `MoveLineDown` | Swaps the lines with the line above or below |
+| `CopyLineUp`, `CopyLineDown` | Repeats the lines, and selects the upper or the lower copy |
+| `DeleteLine` | Deletes the lines; the caret keeps its column |
+
+With several cursors, each one works on its own lines, and lines next to each
+other move together. A line is never edited twice, and one undo takes everything
+back. A folded range counts as one line: it moves, and is copied and deleted, as
+a whole. Readonly editors leave the actions to the views around them.
+
+The actions have **no default shortcuts**. Bind them for the editor alone, or
+dispatch them to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::{MoveLineDown, MoveLineUp};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    KeyBinding::new("alt-up", MoveLineUp, EDITOR),
+    KeyBinding::new("alt-down", MoveLineDown, EDITOR),
+]);
+```
+
+Alt+Up / Alt+Down also switch between the signatures of an open signature help.
+These bindings take that over; plain Up / Down still do it.
+
 ## Search
 
 The editor has a built-in search panel. Press `Ctrl-F` (Windows/Linux) or

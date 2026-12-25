@@ -391,6 +391,33 @@ Linux 额外支持与 Ghostty 一致的 Ctrl+Alt+左键拖动列选，以及 Alt
 
 Linux 桌面可能在编辑器收到事件之前拦截快捷键。部分桌面使用 Ctrl+Alt+↑ / ↓ 切换工作区，因此 Linux 默认不绑定这一组合。以上快捷键指键盘重映射后的逻辑修饰键。
 
+## 整行操作
+
+以下 action 作用于选区覆盖的整行：
+
+| Action | 效果 |
+| --- | --- |
+| `MoveLineUp`、`MoveLineDown` | 与上一行或下一行交换位置 |
+| `CopyLineUp`、`CopyLineDown` | 复制一份，并选中上面或下面的那一份 |
+| `DeleteLine` | 删除整行，光标保持在原来的列 |
+
+有多个光标时，每个光标处理自己所在的行，相邻的行一起移动。同一行不会被处理两次，撤销一次即可全部还原。折叠的区域算作一行，移动、复制和删除时都是一个整体。只读编辑器不处理这些 action，交给外层的视图。
+
+这些 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::{MoveLineDown, MoveLineUp};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    KeyBinding::new("alt-up", MoveLineUp, EDITOR),
+    KeyBinding::new("alt-down", MoveLineDown, EDITOR),
+]);
+```
+
+参数提示打开时，Alt+↑ / Alt+↓ 原本还用来切换签名。这样绑定之后由整行移动占用，仍可以用 ↑ / ↓ 切换签名。
+
 ## 搜索
 
 编辑器内置搜索面板。编辑器聚焦时按 `Ctrl-F`（Windows/Linux）或 `Cmd-F`（macOS）打开。`Enter` 跳到下一个匹配，`Shift+Enter` 跳到上一个，`Escape` 关闭面板。

@@ -881,6 +881,45 @@ fn gutter_fold_and_unfold_change_vertical_navigation_without_editing(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn line_commands_run_from_the_keyboard_at_every_cursor(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        KeyBinding,
+        component::input::{CopyLineDown, CopyLineUp, DeleteLine, MoveLineDown, MoveLineUp},
+    };
+
+    let (handle, state) = editor(cx, "plaintext", "a\nb\nc\nd");
+    cx.update_window(handle.into(), |_, window, cx| {
+        let context = Some("Input && mode == editor");
+        cx.bind_keys([
+            KeyBinding::new("alt-up", MoveLineUp, context),
+            KeyBinding::new("alt-down", MoveLineDown, context),
+            KeyBinding::new("f5", CopyLineUp, context),
+            KeyBinding::new("f6", CopyLineDown, context),
+            KeyBinding::new("f7", DeleteLine, context),
+        ]);
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press(add_cursor_below(), cx);
+
+        window.press("alt-down", cx);
+        assert_eq!(state.read(cx).value(), "c\na\nb\nd");
+        window.press("alt-up", cx);
+        assert_eq!(state.read(cx).value(), "a\nb\nc\nd");
+        window.press("f6", cx);
+        assert_eq!(state.read(cx).value(), "a\na\nb\nb\nc\nd");
+        // The carets are in the lower copies, and stay above the next ones.
+        window.press("f5", cx);
+        window.input("!", cx);
+        assert_eq!(state.read(cx).value(), "a\n!a\na\nb\n!b\nb\nc\nd");
+        window.press("f7", cx);
+        assert_eq!(state.read(cx).value(), "a\na\nb\nb\nc\nd");
+        window.input("?", cx);
+        assert_eq!(state.read(cx).value(), "a\na?\nb\nb?\nc\nd");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn multicursor_copy_cut_paste_and_redo_restore_every_selection(cx: &mut TestAppContext) {
     let value = "ab\ncd\nef";
     let (handle, state) = editor(cx, "plaintext", value);
