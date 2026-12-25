@@ -147,6 +147,7 @@ impl RenderOnce for ResizablePanelGroup {
         let panels_count = self.children.len();
         state.update(cx, |state, cx| {
             state.sync_panels_count(self.axis, panels_count, cx);
+            state.adopt_initial_sizes(&self.children);
             state.sync_panel_visibility(self.children.iter().map(|panel| panel.visible), cx);
         });
 
@@ -247,11 +248,11 @@ pub struct ResizablePanel {
     panel_ix: usize,
     state: Option<Entity<ResizableState>>,
     /// Initial size is the size that the panel has when it is created.
-    initial_size: Option<Pixels>,
+    pub(super) initial_size: Option<Pixels>,
     /// size range limit of this panel.
-    size_range: Range<Pixels>,
+    pub(super) size_range: Range<Pixels>,
     children: Vec<AnyElement>,
-    visible: bool,
+    pub(super) visible: bool,
     style: StyleRefinement,
     handle_appearance: Option<ResizeHandleRenderer>,
     fixed: bool,

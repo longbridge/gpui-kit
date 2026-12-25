@@ -232,6 +232,25 @@ impl ResizableState {
         }
     }
 
+    /// Give each panel about to show for the first time the size it declares.
+    ///
+    /// A panel hidden since it joined the group was never laid out and has no
+    /// preferred size, only the placeholder in `sizes`. It is held as a fixed
+    /// one until its first measure, which records whether it is, so that its
+    /// siblings make room for it, as they do for a panel shown from the start.
+    fn adopt_initial_sizes(&mut self, panels: &[ResizablePanel]) {
+        for (state, panel) in self.panels.iter_mut().zip(panels) {
+            if !state.hidden || !panel.visible || state.size.is_some() {
+                continue;
+            }
+            let Some(size) = panel.initial_size.filter(|size| !size.is_zero()) else {
+                continue;
+            };
+            state.size = Some(size.min(panel.size_range.end).max(panel.size_range.start));
+            state.fixed = true;
+        }
+    }
+
     fn sync_panel_visibility(
         &mut self,
         visibility: impl Iterator<Item = bool>,
@@ -307,7 +326,13 @@ impl ResizableState {
             return;
         }
 
-        let record_preference = !self.panels.iter().any(|panel| panel.hidden);
+        // What the siblings of a panel shown for the first time preferred was
+        // measured without it, so they keep the size that makes room for it,
+        // also while another panel is still hidden.
+        let first_shown = self.panels.iter().any(|panel| {
+            !panel.hidden && panel.fixed && panel.bounds.size.along(self.axis).is_zero()
+        });
+        let record_preference = first_shown || !self.panels.iter().any(|panel| panel.hidden);
         for (panel, size) in self.panels.iter_mut().zip(&mut self.sizes) {
             if panel.hidden || panel.fixed {
                 continue;
@@ -1428,6 +1453,92 @@ mod tests {
 
         adopt(cx);
         assert_eq!(widths(cx, ["hm-first", "hm-last"]), [px(200.), px(700.)]);
+    }
+
+    /// A page between two side panels, 200px and 448px wide, hidden at first.
+    struct HiddenSidesHarness {
+        state: gpui::Entity<ResizableState>,
+        fixed: bool,
+        shown: [bool; 2],
+    }
+
+    impl Render for HiddenSidesHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let side = |ix: usize, size: Pixels, name: &'static str| {
+                resizable_panel()
+                    .size(size)
+                    .visible(self.shown[ix])
+                    .when(self.fixed, |panel| panel.fixed())
+                    .child(div().size_full().debug_selector(move || name.into()))
+            };
+            div().w(px(1158.)).h(px(100.)).child(
+                h_resizable("hidden-sides")
+                    .with_state(&self.state)
+                    .child(side(0, px(200.), "hs-left"))
+                    .child(
+                        resizable_panel()
+                            .child(div().size_full().debug_selector(|| "hs-page".into())),
+                    )
+                    .child(side(1, px(448.), "hs-right")),
+            )
+        }
+    }
+
+    /// A panel hidden since the group's first draw shows at the size it
+    /// declares, as one shown from the start does, before or after the panel
+    /// that filled its space, together with another one or while that one is
+    /// still hidden. From then on it keeps the width a drag gives it.
+    #[gpui::test]
+    fn a_panel_hidden_at_first_shows_at_its_declared_size(cx: &mut TestAppContext) {
+        for fixed in [true, false] {
+            for (shown, expected) in [
+                ([true, true], [px(200.), px(510.), px(448.)]),
+                ([true, false], [px(200.), px(958.), px(0.)]),
+                ([false, true], [px(0.), px(710.), px(448.)]),
+            ] {
+                let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+                let (view, cx) = cx.add_window_view({
+                    let state = state.clone();
+                    move |_, _| HiddenSidesHarness {
+                        state,
+                        fixed,
+                        shown: [false, false],
+                    }
+                });
+                let show = |cx: &mut VisualTestContext, shown| {
+                    view.update(cx, |view, cx| {
+                        view.shown = shown;
+                        cx.notify();
+                    });
+                    redraw(cx);
+                    redraw(cx);
+                };
+                let drawn = |cx: &mut VisualTestContext| {
+                    ["hs-left", "hs-page", "hs-right"].map(|selector| {
+                        cx.debug_bounds(selector)
+                            .map_or(px(0.), |bounds| bounds.size.width)
+                    })
+                };
+                redraw(cx);
+                redraw(cx);
+                assert_eq!(drawn(cx), [px(0.), px(1158.), px(0.)]);
+
+                show(cx, shown);
+                assert_eq!(drawn(cx), expected, "fixed: {fixed}, shown: {shown:?}");
+                state.read_with(cx, |state, _| {
+                    assert_eq!(state.sizes(), &expected, "fixed: {fixed}, shown: {shown:?}");
+                });
+
+                if shown == [true, true] {
+                    cx.update(|window, cx| {
+                        state.update(cx, |state, cx| state.resize_panel(2, px(500.), window, cx));
+                    });
+                    show(cx, [true, false]);
+                    show(cx, [true, true]);
+                    assert_eq!(drawn(cx), [px(200.), px(458.), px(500.)], "fixed: {fixed}");
+                }
+            }
+        }
     }
 
     #[gpui::test]
