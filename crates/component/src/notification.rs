@@ -334,11 +334,11 @@ impl Notification {
         self
     }
 
-    /// Sets how long the in-app toast stays visible before it starts closing.
+    /// Sets the countdown before an in-app toast with auto-hide enabled starts closing.
     ///
-    /// Defaults to five seconds. The countdown pauses with the stack on hover
-    /// or focus. This does not enable auto-hide for persistent notifications
-    /// or change how long the operating system displays a system notification.
+    /// Defaults to five seconds and pauses on hover or focus. Calling this
+    /// before or after [`autohide(false)`](Self::autohide) or [`action`](Self::action)
+    /// leaves the toast persistent. System notifications follow the OS settings.
     pub fn autohide_after(mut self, duration: Duration) -> Self {
         self.autohide_after = duration;
         self
@@ -1399,6 +1399,27 @@ mod tests {
         assert!(ids(&list, cx).is_empty());
     }
 
+    #[test]
+    fn setting_a_duration_leaves_the_autohide_policy_alone() {
+        let delay = Duration::from_secs(2);
+        assert_eq!(Notification::new().autohide_after, Duration::from_secs(5));
+        for note in [
+            Notification::new().autohide(false).autohide_after(delay),
+            Notification::new().autohide_after(delay).autohide(false),
+            Notification::new()
+                .action(|_, _, _| Button::new("undo"))
+                .autohide_after(delay),
+            Notification::new()
+                .autohide_after(delay)
+                .action(|_, _, _| Button::new("undo")),
+        ] {
+            assert!(!note.autohide);
+            let enabled = note.autohide(true);
+            assert!(enabled.autohide);
+            assert_eq!(enabled.autohide_after, delay);
+        }
+    }
+
     #[gpui::test]
     fn a_short_toast_can_expire_next_to_a_persistent_one(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::default()));
@@ -1413,8 +1434,11 @@ mod tests {
             .autohide(false)
             .autohide_after(Duration::from_millis(100));
         let keep = sticky.id.clone();
+        let warning = Notification::warning("Sync paused").autohide_after(Duration::from_secs(8));
+        let long = warning.id.clone();
         list.update_in(cx, |list, window, cx| {
             list.push(sticky, window, cx);
+            list.push(warning, window, cx);
             list.push(
                 Notification::info("Saved")
                     .id::<FooKind>()
@@ -1426,8 +1450,14 @@ mod tests {
         cx.background_executor
             .advance_clock(NOTIFICATION_TRANSITION_DURATION);
         cx.run_until_parked();
-        assert_eq!(ids(&list, cx).len(), 2);
+        assert_eq!(ids(&list, cx).len(), 3);
         cx.background_executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        flush_dismiss(cx);
+        let remaining = ids(&list, cx);
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&keep) && remaining.contains(&long));
+        cx.background_executor.advance_clock(Duration::from_secs(7));
         cx.run_until_parked();
         flush_dismiss(cx);
         assert_eq!(ids(&list, cx), [keep]);

@@ -80,7 +80,9 @@ Notification::new()
 
 ### 设置单条通知的停留时间
 
-用 `autohide_after` 调整单条应用内通知的停留时间，默认值为 5 秒。悬停或聚焦时倒计时暂停。设置时间不会覆盖 `autohide(false)` 或操作按钮带来的常驻行为。系统通知的停留时间由操作系统决定。
+用 `autohide_after` 缩短确认消息的停留时间，或让警告多显示一会儿。默认时长为 5 秒，悬停或聚焦时倒计时暂停。
+
+无论在 `autohide_after` 之前还是之后调用 `autohide(false)` 或 `action(..)`，通知都会保持显示。要让设定的时长生效，最后调用 `autohide(true)`。系统通知的停留时间由操作系统决定。
 
 ```rust
 let saved = Notification::success("Saved")

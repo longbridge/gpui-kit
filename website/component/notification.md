@@ -91,7 +91,9 @@ should disable auto-hide or use system delivery.
 
 ### Set a timeout for one notification
 
-Set `autohide_after` for a longer message or a short acknowledgement. The default is five seconds. Hover and focus pause the timer. This setting leaves `autohide(false)` and persistent action buttons in effect. The operating system controls the lifetime of system notifications.
+Use `autohide_after` to shorten a confirmation or give a warning more time. The default is five seconds. Hover and focus pause the countdown.
+
+Calling `autohide(false)` or `action(..)` keeps the toast open in either order with `autohide_after`. To use the duration, call `autohide(true)` last. The operating system controls how long system notifications stay visible.
 
 ```rust
 let saved = Notification::success("Saved")
