@@ -87,8 +87,8 @@ impl AlertDialogTrigger {
     }
 }
 impl RenderOnce for AlertDialogTrigger {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        crate::dialog::trigger_element(self.trigger, self.handle, self.open)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::dialog::trigger_element(self.trigger, self.handle, self.open, window, cx)
     }
 }
 

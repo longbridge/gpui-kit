@@ -16,7 +16,6 @@ use crate::actions::{Cancel, Confirm};
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
-const TRIGGER_CONTEXT: &str = "DialogTrigger";
 type Decision = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type Closed = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type CloseRequest = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -122,8 +121,6 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
-        KeyBinding::new("enter", Confirm { secondary: false }, Some(TRIGGER_CONTEXT)),
-        KeyBinding::new("space", Confirm { secondary: false }, Some(TRIGGER_CONTEXT)),
     ]);
 }
 
@@ -180,7 +177,7 @@ pub struct Dialog {
     on_open_change: Option<OpenChange>,
 }
 
-/// Unstyled trigger that owns pointer activation for opening a dialog.
+/// Unstyled trigger that opens a dialog on a pointer press or keyboard activation.
 #[derive(IntoElement)]
 pub struct DialogTrigger {
     trigger: AnyElement,
@@ -208,17 +205,19 @@ impl DialogTrigger {
 }
 
 impl RenderOnce for DialogTrigger {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        trigger_element(self.trigger, self.handle, self.open)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        trigger_element(self.trigger, self.handle, self.open, window, cx)
     }
 }
 
-/// The element of a dialog trigger: a press opens the dialog, and so do Enter
-/// and Space while the focus is inside it.
+/// Open on key-up, as a button does. Opening on key-down sends a held
+/// Enter's repeats to the new dialog, where Enter confirms it.
 pub(crate) fn trigger_element(
     trigger: AnyElement,
     handle: Option<DialogHandle>,
     open: OpenRequest,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let open: OpenRequest = Rc::new(move |window, cx| {
         if let Some(handle) = handle.as_ref() {
@@ -227,11 +226,46 @@ pub(crate) fn trigger_element(
         open(window, cx);
     });
 
+    // The trigger can redraw between the press and release. Cancel the
+    // press if focus leaves the control, even if it later returns.
+    let pending = window.use_state(cx, |_, _| None::<(&'static str, gpui::Subscription)>);
     div()
-        .key_context(TRIGGER_CONTEXT)
-        .on_action({
+        .on_key_down({
+            let pending = pending.clone();
+            move |event, window, cx| {
+                if event.is_held {
+                    return;
+                }
+                pending.update(cx, |pending, cx| {
+                    *pending = None;
+                    if event.keystroke.modifiers.modified() || event.prefer_character_input {
+                        return;
+                    }
+                    let key = match event.keystroke.key.as_str() {
+                        "enter" => "enter",
+                        "space" => "space",
+                        _ => return,
+                    };
+                    if let Some(focus) = window.focused(cx) {
+                        let blur = cx.on_blur(&focus, window, |pending, _, _| *pending = None);
+                        *pending = Some((key, blur));
+                    }
+                });
+            }
+        })
+        .on_key_up({
             let open = open.clone();
-            move |_: &Confirm, window, cx| open(window, cx)
+            move |event, window, cx| {
+                let press = pending.update(cx, |pending, _| pending.take());
+                if let Some((key, _)) = press
+                    && key == event.keystroke.key
+                    && !event.keystroke.modifiers.modified()
+                    && !window.default_prevented()
+                {
+                    open(window, cx);
+                    cx.stop_propagation();
+                }
+            }
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             open(window, cx);
@@ -1066,24 +1100,34 @@ mod tests {
 
     #[gpui::test]
     fn a_trigger_opens_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use gpui::{KeyUpEvent, Keystroke};
+
         struct Harness {
             focus: FocusHandle,
             dialog: DialogHandle,
             alert: DialogHandle,
             alert_trigger: bool,
+            clicks: Rc<Cell<usize>>,
+            opens: Rc<Cell<usize>>,
         }
         impl Render for Harness {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let opens = self.opens.clone();
+                let opened = move |_: &mut Window, _: &mut App| opens.set(opens.get() + 1);
                 let button = crate::button::Button::new("trigger")
                     .track_focus(&self.focus)
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
                     .size(px(100.));
                 if self.alert_trigger {
                     crate::AlertDialogTrigger::new(button)
                         .handle(self.alert.clone())
+                        .on_open(opened)
                         .into_any_element()
                 } else {
                     DialogTrigger::new(button)
                         .handle(self.dialog.clone())
+                        .on_open(opened)
                         .into_any_element()
                 }
             }
@@ -1097,6 +1141,8 @@ mod tests {
                     dialog: DialogHandle::new(false),
                     alert: DialogHandle::new(false),
                     alert_trigger,
+                    clicks: Rc::default(),
+                    opens: Rc::default(),
                 });
                 let (focus, handle) = view.read_with(cx, |view, _| {
                     let handle = if alert_trigger {
@@ -1106,6 +1152,7 @@ mod tests {
                     };
                     (view.focus.clone(), handle.clone())
                 });
+                cx.update(|window, _| window.activate_window());
                 cx.update(|window, cx| {
                     focus.focus(window, cx);
                     window.draw(cx).clear(cx);
@@ -1113,10 +1160,141 @@ mod tests {
                 cx.simulate_keystrokes("a");
                 assert!(!handle.is_open());
 
-                cx.simulate_keystrokes(key);
+                let stroke = Keystroke::parse(key).unwrap();
+                cx.simulate_event(KeyUpEvent {
+                    keystroke: stroke.clone(),
+                });
+                assert!(!handle.is_open(), "release without a press");
+                let mut modified = stroke.clone();
+                modified.modifiers.control = true;
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: modified.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.simulate_event(KeyUpEvent {
+                    keystroke: modified,
+                });
+                assert!(!handle.is_open(), "leave shortcuts to the application");
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: stroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.update(|window, cx| {
+                    window.blur(cx);
+                    // Focus changes are dispatched when GPUI presents the frame.
+                    window.draw(cx).clear(cx);
+                });
+                cx.update(|window, cx| {
+                    focus.focus(window, cx);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.simulate_event(KeyUpEvent {
+                    keystroke: stroke.clone(),
+                });
+                assert!(!handle.is_open(), "a blur cancels the press");
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: stroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                assert!(!handle.is_open(), "wait for release");
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.simulate_event(KeyUpEvent { keystroke: stroke });
                 assert!(handle.is_open(), "{key} opens, alert: {alert_trigger}");
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.clicks.get(), 1, "the button also receives the click");
+                    assert_eq!(view.opens.get(), 1);
+                });
             }
         }
+    }
+
+    #[gpui::test]
+    fn holding_enter_on_a_trigger_does_not_confirm_the_alert(cx: &mut gpui::TestAppContext) {
+        use gpui::{KeyUpEvent, Keystroke};
+
+        struct Alert {
+            trigger: FocusHandle,
+            popup: FocusHandle,
+            handle: DialogHandle,
+            confirmed: Rc<Cell<usize>>,
+        }
+        impl Render for Alert {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let confirmed = self.confirmed.clone();
+                div()
+                    .child(
+                        crate::AlertDialogTrigger::new(
+                            crate::button::Button::new("delete").track_focus(&self.trigger),
+                        )
+                        .handle(self.handle.clone()),
+                    )
+                    .child(
+                        crate::AlertDialog::new(cx)
+                            .focus_handle(self.popup.clone())
+                            .handle(self.handle.clone())
+                            .on_ok(move |_, _, _| {
+                                confirmed.set(confirmed.get() + 1);
+                                true
+                            }),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, cx| Alert {
+            trigger: cx.focus_handle(),
+            popup: cx.focus_handle(),
+            handle: DialogHandle::new(false),
+            confirmed: Rc::default(),
+        });
+        let (trigger, popup, handle, confirmed) = view.read_with(cx, |alert, _| {
+            (
+                alert.trigger.clone(),
+                alert.popup.clone(),
+                alert.handle.clone(),
+                alert.confirmed.clone(),
+            )
+        });
+        let enter = Keystroke::parse("enter").unwrap();
+        let press = |is_held| KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let focus_visible = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                if handle.is_open() {
+                    popup.focus(window, cx);
+                } else {
+                    trigger.focus(window, cx);
+                }
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        focus_visible(cx);
+        cx.simulate_event(press(false));
+        for _ in 0..3 {
+            focus_visible(cx);
+            cx.simulate_event(press(true));
+        }
+        assert_eq!(confirmed.get(), 0);
+        assert!(!handle.is_open());
+        cx.simulate_event(KeyUpEvent {
+            keystroke: enter.clone(),
+        });
+        assert!(handle.is_open());
+        assert_eq!(confirmed.get(), 0);
+        focus_visible(cx);
+        cx.simulate_event(press(false));
+        assert_eq!(confirmed.get(), 1, "a fresh Enter confirms the alert");
     }
 
     /// The backdrop is the dimming surface every caller hands over as an
