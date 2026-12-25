@@ -307,7 +307,7 @@ impl Colorize for Hsla {
     }
 
     fn parse_hex(hex: &str) -> Result<Self> {
-        let hex = hex.trim_start_matches('#');
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
         let len = hex.len();
         // Check the digits before slicing: a non-ASCII character would make
         // the byte slices below panic, and `from_str_radix` accepts a sign.
@@ -1031,6 +1031,16 @@ mod tests {
 
         let color: Hsla = Hsla::parse_hex("#0413FCAA").unwrap();
         assert_eq!(color, rgba(0x0413fcaa).into());
+    }
+
+    #[test]
+    fn hex_colors_have_at_most_one_prefix() {
+        assert!(Hsla::parse_hex("##0099ff").is_err());
+        assert!(Hsla::parse_hex("###0099ff80").is_err());
+        assert_eq!(
+            Hsla::parse_hex("0099ff").unwrap(),
+            Hsla::parse_hex("#0099ff").unwrap()
+        );
     }
 
     #[test]
