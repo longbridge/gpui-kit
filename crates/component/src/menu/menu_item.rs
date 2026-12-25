@@ -140,6 +140,7 @@ impl RenderOnce for MenuItemElement {
                     .aria_size_of_set(size)
             })
             .aria_selected(self.selected)
+            .when(self.selected, |this| this.aria_active_descendant())
             .when_some(self.checked, |this, checked| {
                 this.aria_toggled(if checked {
                     Toggled::True
