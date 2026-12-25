@@ -752,6 +752,50 @@ async fn a_scrollable_context_submenu_opens_on_its_first_item(cx: &mut TestAppCo
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn an_open_menu_bar_menu_survives_a_reload(cx: &mut TestAppContext) {
+    let set_menu = |item: &'static str, cx: &mut App| {
+        let menu = Menu::new("File").items([MenuItem::action(item, Save)]);
+        GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+    };
+    cx.update(gpui_kit::init);
+    cx.update(|cx| set_menu("Save", cx));
+    let (handle, view) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|cx| CheckedMenuBar {
+            menu_bar: AppMenuBar::new(cx),
+        })
+    });
+    let menu_bar = view.read_with(cx, |view, _| view.menu_bar.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("menu", cx);
+        window.render_frame(cx);
+
+        set_menu("Save all", cx);
+        menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label("Save")
+                .is_some()
+        );
+
+        window.click("menu", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_none());
+        window.click("menu", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label("Save all")
+                .is_some()
+        );
+    })
+    .unwrap();
+}
+
 /// A menu bar whose only menu has 48 commands, with `checked` as a toggle
 /// that is on. The menu grows past the item count that makes a menu scroll.
 struct CheckedMenuBar {
