@@ -701,8 +701,13 @@ impl TabGroupSkin {
                             .debug_selector(move || format!("{TAB_SELECTOR}-{ix}"))
                             .tab_bar_prefix(has_leading)
                             .map(|this| match handle.and_then(|handle| handle.tab_name(cx)) {
-                                Some(tab_name) => this.child(tab_name),
-                                None => this.child(panel_title(panel, window, cx)),
+                                Some(tab_name) => this.label(tab_name),
+                                // The title is an element, so the overflow
+                                // menu draws one of its own.
+                                None => this.child(panel_title(panel, window, cx)).menu_title({
+                                    let panel = panel.clone();
+                                    move |window, cx| panel_title(&panel, window, cx)
+                                }),
                             })
                             .when(can_close, |this| {
                                 let group = group.clone();
@@ -3410,6 +3415,135 @@ mod tests {
             tab.right(),
             width,
             "the selected tab, not another, is revealed from its start edge: {tab:?}"
+        );
+    }
+
+    /// A panel that gives a plain name for its tab.
+    struct NamedProbe {
+        focus_handle: FocusHandle,
+    }
+
+    impl gpui_base::dock::Panel for NamedProbe {
+        fn panel_name(&self) -> &'static str {
+            "NamedProbe"
+        }
+    }
+
+    impl Panel for NamedProbe {
+        fn tab_name(&self, _: &App) -> Option<SharedString> {
+            Some("A tab name".into())
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for NamedProbe {}
+
+    impl Focusable for NamedProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for NamedProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// A panel whose title is an element that a test can find.
+    struct TitledProbe {
+        focus_handle: FocusHandle,
+    }
+
+    impl gpui_base::dock::Panel for TitledProbe {
+        fn panel_name(&self) -> &'static str {
+            "TitledProbe"
+        }
+    }
+
+    impl Panel for TitledProbe {
+        fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "title-element".into())
+                .child("A title")
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for TitledProbe {}
+
+    impl Focusable for TitledProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TitledProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// Every row of the overflow menu shows its tab's title, whether the panel
+    /// gives a plain `tab_name` or only a title element.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_overflow_menu_shows_the_tab_titles(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(240.), px(400.)));
+        cx.update(|window, cx| {
+            let named = cx.new(|cx| NamedProbe {
+                focus_handle: cx.focus_handle(),
+            });
+            let layout = (0..6).fold(
+                DockLayout::tabs().panel_view(panel_handle(named), cx),
+                |layout, _| {
+                    let titled = cx.new(|cx| TitledProbe {
+                        focus_handle: cx.focus_handle(),
+                    });
+                    layout.panel_view(panel_handle(titled), cx)
+                },
+            );
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        // The menu button appears once the strip is measured.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                crate::test_redraw(window, cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+
+        let first = |role: gpui::Role, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                gpui_base::test_support::find_all(window, &[], &gpui::ElementId::from(0usize))
+                    .into_iter()
+                    .find(|item| item.role() == Some(role))
+                    .and_then(|item| item.label().map(str::to_string))
+            })
+        };
+        assert_eq!(first(gpui::Role::Tab, cx).as_deref(), Some("A tab name"));
+
+        let button = cx
+            .debug_bounds("tab-bar-menu")
+            .expect("the strip overflows, so its menu button shows");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        assert_eq!(
+            first(gpui::Role::MenuItem, cx).as_deref(),
+            Some("A tab name")
+        );
+        // The selector holds the last element painted under it, and the menu is
+        // painted after the strip.
+        let title = cx
+            .debug_bounds("title-element")
+            .expect("the title element is drawn");
+        assert!(
+            title.top() > button.bottom(),
+            "a panel with only a title element draws it in its row: {title:?}"
         );
     }
 }

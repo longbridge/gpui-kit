@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use super::{
     Tab, TabVariant,
-    tab::{FOLDER_TAB_GAP, FolderTabMetrics},
+    tab::{FOLDER_TAB_GAP, FolderTabMetrics, TabMenuTitle},
 };
 use crate::button::{Button, ButtonVariants as _};
 use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -824,12 +824,7 @@ impl RenderOnce for TabBar {
         };
 
         let view = window.current_view();
-        let mut item_metas: Vec<(
-            Option<SharedString>,
-            Option<Icon>,
-            bool,
-            Option<TabClickHandler>,
-        )> = Vec::new();
+        let mut menu_items: Vec<TabMenuItem> = Vec::with_capacity(num_tabs);
         let selected_index = self.selected_index;
         let tabs = self.base;
         let mut rendered_tabs = Vec::with_capacity(self.children.len());
@@ -850,7 +845,13 @@ impl RenderOnce for TabBar {
 
         for (ix, child) in self.children.into_iter().enumerate() {
             let meta_label = child.label.clone();
-            item_metas.push((meta_label.clone(), child.icon.clone(), child.disabled, None));
+            menu_items.push(TabMenuItem {
+                label: meta_label.clone(),
+                icon: child.icon.clone(),
+                title: child.menu_title.clone(),
+                disabled: child.disabled,
+                on_click: None,
+            });
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
@@ -893,8 +894,8 @@ impl RenderOnce for TabBar {
                 });
             // The overflow menu item runs the same handler as the visible tab:
             // the bar's callback when set, otherwise the tab's own.
-            if let Some(meta) = item_metas.last_mut() {
-                meta.3 = tab.on_click.clone();
+            if let Some(item) = menu_items.last_mut() {
+                item.on_click = tab.on_click.clone();
             }
             // The wrapper below is the flex item the bar lays out, so a tab's
             // own `flex_grow` / `flex_basis` (e.g. `flex_1()`) must size it.
@@ -1139,20 +1140,23 @@ impl RenderOnce for TabBar {
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut this, _, _| {
                             this = this.scrollable(true);
-                            for (ix, (label, icon, disabled, on_click)) in
-                                item_metas.iter().enumerate()
-                            {
-                                let base = if let Some(label) = label.clone() {
+                            for (ix, item) in menu_items.iter().enumerate() {
+                                let base = if let Some(label) = item.label.clone() {
                                     PopupMenuItem::new(label)
-                                } else if let Some(icon) = icon.clone() {
+                                } else if let Some(icon) = item.icon.clone() {
                                     PopupMenuItem::element(move |_, _| icon.clone())
+                                } else if let Some(title) = item.title.clone() {
+                                    // Cut a long title as a label row does.
+                                    PopupMenuItem::element(move |window, cx| {
+                                        div().flex_1().min_w_0().truncate().child(title(window, cx))
+                                    })
                                 } else {
                                     PopupMenuItem::new(t!("Dock.Unnamed"))
                                 };
                                 this = this.item(
                                     base.checked(selected_index == Some(ix))
-                                        .disabled(*disabled)
-                                        .when_some(on_click.clone(), |this, on_click| {
+                                        .disabled(item.disabled)
+                                        .when_some(item.on_click.clone(), |this, on_click| {
                                             this.on_click(move |event, window, cx| {
                                                 on_click(event, window, cx)
                                             })
@@ -1170,6 +1174,15 @@ impl RenderOnce for TabBar {
 }
 
 type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// What the overflow menu needs to list a tab.
+struct TabMenuItem {
+    label: Option<SharedString>,
+    icon: Option<Icon>,
+    title: Option<TabMenuTitle>,
+    disabled: bool,
+    on_click: Option<TabClickHandler>,
+}
 
 /// The drag payload for reordering bar tabs. Only its `from` index travels,
 /// because the bar is stateless: the drop target resolves the destination
