@@ -200,6 +200,35 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
 List::new(&state)
 ```
 
+### 为远程搜索添加防抖
+
+在 `perform_search` 返回的任务开头等待 200 毫秒。查询内容变化时，列表会丢弃上一个任务。如果计时尚未结束，任务就会取消，不会调用你的 `search_catalog` 函数。
+
+```rust
+fn perform_search(
+    &mut self,
+    query: &str,
+    _window: &mut Window,
+    cx: &mut Context<ListState<Self>>,
+) -> Task<()> {
+    let query = query.to_owned();
+    cx.spawn(async move |list, cx| {
+        if !query.is_empty() {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(200))
+                .await;
+        }
+        let items = search_catalog(&query).await;
+        _ = list.update(cx, |list, cx| {
+            list.delegate_mut().items = items;
+            cx.notify();
+        });
+    })
+}
+```
+
+清空搜索框时会跳过等待。`set_query` 也会调用 `perform_search`，所以通过代码设置非空查询时同样会等待 200 毫秒。
+
 ### 加载状态
 
 ```rust
