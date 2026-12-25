@@ -1190,6 +1190,19 @@ impl TextWrapper {
         let buffer_line_count = self.lines_count();
         let old_len = old_text.len();
         let new_len = changed_text.len();
+        // For many closely spaced matches, wrapping the intervening text
+        // once costs less than walking and splicing the tree for every hit.
+        // Only the wrap projection is combined. Folds, annotations and undo
+        // still see all the individual edit ranges.
+        let span;
+        let range = edits[0].0.start..edits[edits.len() - 1].0.end;
+        let edits = if edits.len() > 32 && range.len() <= 64 * edits.len() {
+            let unchanged = old_len - range.len();
+            span = [(range, new_len - unchanged)];
+            &span[..]
+        } else {
+            edits
+        };
         let mut byte_delta: isize = 0;
         let mut row_splices: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(edits.len());
 
