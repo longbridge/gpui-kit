@@ -341,13 +341,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         if ranges.is_empty() {
             return 0;
         }
-        let mut text = self.text.clone();
-        for range in ranges.iter().rev() {
-            text.replace(range.clone(), replacement);
-        }
         self.search_session.matcher.begin_replacement();
         let count = ranges.len();
-        self.replace_text_in_range_silent(Some(0..self.text.len()), &text.to_string(), window, cx);
+        if self.is_multi_line() {
+            self.replace_ranges_in_place(&ranges, replacement, window, cx);
+        } else {
+            let mut text = self.text.clone();
+            for range in ranges.iter().rev() {
+                text.replace(range.clone(), replacement);
+            }
+            let text = text.to_string();
+            self.replace_text_in_range_silent(Some(0..self.text.len()), &text, window, cx);
+        }
         self.scroll_to(0, Some(MoveDirection::Down), cx);
         count
     }

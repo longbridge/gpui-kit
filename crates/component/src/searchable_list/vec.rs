@@ -47,11 +47,14 @@ impl SearchableListItem for &'static str {
 impl<T: SearchableListItem + 'static> SearchableListDelegate for Vec<T> {
     type Item = T;
 
-    fn items_count(&self, _: usize) -> usize {
-        self.len()
+    fn items_count(&self, section: usize) -> usize {
+        if section == 0 { self.len() } else { 0 }
     }
 
     fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        if ix.section != 0 {
+            return None;
+        }
         self.get(ix.row)
     }
 
@@ -146,11 +149,14 @@ impl<T: SearchableListItem> From<Vec<T>> for SearchableVec<T> {
 impl<I: SearchableListItem + 'static> SearchableListDelegate for SearchableVec<I> {
     type Item = I;
 
-    fn items_count(&self, _: usize) -> usize {
-        self.matched.len()
+    fn items_count(&self, section: usize) -> usize {
+        if section == 0 { self.matched.len() } else { 0 }
     }
 
     fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        if ix.section != 0 {
+            return None;
+        }
         self.matched_item(ix.row).map(|(_, item)| item)
     }
 
@@ -298,6 +304,18 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn flat_delegates_have_no_second_section() {
+        fn check(list: &impl SearchableListDelegate<Item = &'static str>) {
+            assert_eq!(list.items_count(0), 1);
+            assert_eq!(list.items_count(1), 0);
+            assert_eq!(list.item(IndexPath::new(0).section(1)), None);
+            assert_eq!(list.item(IndexPath::new(0)), Some(&"first"));
+        }
+        check(&vec!["first"]);
+        check(&SearchableVec::new(vec!["first"]));
+    }
 
     #[gpui::test]
     fn test_searchable_vec_maps_matched_rows_to_items(cx: &mut TestAppContext) {

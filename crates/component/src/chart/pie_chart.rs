@@ -328,7 +328,10 @@ impl<T> PieChart<T> {
             return vec![];
         };
         Pie::<T>::new()
-            .value(move |d| Some(value_fn(d)))
+            .value(move |d| {
+                let value = value_fn(d);
+                value.is_finite().then_some(value)
+            })
             .pad_angle(self.pad_angle)
             .arcs(&self.data)
     }
@@ -581,7 +584,12 @@ impl<T> Plot for PieChart<T> {
         let value_fn = self.value.as_ref()?;
         let d = self.data.get(state.index)?;
         let value = value_fn(d);
-        let total: f32 = self.data.iter().map(|d| value_fn(d).max(0.)).sum();
+        let total: f32 = self
+            .data
+            .iter()
+            .map(|d| value_fn(d))
+            .filter(|v| v.is_finite() && *v > 0.)
+            .sum();
         let share = if total > 0. { value / total * 100. } else { 0. };
         let name = match self.tooltip_name.as_ref() {
             Some(tooltip_name) => tooltip_name(d),
@@ -693,6 +701,15 @@ mod tests {
             TEXT_HEIGHT
         );
         assert!(items[1].y <= bottom);
+    }
+
+    #[test]
+    fn a_pie_keeps_finite_slices_and_their_indices() {
+        let chart = PieChart::new([1., f32::INFINITY, 3., f32::NAN]).value(|d| *d);
+        let arcs = chart.arcs();
+        assert_eq!(arcs.iter().map(|a| a.index).collect::<Vec<_>>(), [0, 2]);
+        assert!((arcs[0].end_angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((arcs[1].end_angle - std::f32::consts::TAU).abs() < 1e-5);
     }
 
     /// A chart left without an `outer_radius` lays its ring out at 40% of the

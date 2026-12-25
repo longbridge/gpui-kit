@@ -200,6 +200,35 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
 List::new(&state)
 ```
 
+### Debounce a remote search
+
+Put the delay at the start of the task returned by `perform_search`. When the query changes, the list drops the previous task, canceling its pending timer before it can call your `search_catalog` function.
+
+```rust
+fn perform_search(
+    &mut self,
+    query: &str,
+    _window: &mut Window,
+    cx: &mut Context<ListState<Self>>,
+) -> Task<()> {
+    let query = query.to_owned();
+    cx.spawn(async move |list, cx| {
+        if !query.is_empty() {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(200))
+                .await;
+        }
+        let items = search_catalog(&query).await;
+        _ = list.update(cx, |list, cx| {
+            list.delegate_mut().items = items;
+            cx.notify();
+        });
+    })
+}
+```
+
+Clearing the field skips the delay. `set_query` also calls `perform_search`, so a nonempty query set from code waits the same 200 ms.
+
 ### List with Loading State
 
 ```rust

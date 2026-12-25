@@ -4803,18 +4803,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             window,
             cx,
         );
-        // The caret of an empty left-to-right field stands at the left of its
-        // placeholder, whichever way that reads. Code reads left to right in
-        // any layout.
-        let caret_at_left =
-            is_empty && (state.is_code_editor() || !crate::LayoutDirection::global(cx).is_rtl());
         // A text area starts each paragraph at the edge it reads from, the way
         // a native text view's natural alignment does; a field and a code
         // editor keep one alignment for the whole.
         for line in &mut lines {
+            line.is_placeholder = is_empty;
             if state.is_single_line() || state.is_code_editor() {
                 line.align = state.text_align;
-                line.caret_at_left = caret_at_left;
             } else if is_empty {
                 // Keep the direction of the whole placeholder even when
                 // shortening drops its first strong letter.
@@ -5767,7 +5762,7 @@ fn placeholder_line_runs<'a>(
 }
 
 /// Shape a line of the placeholder, which ends in an ellipsis when it is wider
-/// than `width`.
+/// than `width`. If only the ellipsis would be left, the line is cut instead.
 fn shape_placeholder_line(
     line: SharedString,
     width: Pixels,
@@ -5786,6 +5781,11 @@ fn shape_placeholder_line(
     let (line, runs) = text_system
         .line_wrapper(window.text_style().font(), font_size)
         .truncate_line(line, width, "…", runs, TruncateFrom::End);
+    // The wrapper drops punctuation before the ellipsis, which can be all of a
+    // pattern such as `(___) ___-____`.
+    if line == "…" {
+        return shaped_line;
+    }
     text_system.shape_line(line, font_size, &runs, None)
 }
 

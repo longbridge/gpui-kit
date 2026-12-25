@@ -139,7 +139,7 @@ pub struct Root {
     /// dispatches a keystroke from the focused element, or from the window's
     /// root element when nothing is focused, which is above the root's key
     /// context, so the bindings below match nothing there.
-    _unfocused_tab: Subscription,
+    _unfocused_keys: Subscription,
     _keyboard_focus: Subscription,
 }
 
@@ -202,7 +202,7 @@ impl Root {
             .map(|e| e.0.clone())
             .unwrap_or_default();
         let window_handle = window.window_handle();
-        let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
+        let unfocused_keys = cx.observe_keystrokes(move |_, event, window, cx| {
             // Only a key no binding took, in this window, with nothing focused.
             // Focus left on an element that is no longer rendered counts as
             // nothing: an app that keeps the handle keeps it focused.
@@ -224,6 +224,12 @@ impl Root {
                             == Some(false)
                     })
             };
+            // A list row focused by selecting its text may since have scrolled
+            // out of view; Copy still means the selection.
+            if bound_to(&Copy, cx) {
+                copy_selection(window, cx);
+                return;
+            }
             let advance: fn(&mut Window, &mut App) = if bound_to(&Tab, cx) {
                 Window::focus_next
             } else if bound_to(&TabPrev, cx) {
@@ -244,7 +250,7 @@ impl Root {
                 .into_iter()
                 .map(|(_, build)| build(window, cx))
                 .collect(),
-            _unfocused_tab: unfocused_tab,
+            _unfocused_keys: unfocused_keys,
             _keyboard_focus: crate::reveal_tab_focus::observe_navigation(window, cx),
         }
     }
@@ -288,15 +294,21 @@ impl Root {
     }
 
     fn on_action_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        let text = crate::TextSelection::selected_text(window, cx)
-            .trim()
-            .to_string();
-        if text.is_empty() {
+        if !copy_selection(window, cx) {
             cx.propagate();
-            return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
+}
+
+/// Copies the window's text selection, if there is one.
+fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
+    let text = crate::TextSelection::selected_text(window, cx);
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+    true
 }
 impl Styled for Root {
     fn style(&mut self) -> &mut StyleRefinement {

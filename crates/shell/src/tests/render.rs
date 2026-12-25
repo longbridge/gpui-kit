@@ -6599,6 +6599,59 @@ export default class Reloading extends View {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+/// `./chart.config` is `chart.config.js`: a name with a dot of its own keeps
+/// it, rather than having it replaced.
+#[gpui::test]
+fn an_import_without_js_keeps_the_dots_in_its_name(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    let directory =
+        std::env::temp_dir().join(format!("gpui-shell-dotted-import-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("temp directory");
+    for (name, source) in [
+        (
+            "main.js",
+            r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { caption } from "./chart";
+import { config } from "./chart.config";
+import { theme } from "./chart.theme.js";
+
+export default class Dotted extends View {
+  render(cx) {
+    return v_flex().child(`${caption} ${config} ${theme}`);
+  }
+}
+"#,
+        ),
+        (
+            "chart.js",
+            "export const caption = \"the chart\", config = \"wrong\";\n",
+        ),
+        ("chart.config.js", "export const config = \"its config\";\n"),
+        ("chart.theme.js", "export const theme = \"its theme\";\n"),
+    ] {
+        std::fs::write(directory.join(name), source).expect("write a module");
+    }
+
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let spec = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(spec.contains("the chart its config its theme"), "{spec}");
+
+    std::fs::remove_dir_all(&directory).ok();
+}
+
 #[gpui::test]
 fn oversized_entry_and_imported_modules_are_refused(cx: &mut TestAppContext) {
     cx.update(crate::init);

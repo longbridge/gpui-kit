@@ -5638,7 +5638,12 @@ impl AppModules {
             (application.root.join(name), application.root.clone())
         };
 
-        for candidate in [joined.clone(), joined.with_extension("js")] {
+        // `./chart.config` is `chart.config.js`. Replacing the extension comes
+        // last: it makes `./view.ts` find `view.js`, but would take the
+        // `.config` for one too.
+        let mut with_js = joined.clone().into_os_string();
+        with_js.push(".js");
+        for candidate in [joined.clone(), with_js.into(), joined.with_extension("js")] {
             if candidate.is_file() {
                 return candidate.canonicalize().ok().map(|path| (path, boundary));
             }

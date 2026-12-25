@@ -1,13 +1,13 @@
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use crate::animation::{Lerp, ease_in_out_cubic};
 use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Background, ClickEvent, Edges, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point, Rems, RenderOnce,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point,
-    px, relative, rems,
+    Animation, AnimationExt as _, AnyElement, App, Background, Bounds, ClickEvent, Edges,
+    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
+    Rems, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    canvas, div, fill, point, px, relative, rems,
 };
 use gpui_base::LogicalStyledExt as _;
 
@@ -327,7 +327,7 @@ impl TabVariant {
                 border_color: cx.theme().primary,
                 ..Default::default()
             },
-            // The shape is painted by `folder_tab_shape`.
+            // The shape is painted by `paint_folder_tab_shape`.
             TabVariant::Folder => TabStyle {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
@@ -457,57 +457,46 @@ impl TabVariant {
 
 /// The selected [`TabVariant::Folder`] tab: rounded on top and curving out at
 /// the bottom into the content below, traced after Chrome's tab path.
-fn folder_tab_shape(metrics: FolderTabMetrics, bg: Background) -> impl IntoElement {
-    let curve = metrics.radius;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (top, bottom) = (bounds.top(), bounds.bottom());
-            let (left, right) = (bounds.left(), bounds.right());
-            let (tab_left, tab_right) = (left + curve, right - curve);
-            // Like Chrome, keep at least a third of the top flat on narrow tabs.
-            let radius = ((bounds.size.width - curve * 2.) / 3.).clamp(px(0.), curve);
+fn paint_folder_tab_shape(tab: Bounds<Pixels>, curve: Pixels, bg: Background, window: &mut Window) {
+    let (top, bottom) = (tab.top(), tab.bottom());
+    let (left, right) = (tab.left() - curve, tab.right() + curve);
+    let (tab_left, tab_right) = (tab.left(), tab.right());
+    // Like Chrome, keep at least a third of the top flat on narrow tabs.
+    let radius = (tab.size.width / 3.).clamp(px(0.), curve);
 
-            let mut path = PathBuilder::fill();
-            path.move_to(point(left, bottom));
-            quarter_circle_to(
-                &mut path,
-                point(left, bottom),
-                point(tab_left, bottom),
-                point(tab_left, bottom - curve),
-            );
-            path.line_to(point(tab_left, top + radius));
-            quarter_circle_to(
-                &mut path,
-                point(tab_left, top + radius),
-                point(tab_left, top),
-                point(tab_left + radius, top),
-            );
-            path.line_to(point(tab_right - radius, top));
-            quarter_circle_to(
-                &mut path,
-                point(tab_right - radius, top),
-                point(tab_right, top),
-                point(tab_right, top + radius),
-            );
-            path.line_to(point(tab_right, bottom - curve));
-            quarter_circle_to(
-                &mut path,
-                point(tab_right, bottom - curve),
-                point(tab_right, bottom),
-                point(right, bottom),
-            );
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, bg);
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .bottom_0()
-    .left(-curve)
-    .right(-curve)
+    let mut path = PathBuilder::fill();
+    path.move_to(point(left, bottom));
+    quarter_circle_to(
+        &mut path,
+        point(left, bottom),
+        point(tab_left, bottom),
+        point(tab_left, bottom - curve),
+    );
+    path.line_to(point(tab_left, top + radius));
+    quarter_circle_to(
+        &mut path,
+        point(tab_left, top + radius),
+        point(tab_left, top),
+        point(tab_left + radius, top),
+    );
+    path.line_to(point(tab_right - radius, top));
+    quarter_circle_to(
+        &mut path,
+        point(tab_right - radius, top),
+        point(tab_right, top),
+        point(tab_right, top + radius),
+    );
+    path.line_to(point(tab_right, bottom - curve));
+    quarter_circle_to(
+        &mut path,
+        point(tab_right, bottom - curve),
+        point(tab_right, bottom),
+        point(right, bottom),
+    );
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, bg);
+    }
 }
 
 /// Adds a quarter circle from `from` to `to`, whose tangents meet at `corner`.
@@ -575,6 +564,10 @@ pub struct Tab {
     /// Whether the [`super::TabBar`] reports the pointer over this tab. Kept
     /// there rather than in a hover group, which would replace the caller's.
     pub(super) hovered: bool,
+    /// Where to report the tab's bounds when the [`super::TabBar`] paints
+    /// [`Tab::folder_fill`]: a tab paints its children over its focus ring, so
+    /// the bar paints the fill, behind the tab.
+    pub(super) fill_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
     drop_line: Option<AnyElement>,
     pub(super) max_width: Option<Pixels>,
     pub(super) on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
@@ -627,6 +620,7 @@ impl Default for Tab {
             indicator_epoch: 0,
             separator: false,
             hovered: false,
+            fill_bounds: None,
             drop_line: None,
             prefix: None,
             suffix: None,
@@ -760,6 +754,33 @@ impl Tab {
         self
     }
 
+    /// Paints what marks a [`TabVariant::Folder`] tab as selected or hovered,
+    /// given the tab's bounds. `None` for a tab with nothing to mark.
+    pub(super) fn folder_fill(
+        &self,
+        cx: &App,
+    ) -> Option<impl Fn(Bounds<Pixels>, &mut Window) + 'static> {
+        let selected = self.selected;
+        if self.variant != TabVariant::Folder || !(selected || self.hovered && !self.disabled) {
+            return None;
+        }
+
+        let metrics = FolderTabMetrics::new(self.size, cx);
+        let bg: Background = if selected {
+            cx.theme().tokens.tab_active.into()
+        } else {
+            cx.theme().tokens.secondary.into()
+        };
+        Some(move |mut tab: Bounds<Pixels>, window: &mut Window| {
+            if selected {
+                paint_folder_tab_shape(tab, metrics.radius, bg, window);
+            } else {
+                tab.size.height -= metrics.top_padding.to_pixels(window.rem_size());
+                window.paint_quad(fill(tab, bg).corner_radii(metrics.radius));
+            }
+        })
+    }
+
     /// The corners the caller set on the tab, to apply over the variant's.
     pub(super) fn caller_corners(&mut self) -> StyleRefinement {
         let mut corners = StyleRefinement::default();
@@ -858,6 +879,21 @@ impl RenderOnce for Tab {
         let aria_label = self.a11y_label();
         let folder = self.variant == TabVariant::Folder;
         let metrics = FolderTabMetrics::new(self.size, cx);
+        let folder_fill = match self.fill_bounds.take() {
+            Some(tab) => Some(
+                canvas(move |bounds, _, _| tab.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            ),
+            None => self.folder_fill(cx).map(|paint| {
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paint(bounds, window),
+                )
+                .absolute()
+                .inset_0()
+            }),
+        };
         let has_prefix = self.prefix.is_some();
 
         let segmented_indicator_active =
@@ -1038,6 +1074,8 @@ impl RenderOnce for Tab {
                 _ => this.text_sm(),
             })
             .rounded(radius)
+            // The focus ring follows the top of the folder shape.
+            .when(folder, |this| this.rounded_t(metrics.radius))
             .refine_style(&corners)
             .when(folder, |this| {
                 this.px(metrics.padding_x).pb(metrics.top_padding)
@@ -1066,27 +1104,7 @@ impl RenderOnce for Tab {
                     .border_b(hover_style.borders.bottom)
                     .border_color(hover_style.border_color)
             })
-            .when(folder && self.selected, |this| {
-                this.child(folder_tab_shape(
-                    metrics,
-                    cx.theme().tokens.tab_active.into(),
-                ))
-            })
-            .when(
-                folder && self.hovered && !self.selected && !self.disabled,
-                |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom(metrics.top_padding)
-                            .rounded(metrics.radius)
-                            .bg(cx.theme().tokens.secondary),
-                    )
-                },
-            )
+            .children(folder_fill)
             // In the gap after the tab (on its end edge), on a whole pixel, level
             // with the content.
             .when(folder && self.separator, |this| {
@@ -1378,6 +1396,42 @@ pub(super) mod tests {
         }
         #[cfg(not(feature = "gpui-fast"))]
         window.painted_quads()
+    }
+
+    /// The selected Folder tab is a path as large as the tab itself, so painted
+    /// after the focus ring it would hide it.
+    #[gpui::test]
+    fn a_selected_folder_tab_shows_its_whole_focus_ring(cx: &mut TestAppContext) {
+        let cx = show(cx, TabVariant::Folder, None, |tab| tab.label("One"));
+        // The list makes a tab its stop in one frame, for Tab to find in the next.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
+
+        let ring = cx.update(|_, cx| cx.theme().ring);
+        cx.update(|window, _| {
+            #[cfg(feature = "gpui-fast")]
+            let scene = window.painted_scene();
+            #[cfg(not(feature = "gpui-fast"))]
+            let scene = window.rendered_scene();
+            // Batches come in paint order.
+            let mut shape = None;
+            let mut focus = None;
+            for (ix, batch) in scene.batches().enumerate() {
+                match batch {
+                    gpui::PrimitiveBatch::Paths(_) => shape = Some(ix),
+                    gpui::PrimitiveBatch::Shadows(range)
+                        if scene.shadows[range.clone()].iter().any(|s| s.color == ring) =>
+                    {
+                        focus = Some(ix)
+                    }
+                    _ => {}
+                }
+            }
+            assert!(shape.is_some(), "the selected tab painted no shape");
+            assert!(focus > shape, "ring {focus:?} is not above shape {shape:?}");
+        });
     }
 
     /// The corners `.rounded(..)` sets on a selected tab reach the box that
