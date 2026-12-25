@@ -187,7 +187,7 @@ impl Colorize for Hsla {
     }
 
     fn lighten(&self, factor: f32) -> Self {
-        let l = self.l * (1.0 + factor.clamp(0.0, 1.0));
+        let l = (self.l * (1.0 + factor.clamp(0.0, 1.0))).min(1.0);
 
         Hsla { l, ..*self }
     }
@@ -1040,6 +1040,14 @@ mod tests {
         // Six bytes, but the second character is two bytes wide.
         assert!(Hsla::parse_hex("#a\u{e9}aaa").is_err());
         assert!(Hsla::parse_hex("#a\u{e9}aaaaa").is_err());
+    }
+
+    #[test]
+    fn lightening_a_pale_color_stops_at_white() {
+        let light = hsl(210., 50., 80.).opacity(0.4).lighten(0.5);
+        assert_eq!(light.l, 1.0);
+        assert_eq!(light.a, 0.4);
+        assert_eq!(light.darken(0.5).l, 0.5);
     }
 
     #[test]
