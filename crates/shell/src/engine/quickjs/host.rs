@@ -1165,6 +1165,10 @@ impl<'js> FromJs<'js> for Printable {
         if value.is_function() {
             return Ok(Self("[function]".into()));
         }
+        // An `Error` keeps its message and stack in properties JSON leaves out.
+        if value.is_error() {
+            return Ok(Self(super::describe_value(ctx, &value)));
+        }
         // Structured values print as JSON, which is what an author reading a
         // log wants to see; anything the conversion refuses prints as a
         // placeholder rather than aborting the call it was describing.
@@ -1526,5 +1530,25 @@ mod tests {
         let name_error = check_readdir_budget(0, MAX_READDIR_NAME_BYTES + 1)
             .expect_err("name-byte limit must reject");
         assert!(name_error.to_string().contains("name-byte"));
+    }
+
+    /// An `Error` has no enumerable property, so as JSON it would read `{}`.
+    #[test]
+    fn logging_an_error_says_what_went_wrong_and_where() {
+        with_host(|ctx| {
+            let logged = |source: &str| {
+                let mut options = rquickjs::context::EvalOptions::default();
+                options.filename = Some("main.js".to_owned());
+                let value = ctx
+                    .eval_with_options::<Value, _>(source, options)
+                    .expect("a value to log");
+                Printable::from_js(ctx, value).expect("printable").0
+            };
+
+            let line = logged("function load() { return new TypeError('no such file') } load()");
+            assert!(line.starts_with("TypeError: no such file\n"), "{line}");
+            assert!(line.contains("at load (main.js:1"), "{line}");
+            assert_eq!(logged("({ ok: true })"), r#"{"ok":true}"#);
+        });
     }
 }
