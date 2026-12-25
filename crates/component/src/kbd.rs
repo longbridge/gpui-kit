@@ -206,7 +206,7 @@ impl Kbd {
             "cmd" => keys.push_str(if is_apple { "⌘" } else { "Win" }),
             "space" => keys.push_str("Space"),
             "backspace" => keys.push_str(if is_apple { "⌫" } else { "Backspace" }),
-            "delete" => keys.push_str(if is_apple { "⌫" } else { "Delete" }),
+            "delete" => keys.push_str(if is_apple { "⌦" } else { "Delete" }),
             "escape" => keys.push_str(if is_apple { "⎋" } else { "Esc" }),
             "enter" => keys.push_str(if is_apple { "⏎" } else { "Enter" }),
             "pagedown" => keys.push_str("Page Down"),
@@ -288,6 +288,17 @@ impl RenderOnce for Kbd {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn forward_delete_has_its_own_keycap() {
+        use super::{Kbd, Keystroke, OperatingSystem};
+        for os in [OperatingSystem::Mac, OperatingSystem::Ios] {
+            let key = |name| Kbd::format_for_os(&Keystroke::parse(name).unwrap(), os);
+            assert_eq!(key("delete"), "⌦");
+            assert_eq!(key("backspace"), "⌫");
+            assert_eq!(key("shift-delete"), "⇧⌦");
+        }
+    }
+
+    #[test]
     fn test_format() {
         use super::Kbd;
         use gpui::Keystroke;
@@ -317,7 +328,7 @@ mod tests {
             );
             assert_eq!(
                 Kbd::format(&Keystroke::parse("shift-delete").unwrap()),
-                "⇧⌫"
+                "⇧⌦"
             );
             assert_eq!(
                 Kbd::format(&Keystroke::parse("cmd-ctrl-shift-a").unwrap()),
@@ -431,7 +442,7 @@ mod tests {
             );
             assert_eq!(
                 Kbd::format_for_os(&Keystroke::parse("shift-delete").unwrap(), apple),
-                "⇧⌫"
+                "⇧⌦"
             );
             assert_eq!(
                 Kbd::format_for_os(&Keystroke::parse("cmd-ctrl-shift-a").unwrap(), apple),
