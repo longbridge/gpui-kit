@@ -1239,6 +1239,7 @@ where
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.prepare_col_groups(cx);
         self.rows_changed(cx);
+        cx.notify();
     }
 
     /// Scroll to the row at the given index.
@@ -5788,6 +5789,62 @@ mod tests {
             visible_scrollable_col_range(&ten_cols, 1..9, px(500.), px(300.)),
             5..8
         );
+    }
+
+    /// Rows added to the delegate show right after `refresh`, without waiting
+    /// for something else to draw the table.
+    #[gpui::test]
+    fn refresh_draws_the_table_again(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct GrowingDelegate(usize, Rc<Cell<usize>>);
+
+        impl TableDelegate for GrowingDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                2
+            }
+            fn rows_count(&self, _: &App) -> usize {
+                self.0
+            }
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                Column::new(format!("col-{col_ix}"), "Column")
+            }
+            fn render_td(
+                &mut self,
+                row_ix: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                self.1.set(self.1.get().max(row_ix + 1));
+                div()
+            }
+        }
+
+        struct GrowingTable(Entity<TableState<GrowingDelegate>>);
+
+        impl Render for GrowingTable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).h(px(400.)).child(DataTable::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let drawn_rows = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let delegate = GrowingDelegate(3, drawn_rows.clone());
+            GrowingTable(cx.new(|cx| TableState::new(delegate, window, cx)))
+        });
+        cx.run_until_parked();
+        assert_eq!(drawn_rows.get(), 3);
+
+        let table = view.read_with(cx, |view, _| view.0.clone());
+        table.update(cx, |table, cx| {
+            table.delegate_mut().0 = 5;
+            table.refresh(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(drawn_rows.get(), 5);
     }
 
     struct WideScrollDelegate;
