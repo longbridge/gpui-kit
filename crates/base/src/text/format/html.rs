@@ -84,6 +84,13 @@ impl HtmlParagraph {
         self.ends_with_break = true;
     }
 
+    /// Ends the line of the text so far, where a block starts or ends.
+    fn end_line(&mut self) {
+        if !self.content.is_empty() && !self.ends_with_break {
+            self.push_break();
+        }
+    }
+
     fn take(&mut self) -> Paragraph {
         if self.ends_with_break {
             trim_trailing_break(&mut self.content);
@@ -499,6 +506,17 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     title: title.map(Into::into),
                     ..Default::default()
                 });
+            }
+            // A block where only inline content fits, as in a table cell, keeps
+            // its text on lines of its own.
+            _ if name.local == local_name!("li")
+                || BLOCK_ELEMENTS.contains(&name.local.as_ref()) =>
+            {
+                paragraph.end_line();
+                for child in node.children.borrow().iter() {
+                    parse_paragraph(paragraph, child);
+                }
+                paragraph.end_line();
             }
             _ => {
                 merge_children_with_mark(node, paragraph, None);
@@ -1750,5 +1768,36 @@ mod tests {
         };
         assert_eq!(script_runs(paragraph, TextScript::Sub), ["x"]);
         assert!(script_runs(paragraph, TextScript::Super).is_empty());
+    }
+
+    /// Paragraphs, lists and line `<div>`s in a table cell, a heading or a
+    /// `<pre>` each keep a line of their own, as a browser draws them.
+    #[test]
+    fn blocks_inside_a_table_cell_keep_their_own_lines() {
+        fn cell_text(html: &str) -> String {
+            let html = format!("<table><tr><td>{html}</td></tr></table>");
+            let document = super::parse(&html, &mut NodeContext::default()).unwrap();
+            let BlockNode::Table(table) = &document.blocks[0] else {
+                panic!("expected a table, got {:?}", document.blocks);
+            };
+            table.children[0].children[0].children.text()
+        }
+
+        for (html, text) in [
+            ("<p>One</p><p>Two</p>", "One\nTwo"),
+            ("<p>One</p>\n  <p>Two</p>\n", "One\nTwo"),
+            ("Before<p>One</p>after", "Before\nOne\nafter"),
+            ("<ul><li>A</li><li><b>B</b></li></ul>", "A\nB"),
+            ("<div><div>A</div><div>B</div></div>C", "A\nB\nC"),
+            ("<div>A<br></div><div>B</div>", "A\nB"),
+            ("<p>One</p><p></p>", "One"),
+            ("One <b>two</b> three", "One two three"),
+        ] {
+            assert_eq!(cell_text(html), text, "{html}");
+        }
+
+        let html = "<pre><div>let a = 1;</div><div>let b = 2;</div></pre>";
+        let document = super::parse(html, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.to_markdown(), "```\nlet a = 1;\nlet b = 2;\n```");
     }
 }
