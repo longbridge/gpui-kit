@@ -1,10 +1,13 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
     ElementId, Entity, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
     Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px, rems,
+    StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -781,6 +784,22 @@ impl RenderOnce for TabBar {
             // own `flex_grow` / `flex_basis` (e.g. `flex_1()`) must size it.
             let flex_grow = tab.style().flex_grow;
             let flex_basis = tab.style().flex_basis;
+            // Behind the tab, so that its focus ring shows on top.
+            let folder_fill = tab.folder_fill(cx).map(|paint| {
+                let bounds = Rc::new(Cell::new(None));
+                tab.fill_bounds = Some(bounds.clone());
+                let mut layer = div().absolute().child(canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        if let Some(bounds) = bounds.get() {
+                            paint(bounds, window);
+                        }
+                    },
+                ));
+                layer.style().opacity = tab.style().opacity;
+                layer.style().visibility = tab.style().visibility;
+                layer
+            });
             // In RTL the strip runs from the right: the last tab, laid out
             // first, takes the free space before it. An auto margin collapses
             // to zero once the tabs overflow, so they still scroll from the
@@ -889,6 +908,8 @@ impl RenderOnce for TabBar {
                             });
                         })
                     })
+                    .relative()
+                    .children(folder_fill)
                     .child(tab)
                     .into_any_element()
             } else {
@@ -1958,6 +1979,52 @@ mod tests {
                 bar.right()
             );
         }
+    }
+
+    struct CappedFolderHarness;
+
+    impl Render for CappedFolderHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).child(
+                TabBar::new("capped-tabs")
+                    .folder()
+                    .max_width(px(120.))
+                    .child(
+                        Tab::new()
+                            .flex_1()
+                            .label("A")
+                            .debug_selector(|| "capped-tab".into()),
+                    )
+                    .child(Tab::new().label("B")),
+            )
+        }
+    }
+
+    /// The bar paints a folder tab's fill, in the item it lays the tab out in.
+    /// That item can be larger than the tab, and the fill is still the tab's.
+    #[gpui::test]
+    fn a_folder_fill_is_as_wide_as_its_tab(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init);
+        let (_, cx) = cx.add_window_view(|_, _| CappedFolderHarness);
+        draw(cx);
+        let tab = cx.debug_bounds("capped-tab").unwrap();
+        assert_eq!(tab.size.width, px(120.));
+
+        cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        draw(cx);
+        let (scale, quads) = cx.update(|window, cx| {
+            let bg: Background = cx.theme().tokens.secondary.into();
+            let mut quads = window.painted_quads();
+            quads.retain(|quad| quad.background == bg);
+            (window.scale_factor(), quads)
+        });
+        let tab = tab.scale(scale);
+        assert!(
+            quads.iter().any(|quad| quad.bounds.left() == tab.left()
+                && quad.bounds.right() == tab.right()
+                && quad.bounds.top() == tab.top()),
+            "no fill over {tab:?}: {quads:?}"
+        );
     }
 
     struct ClickRevealHarness {
