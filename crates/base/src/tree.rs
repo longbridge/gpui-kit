@@ -498,6 +498,7 @@ impl TreeState {
         self.expand_ancestors(id.clone(), cx);
         if let Some(ix) = self.index_of(id) {
             self.scroll_to_item(ix, strategy);
+            cx.notify();
         }
     }
 
@@ -1059,6 +1060,25 @@ mod tests {
                 Some("src/ui/tree.rs")
             );
         });
+    }
+
+    /// A tree that nothing else draws again must show the item it was asked to
+    /// reveal, whether its folder opens for it or it is only scrolled to.
+    #[gpui::test]
+    fn revealing_an_item_draws_the_tree_again(cx: &mut gpui::TestAppContext) {
+        let docs = TreeItem::new("docs", "docs").child(TreeItem::new("docs/a", "a"));
+        let state = cx.new(|cx| TreeState::new(cx).items(vec![docs]));
+        let draws = Rc::new(std::cell::Cell::new(0));
+        let observed = draws.clone();
+        let _subscription =
+            cx.update(|cx| cx.observe(&state, move |_, _| observed.set(observed.get() + 1)));
+
+        for expected in 1..=2 {
+            state.update(cx, |state, cx| {
+                state.reveal_item(&"docs/a".into(), gpui::ScrollStrategy::Top, cx);
+            });
+            assert_eq!(draws.get(), expected);
+        }
     }
 
     #[gpui::test]
