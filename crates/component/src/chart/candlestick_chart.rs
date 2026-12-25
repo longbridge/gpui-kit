@@ -319,6 +319,33 @@ where
     }
 }
 
+/// Check a quote as a whole before extending the price domain. Passing
+/// only the two ends to the scale saves a second check of every price.
+fn price_scale<Y: PlotValue>(
+    quotes: impl IntoIterator<Item = [Y; 4]>,
+    height: f32,
+) -> ScaleLinear<Y> {
+    let mut extent: Option<(Y, Y)> = None;
+    for values in quotes {
+        if !values
+            .iter()
+            .all(|v| v.to_f64().is_some_and(f64::is_finite))
+        {
+            continue;
+        }
+        for v in values {
+            extent = Some(match extent {
+                None => (v, v),
+                Some((lo, hi)) => (if v < lo { v } else { lo }, if v > hi { v } else { hi }),
+            });
+        }
+    }
+    ScaleLinear::new(
+        extent.into_iter().flat_map(|(lo, hi)| [lo, hi]),
+        [height, 10.],
+    )
+}
+
 impl<T, X, Y> Plot for CandlestickChart<T, X, Y>
 where
     X: Eq + Hash + Into<SharedString> + 'static,
@@ -361,17 +388,11 @@ where
         let band_width = x.band_width();
 
         // Y scale
-        let y = ScaleLinear::new(
+        let y = price_scale(
             self.data
                 .iter()
-                .map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)])
-                .filter(|values| {
-                    values
-                        .iter()
-                        .all(|v| v.to_f64().is_some_and(f64::is_finite))
-                })
-                .flatten(),
-            [height, 10.],
+                .map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
+            height,
         );
 
         // Draw X axis
@@ -628,6 +649,21 @@ mod tests {
                 SharedString::from(i.to_string())
             })
         }
+    }
+
+    #[test]
+    fn an_incomplete_quote_cannot_stretch_the_price_scale() {
+        let valid = [[102., 98., 99., 101.], [108., 100., 101., 107.]];
+        let missing_high = [f64::NAN, 10., 90., 100.];
+        let missing_close = [1_000., 90., 100., f64::INFINITY];
+        let scale = price_scale([missing_high, valid[0], missing_close, valid[1]], 110.);
+        assert_eq!(scale.tick(&98.), Some(110.));
+        assert_eq!(scale.tick(&103.), Some(60.));
+        assert_eq!(scale.tick(&108.), Some(10.));
+        assert_eq!(
+            price_scale([missing_high, missing_close], 110.).tick(&98.),
+            None
+        );
     }
 
     #[gpui::test]
