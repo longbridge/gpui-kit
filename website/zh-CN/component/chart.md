@@ -574,6 +574,25 @@ CandlestickChart::new(data)
     .bearish(cx.theme().success)
 ```
 
+#### 叠加价格折线
+
+每条折线调用一次 `line`，传入名称、颜色和取值函数。下面的行情数据比基础示例多了 `sma5` 和 `upper` 两个 `Option<f64>` 字段，由应用提前算好。前四个交易日还没有五日均价，`sma5` 填 `None`。
+
+```rust
+CandlestickChart::new(quotes)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .line("SMA 5", cx.theme().chart_1, |d| d.sma5)
+    .line("Upper", cx.theme().chart_2, |d| d.upper)
+```
+
+折线经过每根 K 线的中心，随 K 线一起从左向右显示。价格范围会扩展到能容纳所有折线。`None`、`NaN` 和无穷值会让对应的折线断开，其他折线不受影响。孤立的价格点仍计入价格范围，也会出现在提示框中，但没有相邻的点可供连线。
+
+悬停时，提示框在开、高、低、收之后列出有值的折线，名称和颜色取自 `line`。折线的格式化下标从 4 开始，按添加顺序固定。即使当天没有五日均价，`upper` 的下标仍为 5。
+
 ### SankeyChart
 
 桑基图用于展示节点之间的流量关系，适合财报资金流向、能源流动和流量分析等场景。布局算法对标 [d3-sankey](https://github.com/d3/d3-sankey)。
@@ -685,7 +704,7 @@ LineChart::new(data)
 | `BarChart` | 与柱同宽的高亮条滑到悬停的柱，其余柱淡出到它后面。 |
 | `PieChart` | 悬停的扇区从圆环中抬起，其余扇区淡出；tooltip 显示数值与占比，设了 `tooltip_value` 则用它。 |
 | `RadarChart` | 每个系列的圆点沿多边形滑到悬停的辐条。 |
-| `CandlestickChart` | 高亮条滑到悬停的 K 线；tooltip 列出开盘、最高、最低、收盘。 |
+| `CandlestickChart` | 高亮条滑到悬停的 K 线。提示框列出开盘、最高、最低、收盘价，随后是有值的折线。 |
 | `SankeyChart` | 悬停节点的连接保持颜色，其余淡出；tooltip 显示节点的名称与流量，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
 
 tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`AreaChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。

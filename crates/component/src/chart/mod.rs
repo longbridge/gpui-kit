@@ -386,13 +386,24 @@ impl<T: 'static> TooltipContent<T> {
             Some(title) => tooltip.title(title),
             None => tooltip,
         };
-        for (ix, (swatch, name, value)) in rows()?.into_iter().enumerate() {
-            tooltip = tooltip.row(swatch, name, self.value_text(d, ix, value));
-            if let Some(color) = self.value_color.as_ref() {
-                tooltip = tooltip.value_color(color(d, ix, value));
-            }
+        for (ix, row) in rows()?.into_iter().enumerate() {
+            tooltip = self.row(tooltip, d, ix, row);
         }
         Some(tooltip)
+    }
+
+    fn row(
+        &self,
+        tooltip: Tooltip,
+        d: &T,
+        ix: usize,
+        (swatch, name, value): (Hsla, SharedString, f64),
+    ) -> Tooltip {
+        let tooltip = tooltip.row(swatch, name, self.value_text(d, ix, value));
+        match self.value_color.as_ref() {
+            Some(color) => tooltip.value_color(color(d, ix, value)),
+            None => tooltip,
+        }
     }
 }
 
