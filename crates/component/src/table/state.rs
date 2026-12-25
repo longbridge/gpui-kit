@@ -1360,7 +1360,23 @@ where
         self.select_row(row_ix, false, cx);
     }
 
-    pub(super) fn select_row(&mut self, row_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+    /// The row a key selects when it moves on to `row_ix`. The row it moves on
+    /// from may be gone, which leaves `row_ix` past the last row; `None` when
+    /// the table has no rows.
+    fn existing_row(&self, row_ix: usize, cx: &App) -> Option<usize> {
+        let last_row = self.delegate.rows_count(cx).checked_sub(1)?;
+        Some(row_ix.min(last_row))
+    }
+
+    /// Selects a row; with `scroll`, as a click or a key does, which only reach
+    /// the rows the table has.
+    pub(super) fn select_row(&mut self, mut row_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+        if scroll {
+            let Some(existing) = self.existing_row(row_ix, cx) else {
+                return;
+            };
+            row_ix = existing;
+        }
         if self.is_multiple() {
             self.change_selection(row_ix, scroll, cx, |selection, rows| {
                 selection.select_only(row_ix, rows)
@@ -1576,8 +1592,18 @@ where
         self.select_cell(row_ix, col_ix, false, cx);
     }
 
-    fn select_cell(&mut self, row_ix: usize, col_ix: usize, scroll: bool, cx: &mut Context<Self>) {
+    fn select_cell(
+        &mut self,
+        mut row_ix: usize,
+        col_ix: usize,
+        scroll: bool,
+        cx: &mut Context<Self>,
+    ) {
         if scroll {
+            let Some(existing) = self.existing_row(row_ix, cx) else {
+                return;
+            };
+            row_ix = existing;
             self.scroll_to_cell(row_ix, col_ix, cx);
         }
         self.change_cells((row_ix, col_ix), (row_ix, col_ix), cx);
@@ -5700,6 +5726,95 @@ mod tests {
             "an empty table must not emit SelectRow, got rows {:?}",
             selected_rows.borrow()
         );
+    }
+
+    /// The rows can be filtered after one was selected. The keys move on to a
+    /// row the table still has, never to one that is gone.
+    #[gpui::test]
+    fn keys_move_off_a_row_that_is_gone(cx: &mut TestAppContext) {
+        struct FilteredDelegate(usize);
+
+        impl TableDelegate for FilteredDelegate {
+            fn columns_count(&self, _: &App) -> usize {
+                2
+            }
+            fn rows_count(&self, _: &App) -> usize {
+                self.0
+            }
+            fn column(&self, col_ix: usize, _: &App) -> Column {
+                Column::new(format!("col-{col_ix}"), "Column")
+            }
+            fn render_td(
+                &mut self,
+                _: usize,
+                _: usize,
+                _: &mut Window,
+                _: &mut Context<TableState<Self>>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        type Table = TableState<FilteredDelegate>;
+        type Key = fn(&mut Table, &mut Window, &mut Context<Table>);
+        let keys: [(&str, Key); 8] = [
+            ("up", |t, w, cx| t.action_select_prev(&SelectUp, w, cx)),
+            ("down", |t, w, cx| t.action_select_next(&SelectDown, w, cx)),
+            ("pageup", |t, w, cx| {
+                t.action_select_page_up(&SelectPageUp, w, cx)
+            }),
+            ("pagedown", |t, w, cx| {
+                t.action_select_page_down(&SelectPageDown, w, cx)
+            }),
+            ("left", |t, w, cx| {
+                t.action_select_prev_col(&SelectPrevColumn, w, cx)
+            }),
+            ("right", |t, w, cx| {
+                t.action_select_next_col(&SelectNextColumn, w, cx)
+            }),
+            ("home", |t, w, cx| {
+                t.action_select_first_column(&SelectFirst, w, cx)
+            }),
+            ("end", |t, w, cx| {
+                t.action_select_last_column(&SelectLast, w, cx)
+            }),
+        ];
+
+        cx.skip_drawing();
+        let window = cx.add_window(|window, cx| {
+            TableState::new(FilteredDelegate(10), window, cx).loop_selection(false)
+        });
+        window
+            .update(cx, |table, window, cx| {
+                for (name, key) in keys {
+                    table.delegate_mut().0 = 10;
+                    table.set_selected_cell(8, 1, cx);
+                    table.delegate_mut().0 = 3;
+                    table.refresh(cx);
+                    key(table, window, cx);
+                    let row_ix = table.selected_cell().map(|(row_ix, _)| row_ix);
+                    assert_eq!(row_ix, Some(2), "{name} in the cells");
+                }
+
+                for (name, key) in &keys[..4] {
+                    table.delegate_mut().0 = 10;
+                    table.set_selected_row(8, cx);
+                    table.delegate_mut().0 = 3;
+                    table.refresh(cx);
+                    key(table, window, cx);
+                    assert_eq!(table.selected_row(), Some(2), "{name} in the rows");
+                }
+
+                // Without rows there is nothing to move on to.
+                table.set_selected_cell(1, 0, cx);
+                table.delegate_mut().0 = 0;
+                table.refresh(cx);
+                for (name, key) in keys {
+                    key(table, window, cx);
+                    assert_eq!(table.selected_cell(), Some((1, 0)), "{name} without rows");
+                }
+            })
+            .unwrap();
     }
 
     #[test]
