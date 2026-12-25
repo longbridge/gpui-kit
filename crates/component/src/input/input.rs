@@ -781,6 +781,7 @@ impl RenderOnce for Input {
         );
         state.set_disabled(self.disabled, cx);
         state.set_readonly(self.readonly, cx);
+        state.set_tab_index(self.tab_index, cx);
         state.set_text_align(text_align, cx);
         let custom = self.context_menu_builder.clone();
         let misspelling = state.context_menu_misspelling();
@@ -1236,6 +1237,50 @@ mod tests {
             assert_eq!(start_text_align(cx), TextAlign::Left);
             LayoutDirection::Rtl.set_global(cx);
             assert_eq!(start_text_align(cx), TextAlign::Right);
+        });
+    }
+
+    /// The fields are drawn last to first, and Tab follows their `tab_index`.
+    #[gpui::test]
+    fn tab_visits_the_fields_by_their_tab_index(cx: &mut gpui::TestAppContext) {
+        use crate::input::{Editor, EditorState, Textarea, TextareaState};
+        use gpui::{AppContext as _, Entity, Focusable as _, Render};
+
+        struct Form {
+            input: Entity<InputState>,
+            textarea: Entity<TextareaState>,
+            editor: Entity<EditorState>,
+        }
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(Editor::new(&self.editor).tab_index(3))
+                    .child(Textarea::new(&self.textarea).tab_index(2))
+                    .child(Input::new(&self.input).tab_index(1))
+            }
+        }
+
+        cx.update(crate::init);
+        let (form, cx) = cx.add_window_view(|window, cx| Form {
+            input: cx.new(|cx| InputState::new(window, cx)),
+            textarea: cx.new(|cx| TextareaState::new(window, cx)),
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let handles = form.read_with(cx, |form, cx| {
+            [
+                form.input.focus_handle(cx),
+                form.textarea.focus_handle(cx),
+                form.editor.focus_handle(cx),
+            ]
+        });
+
+        cx.update(|window, cx| {
+            for (ix, handle) in handles.iter().enumerate() {
+                window.focus_next(cx);
+                assert!(handle.is_focused(window), "tab {} is out of order", ix + 1);
+            }
         });
     }
 
