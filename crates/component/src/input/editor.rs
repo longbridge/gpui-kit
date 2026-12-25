@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString, StyleRefinement, Styled,
@@ -6,6 +7,7 @@ use gpui::{
 };
 
 use super::{EditorState, GutterStyle, Input};
+use crate::highlighter::HighlightTheme;
 use crate::native_menu::NativeMenu;
 use crate::{ActiveTheme as _, RoleOverride, Sizable, Size, StyledExt as _};
 
@@ -18,6 +20,7 @@ const EDITOR_LINE_HEIGHT: f32 = 1.5;
 pub struct Editor {
     state: Entity<EditorState>,
     gutter_style: GutterStyle,
+    highlight_theme: Option<Arc<HighlightTheme>>,
     style: StyleRefinement,
     size: Size,
     height: Option<DefiniteLength>,
@@ -43,6 +46,7 @@ impl Editor {
         Self {
             state: state.clone(),
             gutter_style: GutterStyle::default(),
+            highlight_theme: None,
             style: StyleRefinement::default(),
             size: Size::default(),
             height: None,
@@ -64,6 +68,16 @@ impl Editor {
     /// Omitting this on a later render restores the inherited defaults.
     pub fn gutter_style(mut self, style: GutterStyle) -> Self {
         self.gutter_style.apply_overrides(style);
+        self
+    }
+
+    /// Overrides the highlight theme for this editor: its background, gutter,
+    /// foreground, diagnostics and syntax colors.
+    ///
+    /// Without it the editor follows [`crate::Theme::highlight_theme`]. Line
+    /// numbers take their colors from [`Self::gutter_style`].
+    pub fn highlight_theme(mut self, theme: Arc<HighlightTheme>) -> Self {
+        self.highlight_theme = Some(theme);
         self
     }
 
@@ -184,6 +198,9 @@ impl RenderOnce for Editor {
             .readonly(self.readonly)
             .tab_index(self.tab_index)
             .role(self.role)
+            .when_some(self.highlight_theme, |this, theme| {
+                this.highlight_theme(theme)
+            })
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
@@ -322,6 +339,66 @@ mod tests {
             cx.notify();
         });
         assert_eq!(measure(cx), baseline);
+    }
+
+    struct ThemeHarness {
+        editors: [Entity<EditorState>; 2],
+        theme: Option<Arc<HighlightTheme>>,
+    }
+
+    impl Render for ThemeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let [own, global] = &self.editors;
+            div()
+                .flex()
+                .w(px(400.))
+                .h(px(200.))
+                .child(div().w(px(200.)).child(
+                    Editor::new(own).when_some(self.theme.clone(), |this, theme| {
+                        this.highlight_theme(theme)
+                    }),
+                ))
+                .child(div().w(px(200.)).child(Editor::new(global)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_highlight_theme_colors_only_the_editor_it_is_set_on(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let background = gpui::rgb(0x102030).into();
+        let gutter = gpui::rgb(0x405060).into();
+        let mut theme = (*HighlightTheme::default_light()).clone();
+        theme.style.editor_background = Some(background);
+        theme.style.editor_gutter_background = Some(gutter);
+        let (view, cx) = cx.add_window_view(|window, cx| ThemeHarness {
+            editors: [(); 2]
+                .map(|()| cx.new(|cx| EditorState::new(window, cx).default_value("hello\nworld"))),
+            theme: Some(Arc::new(theme)),
+        });
+        let painted_in = |color: gpui::Hsla, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let half = px(200.).scale(window.scale_factor());
+                let quads = window.painted_quads();
+                let painted = |is_left: bool| {
+                    quads.iter().any(|quad| {
+                        quad.background.as_solid() == Some(color)
+                            && (quad.bounds.left() < half) == is_left
+                    })
+                };
+                (painted(true), painted(false))
+            })
+        };
+        assert_eq!(painted_in(background, cx), (true, false));
+        assert_eq!(painted_in(gutter, cx), (true, false));
+
+        view.update(cx, |view, cx| {
+            view.theme = None;
+            cx.notify();
+        });
+        assert_eq!(painted_in(background, cx), (false, false));
+        assert_eq!(painted_in(gutter, cx), (false, false));
     }
 
     struct Harness {

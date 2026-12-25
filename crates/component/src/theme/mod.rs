@@ -546,15 +546,6 @@ impl Theme {
         }
     }
 
-    /// Get the editor background color, if not set, use the input background color.
-    #[inline]
-    pub(crate) fn editor_background(&self) -> Hsla {
-        self.highlight_theme
-            .style
-            .editor_background
-            .unwrap_or_else(|| self.input_background())
-    }
-
     /// Returns a snapshot of the semantic design tokens represented by this
     /// theme. The snapshot is computed from the legacy public fields so direct
     /// mutations of those fields are reflected immediately.

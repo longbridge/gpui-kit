@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,6 +9,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonRounded, ButtonVariants as _};
+use crate::highlighter::HighlightTheme;
 use crate::input::clear_button;
 use crate::list::{ListDelegate, ListState};
 use crate::menu::ShowContextMenu;
@@ -224,6 +226,7 @@ pub(crate) fn input_style(disabled: bool, cx: &App) -> (Hsla, Hsla) {
 #[derive(IntoElement)]
 pub struct Input {
     gutter_style: GutterStyle,
+    highlight_theme: Option<Arc<HighlightTheme>>,
     token_renderer: Option<gpui_base::input::InlineTokenRenderer>,
     token_click_listener: Option<gpui_base::input::InlineTokenClickListener>,
     token_hover_listener: Option<gpui_base::input::InlineTokenHoverListener>,
@@ -343,6 +346,7 @@ impl Input {
     fn with_state(state: TextInputState) -> Self {
         Self {
             gutter_style: GutterStyle::default(),
+            highlight_theme: None,
             id: None,
             state,
             size: Size::default(),
@@ -374,6 +378,11 @@ impl Input {
 
     pub(crate) fn gutter_style(mut self, style: GutterStyle) -> Self {
         self.gutter_style = style;
+        self
+    }
+
+    pub(crate) fn highlight_theme(mut self, theme: Arc<HighlightTheme>) -> Self {
+        self.highlight_theme = Some(theme);
         self
     }
 
@@ -713,24 +722,38 @@ impl RenderOnce for Input {
         sync_focused_input_registry(&state, window, cx);
 
         state.ensure_highlighter_factory(crate::highlighter::input_highlighter_factory(), cx);
+        // Only a theme set on this editor brings its own foreground: the global
+        // one keeps following `Theme::foreground`.
+        let foreground = self
+            .highlight_theme
+            .as_ref()
+            .and_then(|theme| theme.style.editor_foreground)
+            .unwrap_or(cx.theme().foreground);
+        let highlight_theme = self
+            .highlight_theme
+            .unwrap_or_else(|| cx.theme().highlight_theme.clone());
+        let editor_background = highlight_theme
+            .style
+            .editor_background
+            .unwrap_or_else(|| cx.theme().input_background());
         state.set_editor_style(
             gpui_base::input::InputEditorStyle {
-                foreground: cx.theme().foreground,
+                foreground,
                 muted_foreground: cx.theme().muted_foreground,
-                background: cx.theme().editor_background(),
+                background: editor_background,
                 border: cx.theme().border,
                 selection: cx.theme().selection,
                 caret: cx.theme().caret,
                 diagnostics: gpui_base::input::DiagnosticColors {
-                    error: cx.theme().highlight_theme.style.status.error(cx),
-                    warning: cx.theme().highlight_theme.style.status.warning(cx),
-                    info: cx.theme().highlight_theme.style.status.info(cx),
-                    hint: cx.theme().highlight_theme.style.status.hint(cx),
+                    error: highlight_theme.style.status.error(cx),
+                    warning: highlight_theme.style.status.warning(cx),
+                    info: highlight_theme.style.status.info(cx),
+                    hint: highlight_theme.style.status.hint(cx),
                 },
-                highlight_styles: cx.theme().highlight_theme.clone(),
-                editor_invisible: cx.theme().highlight_theme.style.editor_invisible,
-                editor_active_line: cx.theme().highlight_theme.style.editor_active_line,
-                editor_gutter_background: cx.theme().highlight_theme.style.editor_gutter_background,
+                highlight_styles: highlight_theme.clone(),
+                editor_invisible: highlight_theme.style.editor_invisible,
+                editor_active_line: highlight_theme.style.editor_active_line,
+                editor_gutter_background: highlight_theme.style.editor_gutter_background,
                 fold_icon_renderer: Some(Rc::new(|ix, is_folded| {
                     Button::new(("fold-icon", ix))
                         .ghost()
@@ -869,7 +892,7 @@ impl RenderOnce for Input {
 
         let (bg, _) = input_style(presentation.is_disabled(), cx);
         let bg = if presentation.is_code_editor() {
-            cx.theme().editor_background()
+            editor_background
         } else {
             bg
         };
@@ -988,7 +1011,7 @@ impl RenderOnce for Input {
             .gap(gap_x)
             // The text element paints in the color it inherits, and a host
             // other than `Root` may hand down none.
-            .text_color(cx.theme().foreground)
+            .text_color(foreground)
             .refine_style(&self.style)
             .when(
                 focused && self.appearance && self.bordered && self.focus_bordered,
