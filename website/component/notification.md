@@ -89,6 +89,16 @@ has keyboard focus, and resumes when the pointer leaves or focus moves on. It
 keeps running while the window is inactive, so a message that must not be missed
 should disable auto-hide or use system delivery.
 
+### Set a timeout for one notification
+
+Set `autohide_after` for a longer message or a short acknowledgement. The default is five seconds. Hover and focus pause the timer. This setting leaves `autohide(false)` and persistent action buttons in effect. The operating system controls the lifetime of system notifications.
+
+```rust
+let saved = Notification::success("Saved")
+    .autohide_after(std::time::Duration::from_secs(2));
+window.push_notification(saved, cx);
+```
+
 ### Placement
 
 Notifications appear at the top right of the window by default. Set a global

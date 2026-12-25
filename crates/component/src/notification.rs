@@ -125,6 +125,7 @@ pub struct Notification {
     placement: Option<Anchor>,
     delivery: Option<NotificationDelivery>,
     autohide: bool,
+    autohide_after: Duration,
     closable: bool,
     action_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button>>,
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
@@ -186,6 +187,7 @@ impl Notification {
             placement: None,
             delivery: None,
             autohide: true,
+            autohide_after: Duration::from_secs(5),
             closable: true,
             action_builder: None,
             content_builder: None,
@@ -329,6 +331,16 @@ impl Notification {
     /// Set the auto hide of the notification, default is true.
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide = autohide;
+        self
+    }
+
+    /// Sets how long the in-app toast stays visible before it starts closing.
+    ///
+    /// Defaults to five seconds. The countdown pauses with the stack on hover
+    /// or focus. This does not enable auto-hide for persistent notifications
+    /// or change how long the operating system displays a system notification.
+    pub fn autohide_after(mut self, duration: Duration) -> Self {
+        self.autohide_after = duration;
         self
     }
 
@@ -885,6 +897,7 @@ impl NotificationList {
 
         let id = notification.id.clone();
         let autohide = notification.autohide;
+        let timeout = autohide.then_some(notification.autohide_after);
         let window_id = window.window_handle().window_id();
 
         let notification = cx.new(|_| notification);
@@ -918,9 +931,7 @@ impl NotificationList {
         self.notifications.push(
             id,
             notification,
-            ToastOptions {
-                timeout: autohide.then_some(Duration::from_secs(5)),
-            },
+            ToastOptions { timeout },
             cx.background_executor().now(),
         );
         self.start_advancing(window, cx);
@@ -1386,6 +1397,40 @@ mod tests {
             .advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         assert!(ids(&list, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_short_toast_can_expire_next_to_a_persistent_one(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let (root, cx) = cx.add_window_view(|window, cx| TestRoot {
+            list: cx.new(|cx| NotificationList::new(window, cx)),
+            other_focus: cx.focus_handle(),
+        });
+        cx.update(|window, _| window.activate_window());
+        let list = root.read_with(cx, |root, _| root.list.clone());
+        let sticky = Notification::info("Keep")
+            .id::<BarKind>()
+            .autohide(false)
+            .autohide_after(Duration::from_millis(100));
+        let keep = sticky.id.clone();
+        list.update_in(cx, |list, window, cx| {
+            list.push(sticky, window, cx);
+            list.push(
+                Notification::info("Saved")
+                    .id::<FooKind>()
+                    .autohide_after(Duration::from_secs(1)),
+                window,
+                cx,
+            );
+        });
+        cx.background_executor
+            .advance_clock(NOTIFICATION_TRANSITION_DURATION);
+        cx.run_until_parked();
+        assert_eq!(ids(&list, cx).len(), 2);
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        flush_dismiss(cx);
+        assert_eq!(ids(&list, cx), [keep]);
     }
 
     #[gpui::test]

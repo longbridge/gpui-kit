@@ -78,6 +78,16 @@ Notification::new()
 
 指针悬停在通知上或某条通知获得键盘焦点时倒计时暂停，指针移开或焦点离开后继续。窗口未激活时倒计时照常进行，不能错过的消息应关闭自动隐藏或使用系统通知投递。
 
+### 设置单条通知的停留时间
+
+用 `autohide_after` 调整单条应用内通知的停留时间，默认值为 5 秒。悬停或聚焦时倒计时暂停。设置时间不会覆盖 `autohide(false)` 或操作按钮带来的常驻行为。系统通知的停留时间由操作系统决定。
+
+```rust
+let saved = Notification::success("Saved")
+    .autohide_after(std::time::Duration::from_secs(2));
+window.push_notification(saved, cx);
+```
+
 ### 通知位置
 
 通知默认出现在窗口右上角。可以为所有通知设置全局默认值，也可以为单条通知覆盖。每个位置分别维护自己的堆叠。
