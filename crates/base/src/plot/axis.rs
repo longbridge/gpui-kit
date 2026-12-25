@@ -200,7 +200,7 @@ impl PlotAxis {
                     AxisLabelSide::End => y + px(TEXT_GAP),
                     AxisLabelSide::Start => y - px(TEXT_GAP),
                 };
-                axis_text(t, point(x, t.tick - px(TEXT_SIZE / 2.)))
+                axis_text(t, point(x, t.tick - t.font_size / 2.))
             })
             .collect()
     }
@@ -297,6 +297,22 @@ mod tests {
             labels_first.x_texts(px(50.))[0].origin.y,
             px(50. - TEXT_GAP - TEXT_HEIGHT)
         );
+    }
+
+    /// A y label is painted in a line as tall as its font size, so its middle
+    /// is on its tick when its top is half that size above it.
+    #[test]
+    fn y_labels_are_centered_on_their_ticks_at_any_size() {
+        let labels = [px(TEXT_SIZE), px(16.), px(7.)]
+            .map(|size| AxisText::new("a", px(40.), Hsla::default()).font_size(size));
+        let tops: Vec<_> = PlotAxis::new()
+            .y_label(labels)
+            .y_texts(px(30.))
+            .into_iter()
+            .map(|t| t.origin.y)
+            .collect();
+
+        assert_eq!(tops, [px(35.), px(32.), px(36.5)]);
     }
 
     #[test]
