@@ -5112,6 +5112,25 @@ mod tests {
         assert_eq!(keyboard_menu_row(2, 1, cx), Some(2));
     }
 
+    /// The table keeps its body's trigger for Shift+F10, and the trigger's builder reads the table: neither may keep
+    /// the other alive.
+    #[gpui::test]
+    fn a_closed_window_releases_the_table(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let table = {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                RowMenuTable(cx.new(|cx| TableState::new(RowMenuDelegate::default(), window, cx)))
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let table = view.read_with(cx, |view, _| view.0.downgrade());
+            drop(view);
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+            table
+        };
+        assert!(table.upgrade().is_none(), "the table outlived its window");
+    }
+
     struct WidthsDelegate;
 
     struct BounceDelegate;
