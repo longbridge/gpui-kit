@@ -196,9 +196,10 @@ impl AppMenu {
             None => {
                 let items = self.menu.items.clone();
                 let name = self.name.clone();
+                let context = action_context.clone();
                 let popup_menu = PopupMenu::build(window, cx, |menu, window, cx| {
                     menu.accessibility_label(name)
-                        .with_menu_items(items, window, cx)
+                        .with_menu_items(items, context, window, cx)
                 });
                 popup_menu.update(cx, |menu, cx| {
                     // Like a context menu, a menu bar menu holds commands, and
