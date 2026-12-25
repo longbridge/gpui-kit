@@ -2222,9 +2222,9 @@ pub(crate) struct LineLayout {
     pub(crate) longest_width: Pixels,
     /// The edge this line's rows are aligned to.
     pub(crate) align: TextAlign,
-    /// Whether the caret stands at the left of a row whatever its text, for the
-    /// placeholder of an empty left-to-right field.
-    pub(crate) caret_at_left: bool,
+    /// Whether this is the placeholder of an empty input. The caret then stands
+    /// where a row without text starts.
+    pub(crate) is_placeholder: bool,
     pub(crate) whitespace_indicators: Option<WhitespaceIndicators>,
     /// Whitespace indicators: (line_index, x_position, the tab's width, or `None` for a space)
     pub(crate) whitespace_chars: Vec<(usize, Pixels, Option<Pixels>)>,
@@ -2239,7 +2239,7 @@ impl LineLayout {
             len: 0,
             longest_width: px(0.),
             align: TextAlign::Left,
-            caret_at_left: false,
+            is_placeholder: false,
             wrapped_lines: SmallVec::new(),
             wrap_indent: px(0.),
             whitespace_chars: Vec::new(),
@@ -2292,17 +2292,20 @@ impl LineLayout {
     /// Each visual line is aligned on its own, by its own width, as it is
     /// painted, so the caret, a selection and a click land where it is drawn.
     pub(crate) fn row_x(&self, line_index: usize, content_width: Pixels) -> Pixels {
-        let indent = self.line_indent(line_index);
         let width = self
             .wrapped_lines
             .get(line_index)
             .map_or(px(0.), |line| line.width);
-        indent
-            + match self.align {
-                TextAlign::Left => px(0.),
-                TextAlign::Center => (content_width - width).half().max(px(0.)),
-                TextAlign::Right => (content_width - width).max(px(0.)),
-            }
+        self.line_indent(line_index) + self.aligned_x(width, content_width)
+    }
+
+    /// Where a row of this `width` starts in `content_width`, by its alignment.
+    fn aligned_x(&self, width: Pixels, content_width: Pixels) -> Pixels {
+        match self.align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => (content_width - width).half().max(px(0.)),
+            TextAlign::Right => (content_width - width).max(px(0.)),
+        }
     }
 
     pub(crate) fn lines(mut self, wrapped_lines: SmallVec<[ShapedLine; 1]>) -> Self {
@@ -2410,15 +2413,13 @@ impl LineLayout {
             };
 
             if matches {
-                let x = if self.caret_at_left {
-                    px(0.)
+                let content_width = last_layout.content_width;
+                let x = if self.is_placeholder {
+                    self.aligned_x(px(0.), content_width)
                 } else {
-                    line.x_for_index(offset.saturating_sub(acc_len))
+                    line.x_for_index(offset.saturating_sub(acc_len)) + self.row_x(i, content_width)
                 };
-                return Some(point(
-                    x + self.row_x(i, last_layout.content_width),
-                    offset_y,
-                ));
+                return Some(point(x, offset_y));
             }
 
             // Always advance by actual line length. The last line gets +1 so the
