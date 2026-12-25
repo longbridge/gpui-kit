@@ -1673,3 +1673,42 @@ async fn submenus_with_different_widths_choose_the_side_that_fits(cx: &mut TestA
         "narrow submenu {submenu:?} should open right of {item:?}"
     );
 }
+
+#[gpui_kit::test]
+fn a_menu_bar_menu_opens_afresh_after_moving_away(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let menus = ["File", "Edit"].map(|name| {
+            Menu::new(name)
+                .items([MenuItem::action("Save", Save)])
+                .owned()
+        });
+        GlobalState::global_mut(cx).set_app_menus(menus.into());
+    });
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |_, cx| {
+        cx.new(|cx| CheckedMenuBar {
+            menu_bar: AppMenuBar::new(cx),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within(0usize).click("menu", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.within("popup-menu").find_by_label("Save").selected(),
+            Some(true)
+        );
+
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.within("popup-menu").find_by_label("Save").selected(),
+            Some(false)
+        );
+    })
+    .unwrap();
+}
