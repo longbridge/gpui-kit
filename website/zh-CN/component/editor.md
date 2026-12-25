@@ -67,9 +67,47 @@ Enter 时分别匹配光标前、后的文本；未配置增加缩进模式时�
 这些规则不会重新格式化已有行或粘贴内容。Python 的默认规则额外识别末尾冒号，
 未知语言仅使用结构括号。
 
+编辑器或其右键菜单在活动窗口中获得焦点时，文本和光标静止 50 毫秒后，会为每个光标处的
+括号及其配对括号绘制边框；在此之前，边框随文本移动。光标位于两个括号之间时，取光标后的括号；它没有配对括号时，取光标前的括号。
+两个光标把同一段字符视为不同配对的一部分时，只为位置靠前的光标所匹配的那一对绘制边框。
+有选区的光标处、编辑器被禁用或括号没有配对时，不绘制边框。
+
+配对取自语言的 `brackets`，只有代码中的定界符才计入。是否为代码由
+`InputHighlighter::syntax_contexts` 判断，Component 根据语法高亮的语法树回答；
+高亮器不提供时，由语法上下文提供者判断。两者都没有时，字符串和注释中的定界符也会计入。
+`begin` 这类单词只按完整单词匹配，不区分 ASCII 大小写。不同配对可以共用结束符，例如 `if`/`end` 和
+`do`/`end`。开始符与结束符相同的配对不绘制边框；既结束一个配对又开始另一个配对的定界符
+视为开始符。两个括号之间不足 100,000 字节时才会配对，多个光标平分这一上限。
+查找超过 4 毫秒时，不绘制任何边框。
+
+默认绘制边框。`.match_brackets(false)` 将其关闭，`set_match_brackets` 可在运行时切换；
+两者都不影响 `brackets` 和自动补全。
+
 这是 Monaco 风格语言配置的已支持子集，不直接加载 Monaco JSON 或 `.scm`。
 包围选区、自定义 `onEnterRules` 留待后续实现。
 
+### 注释
+
+`ToggleComments` 把选区覆盖的行变成注释；如果这些行已经全是注释，则恢复原样。同一个选区里的注释符号对齐到最小的缩进，空行保持不变。每个选区各自切换，撤销一次即可全部还原。
+
+编辑器自带内置语言的注释语法。CSS、HTML 这类只有块注释的语言，会用一个块注释包住这些行。
+
+这个 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::ToggleComments;
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-/", ToggleComments, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-/", ToggleComments, EDITOR),
+]);
+```
+
+只读的编辑器和没有注释语法的语言不处理这个 action，交给外层的视图。嵌在其他语言里的代码（例如 HTML 里的脚本）使用外层语言的注释语法。
 
 ## 基础用法
 
@@ -285,6 +323,69 @@ cx.bind_keys([KeyBinding::new("f2", Rename, Some("Input && mode == editor"))]);
 
 禁用、只读、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。没有设置 `set_overlay_action_handler` 的 Editor 也不会，例如单独使用的 `gpui_base` 无样式 `Editor`。
 
+## 高亮同名引用
+
+在 `Lsp::document_highlight_provider` 上设置的 `DocumentHighlightProvider` 负责查找光标所在名称的各处使用，Editor 为它们加上浅色背景。它对应 LSP 的 `textDocument/documentHighlight` 请求。下面的例子在文本中查找相同的单词：
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // 搜索长文本需要时间，因此不在主线程上进行。
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // 在文本末尾，取光标前的单词。
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // 更长的单词只读取一次：它可能多次包含该单词。
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+光标在单词上或紧邻单词处短暂停留后，Editor 才会发出请求；选区没有超出一个单词时也一样。`offset` 是光标的字节偏移，或该选区起点的字节偏移。背景由编辑器的前景色淡化而来，类型为 `WRITE` 的范围更明显，绘制在选区和搜索匹配之下，并且只在窗口处于活动状态、Editor 或保持其选区的弹出层（例如上下文菜单）拥有焦点时显示。
+
+把光标移到另一处已高亮的范围时，高亮保持不变。移到别处或编辑文本会清除高亮，等光标再次位于单词处时才重新请求。迟到的结果会被丢弃。禁用或处于 IME 预编辑状态的 Editor 不会发出请求。
+
+返回范围的列按字符计数；如果语言服务器按 UTF-16 码元计数，请先转换。空结果或错误不会高亮任何内容。替换 Editor 的 provider 后，调用 `refresh` 来请求新的 provider。
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。
@@ -305,6 +406,33 @@ Linux 额外支持与 Ghostty 一致的 Ctrl+Alt+左键拖动列选，以及 Alt
 使用 ↑ / ↓ 添加光标是累加操作，反向按键不会收缩矩形高度。因此这是多光标编辑与鼠标列选，并非持续的 Vim Visual Block 模式。键盘输入期间光标保持可见，空闲 300ms 后恢复闪烁。
 
 Linux 桌面可能在编辑器收到事件之前拦截快捷键。部分桌面使用 Ctrl+Alt+↑ / ↓ 切换工作区，因此 Linux 默认不绑定这一组合。以上快捷键指键盘重映射后的逻辑修饰键。
+
+## 整行操作
+
+以下 action 作用于选区覆盖的整行：
+
+| Action | 效果 |
+| --- | --- |
+| `MoveLineUp`、`MoveLineDown` | 与上一行或下一行交换位置 |
+| `CopyLineUp`、`CopyLineDown` | 复制一份，并选中上面或下面的那一份 |
+| `DeleteLine` | 删除整行，光标保持在原来的列 |
+
+有多个光标时，每个光标处理自己所在的行，相邻的行一起移动。同一行不会被处理两次，撤销一次即可全部还原。折叠的区域算作一行，移动、复制和删除时都是一个整体。只读编辑器不处理这些 action，交给外层的视图。
+
+这些 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::{MoveLineDown, MoveLineUp};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    KeyBinding::new("alt-up", MoveLineUp, EDITOR),
+    KeyBinding::new("alt-down", MoveLineDown, EDITOR),
+]);
+```
+
+参数提示打开时，Alt+↑ / Alt+↓ 原本还用来切换签名。这样绑定之后由整行移动占用，仍可以用 ↑ / ↓ 切换签名。
 
 ## 搜索
 
@@ -393,6 +521,93 @@ div()
     }))
     .child(Editor::new(&this.editor))
 ```
+
+## 选中相同的内容
+
+`SelectNextOccurrence` 先选中光标处的词，之后每次把下一处相同的内容加为新的选区，到末尾后从头继续。`SelectAllOccurrences` 一次选中所有相同的内容。随后的输入会同时修改全部选区，按 Escape 回到最初的选区。
+
+匹配区分大小写。从光标开始时只匹配整个词，自己选中的文本则在任何位置都匹配。折叠区域里的匹配会让它展开。两个 action 在只读编辑器里同样可用，也不会改变搜索面板的查找内容。
+
+这些 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::{SelectAllOccurrences, SelectNextOccurrence};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-d", SelectNextOccurrence, EDITOR),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-shift-l", SelectAllOccurrences, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-d", SelectNextOccurrence, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
+]);
+```
+
+## 内嵌提示
+
+在 `Lsp::inlay_hint_provider` 上设置 `InlayHintProvider` 后，Editor 会在字符之间显示简短的标签，
+例如推断出的类型，或程序运行时的值。它对应 LSP 的 `textDocument/inlayHint` 请求，标签不属于文本内容。
+下面的例子显示 `ready` 是否为真，为真时使用 success 颜色：
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+编辑文本或调用 `refresh` 后，Editor 会重新请求提示。位置中的列按字符计数，
+如果语言服务器按 UTF-16 码元计数，需要先转换。
+
+`inlay_hint_color` 是可选的。未实现或返回 `None` 时，提示使用 muted 前景色；编辑器被禁用时，颜色会变淡。
+Editor 在绘制时为可见行的每个提示调用它，因此重绘即可更新颜色，该方法也必须足够轻量。
+传入的提示与提供者返回时相同：位置不会随之后的编辑移动，`data` 可以保存提供者用来区分提示的信息。
 
 ## 文本装饰
 

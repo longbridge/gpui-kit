@@ -1,4 +1,7 @@
-use gpui_base::{SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _};
+use gpui_base::{
+    AutoScroll, GlobalState, SelectionEvents, SelectionModel, SelectionSource, TestSupportExt as _,
+    TextSelection,
+};
 use std::{ops::Range, time::Duration};
 
 use crate::{
@@ -20,9 +23,10 @@ use gpui::{
     AnyElement, AppContext, AvailableSpace, Axis, Bounds, ClickEvent, ContentMask, Context, Div,
     DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InteractiveElement, IntoElement, KeyDownEvent, ListSizingBehavior,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, TextAlign,
-    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder, px, size, uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Task, TextAlign, UniformListScrollHandle, Window,
+    WindowId, canvas, div, point, prelude::FluentBuilder, px, size, uniform_list,
 };
 use rust_i18n::t;
 use smallvec::SmallVec;
@@ -39,6 +43,18 @@ const ROW_MENU_INSET: Pixels = px(32.);
 /// handle pads a hairline the same way, and by the same amount, see
 /// `crates/base/src/resizable/resize_handle.rs`.
 const HANDLE_PADDING: Pixels = px(4.);
+
+/// A press on a cell, and the drag it becomes.
+struct CellDrag {
+    /// The pressed cell, where the range starts.
+    anchor: (usize, usize),
+    position: Point<Pixels>,
+    /// Whether the pointer went to another cell. The release is then no click.
+    has_moved: bool,
+    window_id: WindowId,
+    scroll_x: AutoScroll,
+    scroll_y: AutoScroll,
+}
 
 /// Build a stable `ElementId` for a body cell without heap allocation in the common case.
 #[inline]
@@ -519,6 +535,8 @@ pub struct TableState<D: TableDelegate> {
     selected_cell: Option<(usize, usize)>,
     /// The cell opposite `selected_cell` in the range, where the range started.
     cell_anchor: Option<(usize, usize)>,
+    /// The press on a cell that selects a range when it is dragged.
+    cell_drag: Option<CellDrag>,
 
     /// The column index that is being resized.
     resizing_col: Option<usize>,
@@ -583,6 +601,7 @@ where
             selected_col: None,
             selected_cell: None,
             cell_anchor: None,
+            cell_drag: None,
             resizing_col: None,
             resize_origin: None,
             fitted_col: None,
@@ -690,7 +709,8 @@ where
     /// selection. [`Self::select_on_modifier_click`] is ignored.
     ///
     /// While a cell is selected, the same Shift keys, the arrow keys to the
-    /// sides, and ⌘A / Ctrl+A select cells; see [`Self::selected_cells`].
+    /// sides, and ⌘A / Ctrl+A select cells, and a drag selects the cells it
+    /// covers; see [`Self::selected_cells`].
     ///
     /// Implement [`TableDelegate::row_key`] to keep the selection on its rows
     /// when they are sorted or filtered.
@@ -830,7 +850,8 @@ where
     }
 
     /// Takes the rows and columns that are gone out of the range of cells, and
-    /// clears it when none is left. Returns whether the range changed.
+    /// clears it when none is left. The last column is one that can be selected.
+    /// Returns whether the range changed.
     fn limit_cells(&mut self, rows_count: usize) -> bool {
         let Some((rows, cols)) = self.selected_cells() else {
             return false;
@@ -839,17 +860,24 @@ where
         if rows.end <= rows_count && cols.end <= cols_count {
             return false;
         }
-        if rows.start >= rows_count || cols.start >= cols_count {
+        let last_col = if cols.end > cols_count {
+            (cols.start..cols_count)
+                .rev()
+                .find(|ix| self.is_col_selectable(*ix))
+        } else {
+            Some(cols.end - 1)
+        };
+        let Some(last_col) = last_col.filter(|_| rows.start < rows_count) else {
             self.selected_cell = None;
             self.cell_anchor = None;
             return true;
-        }
+        };
         for (row_ix, col_ix) in [&mut self.selected_cell, &mut self.cell_anchor]
             .into_iter()
             .flatten()
         {
             *row_ix = (*row_ix).min(rows_count - 1);
-            *col_ix = (*col_ix).min(cols_count - 1);
+            *col_ix = (*col_ix).min(last_col);
         }
         true
     }
@@ -1495,12 +1523,14 @@ where
     /// selected.
     ///
     /// With [`Self::multiple`], Shift selects every cell between the one last
-    /// selected without it and [`Self::selected_cell`]. Otherwise this is one cell.
+    /// selected without it and [`Self::selected_cell`], and a drag every cell from
+    /// the pressed one. Otherwise this is one cell.
     /// A column in between that is not [`selectable`](Column::selectable) is part of
     /// the range, though its cells are not selected.
     ///
-    /// The range stays in its place when the rows are sorted, and [`Self::refresh`]
-    /// takes the rows and columns that are gone out of it.
+    /// The range stays in its place when the rows are sorted. With
+    /// [`Self::multiple`], [`Self::refresh`] takes the rows and columns that are
+    /// gone out of it; a single cell stays as it is.
     ///
     /// # Example
     ///
@@ -1931,6 +1961,10 @@ where
         }
 
         cx.stop_propagation();
+        // Cells selected within one row are a press and a release on the row.
+        if self.is_cell_drag_release() {
+            return;
+        }
         self.click_row(e, row_ix, cx);
 
         if e.click_count() == 2 {
@@ -1974,6 +2008,10 @@ where
 
         cx.stop_propagation();
 
+        if self.is_cell_drag_release() {
+            return;
+        }
+
         // A column can opt out of selection, e.g. an action column of buttons
         // or checkboxes: its cells never become the selected cell.
         if !self
@@ -2014,6 +2052,251 @@ where
         if is_double_click {
             cx.emit(TableEvent::DoubleClickedCell(row_ix, col_ix));
         }
+    }
+
+    /// Remembers a press on a cell, for the case that the pointer drags on to
+    /// another one. A press with Shift extends the range on release.
+    fn on_cell_mouse_down(
+        &mut self,
+        e: &MouseDownEvent,
+        row_ix: usize,
+        col_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_multiple() || !self.is_col_selectable(col_ix) {
+            return;
+        }
+        if e.modifiers.shift {
+            // The release extends the range of cells, so the press extends no text.
+            if self.selected_cell().is_some() && self.cell_anchor != Some((row_ix, col_ix)) {
+                GlobalState::suppress_text_selection(cx);
+            }
+        } else {
+            self.cell_drag = Some(CellDrag {
+                anchor: (row_ix, col_ix),
+                position: e.position,
+                has_moved: false,
+                window_id: window.window_handle().window_id(),
+                scroll_x: AutoScroll::default(),
+                scroll_y: AutoScroll::default(),
+            });
+            cx.notify();
+        }
+    }
+
+    fn on_cell_drag_move(
+        &mut self,
+        e: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.pressed_button != Some(MouseButton::Left) || self.is_drag_of_content(window, cx) {
+            self.end_cell_drag(cx);
+            return;
+        }
+        let Some(drag) = &mut self.cell_drag else {
+            return;
+        };
+        drag.position = e.position;
+        self.select_to_drag(cx);
+        self.scroll_with_drag(cx);
+    }
+
+    /// The wheel brings other cells to the pointer of a drag.
+    fn on_cell_drag_wheel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_drag_of_content(window, cx) {
+            self.end_cell_drag(cx);
+        } else {
+            self.select_to_drag(cx);
+        }
+    }
+
+    /// Whether the press belongs to what is in the cell: an input takes the focus
+    /// to select its text, and a draggable element is dragged itself.
+    fn is_drag_of_content(&self, window: &Window, cx: &App) -> bool {
+        !self.focus_handle.is_focused(window) || cx.has_active_drag()
+    }
+
+    /// Whether the click being handled is the end of a drag that selected cells.
+    fn is_cell_drag_release(&self) -> bool {
+        self.cell_drag.as_ref().is_some_and(|drag| drag.has_moved)
+    }
+
+    fn end_cell_drag(&mut self, cx: &mut Context<Self>) {
+        if self.cell_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The cell that the drag selects from. `None` when the rows or columns that
+    /// went away took it with them, or the selection was cleared: the drag
+    /// selects nothing more then.
+    fn drag_anchor(&self, cx: &App) -> Option<(usize, usize)> {
+        let drag = self.cell_drag.as_ref()?;
+        if drag.has_moved {
+            // The table keeps the range within the rows and columns there are.
+            return self.selected_cell().and(self.cell_anchor);
+        }
+        let (row_ix, col_ix) = drag.anchor;
+        (row_ix < self.delegate.rows_count(cx) && self.is_col_selectable(col_ix))
+            .then_some(drag.anchor)
+    }
+
+    /// Selects the cells from the pressed one to the one at the pointer.
+    fn select_to_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.drag_anchor(cx) else {
+            return;
+        };
+        let Some(drag) = &self.cell_drag else {
+            return;
+        };
+        let has_moved = drag.has_moved;
+        let Some(lead) = self.cell_at(drag.position, anchor, cx) else {
+            return;
+        };
+        if !has_moved && lead == anchor {
+            return;
+        }
+        if let Some(drag) = &mut self.cell_drag
+            && !drag.has_moved
+        {
+            drag.has_moved = true;
+            // Until here the drag may have selected text in the pressed cell.
+            // Deferred, as clearing it can call back into the table.
+            let window_id = drag.window_id;
+            cx.defer(move |cx| TextSelection::clear_for_window(window_id, cx));
+        }
+        if self.selected_cell().zip(self.cell_anchor) != Some((lead, anchor)) {
+            self.change_cells(anchor, lead, cx);
+        }
+    }
+
+    /// Keeps scrolling while the pointer is at an edge of the scrollable cells
+    /// or past it, faster the farther it is. At an edge, only once the drag has
+    /// left the pressed row or column: along it, it stays where it is.
+    fn scroll_with_drag(&mut self, cx: &mut Context<Self>) {
+        let rows = self.vertical_scroll_handle.0.borrow().base_handle.bounds();
+        let cols = self.horizontal_scroll_handle.bounds();
+        let scrollable = self.scrollable_cols();
+        let frozen = self.frozen_row_count(cx);
+        let anchor = self.drag_anchor(cx);
+        let selected = self.selected_cell();
+        let Some(drag) = &mut self.cell_drag else {
+            return;
+        };
+
+        let Point { x, y } = drag.position;
+        let lead = if drag.has_moved { selected } else { anchor };
+        let (has_left_row, has_left_col) =
+            anchor.zip(lead).map_or((false, false), |(anchor, lead)| {
+                (anchor.0 != lead.0, anchor.1 != lead.1)
+            });
+        // `AutoScroll` measures along the y axis.
+        let delta = |at: Pixels, start: Pixels, end: Pixels, has_left: bool| {
+            let bounds = Bounds::from_corners(point(px(0.), start), point(px(0.), end));
+            AutoScroll::compute_delta(at, bounds).filter(|_| has_left || at < start || at > end)
+        };
+        // From a fixed cell, the other ones on its side are in reach as they are.
+        let delta_x = anchor
+            .filter(|(_, col_ix)| {
+                let is_among_fixed = x < cols.left() && *col_ix < scrollable.start
+                    || x > cols.right() && *col_ix >= scrollable.end;
+                !is_among_fixed
+            })
+            .and_then(|_| delta(x, cols.left(), cols.right(), has_left_col));
+        let delta_y = anchor
+            .filter(|(row_ix, _)| !(y < rows.top() && *row_ix < frozen))
+            .and_then(|_| delta(y, rows.top(), rows.bottom(), has_left_row));
+
+        drag.scroll_x.set(delta_x, cx, |delta, table, cx| {
+            let handle = table.horizontal_scroll_handle.clone();
+            table.scroll_drag(&handle, point(delta, px(0.)), cx);
+        });
+        drag.scroll_y.set(delta_y, cx, |delta, table, cx| {
+            let handle = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+            table.scroll_drag(&handle, point(px(0.), delta), cx);
+        });
+    }
+
+    /// Scrolls by `delta` and selects the cells that come to the pointer.
+    fn scroll_drag(&mut self, handle: &ScrollHandle, delta: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag_anchor(cx).is_none() {
+            return;
+        }
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        let scrolled = point(
+            (offset.x - delta.x).clamp(-max.x, px(0.)),
+            (offset.y - delta.y).clamp(-max.y, px(0.)),
+        );
+        if scrolled != offset {
+            handle.set_offset(scrolled);
+            cx.notify();
+        }
+        self.select_to_drag(cx);
+    }
+
+    /// The cell that a drag from `anchor` reaches with the pointer at
+    /// `position`: the one there, or the nearest one in view.
+    ///
+    /// Frozen rows and fixed columns are in reach once the cells next to them
+    /// are scrolled all the way, so that a drag towards them scrolls first.
+    fn cell_at(
+        &self,
+        position: Point<Pixels>,
+        anchor: (usize, usize),
+        cx: &App,
+    ) -> Option<(usize, usize)> {
+        let rows_count = self.delegate.rows_count(cx);
+        let row_height = self.options.size.table_row_height();
+        let row_at = |y: Pixels| (y / row_height).floor().max(0.) as usize;
+        let handle = self.vertical_scroll_handle.0.borrow().base_handle.clone();
+        let body = handle.bounds();
+        let frozen = self.frozen_row_count(cx);
+        let frozen_top = self.bounds.top() + self.header_band_height();
+        let reaches_frozen = anchor.0 < frozen || handle.offset().y >= px(0.);
+        let row_ix = if frozen == rows_count
+            || position.y < frozen_top + row_height * frozen as f32 && reaches_frozen
+        {
+            row_at(position.y - frozen_top).min(frozen.checked_sub(1)?)
+        } else {
+            let y = position.y.min(body.bottom() - px(1.)).max(body.top());
+            (frozen + row_at(y - body.top() - handle.offset().y)).min(rows_count.checked_sub(1)?)
+        };
+
+        let handle = &self.horizontal_scroll_handle;
+        let viewport = handle.bounds();
+        let scrolled = -handle.offset().x;
+        let scrollable = self.scrollable_cols();
+        let total = self.col_groups.len();
+        let reaches_left = anchor.1 < scrollable.start || scrolled <= px(0.);
+        let reaches_right =
+            anchor.1 >= scrollable.end || scrolled + px(0.5) >= handle.max_offset().x;
+        // The columns there, and how far into them the pointer is.
+        let fixed_left = self.fixed_head_cols_bounds;
+        let fixed_right = self.fixed_right_head_cols_bounds;
+        let (cols, x) = if scrollable.start > 0 && position.x < fixed_left.right() && reaches_left {
+            (0..scrollable.start, position.x - fixed_left.left())
+        } else if scrollable.end < total && position.x >= fixed_right.left() && reaches_right {
+            (scrollable.end..total, position.x - fixed_right.left())
+        } else {
+            let x = position
+                .x
+                .min(viewport.right() - px(1.))
+                .max(viewport.left());
+            (scrollable, x - viewport.left() + scrolled)
+        };
+        let x = x + *self.col_origins.get(cols.start)?;
+        let ends = self.col_origins.get(cols.start + 1..=cols.end)?;
+        let col_ix = cols.start + ends.partition_point(|end| *end <= x);
+        let col_ix = col_ix.min(cols.end.checked_sub(1)?);
+        // A column that opts out of selection leaves the range at the one before it.
+        let col_ix = if self.is_col_selectable(col_ix) {
+            col_ix
+        } else {
+            self.nearest_selectable_col(col_ix, col_ix < anchor.1)?
+        };
+        Some((row_ix, col_ix))
     }
 
     fn has_selection(&self, cx: &App) -> bool {
@@ -3801,6 +4084,51 @@ where
             .when(is_lead || col_ix + 1 == cols.end, |this| this.border_r_1())
     }
 
+    /// Follows a drag also outside the table.
+    fn render_cell_drag_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let table = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event({
+                    let table = table.clone();
+                    move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() {
+                            // What is in the cell may start a drag of its own with this move.
+                            let (table, e) = (table.clone(), e.clone());
+                            window.defer(cx, move |window, cx| {
+                                table.update(cx, |table, cx| {
+                                    table.on_cell_drag_move(&e, window, cx);
+                                });
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let table = table.clone();
+                    move |_: &ScrollEvent, phase, window, cx| {
+                        if phase.capture() {
+                            // After the table has scrolled.
+                            let table = table.clone();
+                            window.defer(cx, move |window, cx| {
+                                table.update(cx, |table, cx| table.on_cell_drag_wheel(window, cx));
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() {
+                        // The click that the release may be still asks for the drag.
+                        let table = table.clone();
+                        cx.defer(move |cx| table.update(cx, |table, cx| table.end_cell_drag(cx)));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     fn render_scrollable_cell(
         &mut self,
         row_ix: usize,
@@ -3841,6 +4169,12 @@ where
                         cx.stop_propagation();
                         table.on_cell_click(e, row_ix, col_ix, window, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |table, e, window, cx| {
+                            table.on_cell_mouse_down(e, row_ix, col_ix, window, cx);
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |table, e, window, cx| {
@@ -4051,6 +4385,12 @@ where
                             this.on_click(cx.listener(move |table, e, window, cx| {
                                 table.on_cell_click(e, row_ix, col_ix, window, cx);
                             }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |table, e, window, cx| {
+                                    table.on_cell_mouse_down(e, row_ix, col_ix, window, cx);
+                                }),
+                            )
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |table, e, window, cx| {
@@ -4404,6 +4744,10 @@ where
 
         div()
             .size_full()
+            // Before what scrolls, which keeps the wheel events it takes.
+            .when(self.cell_drag.is_some(), |this| {
+                this.child(self.render_cell_drag_listener(cx))
+            })
             .children(loading_view)
             .when(!loading, |this| {
                 this.child(inner_table)
@@ -6806,8 +7150,10 @@ mod tests {
         use std::{cell::Cell, rc::Rc};
 
         use gpui::{
-            Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window, div,
+            Context, Entity, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
+            VisualTestContext, Window, div,
         };
+        use gpui_base::{SelectableText, TextSelectionLayer};
 
         use super::*;
         use crate::{
@@ -6819,6 +7165,18 @@ mod tests {
         struct CellsDelegate {
             rows: usize,
             cols: usize,
+            /// Whether the first and the last column are fixed.
+            has_fixed_cols: bool,
+            has_draggable_content: bool,
+            has_selectable_text: bool,
+        }
+
+        struct DraggedContent;
+
+        impl Render for DraggedContent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
         }
 
         impl TableDelegate for CellsDelegate {
@@ -6832,6 +7190,12 @@ mod tests {
                 Column::new(format!("col-{col_ix}"), "")
                     .width(60.)
                     .selectable(col_ix != 1)
+                    .when(self.has_fixed_cols && col_ix == 0, |column| {
+                        column.fixed_left()
+                    })
+                    .when(self.has_fixed_cols && col_ix + 1 == self.cols, |column| {
+                        column.fixed_right()
+                    })
             }
             fn render_td(
                 &mut self,
@@ -6841,6 +7205,14 @@ mod tests {
                 _: &mut Context<TableState<Self>>,
             ) -> impl IntoElement {
                 div()
+                    .id("content")
+                    .size_full()
+                    .when(self.has_draggable_content, |this| {
+                        this.on_drag((), |_, _, _, cx| cx.new(|_| DraggedContent))
+                    })
+                    .when(self.has_selectable_text, |this| {
+                        this.child(SelectableText::new("text", "cell"))
+                    })
             }
         }
 
@@ -6853,9 +7225,14 @@ mod tests {
         impl Render for CellsTable {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
-                    .w(px(400.))
-                    .h(px(300.))
-                    .child(DataTable::new(&self.table))
+                    .child(TextSelectionLayer)
+                    .child(
+                        div()
+                            .w(px(400.))
+                            .h(px(300.))
+                            .child(DataTable::new(&self.table)),
+                    )
+                    .child(SelectableText::new("paragraph", "next to the table"))
             }
         }
 
@@ -6869,12 +7246,29 @@ mod tests {
             Rc<Cell<usize>>,
             &mut VisualTestContext,
         ) {
+            open_table_with(cx, 6, move |table| table.multiple(multiple))
+        }
+
+        fn open_table_with(
+            cx: &mut TestAppContext,
+            rows: usize,
+            configure: impl FnOnce(TableState<CellsDelegate>) -> TableState<CellsDelegate> + 'static,
+        ) -> (
+            Entity<TableState<CellsDelegate>>,
+            Rc<Cell<usize>>,
+            &mut VisualTestContext,
+        ) {
             cx.update(crate::init);
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let table = cx.new(|cx| {
-                    TableState::new(CellsDelegate { rows: 6, cols: 5 }, window, cx)
-                        .multiple(multiple)
-                        .cell_selectable(true)
+                    let delegate = CellsDelegate {
+                        rows,
+                        cols: 5,
+                        has_fixed_cols: false,
+                        has_draggable_content: false,
+                        has_selectable_text: false,
+                    };
+                    configure(TableState::new(delegate, window, cx)).cell_selectable(true)
                 });
                 let changes = Rc::new(Cell::new(0));
                 let selection_events = table.read(cx).selection_events().clone();
@@ -6914,6 +7308,522 @@ mod tests {
                 assert_eq!(table.selected_cell(), Some(lead));
                 assert_eq!(table.selection(), TableSelection::Cell(lead.0, lead.1));
             });
+        }
+
+        /// The middle of a cell in view.
+        fn center(
+            cx: &VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            (row_ix, col_ix): (usize, usize),
+        ) -> Point<Pixels> {
+            table.read_with(cx, |table, cx| {
+                let body = table.bounds.top() + table.header_band_height();
+                let row_height = table.options.size.table_row_height();
+                let handle = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+                let scrolled = if row_ix < table.frozen_row_count(cx) {
+                    px(0.)
+                } else {
+                    -handle.offset().y
+                };
+                point(
+                    table.col_groups[col_ix].bounds.center().x,
+                    body + row_height * (row_ix as f32 + 0.5) - scrolled,
+                )
+            })
+        }
+
+        /// Presses in the first of `cells` and drags to the others, without a release.
+        fn drag(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            cells: &[(usize, usize)],
+        ) {
+            let start = center(cx, table, cells[0]);
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            for cell in &cells[1..] {
+                let position = center(cx, table, *cell);
+                cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+            }
+        }
+
+        fn release(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            cell: (usize, usize),
+        ) {
+            let position = center(cx, table, cell);
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            table.read_with(cx, |table, _| assert!(table.cell_drag.is_none()));
+        }
+
+        #[gpui::test]
+        fn a_drag_selects_from_the_pressed_cell(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, true);
+
+            drag(cx, &table, &[(1, 2), (2, 3), (3, 4)]);
+            check(cx, &table, 1..4, 2..5, (3, 4));
+            assert_eq!(changes.get(), 2);
+            release(cx, &table, (3, 4));
+            check(cx, &table, 1..4, 2..5, (3, 4));
+            // Over the anchor, to a column that is not selectable.
+            drag(cx, &table, &[(3, 3), (1, 1)]);
+            check(cx, &table, 1..4, 2..4, (1, 2));
+            release(cx, &table, (1, 1));
+            check(cx, &table, 1..4, 2..4, (1, 2));
+            // The pointer is free again.
+            let position = center(cx, &table, (5, 4));
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            check(cx, &table, 1..4, 2..4, (1, 2));
+
+            cx.simulate_keystrokes("shift-down");
+            check(cx, &table, 2..4, 2..4, (2, 2));
+
+            // The release in the pressed row does not select the row.
+            drag(cx, &table, &[(5, 4), (5, 2)]);
+            release(cx, &table, (5, 2));
+            check(cx, &table, 5..6, 2..5, (5, 2));
+        }
+
+        #[gpui::test]
+        fn a_drag_inside_one_cell_is_a_click(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let start = center(cx, &table, (4, 3));
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            let moved = start + point(px(3.), px(3.));
+            cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+            check(cx, &table, 2..3, 2..3, (2, 2));
+            release(cx, &table, (4, 3));
+            check(cx, &table, 4..5, 3..4, (4, 3));
+        }
+
+        #[gpui::test]
+        fn a_drag_back_to_the_pressed_cell_selects_it_alone(cx: &mut TestAppContext) {
+            // Without a row header, a click on the selected cell selects its row.
+            let (table, _, cx) =
+                open_table_with(cx, 6, |table| table.multiple(true).row_header(false));
+            drag(cx, &table, &[(2, 2), (3, 3), (2, 2)]);
+            release(cx, &table, (2, 2));
+            check(cx, &table, 2..3, 2..3, (2, 2));
+        }
+
+        #[gpui::test]
+        fn a_drag_past_the_edge_scrolls(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table_with(cx, 200, |table| table.multiple(true));
+            drag(cx, &table, &[(1, 2), (3, 3)]);
+            let below = table.read_with(cx, |table, _| {
+                table.bounds.bottom_right() + point(px(50.), px(50.))
+            });
+            cx.simulate_mouse_move(below, MouseButton::Left, Modifiers::default());
+            for _ in 0..20 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+            }
+            let (rows, cols) = table.read_with(cx, |table, _| table.selected_cells().unwrap());
+            assert_eq!((rows.start, cols), (1, 2..5));
+            assert!(rows.end > 15, "{rows:?}");
+
+            // The release stops it.
+            cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+            }
+            let after = table.read_with(cx, |table, _| table.selected_cells().unwrap());
+            assert_eq!(after.0, rows);
+        }
+
+        #[gpui::test]
+        fn a_drag_reaches_frozen_rows_once_the_others_are_at_the_top(cx: &mut TestAppContext) {
+            let (table, _, cx) =
+                open_table_with(cx, 200, |table| table.multiple(true).frozen_rows(2));
+            drag(cx, &table, &[(4, 2), (1, 3)]);
+            check(cx, &table, 1..5, 2..4, (1, 3));
+            release(cx, &table, (1, 3));
+
+            table.update(cx, |table, cx| {
+                let handle = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+                handle.set_offset(point(px(0.), table.options.size.table_row_height() * -50.));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            drag(cx, &table, &[(54, 2), (1, 3)]);
+            check(cx, &table, 52..55, 2..4, (52, 3));
+            release(cx, &table, (1, 3));
+            // From a frozen row, the others are the ones that wait.
+            drag(cx, &table, &[(0, 2), (1, 3)]);
+            check(cx, &table, 0..2, 2..4, (1, 3));
+        }
+
+        /// Opens a table whose first and last column are fixed, with more columns
+        /// between them than fit.
+        fn open_fixed_table(
+            cx: &mut TestAppContext,
+        ) -> (Entity<TableState<CellsDelegate>>, &mut VisualTestContext) {
+            let (table, _, cx) =
+                open_table_with(cx, 200, |table| table.multiple(true).frozen_rows(2));
+            table.update(cx, |table, cx| {
+                let delegate = table.delegate_mut();
+                (delegate.cols, delegate.has_fixed_cols) = (12, true);
+                table.refresh(cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (table, cx)
+        }
+
+        /// Scrolls to `x` and `y` of the way, from 0 to 1.
+        fn scroll_to(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            x: f32,
+            y: f32,
+        ) {
+            table.update(cx, |table, cx| {
+                let handle = &table.horizontal_scroll_handle;
+                assert!(handle.max_offset().x > px(100.));
+                handle.set_offset(point(-handle.max_offset().x * x, px(0.)));
+                let handle = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+                handle.set_offset(point(px(0.), -handle.max_offset().y * y));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+
+        fn wait_for_scroll(cx: &mut VisualTestContext, frames: usize) {
+            for _ in 0..frames {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+            }
+        }
+
+        fn offsets(
+            cx: &VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+        ) -> (Pixels, Pixels) {
+            table.read_with(cx, |table, _| {
+                let rows = table.vertical_scroll_handle.0.borrow().base_handle.offset();
+                (table.horizontal_scroll_handle.offset().x, rows.y)
+            })
+        }
+
+        #[gpui::test]
+        fn a_drag_reaches_the_fixed_columns_of_the_other_side(cx: &mut TestAppContext) {
+            let (table, cx) = open_fixed_table(cx);
+            // The columns between them scroll by first.
+            drag(cx, &table, &[(0, 0), (1, 11)]);
+            let (_, cols) = table.read_with(cx, |table, _| table.selected_cells().unwrap());
+            assert!(cols.start == 0 && cols.end < 11, "{cols:?}");
+            wait_for_scroll(cx, 40);
+            check(cx, &table, 0..2, 0..12, (1, 11));
+            release(cx, &table, (1, 11));
+
+            drag(cx, &table, &[(0, 11), (1, 0)]);
+            wait_for_scroll(cx, 40);
+            check(cx, &table, 0..2, 0..12, (1, 0));
+        }
+
+        #[gpui::test]
+        fn a_drag_within_fixed_cells_does_not_scroll(cx: &mut TestAppContext) {
+            let (table, cx) = open_fixed_table(cx);
+            scroll_to(cx, &table, 0.5, 0.5);
+            let before = offsets(cx, &table);
+            for cells in [[(0, 0), (1, 0)], [(1, 11), (0, 11)]] {
+                drag(cx, &table, &cells);
+                wait_for_scroll(cx, 5);
+                assert_eq!(offsets(cx, &table), before, "{cells:?}");
+                release(cx, &table, cells[1]);
+            }
+
+            // A click that shakes is no drag, wherever it is.
+            let start = center(cx, &table, (0, 0));
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            let moved = start + point(px(3.), px(3.));
+            cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+            wait_for_scroll(cx, 5);
+            assert_eq!(offsets(cx, &table), before);
+        }
+
+        /// Drags from `start` along the edge there, then `inwards` and past the edge.
+        fn check_drag_along_edge(
+            cx: &mut VisualTestContext,
+            table: &Entity<TableState<CellsDelegate>>,
+            start: Point<Pixels>,
+            along: Point<Pixels>,
+            inwards: Point<Pixels>,
+        ) {
+            let before = offsets(cx, table);
+            let drag_to = |cx: &mut VisualTestContext, position| {
+                cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+                wait_for_scroll(cx, 3);
+                offsets(cx, table)
+            };
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            assert_eq!(drag_to(cx, start + along), before);
+            let (rows, cols) = table.read_with(cx, |table, _| table.selected_cells().unwrap());
+            assert_eq!(rows.len() * cols.len(), 2, "{rows:?} {cols:?}");
+            assert_eq!(drag_to(cx, start + inwards), before);
+            let past = drag_to(cx, start - inwards * 0.5);
+            assert_ne!(past, before);
+            // The pressed row or column is elsewhere now, and the edge scrolls.
+            assert_ne!(drag_to(cx, start), past);
+            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        }
+
+        #[gpui::test]
+        fn a_drag_along_the_first_or_last_row_does_not_scroll(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table_with(cx, 200, |table| table.multiple(true));
+            for at_end in [false, true] {
+                let (edge, inwards) = table.update(cx, |table, cx| {
+                    let row_height = table.options.size.table_row_height();
+                    let handle = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+                    let rows = handle.bounds();
+                    // A whole row is at the edge.
+                    let (gap, edge, inwards) = if at_end {
+                        (rows.size.height, rows.bottom() - px(6.), -row_height)
+                    } else {
+                        (px(0.), rows.top() + px(6.), row_height)
+                    };
+                    handle.set_offset(point(px(0.), gap - row_height * 50.));
+                    cx.notify();
+                    (edge, inwards)
+                });
+                cx.run_until_parked();
+                let start = point(center(cx, &table, (0, 2)).x, edge);
+                let (along, inwards) = (point(px(60.), px(0.)), point(px(0.), inwards));
+                check_drag_along_edge(cx, &table, start, along, inwards);
+            }
+        }
+
+        #[gpui::test]
+        fn a_drag_along_the_first_or_last_column_does_not_scroll(cx: &mut TestAppContext) {
+            let (table, cx) = open_fixed_table(cx);
+            for at_end in [false, true] {
+                scroll_to(cx, &table, 0., 0.5);
+                let (start, row_height, inwards) = table.update(cx, |table, cx| {
+                    let handle = &table.horizontal_scroll_handle;
+                    let cols = handle.bounds();
+                    // There is a gap between the last column and the fixed one.
+                    let (gap, edge, inwards) = if at_end {
+                        (cols.size.width, cols.right() - px(14.), px(-60.))
+                    } else {
+                        (px(0.), cols.left() + px(6.), px(60.))
+                    };
+                    handle.set_offset(point(gap - px(300.), px(0.)));
+                    cx.notify();
+                    let rows = table.vertical_scroll_handle.0.borrow().base_handle.bounds();
+                    let row_height = table.options.size.table_row_height();
+                    (point(edge, rows.center().y), row_height, inwards)
+                });
+                cx.run_until_parked();
+                let (along, inwards) = (point(px(0.), row_height), point(inwards, px(0.)));
+                check_drag_along_edge(cx, &table, start, along, inwards);
+            }
+        }
+
+        #[gpui::test]
+        fn the_wheel_moves_a_drag_on(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table_with(cx, 200, |table| table.multiple(true));
+            let row_height = table.read_with(cx, |table, _| table.options.size.table_row_height());
+            let wheel = |rows: f32, cell, cx: &mut VisualTestContext| {
+                let position = center(cx, &table, cell);
+                cx.simulate_event(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), row_height * -rows)),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            };
+            drag(cx, &table, &[(1, 2), (3, 3)]);
+            wheel(4., (3, 3), cx);
+            check(cx, &table, 1..8, 2..4, (7, 3));
+            wheel(-2., (7, 3), cx);
+            check(cx, &table, 1..6, 2..4, (5, 3));
+            release(cx, &table, (5, 3));
+            // Not after the release.
+            wheel(2., (5, 3), cx);
+            check(cx, &table, 1..6, 2..4, (5, 3));
+
+            // Nor when the press belongs to the content.
+            drag(cx, &table, &[(6, 2)]);
+            cx.update(|window, cx| cx.focus_handle().focus(window, cx));
+            wheel(2., (6, 2), cx);
+            check(cx, &table, 1..6, 2..4, (5, 3));
+        }
+
+        fn selected_text(cx: &mut VisualTestContext) -> String {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                gpui_base::TextSelection::selected_text(window, cx)
+            })
+        }
+
+        #[gpui::test]
+        fn a_drag_selects_either_cells_or_text(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table_with(cx, 200, |table| table.multiple(true));
+            table.update(cx, |table, cx| {
+                table.delegate_mut().has_selectable_text = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let press = |cx: &mut VisualTestContext, cell| {
+                // From the start of the text to its end.
+                let start = center(cx, &table, cell) - point(px(20.), px(8.));
+                cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+                let end = start + point(px(40.), px(0.));
+                cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            };
+            let paragraph = table.read_with(cx, |table, _| {
+                table.bounds.bottom_left() + point(px(60.), px(12.))
+            });
+
+            // Within one cell it is the text.
+            press(cx, (1, 2));
+            assert!("cell".ends_with(&selected_text(cx)) && !selected_text(cx).is_empty());
+            check(cx, &table, 2..3, 2..3, (2, 2));
+            // From the next one on it is the cells, also back and past the table.
+            for (cell, rows, cols) in [
+                ((3, 3), 1..4, 2..4),
+                ((1, 2), 1..2, 2..3),
+                ((2, 3), 1..3, 2..4),
+            ] {
+                let position = center(cx, &table, cell);
+                cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+                assert_eq!(selected_text(cx), "", "{cell:?}");
+                check(cx, &table, rows, cols, cell);
+            }
+            cx.simulate_mouse_move(paragraph, MouseButton::Left, Modifiers::default());
+            assert_eq!(selected_text(cx), "");
+            cx.simulate_mouse_up(paragraph, MouseButton::Left, Modifiers::default());
+            assert_eq!(selected_text(cx), "");
+
+            // The next cell can also come to the pointer.
+            table.update(cx, |table, cx| {
+                table.clear_selection(cx);
+                table.scroll_to_row(0, cx);
+            });
+            cx.run_until_parked();
+            press(cx, (1, 2));
+            assert_ne!(selected_text(cx), "");
+            let position = center(cx, &table, (1, 2));
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            });
+            assert_eq!(selected_text(cx), "");
+            let rows = table.read_with(cx, |table, _| table.selected_cells().unwrap().0);
+            assert!(rows.start == 1 && rows.len() > 1, "{rows:?}");
+        }
+
+        #[gpui::test]
+        fn a_shift_click_selects_either_cells_or_text(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table_with(cx, 200, |table| table.multiple(true));
+            table.update(cx, |table, cx| {
+                table.delegate_mut().has_selectable_text = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let start = center(cx, &table, (1, 2)) - point(px(20.), px(8.));
+            cx.simulate_click(start, Modifiers::default());
+            // In the selected cell it extends the text, in another one the range.
+            cx.simulate_click(start + point(px(40.), px(0.)), Modifiers::shift());
+            assert_ne!(selected_text(cx), "");
+            check(cx, &table, 1..2, 2..3, (1, 2));
+            let position = center(cx, &table, (3, 3));
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::shift());
+            assert_eq!(selected_text(cx), "");
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::shift());
+            check(cx, &table, 1..4, 2..4, (3, 3));
+            assert_eq!(selected_text(cx), "");
+        }
+
+        #[gpui::test]
+        fn a_drag_goes_on_with_the_rows_that_are_left(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let resize = |rows, cx: &mut VisualTestContext| {
+                table.update(cx, |table, cx| {
+                    table.delegate_mut().rows = rows;
+                    table.refresh(cx);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            };
+            let move_to = |cell, cx: &mut VisualTestContext| {
+                let position = center(cx, &table, cell);
+                cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+            };
+
+            // The pressed cell goes away, but not the whole range.
+            drag(cx, &table, &[(5, 4), (1, 2)]);
+            resize(3, cx);
+            check(cx, &table, 1..3, 2..5, (1, 2));
+            move_to((0, 3), cx);
+            check(cx, &table, 0..3, 3..5, (0, 3));
+            release(cx, &table, (0, 3));
+
+            // Nothing of the range is left, or of the cell before the first move.
+            for cells in [&[(4, 2), (5, 3)][..], &[(4, 2)]] {
+                resize(6, cx);
+                table.update(cx, |table, cx| table.clear_selection(cx));
+                drag(cx, &table, cells);
+                resize(3, cx);
+                move_to((1, 3), cx);
+                table.read_with(cx, |table, _| assert_eq!(table.selected_cells(), None));
+                cx.simulate_mouse_up(
+                    point(px(0.), px(0.)),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                );
+            }
+        }
+
+        #[gpui::test]
+        fn escape_ends_a_drag(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            drag(cx, &table, &[(5, 4), (5, 2)]);
+            cx.simulate_keystrokes("escape");
+            let position = center(cx, &table, (5, 3));
+            cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+            table.read_with(cx, |table, _| assert_eq!(table.selected_cells(), None));
+            // The release in the pressed row is still no click.
+            release(cx, &table, (5, 3));
+            table.read_with(cx, |table, _| {
+                assert_eq!(table.selection(), TableSelection::None);
+            });
+        }
+
+        #[gpui::test]
+        fn a_drag_of_the_content_selects_nothing(cx: &mut TestAppContext) {
+            let (table, changes, cx) = open_table(cx, true);
+            table.update(cx, |table, cx| {
+                table.delegate_mut().has_draggable_content = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            drag(cx, &table, &[(1, 2), (3, 3), (4, 4)]);
+            assert!(cx.update(|_, cx| cx.has_active_drag()));
+            check(cx, &table, 2..3, 2..3, (2, 2));
+            assert_eq!(changes.get(), 0);
+        }
+
+        #[gpui::test]
+        fn a_press_that_belongs_to_the_content_selects_nothing(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            drag(cx, &table, &[(1, 2)]);
+            // As an input in the cell does.
+            cx.update(|window, cx| cx.focus_handle().focus(window, cx));
+            let position = center(cx, &table, (3, 3));
+            cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+            check(cx, &table, 2..3, 2..3, (2, 2));
+        }
+
+        #[gpui::test]
+        fn a_single_selection_has_no_drag(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, false);
+            drag(cx, &table, &[(1, 2), (3, 3)]);
+            check(cx, &table, 2..3, 2..3, (2, 2));
+            release(cx, &table, (3, 3));
+            check(cx, &table, 2..3, 2..3, (2, 2));
         }
 
         #[gpui::test]
@@ -7023,6 +7933,12 @@ mod tests {
             check(cx, &table, 0..4, 0..5, (3, 4));
             assert_eq!(resize(4, 3, cx), 1);
             check(cx, &table, 0..4, 0..3, (3, 2));
+            // The corner does not go to a column that is not selectable.
+            select_all(cx);
+            assert_eq!(resize(4, 2, cx), 1);
+            check(cx, &table, 0..4, 0..1, (3, 0));
+            resize(4, 3, cx);
+            select_all(cx);
             // More rows and columns, and the same ones again, change nothing.
             assert_eq!(resize(6, 5, cx), 0);
             check(cx, &table, 0..4, 0..3, (3, 2));

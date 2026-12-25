@@ -268,6 +268,24 @@ impl FoldMap {
         }
     }
 
+    /// Fold `ranges` whether or not they are candidates, which they are from here
+    /// until the next ones come in.
+    pub(super) fn insert_folds(&mut self, ranges: &[FoldRange]) {
+        if ranges.is_empty() {
+            return;
+        }
+        for list in [&mut self.candidates, &mut self.folded] {
+            let mut merged = ranges.to_vec();
+            merged.append(list);
+            // The sort is stable, so an inserted range leads its start line.
+            merged.sort_by_key(|range| range.start_line);
+            merged.dedup_by_key(|range| range.start_line);
+            *list = merged;
+        }
+        self.needs_rebuild = true;
+        self.version = self.version.wrapping_add(1);
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub(super) fn set_folded(&mut self, start_line: usize, folded: bool) {
         if folded {

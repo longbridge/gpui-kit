@@ -259,9 +259,67 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("/", ToggleSearch, None),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-/",
+            gpui_kit::component::input::ToggleComments,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-/",
+            gpui_kit::component::input::ToggleComments,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-o", Open, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-o", Open, None),
+        KeyBinding::new(
+            "alt-up",
+            gpui_kit::component::input::MoveLineUp,
+            Some("Input && mode == editor"),
+        ),
+        KeyBinding::new(
+            "alt-down",
+            gpui_kit::component::input::MoveLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-alt-up",
+            gpui_kit::component::input::CopyLineUp,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-alt-up",
+            gpui_kit::component::input::CopyLineUp,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-alt-down",
+            gpui_kit::component::input::CopyLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-alt-down",
+            gpui_kit::component::input::CopyLineDown,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-k",
+            gpui_kit::component::input::DeleteLine,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-k",
+            gpui_kit::component::input::DeleteLine,
+            Some("Input && mode == editor"),
+        ),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-q", Quit, None),
         #[cfg(not(target_os = "macos"))]
@@ -270,6 +328,30 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-k", SelectTheme, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-k", SelectTheme, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-d",
+            gpui_kit::component::input::SelectNextOccurrence,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-d",
+            gpui_kit::component::input::SelectNextOccurrence,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-shift-l",
+            gpui_kit::component::input::SelectAllOccurrences,
+            Some("Input && mode == editor"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-l",
+            gpui_kit::component::input::SelectAllOccurrences,
+            Some("Input && mode == editor"),
+        ),
     ]);
 
     cx.on_action(|_: &Quit, cx: &mut App| {

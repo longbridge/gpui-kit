@@ -78,10 +78,62 @@ opening brackets provide the default indentation. These rules do not reformat
 existing lines or pasted text. Python's language defaults additionally recognize
 a trailing colon; unknown languages use structural brackets only.
 
+While the editor or its context menu has focus in the active window, it outlines
+the bracket at each cursor and its partner, once the text and the cursors rest
+for 50 ms. Until then the outlines move with the text. Between two brackets it
+takes the one after the cursor, or the one before it when that one has no
+partner. Where two cursors read the same characters as parts of different pairs,
+only the pair of the first cursor in the text has an outline. A cursor with a
+selection, a disabled editor and a bracket without a partner have none.
+
+The pairs are the language's `brackets`, and only delimiters in code count. What
+is code comes from `InputHighlighter::syntax_contexts`, which the styled editor
+answers from the tree of its syntax highlighting, or else from the
+syntax-context provider. Without either, delimiters in strings and comments count
+too. A word such as `begin` counts only as a whole word, in any ASCII letter
+case. Pairs can share a closing delimiter, such as `if`/`end` and `do`/`end`. A
+pair with two equal delimiters is not outlined, and a delimiter that closes one
+pair and opens another counts as an opening one. A partner is found with fewer
+than 100,000 bytes between the two, a limit that several cursors divide. A search
+that takes longer than 4 ms outlines nothing.
+
+The outlines are on by default. `.match_brackets(false)` turns them off, and
+`set_match_brackets` changes that at runtime. Neither changes `brackets` or
+automatic closing.
+
 This is the supported subset of Monaco-style language configuration, not a
 loader for Monaco JSON or Tree-sitter `.scm` files. Selection-surrounding and
 custom `onEnterRules` are not part of this interface yet.
 
+### Comments
+
+`ToggleComments` comments out the lines the selections cover, or brings them back
+when all of them are comments. The comments of a selection line up at its
+smallest indentation, and its blank lines stay blank. Each selection is toggled
+on its own, and one undo takes them all back.
+
+The editor knows the comment syntax of the built-in languages. One with only a
+block comment, such as CSS or HTML, wraps the lines in one.
+
+The action has **no default shortcut**. Bind it for the editor alone, or dispatch
+it to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::ToggleComments;
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-/", ToggleComments, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-/", ToggleComments, EDITOR),
+]);
+```
+
+A readonly editor, and a language without comments, leave the action to the
+views around the editor. Code embedded in another language, such as a script in
+HTML, is commented with the syntax of the outer one.
 
 ## Basic usage
 
@@ -398,6 +450,83 @@ Disabled and readonly editors, editors without a provider, and IME preedit issue
 no request. Neither does an editor without `set_overlay_action_handler`, as the
 unstyled `Editor` of `gpui_base` by itself.
 
+## Document highlights
+
+A `DocumentHighlightProvider` on `Lsp::document_highlight_provider` finds the
+uses of the name at the caret, and the editor gives them a faint background. It
+is the editor's counterpart of the LSP `textDocument/documentHighlight` request.
+This one finds the same word in the rest of the text:
+
+```rust
+use std::rc::Rc;
+
+use gpui_kit::{App, Result, Task, Window};
+use gpui_kit::component::input::{DocumentHighlightProvider, Rope, RopeExt as _};
+use lsp_types::{DocumentHighlight, Range};
+
+struct SameWord;
+
+impl DocumentHighlightProvider for SameWord {
+    fn document_highlights(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<DocumentHighlight>>> {
+        // A long text takes a while to search, so it leaves the main thread.
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            // At the end of the text, the word is the one before the caret.
+            let word = text.word_at(offset.min(text.len().saturating_sub(1)));
+            let mut examined = 0;
+            let highlights = text
+                .to_string()
+                .match_indices(&word)
+                .filter_map(|(start, word)| {
+                    // Read a longer word once: it can contain this one many times.
+                    if start < examined {
+                        return None;
+                    }
+                    let range = text.word_range(start)?;
+                    examined = range.end;
+                    (range.len() == word.len()).then_some(range)
+                })
+                .map(|range| DocumentHighlight {
+                    range: Range::new(
+                        text.offset_to_position(range.start),
+                        text.offset_to_position(range.end),
+                    ),
+                    kind: None,
+                })
+                .collect();
+            Ok(highlights)
+        })
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().document_highlight_provider = Some(Rc::new(SameWord));
+});
+```
+
+The editor asks when the caret has rested for a moment on or beside a word, or a
+selection inside one word has. `offset` is the byte offset of the caret, or of
+the start of that selection. The background is a tint of the editor's foreground
+color, stronger for a range of kind `WRITE`, below the selection and the search
+matches. It shows while the editor, or a popup that keeps its selection such as
+the context menu, has focus in the active window.
+
+Moving the caret to another highlighted range keeps them all. Moving it
+elsewhere or editing the text removes them, and the editor asks again once the
+caret is at a word. Late answers are dropped. Disabled editors and IME preedit
+issue no request.
+
+The columns of the ranges count characters, so convert them from a language
+server that counts UTF-16 code units. An empty answer or an error highlights
+nothing. After replacing the provider of an editor, call `refresh` to ask the new
+one.
+
 ## Keyboard shortcuts and column selection
 
 These defaults apply while the editor is focused. On macOS, Option is the Alt
@@ -434,6 +563,38 @@ Linux desktop shortcuts can intercept key combinations before the editor sees
 them. In particular, Ctrl+Alt+Up / Down is not bound by default on Linux because
 some desktops use it to switch workspaces. The shortcuts above refer to logical
 modifiers after any keyboard remapping.
+
+## Line commands
+
+These actions work on whole lines, on the ones that the selections cover:
+
+| Action | Effect |
+| --- | --- |
+| `MoveLineUp`, `MoveLineDown` | Swaps the lines with the line above or below |
+| `CopyLineUp`, `CopyLineDown` | Repeats the lines, and selects the upper or the lower copy |
+| `DeleteLine` | Deletes the lines; the caret keeps its column |
+
+With several cursors, each one works on its own lines, and lines next to each
+other move together. A line is never edited twice, and one undo takes everything
+back. A folded range counts as one line: it moves, and is copied and deleted, as
+a whole. Readonly editors leave the actions to the views around them.
+
+The actions have **no default shortcuts**. Bind them for the editor alone, or
+dispatch them to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::{MoveLineDown, MoveLineUp};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    KeyBinding::new("alt-up", MoveLineUp, EDITOR),
+    KeyBinding::new("alt-down", MoveLineDown, EDITOR),
+]);
+```
+
+Alt+Up / Alt+Down also switch between the signatures of an open signature help.
+These bindings take that over; plain Up / Down still do it.
 
 ## Search
 
@@ -532,6 +693,105 @@ div()
     }))
     .child(Editor::new(&this.editor))
 ```
+
+## Selecting occurrences
+
+`SelectNextOccurrence` selects the word at the caret. Each further one adds the
+next match of the selected text as another selection, and goes on from the top
+after the last match. `SelectAllOccurrences` selects every match at once. Typing
+then edits all of them, and Escape goes back to the first selection.
+
+Matches have the same case. A search that starts from a caret takes whole words
+only, while text you selected yourself matches anywhere. A match inside a fold
+opens it. Both actions work in readonly editors too, and neither changes what the
+search panel looks for.
+
+The actions have **no default shortcuts**. Bind them for the editor alone, or
+dispatch them to the focused editor from a menu:
+
+```rust
+use gpui_kit::component::input::{SelectAllOccurrences, SelectNextOccurrence};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-d", SelectNextOccurrence, EDITOR),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-shift-l", SelectAllOccurrences, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-d", SelectNextOccurrence, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
+]);
+```
+
+## Inlay hints
+
+An `InlayHintProvider` on `Lsp::inlay_hint_provider` shows short labels between
+the characters, such as an inferred type or a value while the program runs. It is
+the editor's counterpart of the LSP `textDocument/inlayHint` request. The labels
+aren't part of the text. This one shows if `ready` is on, in the success color:
+
+```rust
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{App, Hsla, Result, Task, Window};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InlayHintProvider, Rope, RopeExt as _},
+};
+use lsp_types::{InlayHint, InlayHintLabel};
+
+struct Values {
+    ready: bool,
+}
+
+impl InlayHintProvider for Values {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<InlayHint>>> {
+        let hints = text
+            .to_string()
+            .match_indices("ready")
+            .map(|(start, name)| InlayHint {
+                position: text.offset_to_position(start + name.len()),
+                label: InlayHintLabel::String(self.ready.to_string()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(self.ready.into()),
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+
+    fn inlay_hint_color(&self, hint: &InlayHint, cx: &App) -> Option<Hsla> {
+        (hint.data == Some(true.into())).then(|| cx.theme().success)
+    }
+}
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().inlay_hint_provider = Some(Rc::new(Values { ready: true }));
+});
+```
+
+The editor asks for the hints after an edit and when you call `refresh`. The
+columns of their positions count characters, so convert them from a language
+server that counts UTF-16 code units.
+
+`inlay_hint_color` is optional. Without it, or when it returns `None`, a hint has
+the muted foreground color. A disabled editor dims any color. The editor calls it
+while it draws, for every hint of the lines in view, so a redraw is enough to
+change a color and the method has to be cheap. It gets the hint as the provider
+returned it: the position doesn't follow later edits, and `data` can hold what the
+provider needs to tell its hints apart.
 
 ## Decorations
 

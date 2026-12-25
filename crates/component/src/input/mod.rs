@@ -15,7 +15,7 @@ mod otp_input;
 mod overlay;
 pub(crate) mod popovers;
 mod search;
-mod syntax_context;
+pub(crate) mod syntax_context;
 
 pub(crate) use clear_button::*;
 pub use content_type::*;
@@ -29,26 +29,28 @@ pub use gpui_base::input::{
     Backspace, BufferPoint, CodeActionItem, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionProvider, Copy, Cut, DefinitionProvider, Delete,
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart,
-    DisplayMap, DisplayPoint, DocumentColorProvider, DocumentRangeSemanticTokensProvider,
-    EditorState, Enter, Escape, FoldRange, GoToDefinition, GutterColumn, GutterDecoration,
-    GutterDecorationCollection, HighlightStyleResolver, HoverPopoverState, HoverProvider, Indent,
-    IndentInline, InlayHintProvider, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
-    InputHighlighterFactory, InputHit, InputHitArea, InputState, LineDecoration,
-    LineDecorationCollection, LineDecorationProvider, Lsp, MaskPattern, MoveDown, MoveEnd,
-    MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveToEnd, MoveToEndOfLine,
-    MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine, MoveUp, Outdent,
-    OutdentInline, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
-    Paste, Point, PrepaintCaretGeometry, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle, Redo, Rename, RenameProvider, Replace, Rope, RopeExt, RopeLines, Search,
-    SelectAll, SelectToEnd, SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart,
-    SelectToStart, SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions,
-    ShowDocumentHandler, ShowHover, ShowSignatureHelp, SignatureHelpNext, SignatureHelpPrevious,
-    SignatureHelpProvider, Spacer, SpacerProvider, TabSize, TextDecoration,
-    TextDecorationCollection, TextareaState, ToggleCodeActions, Undo, WrappingIndent,
-    highlight_characters, highlight_contains, highlight_prefix,
+    DisplayMap, DisplayPoint, DocumentColorProvider, DocumentHighlightProvider,
+    DocumentRangeSemanticTokensProvider, EditorState, Enter, Escape, FoldRange, GoToDefinition,
+    GutterColumn, GutterDecoration, GutterDecorationCollection, HighlightStyleResolver,
+    HoverPopoverState, HoverProvider, Indent, IndentInline, InlayHintProvider, InputEdit,
+    InputEditsEvent, InputEvent, InputHighlighter, InputHighlighterFactory, InputHit, InputHitArea,
+    InputState, LineDecoration, LineDecorationCollection, LineDecorationProvider, Lsp, MaskPattern,
+    MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveToEnd,
+    MoveToEndOfLine, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine, MoveUp,
+    Outdent, OutdentInline, OverviewRulerDecoration, OverviewRulerDecorationCollection,
+    OverviewRulerLane, Paste, Point, PrepaintCaretGeometry, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, Redo, Rename, RenameProvider, Replace, Rope,
+    RopeExt, RopeLines, Search, SelectAll, SelectToEnd, SelectToEndOfLine, SelectToNextWordEnd,
+    SelectToPreviousWordStart, SelectToStart, SelectToStartOfLine, Selection, ShowCharacterPalette,
+    ShowCompletions, ShowDocumentHandler, ShowHover, ShowSignatureHelp, SignatureHelpNext,
+    SignatureHelpPrevious, SignatureHelpProvider, Spacer, SpacerProvider, TabSize, TextDecoration,
+    TextDecorationCollection, TextareaState, ToggleCodeActions, ToggleComments, Undo,
+    WrappingIndent, highlight_characters, highlight_contains, highlight_prefix,
 };
+pub use gpui_base::input::{CopyLineDown, CopyLineUp, DeleteLine, MoveLineDown, MoveLineUp};
 pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
+pub use gpui_base::input::{SelectAllOccurrences, SelectNextOccurrence};
 pub use gutter_style::GutterStyle;
 #[doc(hidden)]
 mod editor;

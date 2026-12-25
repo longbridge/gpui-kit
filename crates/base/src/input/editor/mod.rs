@@ -345,21 +345,43 @@ impl InputModeKind for EditorMode {
         element
             .key_context("Input mode=editor")
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_comments))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_select_next_occurrence),
+            )
+            .on_action(
+                window.listener_for(entity, InputBaseState::on_action_select_all_occurrences),
+            )
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_signature_help))
             .on_action(window.listener_for(entity, InputBaseState::on_action_signature_help_next))
             .on_action(
                 window.listener_for(entity, InputBaseState::on_action_signature_help_previous),
             )
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_move_line_up))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_move_line_down))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_copy_line_up))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_copy_line_down))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_delete_line))
             .on_action(window.listener_for(entity, InputBaseState::on_action_rename))
     }
 }
 
 impl crate::input::kind::sealed::Sealed for EditorMode {
-    fn inlay_hints(state: &InputBaseState<Self>) -> &[super::lsp::Inlay] {
-        &state.extras.lsp.inlay_hints.inlays
+    fn forget_selected_words(state: &mut InputBaseState<Self>) {
+        state.extras.selected_words.clear();
+    }
+
+    fn inlay_hints(
+        state: &InputBaseState<Self>,
+    ) -> (
+        &[super::lsp::Inlay],
+        Option<std::rc::Rc<dyn super::lsp::InlayHintProvider>>,
+    ) {
+        let lsp = &state.extras.lsp;
+        (&lsp.inlay_hints.inlays, lsp.inlay_color_provider())
     }
 
     fn sync_inlay_hint_widths(
@@ -395,6 +417,23 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.repeat_snippet_stop(window, cx);
+    }
+
+    fn sync_document_highlights(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.sync_document_highlights(window, cx);
+    }
+
+    fn document_highlight_fills(
+        state: &InputBaseState<Self>,
+        spans: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(std::ops::Range<usize>, gpui::Hsla)> {
+        state.document_highlight_fills(spans, window, cx)
     }
 }
 
