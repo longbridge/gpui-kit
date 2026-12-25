@@ -123,11 +123,21 @@ impl PopoverState {
             return;
         }
         match restore {
-            Some(Some(previous)) => previous.focus(window, cx),
-            // Nothing had focus when the popover opened, so nothing has it now. Left
-            // alone, focus would stay on the closed popover's own handle, which is no
-            // longer in the tree.
-            Some(None) => window.blur(cx),
+            Some(Some(previous)) if previous.is_rendered(window) => previous.focus(window, cx),
+            // There is nothing to give focus back to: nothing had it when the popover
+            // opened, or that element has left the tree since. Left alone, focus would
+            // stay on a handle that is no longer in the tree. A controlled popover gets
+            // here after the frame that dropped its content, so a focus-lost listener
+            // may already have moved focus to a rendered element; keep that.
+            Some(_) => {
+                if self.focus_handle.contains_focused(window, cx)
+                    || window
+                        .focused(cx)
+                        .is_some_and(|focused| !focused.is_rendered(window))
+                {
+                    window.blur(cx);
+                }
+            }
             None => {}
         }
     }
@@ -767,5 +777,129 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert!(cx.debug_bounds("keyboard-popover-content").is_some());
+    }
+
+    struct FocusRestoreHarness {
+        root: FocusHandle,
+        opener: FocusHandle,
+        inner: FocusHandle,
+        show_opener: bool,
+        /// `Some` controls the popover; `None` leaves it to its trigger.
+        open: Option<bool>,
+        _focus_lost: Option<Subscription>,
+    }
+
+    impl Render for FocusRestoreHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let inner = self.inner.clone();
+            div()
+                .size_full()
+                .track_focus(&self.root)
+                .child(
+                    Popover::new("focus-restore-popover")
+                        .when_some(self.open, |this, open| this.open(open))
+                        .track_focus(&self.inner)
+                        .trigger(RecordingTrigger {
+                            calls: Rc::default(),
+                            selected: false,
+                            open: false,
+                        })
+                        .content(move |_, _, _| div().track_focus(&inner).size(px(40.))),
+                )
+                .when(self.show_opener, |this| {
+                    this.child(div().track_focus(&self.opener).size(px(20.)))
+                })
+        }
+    }
+
+    /// Closes a popover whose opener left the tree while it was open, or that
+    /// opened with nothing focused, and returns whether the root, which is what
+    /// the focus-lost listener focuses, has focus afterwards, and whether
+    /// anything has.
+    fn focus_after_close(
+        controlled: bool,
+        opener_focused: bool,
+        recover: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (bool, bool) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| FocusRestoreHarness {
+            root: cx.focus_handle(),
+            opener: cx.focus_handle(),
+            inner: cx.focus_handle(),
+            show_opener: true,
+            open: controlled.then_some(false),
+            _focus_lost: recover.then(|| {
+                cx.on_focus_lost(window, |this: &mut FocusRestoreHarness, window, cx| {
+                    this.root.clone().focus(window, cx)
+                })
+            }),
+        });
+        let update = |cx: &mut gpui::VisualTestContext, change: fn(&mut FocusRestoreHarness)| {
+            view.update(cx, |this, cx| {
+                change(this);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        update(cx, |_| {});
+        if opener_focused {
+            cx.update(|window, cx| view.read(cx).opener.clone().focus(window, cx));
+            update(cx, |_| {});
+        }
+
+        if controlled {
+            update(cx, |this| this.open = Some(true));
+        } else {
+            cx.simulate_click(point(px(20.), px(10.)), Default::default());
+            update(cx, |_| {});
+        }
+        assert!(cx.update(|window, cx| view.read(cx).inner.is_focused(window)));
+
+        if opener_focused {
+            update(cx, |this| this.show_opener = false);
+        }
+        if controlled {
+            update(cx, |this| this.open = Some(false));
+        } else {
+            cx.simulate_keystrokes("escape");
+            update(cx, |_| {});
+        }
+        cx.update(|window, cx| {
+            (
+                view.read(cx).root.is_focused(window),
+                window.focused(cx).is_some(),
+            )
+        })
+    }
+
+    /// A handle outside the tree drops every key event, so focus must not go
+    /// back to an opener that is gone, nor stay on the closed popover.
+    #[gpui::test]
+    fn closing_does_not_restore_focus_to_a_removed_opener(cx: &mut gpui::TestAppContext) {
+        for controlled in [false, true] {
+            assert_eq!(
+                focus_after_close(controlled, true, false, cx),
+                (false, false),
+                "controlled: {controlled}"
+            );
+        }
+    }
+
+    /// A controlled popover moves focus after the frame that dropped its
+    /// content, when a focus-lost listener has already found focus a new place.
+    #[gpui::test]
+    fn closing_keeps_the_focus_a_focus_lost_listener_recovered(cx: &mut gpui::TestAppContext) {
+        for controlled in [false, true] {
+            for opener_focused in [false, true] {
+                assert_eq!(
+                    focus_after_close(controlled, opener_focused, true, cx),
+                    (true, true),
+                    "controlled: {controlled}, opener focused: {opener_focused}"
+                );
+            }
+        }
     }
 }
