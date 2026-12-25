@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use gpui::{
@@ -32,7 +32,10 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// Where a trigger is, as last painted, for the keyboard to open its menu.
-pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
+///
+/// The painted frame owns the trigger. A view keeps this handle in its own state, and the trigger's builder usually
+/// captures that view: a strong handle here would keep the view alive after its window is gone.
+pub(crate) type KeyboardTrigger = Rc<RefCell<Weak<Trigger>>>;
 
 /// Open the menu of `trigger` from the keyboard at `at`, a window position inside it, as a right click there would.
 /// Whether it had been painted, and so could be opened.
@@ -42,7 +45,7 @@ pub(crate) fn open_at_position(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let Some(trigger) = trigger.borrow().clone() else {
+    let Some(trigger) = trigger.borrow().upgrade() else {
         return false;
     };
     open_menu(&trigger, at, window, cx);
@@ -57,7 +60,7 @@ pub(crate) fn open_from_keyboard(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let Some(trigger) = trigger.borrow().clone() else {
+    let Some(trigger) = trigger.borrow().upgrade() else {
         return false;
     };
     let bounds = trigger.hitbox.bounds;
@@ -526,7 +529,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             }
         });
 
-        *self.keyboard.borrow_mut() = Some(trigger.clone());
+        *self.keyboard.borrow_mut() = Rc::downgrade(&trigger);
 
         // Triggers painted inside this one record it as their parent, so an
         // inner trigger with nothing to offer can hand the press outward.

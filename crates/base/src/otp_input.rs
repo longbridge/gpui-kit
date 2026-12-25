@@ -119,6 +119,13 @@ impl OtpState {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        // Ctrl-1 is a shortcut of the application, not a digit.
+        if (modifiers.control || modifiers.alt || modifiers.platform)
+            && event.keystroke.key != "backspace"
+        {
+            return;
+        }
         let Some(value) = Self::edit_value(
             &self.value,
             &event.keystroke.key,
@@ -234,6 +241,34 @@ mod tests {
         let value: gpui::SharedString = "token-over-length".into();
         assert_eq!(value.as_ref(), "token-over-length");
         assert_eq!(OtpState::edit_value("token", "x", None, 2), None);
+    }
+
+    #[gpui::test]
+    fn a_shortcut_with_a_digit_is_not_typed(cx: &mut gpui::TestAppContext) {
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            otp: cx.new(|cx| OtpState::new(6, window, cx).default_value("12")),
+            disabled: false,
+            next: cx.focus_handle(),
+        });
+        let otp = fields.read_with(cx, |fields, _| fields.otp.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+        });
+
+        for shortcut in ["ctrl-1", "alt-2", "cmd-3", "ctrl-shift-4"] {
+            cx.simulate_keystrokes(shortcut);
+            assert_eq!(
+                otp.read_with(cx, |otp, _| otp.value().clone()),
+                "12",
+                "{shortcut}"
+            );
+        }
+
+        cx.simulate_keystrokes("3");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "123");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "12");
     }
 
     struct Fields {

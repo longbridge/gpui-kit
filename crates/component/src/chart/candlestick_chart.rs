@@ -324,6 +324,16 @@ where
         self
     }
 
+    fn has_quote(&self, d: &T) -> bool {
+        [&self.open, &self.high, &self.low, &self.close]
+            .iter()
+            .all(|read| {
+                read.as_ref()
+                    .and_then(|f| f(d).to_f64())
+                    .is_some_and(f64::is_finite)
+            })
+    }
+
     /// The candle colors, `(bullish, bearish)`, set or from the theme.
     fn candle_colors(&self, cx: &App) -> (Hsla, Hsla) {
         (
@@ -382,6 +392,26 @@ where
     }
 }
 
+/// Keep both price bounds from complete quotes, then include any lines.
+fn quote_bounds<Y: PlotValue>(quotes: impl IntoIterator<Item = [Y; 4]>) -> impl Iterator<Item = Y> {
+    let mut extent: Option<(Y, Y)> = None;
+    for values in quotes {
+        if !values
+            .iter()
+            .all(|v| v.to_f64().is_some_and(f64::is_finite))
+        {
+            continue;
+        }
+        for v in values {
+            extent = Some(match extent {
+                None => (v, v),
+                Some((lo, hi)) => (if v < lo { v } else { lo }, if v > hi { v } else { hi }),
+            });
+        }
+    }
+    extent.into_iter().flat_map(|(lo, hi)| [lo, hi])
+}
+
 impl<T, X, Y> Plot for CandlestickChart<T, X, Y>
 where
     X: Eq + Hash + Into<SharedString> + 'static,
@@ -424,12 +454,12 @@ where
         let band_width = x.band_width();
 
         // Y scale
-        let y = self.y_scale(
+        let prices = quote_bounds(
             self.data
                 .iter()
-                .flat_map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
-            height,
+                .map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
         );
+        let y = self.y_scale(prices, height);
 
         // Draw X axis
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
@@ -495,6 +525,13 @@ where
                 else {
                     continue;
                 };
+
+                if ![open_y, high_y, low_y, close_y]
+                    .into_iter()
+                    .all(f32::is_finite)
+                {
+                    continue;
+                }
 
                 // Determine if bullish (close > open) or bearish (close < open)
                 let is_bullish = close > open;
@@ -595,6 +632,9 @@ where
         self.with_x_scale(bounds, |x| {
             let index = x.nearest_index(position.x.as_f32());
             let d = self.data.get(index)?;
+            if !self.has_quote(d) {
+                return None;
+            }
             let center = x.tick(&x_fn(d))? + x.band_width() / 2.;
 
             Some(TooltipState::new(
@@ -810,6 +850,43 @@ mod tests {
                 SharedString::from(i.to_string())
             })
         }
+    }
+
+    #[test]
+    fn an_incomplete_quote_cannot_stretch_the_price_scale() {
+        let valid = [[102., 98., 99., 101.], [108., 100., 101., 107.]];
+        let missing_high = [f64::NAN, 10., 90., 100.];
+        let missing_close = [1_000., 90., 100., f64::INFINITY];
+        let chart = chart(Rc::new(Cell::new(0)));
+        let scale = chart.y_scale(
+            quote_bounds([missing_high, valid[0], missing_close, valid[1]]),
+            110.,
+        );
+        assert_eq!(scale.tick(&98.), Some(110.));
+        assert_eq!(scale.tick(&103.), Some(60.));
+        assert_eq!(scale.tick(&108.), Some(10.));
+        assert_eq!(
+            chart
+                .y_scale(quote_bounds([missing_high, missing_close]), 110.)
+                .tick(&98.),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn an_incomplete_quote_has_no_tooltip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.)));
+            let chart = chart(Rc::new(Cell::new(0)))
+                .high(|i| if *i == 10 { f64::NAN } else { *i as f64 + 2. });
+            let x = chart.x_scale(bounds).unwrap();
+            for i in [9, 10, 11] {
+                let left = x.tick(&SharedString::from(i.to_string())).unwrap();
+                let at = point(px(left + x.band_width() / 2.), px(30.));
+                let hit = chart.tooltip_state(at, bounds, cx);
+                assert_eq!(hit.is_some(), i != 10);
+            }
+        });
     }
 
     /// The pointer anywhere on a candle hovers that candle, up to its right edge.

@@ -176,6 +176,12 @@ impl From<ThemeStyle> for HighlightStyle {
                 FontStyle::Italic => gpui::FontStyle::Italic,
                 FontStyle::Underline => gpui::FontStyle::Normal,
             }),
+            underline: matches!(style.font_style, Some(FontStyle::Underline)).then(|| {
+                gpui::UnderlineStyle {
+                    thickness: gpui::px(1.),
+                    ..Default::default()
+                }
+            }),
             ..Default::default()
         }
     }

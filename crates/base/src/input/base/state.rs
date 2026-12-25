@@ -5670,6 +5670,43 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Replace each of the ascending `ranges` with `new_text` as one undo step.
+    ///
+    /// The text between them is not part of the edit, so the folds there stay
+    /// closed. The cursor stays where it is in the text, after the replacement if
+    /// it was inside of one.
+    pub(crate) fn replace_ranges_in_place(
+        &mut self,
+        ranges: &[Range<usize>],
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_text = self.normalize_input(new_text).into_owned();
+        self.selections.remove_all_but_active();
+        let selection_before = *self.active_selection();
+        let mut cursor = self.cursor();
+        for range in ranges.iter().rev() {
+            if range.start < cursor {
+                cursor = cursor.max(range.end) - range.len() + new_text.len();
+            }
+        }
+        let edits: Vec<_> = ranges
+            .iter()
+            .map(|range| (range.clone(), new_text.clone()))
+            .collect();
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.replace_text_in_ranges(&edits, window, cx);
+
+        self.selections.remove_all_but_active();
+        self.set_cursor_to(cursor);
+        self.update_preferred_column();
+        self.undo_manager.record_selections(
+            vec![selection_before],
+            self.selections.iter().copied().collect(),
+        );
+    }
+
     /// Open an undo step for an edit that reaches one cursor, when a snippet has
     /// the tab stop there in other places too. Returns whether it did;
     /// [`Self::finish_repeated_edit`] brings the edit to those places.
@@ -6757,13 +6794,53 @@ impl<M: InputModeKind> InputBaseState<M> {
         // `Self` is concrete enough to name its own entity type.
         M::register_actions(element, &entity, window)
             .test_support()
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.focus_handle.clone().tab_stop(!self.disabled))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn test_tab_skips_a_disabled_input(cx: &mut TestAppContext) {
+        struct Fields([Entity<crate::input::InputState>; 3]);
+
+        impl Render for Fields {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (fields, cx) = cx.add_window_view(|window, cx| {
+            Fields([(); 3].map(|_| cx.new(|cx| crate::input::InputState::new(window, cx))))
+        });
+        let [first, middle, last] = cx.update(|_, cx| fields.read(cx).0.clone());
+        let next_to_first = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                first.update(cx, |state, cx| state.focus(window, cx));
+                window.focus_next(cx);
+                [&middle, &last].map(|state| state.read(cx).focus_handle.is_focused(window))
+            })
+        };
+        assert_eq!(next_to_first(cx), [true, false]);
+
+        middle.update(cx, |state, cx| state.set_readonly(true, cx));
+        assert_eq!(
+            next_to_first(cx),
+            [true, false],
+            "read-only text can be copied"
+        );
+
+        middle.update(cx, |state, cx| state.set_disabled(true, cx));
+        assert_eq!(next_to_first(cx), [false, true]);
+
+        middle.update(cx, |state, cx| state.set_disabled(false, cx));
+        assert_eq!(next_to_first(cx), [true, false]);
+    }
 
     #[gpui::test]
     fn test_set_value_waits_for_the_first_layout(cx: &mut TestAppContext) {
@@ -9522,6 +9599,86 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[gpui::test]
+    fn test_replace_all_edits_only_the_matches(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let text = "foo\nb {\n  c\n}\nfoo foo\nlast";
+                state.set_value(text, window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 3)], cx);
+                assert!(state.set_folded(1, true, cx));
+                let last = text.find("last").unwrap();
+                state.set_selected_range(last..last, cx);
+
+                state.set_search_query("foo", true, cx);
+                assert_eq!(state.replace_all_search_matches("quux", window, cx), 3);
+
+                let replaced = "quux\nb {\n  c\n}\nquux quux\nlast";
+                assert_eq!(state.text().to_string(), replaced);
+                let folded = |state: &InputBaseState<EditorMode>| {
+                    let folds = state.display_map.folded_ranges().iter();
+                    folds.map(|fold| fold.start_line).collect::<Vec<_>>()
+                };
+                assert_eq!(folded(state), [1]);
+                let last = replaced.find("last").unwrap();
+                assert_eq!(state.selected_range(), last..last);
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), text);
+                assert_eq!(folded(state), [1]);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.text().to_string(), replaced);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn dense_replace_all_keeps_the_fold_between_matches_through_undo(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let side = "x 命中\r\n".repeat(40);
+        let text = format!("before\r\n{side}b {{\r\n  c\r\n}}\r\n{side}after");
+        let expected = text.replace("命中", "a\r\nb");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value(text.as_str(), window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(41, 43)], cx);
+                assert!(state.set_folded(41, true, cx));
+                let at = text.find("after").unwrap();
+                state.set_selected_range(at..at, cx);
+            });
+            window.draw(cx).clear(cx);
+            view.input.update(cx, |state, cx| {
+                let check = |state: &InputBaseState<EditorMode>, value: &str, row: usize| {
+                    assert_eq!(state.text().to_string(), value);
+                    assert_eq!(state.display_map.wrap_row_count(), state.text().lines_len());
+                    assert_eq!(
+                        state.display_map.folded_ranges(),
+                        &[FoldRange::new(row, row + 2)]
+                    );
+                    let at = value.find("after").unwrap();
+                    assert_eq!(state.selected_range(), at..at);
+                };
+                state.set_search_query("命中", false, cx);
+                assert_eq!(state.replace_all_search_matches("a\r\nb", window, cx), 80);
+                assert_eq!(state.last_input_edits.len(), 80);
+                check(state, &expected, 81);
+                state.undo(&Undo, window, cx);
+                check(state, &text, 41);
+                state.redo(&Redo, window, cx);
+                check(state, &expected, 81);
+            });
+        });
     }
 
     #[gpui::test]
@@ -13547,6 +13704,33 @@ mod tests {
 
     /// fold_all, fold_at_level and unfold_all change only the folded set; the
     /// candidates stay. A level counts the candidates that contain a range.
+    /// The next edit clamps the rows to the limits, which panics when the
+    /// maximum is below the minimum.
+    #[gpui::test]
+    fn test_auto_grow_accepts_a_maximum_below_the_minimum(cx: &mut TestAppContext) {
+        fn rows_after_typing(view: &InputView<TextareaMode>, cx: &mut TestAppContext) -> usize {
+            view.window_handle
+                .update(cx, |_, window, cx| {
+                    view.input.update(cx, |state, cx| {
+                        state.replace_text_in_range(None, "a", window, cx);
+                        state.mode.rows()
+                    })
+                })
+                .unwrap()
+        }
+
+        let view = InputView::build_textarea(cx, |state| state.auto_grow(3, 2));
+        assert_eq!(rows_after_typing(&view, cx), 3);
+
+        view.input
+            .update(cx, |state, cx| state.set_auto_grow(3, 6, cx));
+        view.input.update(cx, |state, cx| state.set_rows(2, cx));
+        assert_eq!(rows_after_typing(&view, cx), 2);
+
+        let view = InputView::build_textarea(cx, |state| state.auto_grow(3, 6).rows(2));
+        assert_eq!(rows_after_typing(&view, cx), 2);
+    }
+
     #[gpui::test]
     fn test_fold_all_and_fold_at_level(cx: &mut TestAppContext) {
         use crate::input::FoldRange;
@@ -17594,20 +17778,19 @@ mod tests {
         });
     }
 
-    /// The caret of an empty field stands where the field starts, whichever way
-    /// its placeholder reads, and so do the IME bounds.
+    /// The caret of an empty field stands at the edge, or in the middle, that its
+    /// text is aligned to, whatever the placeholder says, and so do the IME bounds.
     #[gpui::test]
-    fn test_empty_caret_ignores_placeholder_direction(cx: &mut TestAppContext) {
+    fn test_empty_caret_ignores_the_placeholder(cx: &mut TestAppContext) {
         use crate::LayoutDirection::{Ltr, Rtl};
 
-        /// How far the caret is from the left of the field and of its placeholder,
-        /// and where the placeholder's own first caret is.
+        /// How far the caret is from the left of the text, and how wide the field is.
         fn caret<M: InputModeKind>(
             input: &Entity<InputBaseState<M>>,
             placeholder: &str,
             direction: crate::LayoutDirection,
             cx: &mut VisualTestContext,
-        ) -> (Pixels, Pixels, Pixels) {
+        ) -> (Pixels, Pixels) {
             cx.update(|window, cx| {
                 direction.set_global(cx);
                 input.update(cx, |state, cx| {
@@ -17623,20 +17806,22 @@ mod tests {
                 input.update(cx, |state, cx| {
                     assert_eq!(state.selected_range(), 0..0);
                     let layout = state.last_layout.as_ref().unwrap();
-                    let line = &layout.lines[0];
-                    let row_x = line.row_x(0, layout.content_width);
-                    let own = line.wrapped_lines[0].x_for_index(0);
-                    let origin_x = layout.text_origin_x;
-                    let drawn = layout.cursor_bounds.unwrap().left();
+                    let (origin_x, width) = (layout.text_origin_x, layout.content_width);
+                    let drawn = layout.cursor_bounds.unwrap();
                     let bounds = state.last_bounds.unwrap();
                     let ime = state.bounds_for_range(0..0, bounds, window, cx).unwrap();
                     let range = state.range_to_bounds(&(0..0)).unwrap();
                     assert_eq!(range.left(), ime.left());
-                    // A caret at the far right is drawn inside the field.
-                    assert!((drawn - ime.left()).abs() <= CURSOR_WIDTH, "{placeholder}");
+                    // A caret at the right edge of a field is drawn inside it.
+                    let inside = state.input_bounds.right() - CURSOR_WIDTH;
+                    let expected = if state.is_single_line() {
+                        ime.left().min(inside)
+                    } else {
+                        ime.left()
+                    };
+                    assert_eq!(drawn.left(), expected, "{placeholder}");
                     assert_eq!(state.scroll_offset().x, px(0.));
-                    let x = ime.left() - bounds.left() - origin_x;
-                    (x, x - row_x, own)
+                    (ime.left() - bounds.left() - origin_x, width)
                 })
             })
         }
@@ -17645,32 +17830,27 @@ mod tests {
         let long = "بحث ".repeat(400);
         let view = InputView::build(cx, |state| state);
         let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
-        for placeholder in ["Search", "بحث", "חיפוש", "بحث Search", "Search بحث", &long]
-        {
+        for placeholder in ["", "Search", "بحث", "بحث Search", "Search بحث", &long] {
             for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
                 view.input
                     .update(&mut window, |state, cx| state.set_text_align(align, cx));
-                let (x, in_row, _) = caret(&view.input, placeholder, Ltr, &mut window);
-                assert!(in_row.abs() < px(1.), "{placeholder} {align:?}: {in_row:?}");
-                if align == TextAlign::Left {
-                    assert_eq!(x, px(0.), "{placeholder}");
+                for direction in [Ltr, Rtl] {
+                    let (x, width) = caret(&view.input, placeholder, direction, &mut window);
+                    let expected = match align {
+                        TextAlign::Left => px(0.),
+                        TextAlign::Center => width / 2.,
+                        TextAlign::Right => width,
+                    };
+                    assert_eq!(x, expected, "{placeholder} {align:?} {direction:?}");
                 }
             }
-        }
-        // A right-to-left field starts at the right.
-        for placeholder in ["بحث", "חיפוש"] {
-            let (_, in_row, own) = caret(&view.input, placeholder, Rtl, &mut window);
-            assert!(
-                own > px(1.) && (in_row - own).abs() < px(1.),
-                "{placeholder}"
-            );
         }
 
         // Code reads left to right in any layout.
         let view = InputView::build_editor(cx, |state| state);
         let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
         for direction in [Ltr, Rtl] {
-            let (x, ..) = caret(&view.input, "بحث\nSearch", direction, &mut window);
+            let (x, _) = caret(&view.input, "بحث\nSearch", direction, &mut window);
             assert_eq!(x, px(0.), "{direction:?}");
         }
 
@@ -17678,13 +17858,10 @@ mod tests {
         let view = multi_line(cx);
         let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
         for direction in [Ltr, Rtl] {
-            let (x, ..) = caret(&view.input, "Search\nبحث", direction, &mut window);
+            let (x, _) = caret(&view.input, "Search\nبحث", direction, &mut window);
             assert_eq!(x, px(0.), "{direction:?}");
-            let (_, in_row, own) = caret(&view.input, "بحث\nSearch", direction, &mut window);
-            assert!(
-                own > px(1.) && (in_row - own).abs() < px(1.),
-                "{direction:?}"
-            );
+            let (x, width) = caret(&view.input, "بحث\nSearch", direction, &mut window);
+            assert_eq!(x, width, "{direction:?}");
         }
     }
 
@@ -17731,6 +17908,13 @@ mod tests {
         let view = InputView::build(cx, |state| state);
         let mut window = VisualTestContext::from_window(view.window_handle.into(), cx);
         let input = &view.input;
+
+        // Shortening drops punctuation, so a pattern made of it is cut instead.
+        for pattern in ["(___) ___-____", "-- / -- / ----", "********"] {
+            set_placeholder(input, pattern, &mut window);
+            assert_eq!(drawn(input, px(50.), &mut window).0, [pattern]);
+        }
+
         for (placeholder, direction) in [
             ("Search by name or number", Ltr),
             ("ابحث عن اسم أو رقم هاتف", Ltr),
@@ -17746,9 +17930,9 @@ mod tests {
                 assert!(!start.is_empty() && placeholder.starts_with(start));
                 assert!(fit, "{placeholder} {direction:?} {align:?}: {rows:?}");
 
-                // Without any room, and with room again.
-                assert_eq!(drawn(input, px(0.), &mut window).0, ["…"]);
+                // Without room for a letter it is cut, and with room it is whole.
                 let whole = (vec![placeholder.to_string()], true);
+                assert_eq!(drawn(input, px(0.), &mut window).0, whole.0);
                 assert_eq!(drawn(input, px(600.), &mut window), whole);
             }
         }
@@ -17762,10 +17946,10 @@ mod tests {
         // The pattern of a mask stays whole.
         window.update(|window, cx| {
             input.update(cx, |state, cx| {
-                state.set_mask_pattern("(999) 999-9999", window, cx);
+                state.set_mask_pattern("+1 (999) 999-9999", window, cx);
             });
         });
-        assert_eq!(drawn(input, px(50.), &mut window).0, ["(___) ___-____"]);
+        assert_eq!(drawn(input, px(50.), &mut window).0, ["+1 (___) ___-____"]);
 
         let typed = "Typed text wider than the field";
         window.update(|window, cx| {
@@ -18634,7 +18818,7 @@ impl InputBaseState<crate::input::TextareaMode> {
     }
 
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {
-        self.mode = LayoutMode::auto_grow(min_rows, max_rows.max(min_rows));
+        self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self.mode.update_auto_grow(&self.display_map);
         cx.notify();
     }
@@ -18652,11 +18836,12 @@ impl InputBaseState<crate::input::TextareaMode> {
                 *r = rows
             }
             LayoutMode::AutoGrow {
+                min_rows: min_r,
                 max_rows: max_r,
                 rows: r,
-                ..
             } => {
                 *r = rows;
+                *min_r = rows.min(*min_r);
                 *max_r = rows;
             }
         }
@@ -18669,10 +18854,11 @@ impl InputBaseState<crate::input::TextareaMode> {
             | LayoutMode::CodeEditor { rows: value, .. } => *value = rows,
             LayoutMode::AutoGrow {
                 rows: value,
+                min_rows,
                 max_rows,
-                ..
             } => {
                 *value = rows;
+                *min_rows = rows.min(*min_rows);
                 *max_rows = rows;
             }
         }

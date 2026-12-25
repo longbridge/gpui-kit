@@ -396,6 +396,12 @@ where
     }
 }
 
+/// The y position of `value` on `y`, or `None` when the value has no finite
+/// position on the scale, such as a NaN or an infinity.
+fn finite_tick<Y: PlotValue>(y: &ScaleLinear<Y>, value: Y) -> Option<f32> {
+    y.tick(&value).filter(|tick| tick.is_finite())
+}
+
 impl<T, X, Y> Plot for AreaChart<T, X, Y>
 where
     X: Clone + PartialEq + Into<SharedString> + 'static,
@@ -483,7 +489,7 @@ where
                 .data(self.data.iter().enumerate())
                 .x(move |(i, _)| x.tick_at(*i))
                 .y0(height)
-                .y1(move |(_, d)| y.tick(&y_fn(d)))
+                .y1(move |(_, d)| finite_tick(&y, y_fn(d)))
                 .stroke(stroke)
                 .curve(curve)
                 .fill(fill)
@@ -557,7 +563,7 @@ where
         let dots = self
             .y
             .iter()
-            .filter_map(|y_fn| Some(point(px(x_tick), px(y.tick(&y_fn(d))?))))
+            .filter_map(|y_fn| Some(point(px(x_tick), px(finite_tick(&y, y_fn(d))?))))
             .collect();
 
         Some(TooltipState::new(
@@ -667,5 +673,40 @@ mod tests {
         let (_, y, _) = chart(vec![10., 20.]).scales(bounds()).unwrap();
         assert_eq!(y.tick(&0.), Some(50.));
         assert_eq!(y.tick(&20.), Some(10.));
+    }
+
+    /// A NaN or infinite value has no place on the chart: its point is left out,
+    /// and the others are drawn.
+    #[gpui::test]
+    fn test_values_that_are_not_finite_are_left_out(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+
+        struct View;
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(100.))
+                    .h(px(100.))
+                    .child(chart(vec![1., f64::NAN, 3., f64::INFINITY]))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn test_tooltip_has_no_dot_for_a_value_that_is_not_finite(cx: &mut gpui::TestAppContext) {
+        use crate::plot::Plot as _;
+
+        let chart = chart(vec![1., f64::NAN, 3.]);
+        let dots = |x: f32| {
+            cx.update(|cx| {
+                let state = chart.tooltip_state(point(px(x), px(10.)), bounds(), cx);
+                state.unwrap().dots.len()
+            })
+        };
+        assert_eq!([dots(0.), dots(50.), dots(100.)], [1, 0, 1]);
     }
 }
