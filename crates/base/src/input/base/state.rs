@@ -17426,6 +17426,18 @@ mod tests {
         });
     }
 
+    /// A single line draws each line break of its placeholder as one space.
+    #[gpui::test]
+    fn test_single_line_placeholder_with_line_breaks(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.placeholder("Name\nor\r\nnumber"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let layout = view.input.read(cx).last_layout.as_ref().unwrap();
+            assert_eq!(layout.lines[0].wrapped_lines[0].text, "Name or number");
+        });
+    }
+
     #[gpui::test]
     fn test_multi_cursor_selection_commands(cx: &mut TestAppContext) {
         let view = multi_line(cx);

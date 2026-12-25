@@ -4444,7 +4444,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let state = self.state.read(cx);
         let text = state.text.clone();
         let is_empty = text.len() == 0;
-        let placeholder = self.placeholder.clone();
+        let mut placeholder = self.placeholder.clone();
+        // A single line cannot be shaped with line breaks. Each becomes one space,
+        // as in pasted text.
+        if is_empty && state.is_single_line() && placeholder.contains(['\r', '\n']) {
+            let text = placeholder.replace("\r\n", " ");
+            placeholder = text.replace(['\r', '\n'], " ").into();
+        }
 
         let text_style = window.text_style();
         let disabled = state.disabled;
