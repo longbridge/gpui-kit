@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use super::{
     Tab, TabVariant,
-    tab::{FOLDER_TAB_GAP, FolderTabMetrics, TabMenuTitle},
+    tab::{DRAG_PREVIEW_MAX_WIDTH, FOLDER_TAB_GAP, FolderTabMetrics, TabMenuTitle, tab_text_size},
 };
 use crate::button::{Button, ButtonVariants as _};
 use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -390,10 +390,11 @@ impl TabBar {
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
         let bar = drop_after.entity_id();
+        let size = tab.size;
 
         tab.on_drag(TabBarDrag { bar, from: ix }, move |_, _, _, cx| {
             let label = label.clone();
-            cx.new(|_| TabBarDragPreview { label })
+            cx.new(|_| TabBarDragPreview { label, size })
         })
         // Every tab hears every move of an active drag, so only the one
         // under the pointer records which half the drop lands on, and only
@@ -1195,31 +1196,33 @@ struct TabBarDrag {
 
 /// The ghost that follows the cursor while a bar tab is dragged. It is part
 /// of [`TabBar::on_reorder`] — it has no flag of its own, and its look
-/// follows the dock's drag preview (tab_panel.rs:65-87).
+/// follows the dock's `DragPanelPreview`.
 struct TabBarDragPreview {
     label: Option<SharedString>,
+    size: Size,
 }
 
 impl Render for TabBarDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        div()
+            .debug_selector(|| "tab-bar-drag-preview".into())
             .cursor_grab()
-            .items_center()
-            .gap_2()
             .px_3()
             .py_1()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .w(px(96.))
+            // GPUI draws the preview outside `Root`, which sets the font of
+            // everything else in the window.
+            .font_family(cx.theme().font_family.clone())
+            .map(|this| tab_text_size(this, self.size))
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .bg(cx.theme().tokens.tab_active)
             .text_color(cx.theme().tab_foreground)
             .opacity(0.75)
-            .child(match self.label.clone() {
-                Some(label) => div().min_w_0().truncate().child(label).into_any_element(),
-                None => div().into_any_element(),
+            .map(|this| match self.label.clone() {
+                Some(label) => this.max_w(DRAG_PREVIEW_MAX_WIDTH).truncate().child(label),
+                // Nothing to fit, as for a tab with only an icon.
+                None => this.w_24(),
             })
     }
 }
@@ -2988,6 +2991,48 @@ mod tests {
         drag_the_first_tab_to(cx, first, before_half);
 
         assert_eq!(*calls.borrow(), [(0, 2), (0, 1)]);
+    }
+
+    /// The preview of a dragged tab is as wide as its label needs, up to its
+    /// maximum.
+    #[gpui::test]
+    fn the_drag_preview_fits_its_label(cx: &mut TestAppContext) {
+        struct OneTab(&'static str);
+
+        impl Render for OneTab {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                TabBar::new("one-tab")
+                    .on_reorder(|_, _, _, _| {})
+                    .child(Tab::new().debug_selector(|| "tab".into()).label(self.0))
+            }
+        }
+
+        cx.update(crate::theme::init);
+        let [short, long, endless] = [
+            "Todo",
+            "Quarterly budget overview",
+            "A label that is far longer than any drag preview should ever be allowed to grow",
+        ]
+        .map(|label| {
+            let (_, cx) = cx.add_window_view(|_, _| OneTab(label));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let from = cx.debug_bounds("tab").unwrap().center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(
+                from + point(px(20.), px(40.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let preview = cx
+                .debug_bounds("tab-bar-drag-preview")
+                .expect("a dragged tab draws its preview");
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+            preview.size.width
+        });
+        assert!(short < long, "{short} {long}");
+        assert!(long < endless, "{long} {endless}");
+        assert_eq!(endless, px(256.));
     }
 
     /// The line that marks where a drop lands follows the pointer from one

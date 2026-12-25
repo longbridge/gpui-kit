@@ -29,7 +29,7 @@ use gpui_base::{
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, Size,
+    ActiveTheme as _, ElementExt as _, IconName, Selectable as _, Sizable as _, Size,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     dock::{
         ClosePanel, PanelControl, PanelHandle, PanelStyle, PanelView, SkinShared, ToggleZoom,
@@ -37,7 +37,7 @@ use crate::{
     },
     h_flex,
     menu::{DropdownMenu as _, PopupMenu},
-    tab::{Tab, TabBar, TabVariant},
+    tab::{DRAG_PREVIEW_MAX_WIDTH, Tab, TabBar, TabVariant},
 };
 
 /// Names the tab bar's zoom button in the debug-bounds map, so a test can ask
@@ -63,9 +63,8 @@ const TITLE_SELECTOR: &str = "dock-tab-title";
 /// its placement.
 const DOCK_TOGGLE_SELECTOR: &str = "dock-toggle";
 
-/// The size the styled drag preview occupies, reported to base so a drop
-/// placeholder knows where to fly in from.
-const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.), px(30.));
+/// Debug-bounds selector for the drag preview, for tests.
+const DRAG_PREVIEW_SELECTOR: &str = "dock-drag-preview";
 
 /// The preview that follows the cursor while a panel is dragged.
 ///
@@ -73,25 +72,38 @@ const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.), px(30.))
 /// appearance half, reintroduced here.
 pub struct DragPanelPreview {
     panel: Arc<dyn gpui_base::dock::PanelView>,
+    drag: DragPanel,
 }
 
 impl Render for DragPanelPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drag = self.drag.clone();
+
+        // Measured around the preview, as its own children are laid out inside
+        // its border.
         div()
-            .id("drag-panel")
-            .cursor_grab()
-            .py_1()
-            .px_3()
-            .w_24()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .text_color(cx.theme().tab_foreground)
-            .bg(cx.theme().tokens.tab_active)
-            .opacity(0.75)
-            .child(panel_title(&self.panel, window, cx))
+            .on_prepaint(move |bounds, _, _| drag.set_preview_size(bounds.size))
+            .child(
+                div()
+                    .id("drag-panel")
+                    .debug_selector(|| DRAG_PREVIEW_SELECTOR.into())
+                    .cursor_grab()
+                    .py_1()
+                    .px_3()
+                    .max_w(DRAG_PREVIEW_MAX_WIDTH)
+                    .truncate()
+                    // GPUI draws the preview outside `Root`, which sets the
+                    // font of everything else in the window.
+                    .font_family(cx.theme().font_family.clone())
+                    .text_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .text_color(cx.theme().tab_foreground)
+                    .bg(cx.theme().tokens.tab_active)
+                    .opacity(0.75)
+                    .child(panel_title(&self.panel, window, cx)),
+            )
     }
 }
 
@@ -525,9 +537,9 @@ impl TabGroupSkin {
                             move |drag, offset, _, cx| {
                                 cx.stop_propagation();
                                 drag.set_drag_offset(offset);
-                                drag.set_preview_size(DRAG_PREVIEW_SIZE);
                                 cx.new(|_| DragPanelPreview {
                                     panel: panel.clone(),
+                                    drag: drag.clone(),
                                 })
                             }
                         })
@@ -812,9 +824,9 @@ impl TabGroupSkin {
                                         move |drag, offset, _, cx| {
                                             cx.stop_propagation();
                                             drag.set_drag_offset(offset);
-                                            drag.set_preview_size(DRAG_PREVIEW_SIZE);
                                             cx.new(|_| DragPanelPreview {
                                                 panel: panel.clone(),
+                                                drag: drag.clone(),
                                             })
                                         }
                                     })
@@ -1098,7 +1110,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        ElementExt as _,
         dock::{
             DockSkin, Panel, panel_handle,
             test_support::{HideableProbe, MeasuredProbe},
@@ -3545,5 +3556,83 @@ mod tests {
             title.top() > button.bottom(),
             "a panel with only a title element draws it in its row: {title:?}"
         );
+    }
+
+    /// The drag preview is as wide as its title needs, up to its maximum.
+    #[gpui::test]
+    fn the_drag_preview_fits_its_title(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+
+        let mut width_of = |title: &'static str| {
+            cx.update(|window, cx| {
+                let layout = DockLayout::tabs()
+                    .panel_view(panel_handle(WideProbe::new(title, cx)), cx)
+                    .panel_view(panel_handle(Probe::new(cx)), cx);
+                area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let from = gpui::point(px(20.), px(15.));
+            let to = gpui::point(px(200.), px(200.));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let preview = cx
+                .debug_bounds(DRAG_PREVIEW_SELECTOR)
+                .expect("a dragged tab draws its preview");
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            preview.size.width
+        };
+
+        let short = width_of("Todo");
+        let long = width_of("Quarterly budget overview");
+        let endless = width_of(
+            "A title that is far longer than any drag preview should ever be allowed to grow",
+        );
+        assert!(short < long, "{short} {long}");
+        assert!(long < endless, "{long} {endless}");
+        assert_eq!(endless, px(256.));
+    }
+
+    /// Base takes the drop placeholder's starting rectangle from the preview,
+    /// so the preview reports the size it is drawn at.
+    #[gpui::test]
+    fn the_drag_preview_reports_its_drawn_size(cx: &mut TestAppContext) {
+        struct Host(Entity<DragPanelPreview>);
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                h_flex().items_start().child(self.0.clone())
+            }
+        }
+
+        let (area, _, cx) = recording_area(cx);
+        let (panel, drag) = cx.update(|window, cx| {
+            let panel = panel_handle(WideProbe::new("Quarterly budget overview", cx));
+            let id = panel.panel_id(cx);
+            let layout = DockLayout::tabs().panel_view(panel.clone(), cx);
+            let node = area.update(cx, |area, cx| {
+                area.set_center(layout, window, cx);
+                area.layout(DockPlacement::Center)
+                    .and_then(|tree| tree.find_panel_node(id))
+                    .expect("the panel is in the center")
+            });
+            (panel, DragPanel::new(id, node))
+        });
+
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let drag = drag.clone();
+            Host(cx.new(|_| DragPanelPreview { panel, drag }))
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let drawn = cx
+            .debug_bounds(DRAG_PREVIEW_SELECTOR)
+            .expect("the preview is drawn");
+        assert_eq!(drag.preview_size(), drawn.size);
     }
 }
