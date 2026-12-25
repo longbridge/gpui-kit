@@ -30,6 +30,7 @@ pub struct AppMenuBar {
     selected_index: Option<usize>,
     action_context: Option<FocusHandle>,
     scroll_handle: ScrollHandle,
+    reload_pending: bool,
 }
 
 impl AppMenuBar {
@@ -41,14 +42,20 @@ impl AppMenuBar {
                 action_context: None,
                 menus: Vec::new(),
                 scroll_handle: ScrollHandle::new(),
+                reload_pending: false,
             };
             this.reload(cx);
             this
         })
     }
 
-    /// Reload the menus from the app.
+    /// Reload the menus from the app. An open menu stays open, and the menus reload when it closes.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_pending = self.has_activated_menu();
+        if self.reload_pending {
+            return;
+        }
+
         let menu_bar = cx.entity();
         let menus: Vec<OwnedMenu> = GlobalState::global(cx)
             .app_menus()
@@ -60,8 +67,6 @@ impl AppMenuBar {
             .enumerate()
             .map(|(ix, menu)| AppMenu::new(ix, menu, menu_bar.clone(), cx))
             .collect();
-        self.selected_index = None;
-        self.action_context = None;
         cx.notify();
     }
 
@@ -111,6 +116,9 @@ impl AppMenuBar {
         }
 
         self.selected_index = ix;
+        if ix.is_none() && self.reload_pending {
+            self.reload(cx);
+        }
         cx.notify();
     }
 
@@ -359,6 +367,7 @@ mod tests {
                     selected_index: None,
                     action_context: None,
                     scroll_handle: ScrollHandle::new(),
+                    reload_pending: false,
                 }),
                 first_focus,
                 second_focus,
