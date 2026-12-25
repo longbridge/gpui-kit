@@ -95,9 +95,9 @@ impl Badge {
     /// The default red badge keeps white content in every theme, the platform
     /// convention for notification badges. A custom fill gets whichever of
     /// black and white reads best on it.
-    fn content_color(&self) -> Hsla {
+    fn content_color(&self, cx: &App) -> Hsla {
         match self.color {
-            Some(color) => readable_color_on(color),
+            Some(color) => readable_color_on(cx.theme().background.blend(color)),
             None => white(),
         }
     }
@@ -124,7 +124,7 @@ impl RenderOnce for Badge {
         };
 
         let background = self.background(cx);
-        let content_color = self.content_color();
+        let content_color = self.content_color(cx);
 
         let (size, text_size) = match self.size {
             Size::Large => (px(24.), px(14.)),
@@ -237,12 +237,29 @@ mod tests {
 
     fn assert_readable(cx: &App, name: &str, badge: &Badge) {
         let background = badge.background(cx);
-        let content = badge.content_color();
+        let content = badge.content_color(cx);
         let ratio = contrast_ratio(background, content);
         assert!(
             ratio >= 4.5,
             "{name}: content {content:?} on {background:?} is {ratio:.2}:1, below WCAG AA"
         );
+    }
+
+    #[gpui::test]
+    fn translucent_badges_use_the_visible_fill(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for (mode, mut color) in [
+            (crate::ThemeMode::Dark, white()),
+            (crate::ThemeMode::Light, black()),
+        ] {
+            color.a = 0.1;
+            cx.update(|cx| {
+                crate::Theme::change(mode, None, cx);
+                let badge = Badge::new().count(3).color(color);
+                let visible = cx.theme().background.blend(color);
+                assert!(contrast_ratio(visible, badge.content_color(cx)) >= 4.5);
+            });
+        }
     }
 
     #[gpui::test]
@@ -265,7 +282,7 @@ mod tests {
                     ("black", black()),
                 ];
                 assert_eq!(
-                    Badge::new().content_color(),
+                    Badge::new().content_color(cx),
                     white(),
                     "default ({mode:?}) badge keeps white content"
                 );
