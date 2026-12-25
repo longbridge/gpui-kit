@@ -83,16 +83,32 @@ pub(crate) fn popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     ]
 }
 
-/// shadcn/ui's `shadow-lg`, the elevation it lifts a toast to, at `strength` of
-/// its full ink.
+/// `shadows` at `strength` of their own ink, for a surface that fades in or out.
+///
+/// GPUI paints a drop shadow *under* the surface and has no group compositing,
+/// so a surface that is still translucent does not hide its own shadow. Fading
+/// the ink faster than the surface keeps it out of sight until then.
+pub(crate) fn faded_shadow(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
+    let strength = strength.clamp(0., 1.);
+    shadows
+        .iter()
+        .cloned()
+        .map(|mut shadow| {
+            shadow.color.a *= strength;
+            shadow
+        })
+        .collect()
+}
+
+/// shadcn/ui's `shadow-lg`, the elevation it lifts a toast to.
 ///
 /// A toast sits higher than a popover and is built differently: shadcn gives it
 /// a real 1px border rather than the translucent ring it puts on a popup, so
 /// there is no ring layer here. Its corner radius is left to the caller.
 ///
 /// The radii are Tailwind's halved, for the reason [`popover_shadow`] explains.
-pub(crate) fn toast_shadow(strength: f32) -> Vec<BoxShadow> {
-    let ink = hsla(0., 0., 0., SURFACE_SHADOW_INK * strength.clamp(0., 1.));
+pub(crate) fn toast_shadow() -> Vec<BoxShadow> {
+    let ink = hsla(0., 0., 0., SURFACE_SHADOW_INK);
     vec![
         BoxShadow::new(px(0.), px(10.), ink)
             .blur_radius(px(7.5))
