@@ -1410,6 +1410,106 @@ fn cells_that_clip_their_text_are_never_copied_out_of_order(cx: &mut TestAppCont
     }
 }
 
+/// Under a title, a list of rows with a name and a size, some of whose names are
+/// clipped to their cell.
+fn page_of_files(
+    kind: RowText,
+    uniform: bool,
+    is_clipped: fn(usize) -> bool,
+    cx: &mut TestAppContext,
+) -> Fixture<Page> {
+    let state = ListState::new(60, ListAlignment::Top, px(60.));
+    let row = move |ix| {
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .when(is_clipped(ix), |this| this.overflow_hidden())
+            .child(text(kind, ("name", ix), format!("name {ix}")));
+        let size = text(kind, ("size", ix), format!("size {ix}"));
+        div()
+            .h(px(30.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .child(name)
+            .child(div().w(px(100.)).child(size))
+            .into_any_element()
+    };
+    Fixture::page(
+        move || {
+            let rows = if uniform {
+                uniform_list("files", 60, move |range, _, _| {
+                    range.map(row).collect::<Vec<_>>()
+                })
+                .size_full()
+                .into_any_element()
+            } else {
+                list(state.clone(), move |ix, _, _| row(ix))
+                    .size_full()
+                    .into_any_element()
+            };
+            let title = text(kind, "title", "Title".into());
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().h(px(40.)).flex_none().child(title))
+                .child(div().flex_1().min_h_0().w_full().child(rows))
+                .into_any_element()
+        },
+        cx,
+    )
+}
+
+fn files(rows: impl Iterator<Item = usize>) -> String {
+    rows.map(|ix| format!("\nname {ix}\nsize {ix}"))
+        .collect::<String>()
+}
+
+/// A drag passes rows that clip their text, then goes on to a title. The rows
+/// out of view are left out as a whole, not just the text they clip.
+#[gpui_kit::test]
+fn a_drag_past_rows_that_clip_their_text_leaves_no_hole(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for uniform in [false, true] {
+            for is_clipped in [|_| true, |ix| ix == 1] as [fn(usize) -> bool; 2] {
+                let mut page = page_of_files(kind, uniform, is_clipped, cx);
+                page.press(point(px(590.), px(200.)));
+                page.move_to(point(px(590.), px(230.)));
+                page.scroll(60.);
+                page.move_to(point(px(1.), px(5.)));
+                page.release(point(px(1.), px(5.)));
+                assert_eq!(page.copy(), format!("Title{}", files(2..=5)));
+                page.scroll(-30.);
+                assert_eq!(page.copy(), format!("Title{}", files(1..=5)));
+                page.scroll(-30.);
+                assert_eq!(page.copy(), format!("Title{}", files(0..=5)));
+            }
+        }
+    }
+}
+
+/// A row that clips its text comes back into view next to rows that do not and
+/// are still out of view.
+#[gpui_kit::test]
+fn a_row_that_clips_its_text_returns_after_the_rows_out_of_view(cx: &mut TestAppContext) {
+    for kind in [RowText::Markdown, RowText::Plain] {
+        for uniform in [false, true] {
+            let mut page = page_of_files(kind, uniform, |ix| ix == 12, cx);
+            page.scroll(240.);
+            page.press(point(px(590.), px(145.)));
+            page.move_to(point(px(1.), px(5.)));
+            page.release(point(px(1.), px(5.)));
+            let selected = page.copy();
+            assert_eq!(selected, format!("Title{}", files(8..=11)));
+            for distance in [180., -30., -30., -30., -90.] {
+                page.scroll(distance);
+                assert_eq!(page.copy(), selected, "after scrolling by {distance}");
+            }
+        }
+    }
+}
+
 /// A drag that ends in a blank space of a list may end in the text before it, a
 /// title over the list. The list then selects what it would if it drew all of
 /// its rows, whatever that is after a scroll.

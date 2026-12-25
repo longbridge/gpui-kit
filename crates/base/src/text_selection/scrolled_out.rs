@@ -20,7 +20,8 @@
 //!
 //! The same goes for a row that clips its text itself, as a card or a cell of a
 //! table does: only the clip of the list tells which list text is in, and so
-//! where it belongs in the copy.
+//! where it belongs in the copy. Once a drag passed such a row without
+//! selecting it, it follows no other rows either.
 //!
 //! A selection that ends beside the list, in text that does not scroll with it,
 //! takes in other rows with every scroll. Its rows are not followed.
@@ -213,7 +214,7 @@ impl ParticipantRegistration {
                 return false;
             };
             common_ancestors(path, row_path) >= scrolled_out.depth
-                && row.viewport() == scrolled_out.viewport
+                && is_clip_of_row(row.viewport(), scrolled_out.viewport)
         })
     }
 
@@ -509,6 +510,7 @@ impl WindowSelectionState {
                         || end_orders
                             .iter()
                             .any(|end| (*end < order) == (order < beside) && *end != order);
+                    self.drag_lost_row.set(true);
                 }
                 Departure::Unknown(None) => {
                     followed.lost |= is_selected && (scrolled || is_followed());
@@ -516,6 +518,15 @@ impl WindowSelectionState {
             }
             true
         });
+        // The drag may still reach past the row it lost, to a header or another
+        // list. Rows kept around that would then be copied with a hole.
+        if self.drag_lost_row.get() {
+            participants.retain(|id, participant| {
+                let is_out = participant.is_scrolled_out();
+                followed.lost |= is_out && (self.is_endpoint(*id) || is_selected(participant));
+                !is_out
+            });
+        }
         followed
     }
 
@@ -607,6 +618,7 @@ impl WindowSelectionState {
         for participant in self.participants.get_mut().values_mut() {
             participant.kept = None;
         }
+        self.drag_lost_row.set(false);
         self.participants
             .get_mut()
             .retain(|_, participant| !participant.is_scrolled_out());

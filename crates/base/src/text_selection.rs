@@ -2027,6 +2027,9 @@ struct WindowSelectionState {
     scrolled_at: Cell<Option<Instant>>,
     /// Whether that scroll led to the frame being drawn.
     scrolled: Cell<bool>,
+    /// Whether text the drag had not selected left a list, and could not be
+    /// kept out of view. Until the selection is cleared, no row is.
+    drag_lost_row: Cell<bool>,
     touch_edges_moved: Cell<bool>,
     #[cfg(test)]
     snapshot_visits: Cell<usize>,
