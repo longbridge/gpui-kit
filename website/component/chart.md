@@ -600,6 +600,25 @@ CandlestickChart::new(data)
     .bearish(cx.theme().success)
 ```
 
+#### Overlay price lines
+
+Call `line` once per series with a name, a color and a value accessor. Here each quote adds two `Option<f64>` fields to the basic example. The app computes `sma5` and `upper` ahead of time, leaving `sma5` as `None` for the first four sessions.
+
+```rust
+CandlestickChart::new(quotes)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .line("SMA 5", cx.theme().chart_1, |d| d.sma5)
+    .line("Upper", cx.theme().chart_2, |d| d.upper)
+```
+
+Lines pass through the candle centers and reveal with the candles. The price scale expands to fit all the lines. A `None`, `NaN` or infinite value breaks just that line.
+
+The tooltip lists available lines after open, high, low and close, with the name and color passed to `line`. Formatter indices start at 4 in the order added. Even when the average is missing, the index for `upper` stays at 5.
+
 ### SankeyChart
 
 A sankey diagram visualizes flows between nodes, ideal for financial statements, energy flows, and traffic analysis. The layout algorithm mirrors [d3-sankey](https://github.com/d3/d3-sankey).
@@ -711,7 +730,7 @@ LineChart::new(data)
 | `BarChart` | A highlight band the width of a bar slides to the hovered bar, and the other bars fade behind it. |
 | `PieChart` | The hovered slice lifts out of the ring and the others fade; the tooltip shows the value and its share, via `tooltip_value` if one is set. |
 | `RadarChart` | A dot per series glides along the polygon to the hovered spoke. |
-| `CandlestickChart` | A highlight band slides to the hovered candle; the tooltip lists open, high, low and close. |
+| `CandlestickChart` | A band highlights the hovered candle. The tooltip lists open, high, low and close followed by available line values. |
 | `SankeyChart` | The links of the hovered node keep their color while the rest fade; the tooltip shows the node's name and throughput, via `tooltip_name` / `tooltip_value` if set. |
 
 The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `AreaChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
