@@ -453,6 +453,7 @@ enum ChartCard {
     AreaGradient,
     AreaInProgress,
     Candlestick,
+    CandlestickAverages,
     CandlestickNarrow,
     CandlestickWide,
     CandlestickTickMargin,
@@ -1284,6 +1285,33 @@ impl ChartCard {
             }
             // Forty sessions do not fit forty labels, so every card thins them.
             Self::Candlestick => self.candlestick(data, "Daily", 0.8, 5, "candlestick-chart"),
+            Self::CandlestickAverages => {
+                let prices = &data.stock_prices;
+                let average = |i: usize, sessions: usize| {
+                    let end = i + 1;
+                    let start = end.checked_sub(sessions)?;
+                    let sum = prices[start..end].iter().map(|d| d.close).sum::<f64>();
+                    Some(sum / sessions as f64)
+                };
+                Card::new("ACME Daily", "Moving averages of closing prices")
+                    .legend(accent, "SMA 5")
+                    .legend(deep, "SMA 20")
+                    .chart(
+                        CandlestickChart::new(prices.iter().cloned().enumerate())
+                            .x(|(_, d)| d.date.clone())
+                            .open(|(_, d)| d.open)
+                            .high(|(_, d)| d.high)
+                            .low(|(_, d)| d.low)
+                            .close(|(_, d)| d.close)
+                            .line("SMA 5", accent, |(i, _)| average(*i, 5))
+                            .line("SMA 20", deep, |(i, _)| average(*i, 20))
+                            .tick_margin(5)
+                            .tooltip_value(|_, _, value| format!("${value:.2}").into())
+                            .id("candlestick-chart-averages"),
+                    )
+                    .headline(format!("{} sessions", prices.len()))
+                    .note("The averages start on sessions 5 and 20")
+            }
             Self::CandlestickNarrow => {
                 self.candlestick(data, "Narrow bodies", 0.5, 5, "candlestick-chart-narrow")
             }
@@ -1627,6 +1655,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ChartSection::after_rule([Area, AreaLinear, AreaGradient, AreaInProgress]),
         ChartSection::after_rule([
             Candlestick,
+            CandlestickAverages,
             CandlestickNarrow,
             CandlestickWide,
             CandlestickTickMargin,

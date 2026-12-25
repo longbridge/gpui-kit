@@ -615,7 +615,7 @@ CandlestickChart::new(quotes)
     .line("Upper", cx.theme().chart_2, |d| d.upper)
 ```
 
-Lines pass through the candle centers and reveal with the candles. The price scale expands to fit all the lines. A `None`, `NaN` or infinite value breaks just that line.
+Lines pass through the candle centers and reveal with the candles. The price scale expands to fit all the lines. A `None`, `NaN` or infinite value breaks just that line. An isolated price still affects the scale and appears in the tooltip, but draws no segment.
 
 The tooltip lists available lines after open, high, low and close, with the name and color passed to `line`. Formatter indices start at 4 in the order added. Even when the average is missing, the index for `upper` stays at 5.
 

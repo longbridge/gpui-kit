@@ -255,6 +255,8 @@ where
     /// Call once per line. Each finite price extends the shared scale as
     /// needed and appears under `name` in the tooltip. Return `None` before
     /// a series starts or to leave a gap. Non-finite values also leave gaps.
+    /// An isolated price still affects the scale and tooltip, but has no
+    /// adjacent price to draw a segment to.
     pub fn line(
         mut self,
         name: impl Into<SharedString>,
@@ -587,6 +589,7 @@ where
                                 .y(|p| Some(p.y))
                                 .curve(Curve::Linear)
                                 .stroke(line.color)
+                                .stroke_width(2.)
                                 .paint_cached(&bounds, caches.slot(slot), window);
                             slot += 1;
                         });
@@ -759,6 +762,9 @@ mod tests {
         assert_eq!(y.tick(&70.), Some(130.));
         assert_eq!(chart.lines[0].values[2], None);
         assert_eq!(chart.lines[1].values[0], None);
+        chart.lines[0].segments(&[Some(5.), Some(15.), Some(25.)], &y, |_| {
+            panic!("an isolated price has no segment")
+        });
     }
 
     #[gpui::test]
@@ -769,13 +775,13 @@ mod tests {
         let seen = rows.clone();
         let chart = chart(Rc::new(Cell::new(0)))
             .line("First", gpui::red(), |_| None)
-            .line("Second", gpui::blue(), |_| Some(42.))
+            .line("Second", gpui::blue(), |i| (*i == 0).then_some(42.))
             .tooltip_value(move |_, ix, value| {
                 seen.borrow_mut().push((ix, value));
                 value.to_string().into()
             });
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.)));
-        let cursor = point(px(50.), px(20.));
+        let cursor = point(px(5.), px(20.));
         cx.update(|window, cx| {
             let state = chart.tooltip_state(cursor, bounds, cx).unwrap();
             chart.tooltip(&state, cursor, bounds, window, cx).unwrap();
