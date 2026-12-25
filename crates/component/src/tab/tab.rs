@@ -1146,7 +1146,7 @@ impl RenderOnce for Tab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::tab::TabBar;
     use gpui::{Context, Corners, Render, ScaledPixels, TestAppContext, VisualTestContext};
@@ -1359,7 +1359,7 @@ mod tests {
     /// GPUI Fast paints the content of a rounded clip, such as the Segmented
     /// bar, into a clip group of its own, whose quads
     /// `Window::painted_quads` does not list.
-    fn painted_quads(window: &Window) -> Vec<gpui::Quad> {
+    pub(in crate::tab) fn painted_quads(window: &Window) -> Vec<gpui::Quad> {
         #[cfg(feature = "gpui-fast")]
         {
             fn collect(scene: &gpui::Scene, quads: &mut Vec<gpui::Quad>) {
