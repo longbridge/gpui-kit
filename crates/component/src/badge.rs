@@ -59,9 +59,10 @@ impl Badge {
         self
     }
 
-    /// Set to use [`BadgeVariant::Number`] to show a count.
+    /// Sets the count on a number badge. A zero count hides it.
     ///
-    /// If count is 0, the badge will be hidden.
+    /// A [dot](Self::dot) or [icon](Self::icon) stays visible regardless
+    /// of the count or the order of the calls.
     pub fn count(mut self, count: usize) -> Self {
         self.count = count;
         self
@@ -277,6 +278,34 @@ mod tests {
                     );
                 }
             });
+        }
+    }
+
+    #[test]
+    fn a_count_leaves_a_dot_or_icon_in_place() {
+        for count in [0, 1] {
+            assert!(matches!(
+                Badge::new().dot().count(count).variant,
+                BadgeVariant::Dot
+            ));
+            assert!(matches!(
+                Badge::new().count(count).dot().variant,
+                BadgeVariant::Dot
+            ));
+            assert!(
+                Badge::new()
+                    .icon(crate::IconName::Check)
+                    .count(count)
+                    .variant
+                    .is_icon()
+            );
+            assert!(
+                Badge::new()
+                    .count(count)
+                    .icon(crate::IconName::Check)
+                    .variant
+                    .is_icon()
+            );
         }
     }
 
