@@ -5762,7 +5762,7 @@ fn placeholder_line_runs<'a>(
 }
 
 /// Shape a line of the placeholder, which ends in an ellipsis when it is wider
-/// than `width`.
+/// than `width`. If only the ellipsis would be left, the line is cut instead.
 fn shape_placeholder_line(
     line: SharedString,
     width: Pixels,
@@ -5781,6 +5781,11 @@ fn shape_placeholder_line(
     let (line, runs) = text_system
         .line_wrapper(window.text_style().font(), font_size)
         .truncate_line(line, width, "…", runs, TruncateFrom::End);
+    // The wrapper drops punctuation before the ellipsis, which can be all of a
+    // pattern such as `(___) ___-____`.
+    if line == "…" {
+        return shaped_line;
+    }
     text_system.shape_line(line, font_size, &runs, None)
 }
 
