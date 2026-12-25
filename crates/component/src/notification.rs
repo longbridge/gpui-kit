@@ -31,6 +31,7 @@ const NOTIFICATION_TRANSITION_DURATION: Duration = Duration::from_millis(400);
 const NOTIFICATION_EXIT_DURATION: Duration = Duration::from_millis(200);
 const NOTIFICATION_TRANSITION_OFFSET: Pixels = px(96.);
 const DEFAULT_NOTIFICATION_WIDTH: Pixels = px(382.);
+const DEFAULT_NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(5);
 const NOTIFICATION_ADVANCE_INTERVAL: Duration = Duration::from_millis(50);
 struct DismissRequest;
 
@@ -125,7 +126,7 @@ pub struct Notification {
     placement: Option<Anchor>,
     delivery: Option<NotificationDelivery>,
     autohide: bool,
-    autohide_after: Duration,
+    timeout: Duration,
     closable: bool,
     action_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button>>,
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
@@ -187,7 +188,7 @@ impl Notification {
             placement: None,
             delivery: None,
             autohide: true,
-            autohide_after: Duration::from_secs(5),
+            timeout: DEFAULT_NOTIFICATION_TIMEOUT,
             closable: true,
             action_builder: None,
             content_builder: None,
@@ -328,19 +329,22 @@ impl Notification {
         self.delivery(NotificationDelivery::InAppAndSystem)
     }
 
-    /// Set the auto hide of the notification, default is true.
+    /// Enable or disable auto-hide without changing the duration. Enabled by default.
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide = autohide;
         self
     }
 
-    /// Sets the countdown before an in-app toast with auto-hide enabled starts closing.
+    /// Set how long the in-app toast stays open (five seconds by default).
     ///
-    /// Defaults to five seconds and pauses on hover or focus. Calling this
-    /// before or after [`autohide(false)`](Self::autohide) or [`action`](Self::action)
-    /// leaves the toast persistent. System notifications follow the OS settings.
-    pub fn autohide_after(mut self, duration: Duration) -> Self {
-        self.autohide_after = duration;
+    /// `Some(duration)` enables auto-hide. `None` keeps the toast open until
+    /// dismissed and resets the duration to five seconds for a later
+    /// [`autohide(true)`](Self::autohide). The last call to `timeout`,
+    /// [`autohide`](Self::autohide) or [`action`](Self::action) wins.
+    /// System notifications follow the OS settings.
+    pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.autohide = timeout.is_some();
+        self.timeout = timeout.unwrap_or(DEFAULT_NOTIFICATION_TIMEOUT);
         self
     }
 
@@ -375,7 +379,8 @@ impl Notification {
 
     /// Set the action button of the notification.
     ///
-    /// When an action is set, the notification will not autohide.
+    /// Adding an action turns off auto-hide. A later [`timeout`](Self::timeout)
+    /// with a duration or [`autohide(true)`](Self::autohide) turns it back on.
     pub fn action<F>(mut self, action: F) -> Self
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button + 'static,
@@ -896,8 +901,7 @@ impl NotificationList {
         }
 
         let id = notification.id.clone();
-        let autohide = notification.autohide;
-        let timeout = autohide.then_some(notification.autohide_after);
+        let timeout = notification.autohide.then_some(notification.timeout);
         let window_id = window.window_handle().window_id();
 
         let notification = cx.new(|_| notification);
@@ -922,7 +926,7 @@ impl NotificationList {
                 },
             ),
         );
-        if autohide {
+        if timeout.is_some() {
             self.autohide_ids.insert(id.clone());
         } else {
             self.autohide_ids.remove(&id);
@@ -1400,23 +1404,35 @@ mod tests {
     }
 
     #[test]
-    fn setting_a_duration_leaves_the_autohide_policy_alone() {
+    fn the_last_timeout_autohide_or_action_call_decides_when_to_close() {
         let delay = Duration::from_secs(2);
-        assert_eq!(Notification::new().autohide_after, Duration::from_secs(5));
+        let timed = || Notification::new().timeout(Some(delay));
+        let action = |note: Notification| note.action(|_, _, _| Button::new("undo"));
+
         for note in [
-            Notification::new().autohide(false).autohide_after(delay),
-            Notification::new().autohide_after(delay).autohide(false),
-            Notification::new()
-                .action(|_, _, _| Button::new("undo"))
-                .autohide_after(delay),
-            Notification::new()
-                .autohide_after(delay)
-                .action(|_, _, _| Button::new("undo")),
+            timed(),
+            action(Notification::new()).timeout(Some(delay)),
+            Notification::new().autohide(false).timeout(Some(delay)),
+            action(timed()).autohide(true),
+            timed().autohide(false).autohide(true),
+        ] {
+            assert!(note.autohide);
+            assert_eq!(note.timeout, delay);
+        }
+        for note in [
+            Notification::new().timeout(None),
+            action(timed()),
+            timed().autohide(false),
         ] {
             assert!(!note.autohide);
-            let enabled = note.autohide(true);
-            assert!(enabled.autohide);
-            assert_eq!(enabled.autohide_after, delay);
+        }
+        for note in [
+            Notification::new(),
+            Notification::new().timeout(None).autohide(true),
+            timed().timeout(None).autohide(true),
+        ] {
+            assert!(note.autohide);
+            assert_eq!(note.timeout, Duration::from_secs(5));
         }
     }
 
@@ -1429,12 +1445,9 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         let list = root.read_with(cx, |root, _| root.list.clone());
-        let sticky = Notification::info("Keep")
-            .id::<BarKind>()
-            .autohide(false)
-            .autohide_after(Duration::from_millis(100));
+        let sticky = Notification::info("Keep").id::<BarKind>().timeout(None);
         let keep = sticky.id.clone();
-        let warning = Notification::warning("Sync paused").autohide_after(Duration::from_secs(8));
+        let warning = Notification::warning("Sync paused").timeout(Some(Duration::from_secs(8)));
         let long = warning.id.clone();
         list.update_in(cx, |list, window, cx| {
             list.push(sticky, window, cx);
@@ -1442,7 +1455,8 @@ mod tests {
             list.push(
                 Notification::info("Saved")
                     .id::<FooKind>()
-                    .autohide_after(Duration::from_secs(1)),
+                    .autohide(false)
+                    .timeout(Some(Duration::from_secs(1))),
                 window,
                 cx,
             );

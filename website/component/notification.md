@@ -91,14 +91,17 @@ should disable auto-hide or use system delivery.
 
 ### Set a timeout for one notification
 
-Use `autohide_after` to shorten a confirmation or give a warning more time. The default is five seconds. Hover and focus pause the countdown.
+Use `timeout(Some(duration))` to close an in-app toast after a delay, or `timeout(None)` to keep it open until dismissed. The default is five seconds. The operating system controls how long system notifications stay visible.
 
-Calling `autohide(false)` or `action(..)` keeps the toast open in either order with `autohide_after`. To use the duration, call `autohide(true)` last. The operating system controls how long system notifications stay visible.
+When you combine `timeout`, `autohide` and `action`, the last call decides whether the toast closes automatically.
 
 ```rust
 let saved = Notification::success("Saved")
-    .autohide_after(std::time::Duration::from_secs(2));
+    .timeout(Some(std::time::Duration::from_secs(2)));
 window.push_notification(saved, cx);
+
+let warning = Notification::warning("Sync paused").timeout(None);
+window.push_notification(warning, cx);
 ```
 
 ### Placement
@@ -124,13 +127,15 @@ Supported values are `Anchor::TopLeft`, `Anchor::TopCenter`,
 
 ### With Action Button
 
+Adding an action turns off auto-hide.
+
 ```rust
 Notification::new()
     .title("Connection Lost")
     .message("Unable to connect to server.")
     .with_type(NotificationType::Error)
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("retry")
             .primary()
             .label("Retry")
@@ -302,7 +307,7 @@ window.push_notification(
 Notification::warning("System maintenance will begin in 30 minutes.")
     .title("Scheduled Maintenance")
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("details")
             .link()
             .label("View Details")
@@ -346,7 +351,7 @@ Notification::new()
     .title("Unsaved Changes")
     .message("You have unsaved changes. Save before leaving?")
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("save")
             .primary()
             .label("Save")
