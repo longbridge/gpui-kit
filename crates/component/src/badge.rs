@@ -63,6 +63,7 @@ impl Badge {
     ///
     /// If count is 0, the badge will be hidden.
     pub fn count(mut self, count: usize) -> Self {
+        self.variant = BadgeVariant::Number;
         self.count = count;
         self
     }
@@ -278,6 +279,19 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn setting_a_count_selects_the_number_variant() {
+        assert!(Badge::new().dot().count(0).variant.is_number());
+        assert!(
+            Badge::new()
+                .icon(crate::IconName::Check)
+                .count(2)
+                .variant
+                .is_number()
+        );
+        assert!(!Badge::new().count(2).dot().variant.is_number());
     }
 
     /// Whatever fill a caller picks, its content stays at WCAG AA.
