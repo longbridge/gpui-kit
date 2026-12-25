@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use gpui::{App, Font, Pixels};
-use ropey::Rope;
+use ropey::{LineType, Rope};
 
 use super::fold_map::FoldMap;
 use super::folding::FoldRange;
@@ -413,12 +413,12 @@ impl DisplayMap {
         let mut byte_delta: isize = 0;
 
         for (range, inserted_len) in edits {
-            let old_start_line = old_text.offset_to_point(range.start.min(old_len)).row;
-            let old_end_line = old_text.offset_to_point(range.end.min(old_len)).row;
+            let old_start_line = old_text.byte_to_line_idx(range.start.min(old_len), LineType::LF);
+            let old_end_line = old_text.byte_to_line_idx(range.end.min(old_len), LineType::LF);
             let new_start = range.start.saturating_add_signed(byte_delta).min(new_len);
             let new_end = (new_start + *inserted_len).min(new_len);
-            let new_start_line = new_text.offset_to_point(new_start).row;
-            let new_end_line = new_text.offset_to_point(new_end).row;
+            let new_start_line = new_text.byte_to_line_idx(new_start, LineType::LF);
+            let new_end_line = new_text.byte_to_line_idx(new_end, LineType::LF);
 
             let old_lines = old_end_line.saturating_sub(old_start_line);
             let new_lines = new_end_line.saturating_sub(new_start_line);
@@ -478,8 +478,8 @@ impl DisplayMap {
         for range in edit_byte_ranges {
             let start = range.start.min(text_len);
             let end = range.end.min(text_len);
-            let start_line = new_text.offset_to_point(start).row;
-            let end_line = new_text.offset_to_point(end).row;
+            let start_line = new_text.byte_to_line_idx(start, LineType::LF);
+            let end_line = new_text.byte_to_line_idx(end, LineType::LF);
 
             if let Some(last_lines) = merged_lines.last_mut()
                 && start_line <= last_lines.end().saturating_add(1)

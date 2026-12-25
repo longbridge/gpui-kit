@@ -9585,6 +9585,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dense_replace_all_keeps_the_fold_between_matches_through_undo(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let side = "x 命中\r\n".repeat(40);
+        let text = format!("before\r\n{side}b {{\r\n  c\r\n}}\r\n{side}after");
+        let expected = text.replace("命中", "a\r\nb");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value(text.as_str(), window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(41, 43)], cx);
+                assert!(state.set_folded(41, true, cx));
+                let at = text.find("after").unwrap();
+                state.set_selected_range(at..at, cx);
+            });
+            window.draw(cx).clear(cx);
+            view.input.update(cx, |state, cx| {
+                let check = |state: &InputBaseState<EditorMode>, value: &str, row: usize| {
+                    assert_eq!(state.text().to_string(), value);
+                    assert_eq!(state.display_map.wrap_row_count(), state.text().lines_len());
+                    assert_eq!(
+                        state.display_map.folded_ranges(),
+                        &[FoldRange::new(row, row + 2)]
+                    );
+                    let at = value.find("after").unwrap();
+                    assert_eq!(state.selected_range(), at..at);
+                };
+                state.set_search_query("命中", false, cx);
+                assert_eq!(state.replace_all_search_matches("a\r\nb", window, cx), 80);
+                assert_eq!(state.last_input_edits.len(), 80);
+                check(state, &expected, 81);
+                state.undo(&Undo, window, cx);
+                check(state, &text, 41);
+                state.redo(&Redo, window, cx);
+                check(state, &expected, 81);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_regex_search_replaces_each_match_once_with_literal_text(cx: &mut TestAppContext) {
         let input_view = InputView::<EditorMode>::new(cx);
         let input = input_view.input;
