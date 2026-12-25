@@ -895,7 +895,11 @@ fn parse_linear_gradient_angle(angle: &str) -> Result<f32> {
     let angle = angle.trim().to_ascii_lowercase();
 
     if let Some(degrees) = angle.strip_suffix("deg") {
-        return Ok(degrees.trim().parse::<f32>()?.rem_euclid(360.));
+        let degrees = degrees.trim().parse::<f32>()?;
+        if !degrees.is_finite() {
+            return Err(anyhow!("Expected a finite gradient angle"));
+        }
+        return Ok(degrees.rem_euclid(360.));
     }
 
     if let Some(direction) = angle.strip_prefix("to ") {
@@ -950,6 +954,9 @@ fn parse_linear_color_stop(stop: &str, default_percentage: f32) -> Result<Linear
         .transpose()?
         .unwrap_or(default_percentage);
 
+    if !percentage.is_finite() {
+        return Err(anyhow!("Expected a finite color stop position"));
+    }
     if stop.ends_with('%') {
         parts.pop();
     }
@@ -1229,6 +1236,19 @@ mod tests {
             Some(crate::red_500().opacity(0.))
         );
         assert_eq!(try_parse_color("red/100").ok(), Some(crate::red_500()));
+    }
+
+    #[test]
+    fn gradients_require_finite_angles_and_stops() {
+        for input in [
+            "linear-gradient(NaNdeg, black, white)",
+            "linear-gradient(1e99deg, black, white)",
+            "linear-gradient(black NaN%, white)",
+            "linear-gradient(black, white inf%)",
+        ] {
+            assert!(try_parse_background(input).is_err(), "{input}");
+        }
+        assert!(try_parse_background("linear-gradient(-45deg, black 10%, white)").is_ok());
     }
 
     #[test]
