@@ -15,6 +15,8 @@ mod auto_close;
 mod base;
 #[path = "base/blink_cursor.rs"]
 pub(crate) mod blink_cursor;
+#[path = "editor/bracket_match.rs"]
+mod bracket_match;
 #[path = "base/change.rs"]
 mod change;
 #[path = "editor/comment.rs"]

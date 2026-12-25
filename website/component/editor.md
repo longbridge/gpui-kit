@@ -78,6 +78,29 @@ opening brackets provide the default indentation. These rules do not reformat
 existing lines or pasted text. Python's language defaults additionally recognize
 a trailing colon; unknown languages use structural brackets only.
 
+While the editor or its context menu has focus in the active window, it outlines
+the bracket at each cursor and its partner, once the text and the cursors rest
+for 50 ms. Until then the outlines move with the text. Between two brackets it
+takes the one after the cursor, or the one before it when that one has no
+partner. Where two cursors read the same characters as parts of different pairs,
+only the pair of the first cursor in the text has an outline. A cursor with a
+selection, a disabled editor and a bracket without a partner have none.
+
+The pairs are the language's `brackets`, and only delimiters in code count. What
+is code comes from `InputHighlighter::syntax_contexts`, which the styled editor
+answers from the tree of its syntax highlighting, or else from the
+syntax-context provider. Without either, delimiters in strings and comments count
+too. A word such as `begin` counts only as a whole word, in any ASCII letter
+case. Pairs can share a closing delimiter, such as `if`/`end` and `do`/`end`. A
+pair with two equal delimiters is not outlined, and a delimiter that closes one
+pair and opens another counts as an opening one. A partner is found with fewer
+than 100,000 bytes between the two, a limit that several cursors divide. A search
+that takes longer than 4 ms outlines nothing.
+
+The outlines are on by default. `.match_brackets(false)` turns them off, and
+`set_match_brackets` changes that at runtime. Neither changes `brackets` or
+automatic closing.
+
 This is the supported subset of Monaco-style language configuration, not a
 loader for Monaco JSON or Tree-sitter `.scm` files. Selection-surrounding and
 custom `onEnterRules` are not part of this interface yet.

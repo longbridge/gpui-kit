@@ -2,8 +2,8 @@
 
 use gpui_kit::base::test_support::texts;
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, InputEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, TestAppContext, Window,
+    App, AppContext, Background, ClipboardItem, Context, Entity, InputEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, TestAppContext, Window,
     WindowHandle,
     component::{
         ActiveTheme as _,
@@ -878,6 +878,89 @@ fn gutter_fold_and_unfold_change_vertical_navigation_without_editing(cx: &mut Te
         assert_eq!(state.read(cx).value(), value);
     })
     .unwrap();
+}
+
+/// Assert that the brackets at `offsets`, and nothing else, have an outline in half
+/// the text color that leaves the middle free.
+fn assert_outlined(state: &Entity<EditorState>, offsets: &[usize], window: &Window, cx: &App) {
+    let color: Background = cx.theme().foreground.opacity(0.5).into();
+    let mut painted = window.painted_quads();
+    painted.retain(|quad| quad.background == color);
+    let mut painted = painted
+        .iter()
+        .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+        .map(|bounds| bounds.map(|value| px(value.0 / window.scale_factor())))
+        .collect::<Vec<_>>();
+    for &offset in offsets {
+        let bracket = state.read(cx).range_to_bounds(&(offset..offset + 1));
+        let bracket = bracket.unwrap();
+        let parts = painted
+            .extract_if(.., |part| bracket.dilate(px(0.5)).contains(&part.center()))
+            .collect::<Vec<_>>();
+        let outline = parts.iter().copied().reduce(|all, part| all.union(&part));
+        let outline = outline.unwrap_or_else(|| panic!("no outline at {offset}"));
+        let is_painted = |at| parts.iter().any(|part| part.contains(&at));
+        assert!(!is_painted(bracket.center()), "filled at {offset}");
+        let sides = outline.inset(px(0.5));
+        for side in [
+            sides.top_center(),
+            sides.right_center(),
+            sides.bottom_center(),
+            sides.left_center(),
+        ] {
+            assert!(is_painted(side), "open at {offset}: {parts:?}");
+        }
+        // An outline is aligned to device pixels.
+        for off in [
+            outline.origin - bracket.origin,
+            outline.bottom_right() - bracket.bottom_right(),
+        ] {
+            let is_near = off.x.abs() <= px(1.) && off.y.abs() <= px(1.);
+            assert!(is_near, "{outline:?} is not around {bracket:?}");
+        }
+    }
+    assert!(
+        painted.is_empty(),
+        "outlined besides {offsets:?}: {painted:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_bracket_at_the_caret_and_its_partner_are_outlined(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "json", r#"{"a": {}, "b": [1]}"#);
+    // The outlines, like a selection, show only in the active window.
+    cx.update_window(handle.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+    })
+    .unwrap();
+    for (keys, brackets) in [
+        (vec![platform_shortcut("cmd-up", "ctrl-home")], vec![0, 18]),
+        (vec!["right"; 2], vec![]),
+        (
+            vec![platform_shortcut("cmd-down", "ctrl-end"), "left", "left"],
+            vec![15, 17],
+        ),
+        (vec!["2"], vec![15, 18]),
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            for key in keys {
+                window.press(key, cx);
+            }
+        })
+        .unwrap();
+        // The outlines wait until the caret rests.
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert_outlined(&state, &brackets, window, cx);
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
