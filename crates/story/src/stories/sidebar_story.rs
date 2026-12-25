@@ -630,7 +630,7 @@ impl Render for SidebarStory {
                                             })
                                             .when(ix == 0, |this| {
                                                 this.suffix(|_, _| {
-                                                    Badge::new().dot().count(1).child(
+                                                    Badge::new().dot().child(
                                                         div()
                                                             .p_0p5()
                                                             .child(Icon::new(IconName::Bell)),
