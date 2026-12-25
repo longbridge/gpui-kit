@@ -5,9 +5,10 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
-    ElementId, Entity, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
-    Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, rems,
+    Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, ParentElement, Pixels, Position, Rems, Render, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Style, StyleRefinement, Styled, Window, canvas,
+    div, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -28,22 +29,129 @@ use crate::{
 struct TabIndicatorBounds {
     container: Bounds<Pixels>,
     tabs: Vec<Bounds<Pixels>>,
-    /// Where the last render placed the indicator: its left edge from the
-    /// first tab's, and its width (zero before the tabs were measured).
+    /// Where the last render placed the indicator, as [`Self::place`] gives it
+    /// (no width before the tabs were measured).
     placed: (Pixels, Pixels),
+    /// The direction the tabs were laid out in.
+    rtl: bool,
 }
 
 impl TabIndicatorBounds {
-    fn new(num_tabs: usize) -> Self {
+    fn new(num_tabs: usize, rtl: bool) -> Self {
         Self {
             container: Bounds::default(),
             tabs: vec![Bounds::default(); num_tabs],
             placed: (px(0.), px(0.)),
+            rtl,
         }
     }
 
-    fn resize(&mut self, num_tabs: usize) {
+    fn resize(&mut self, num_tabs: usize, rtl: bool) {
+        // The other direction places every tab elsewhere, so the indicator
+        // starts anew once they are measured, as on the bar's first frame.
+        if self.rtl != rtl {
+            self.rtl = rtl;
+            self.tabs.clear();
+        }
         self.tabs.resize(num_tabs, Bounds::default());
+    }
+
+    /// Where the tab at `ix` is: its left edge from the start edge of the
+    /// first tab, and its width. The start edge stays in place when tabs are
+    /// added or removed at the end.
+    fn place(&self, ix: usize) -> Option<(Pixels, Pixels)> {
+        let first = self.tabs.first()?;
+        let start = if self.rtl {
+            first.right()
+        } else {
+            first.left()
+        };
+        let tab = self.tabs.get(ix)?;
+        Some((tab.left() - start, tab.size.width))
+    }
+}
+
+/// The parts that place the indicator of a right-to-left bar.
+///
+/// The indicator is painted behind every tab, so it is a child of the tab laid
+/// out first. In a right-to-left bar that is the last tab, which moves away
+/// from the others as tabs are added, while the indicator is placed from the
+/// first tab. Its layout is known by the time the indicator is prepainted, so
+/// the two never disagree for a frame.
+struct RtlIndicatorPart {
+    first_tab: Rc<Cell<Option<LayoutId>>>,
+    /// The indicator and its left edge from the start edge of the first tab,
+    /// or nothing for the part that fills the first tab.
+    indicator: Option<(AnyElement, Pixels)>,
+}
+
+impl Element for RtlIndicatorPart {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Style::default()
+        };
+        let indicator = self
+            .indicator
+            .as_mut()
+            .map(|(indicator, _)| indicator.request_layout(window, cx));
+        let layout_id = window.request_layout(style, indicator, cx);
+        if self.indicator.is_none() {
+            self.first_tab.set(Some(layout_id));
+        }
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(((indicator, left), first_tab)) =
+            self.indicator.as_mut().zip(self.first_tab.get())
+        {
+            let left = window.layout_bounds(first_tab).right() + *left;
+            window.with_element_offset(point(left - bounds.left(), px(0.)), |window| {
+                indicator.prepaint(window, cx);
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some((indicator, _)) = &mut self.indicator {
+            indicator.paint(window, cx);
+        }
     }
 }
 
@@ -345,17 +453,18 @@ impl TabBar {
 
     /// Render the sliding indicator element for animated tab switching.
     ///
-    /// Returns the indicator element together with the current animation
-    /// `epoch`, which increments on every tab switch. Tabs key their own
-    /// transitions (e.g. text color fade) on this epoch so they restart in sync
-    /// with the indicator slide.
+    /// Returns the indicator element, its left edge from the start edge of the
+    /// first tab (which the caller applies), and the current animation `epoch`,
+    /// which increments on every tab switch. Tabs key their own transitions
+    /// (e.g. text color fade) on this epoch so they restart in sync with the
+    /// indicator slide.
     fn render_indicator(
         &self,
         bounds_rc: &Option<Rc<RefCell<TabIndicatorBounds>>>,
         corners: &StyleRefinement,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<(AnyElement, u64)> {
+    ) -> Option<(gpui::Div, Pixels, u64)> {
         let has_indicator = matches!(
             self.variant,
             TabVariant::Segmented | TabVariant::Pill | TabVariant::Underline
@@ -419,7 +528,6 @@ impl TabBar {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(left)
             .w(width)
             .map(|el| match variant {
                 TabVariant::Segmented => el.flex().items_center().child(
@@ -450,7 +558,7 @@ impl TabBar {
                 _ => el,
             });
 
-        Some((indicator.into_any_element(), epoch))
+        Some((indicator, left, epoch))
     }
 
     /// Update animation parameters based on current and previous selection.
@@ -478,18 +586,10 @@ impl TabBar {
             return;
         }
 
-        // The indicator is nested in the first tab wrapper, so its position is
-        // relative to that wrapper rather than the scroll container.
-        let first_tab_origin = bounds
-            .tabs
-            .first()
-            .map(|tab| tab.origin.x)
-            .unwrap_or(container.origin.x);
+        let place = bounds.place(selected_ix);
 
         if prev_ix != selected_ix {
-            if let Some(to_b) = bounds.tabs.get(selected_ix) {
-                let left = to_b.origin.x - first_tab_origin;
-                let width = to_b.size.width;
+            if let Some((left, width)) = place {
                 // Only a switch away from a tab that still exists restarts the
                 // tabs' own epoch-keyed transitions.
                 let epoch = anim_params.read(cx).2;
@@ -504,9 +604,7 @@ impl TabBar {
             return;
         }
 
-        if let Some(to_b) = bounds.tabs.get(selected_ix) {
-            let left = to_b.origin.x - first_tab_origin;
-            let width = to_b.size.width;
+        if let Some((left, width)) = place {
             let (to_left, to_width, epoch) = *anim_params.read(cx);
 
             if left != to_left || width != to_width {
@@ -604,11 +702,11 @@ impl RenderOnce for TabBar {
         let bounds_rc = if has_indicator && num_tabs > 0 {
             let rc: Rc<RefCell<TabIndicatorBounds>> = window
                 .use_keyed_state(format!("{}-tab-bounds", self.id), cx, |_, _| {
-                    Rc::new(RefCell::new(TabIndicatorBounds::new(num_tabs)))
+                    Rc::new(RefCell::new(TabIndicatorBounds::new(num_tabs, rtl)))
                 })
                 .read(cx)
                 .clone();
-            rc.borrow_mut().resize(num_tabs);
+            rc.borrow_mut().resize(num_tabs, rtl);
             Some(rc)
         } else {
             None
@@ -703,9 +801,27 @@ impl RenderOnce for TabBar {
             .map(Tab::caller_corners)
             .unwrap_or_default();
         let indicator = self.render_indicator(&bounds_rc, &selected_corners, window, cx);
-        let indicator_epoch = indicator.as_ref().map(|(_, epoch)| *epoch).unwrap_or(0);
-        let mut indicator_element = indicator.map(|(el, _)| el);
+        let indicator_epoch = indicator.as_ref().map(|(_, _, epoch)| *epoch).unwrap_or(0);
+        let first_tab = Rc::new(Cell::new(None));
+        let mut indicator_element = indicator.map(|(el, left, _)| {
+            if rtl {
+                RtlIndicatorPart {
+                    first_tab: first_tab.clone(),
+                    indicator: Some((el.left_0().into_any_element(), left)),
+                }
+                .into_any_element()
+            } else {
+                el.left(left).into_any_element()
+            }
+        });
         let indicator_ready = indicator_element.is_some();
+        // The indexes of the tabs at the left and right ends, which are laid
+        // out, prepainted and painted first and last.
+        let (left_ix, right_ix) = if rtl {
+            (num_tabs.saturating_sub(1), 0)
+        } else {
+            (0, num_tabs.saturating_sub(1))
+        };
 
         let view = window.current_view();
         let mut item_metas: Vec<(
@@ -841,10 +957,10 @@ impl RenderOnce for TabBar {
             };
             let rendered = if let Some(ref rc) = bounds_rc {
                 let rc = rc.clone();
-                let selected = selected_index == Some(ix);
                 // `tabs-inner` is tracked by `ScrollHandle`, which indexes its
-                // direct children. Keep the indicator inside the first tab so
-                // only logical tabs occupy those indices.
+                // direct children. Keep the indicator inside the tab painted
+                // first so only logical tabs occupy those indices, and every
+                // tab is painted over it.
                 div()
                     .flex_shrink_0()
                     .map(|mut this| {
@@ -863,22 +979,27 @@ impl RenderOnce for TabBar {
                         // changed may not render again. When the selected tab
                         // is measured elsewhere than its indicator (on the
                         // bar's first frame above all), render the view again
-                        // on the next frame. Not while the bar has no width:
-                        // render leaves the indicator where it was then.
-                        if selected && measured.container.size.width > px(0.) {
-                            let first = measured
-                                .tabs
-                                .first()
-                                .map_or(bounds.origin.x, |tab| tab.origin.x);
-                            if (bounds.origin.x - first, bounds.size.width) != measured.placed {
+                        // on the next frame. The tab at the right end is the
+                        // last one this frame measures. Not while the bar has
+                        // no width: render leaves the indicator where it was
+                        // then.
+                        if ix == right_ix && measured.container.size.width > px(0.) {
+                            let place = selected_index.and_then(|ix| measured.place(ix));
+                            if place.is_some_and(|place| place != measured.placed) {
                                 window.on_next_frame(move |_, cx| cx.notify(view));
                             }
                         }
                     })
                     .relative()
-                    .when(ix == 0, |this| {
+                    .when(ix == left_ix, |this| {
                         this.when_some(indicator_element.take(), |this, indicator| {
                             this.child(indicator)
+                        })
+                    })
+                    .when(rtl && indicator_ready && ix == 0, |this| {
+                        this.child(RtlIndicatorPart {
+                            first_tab: first_tab.clone(),
+                            indicator: None,
                         })
                     })
                     .child(tab)
@@ -3055,5 +3176,262 @@ mod tests {
         let tab = cx.debug_bounds("wide-reveal-tab").unwrap();
         assert_eq!(tab.right(), bar.right(), "the tab start edge");
         assert_eq!(scroll_handle.offset().x, -scroll_handle.max_offset().x);
+    }
+
+    /// A right-to-left bar whose tabs have the given widths, the one at
+    /// `selected` selected. A colored box fills each tab in place of a label.
+    struct RtlIndicatorHarness {
+        variant: TabVariant,
+        widths: Vec<f32>,
+        selected: usize,
+        menu: bool,
+        /// The width of the box the bar, 400 wide, is centered in.
+        width: Pixels,
+    }
+
+    /// The color of the box in the tab at `ix`.
+    fn tab_content_color(ix: usize) -> gpui::Hsla {
+        gpui::hsla(ix as f32 / 10., 1., 0.5, 1.)
+    }
+
+    impl Render for RtlIndicatorHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(self.width).flex().justify_center().child(
+                div().flex_shrink_0().w(px(400.)).child(
+                    TabBar::new("rtl-indicator-tabs")
+                        .w_full()
+                        .with_variant(self.variant)
+                        .menu(self.menu)
+                        .selected_index(self.selected)
+                        .children(self.widths.iter().enumerate().map(|(ix, width)| {
+                            Tab::new()
+                                .w(px(*width))
+                                .debug_selector(move || format!("rtl-indicator-tab-{ix}"))
+                                .child(div().size(px(10.)).bg(tab_content_color(ix)))
+                        })),
+                ),
+            )
+        }
+    }
+
+    fn rtl_indicator_harness(
+        cx: &mut TestAppContext,
+        variant: TabVariant,
+        widths: [f32; 3],
+        selected: usize,
+        menu: bool,
+    ) -> (Entity<RtlIndicatorHarness>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            crate::theme::init(cx);
+            LayoutDirection::Rtl.set_global(cx);
+        });
+        let (view, cx) = cx.add_window_view(move |_, _| RtlIndicatorHarness {
+            variant,
+            widths: widths.to_vec(),
+            selected,
+            menu,
+            width: px(400.),
+        });
+        draw(cx);
+        settle(cx);
+        (view, cx)
+    }
+
+    /// Draws until the indicator has stopped.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..120 {
+            next_frame(cx);
+        }
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    }
+
+    /// The left edge and width of the underline the frame drawn last painted.
+    fn painted_underline(cx: &mut gpui::VisualTestContext) -> (f32, f32) {
+        let indicators = painted_indicators(cx);
+        assert_eq!(indicators.len(), 1, "{indicators:?}");
+        let bounds = indicators[0];
+        (bounds.left().as_f32(), bounds.size.width.as_f32())
+    }
+
+    fn rtl_indicator_tab(cx: &mut gpui::VisualTestContext, ix: usize) -> (f32, f32) {
+        let tab = cx
+            .debug_bounds(Box::leak(
+                format!("rtl-indicator-tab-{ix}").into_boxed_str(),
+            ))
+            .unwrap();
+        (tab.left().as_f32(), tab.size.width.as_f32())
+    }
+
+    #[track_caller]
+    fn assert_near(actual: (f32, f32), expected: (f32, f32), context: &str) {
+        assert!(
+            (actual.0 - expected.0).abs() <= 1. && (actual.1 - expected.1).abs() <= 1.,
+            "{context}: the indicator is at {actual:?}, not {expected:?}"
+        );
+    }
+
+    /// The indicator is painted behind the content of every tab, whichever
+    /// one is selected. An underline lies below the content, so its order says
+    /// nothing.
+    #[gpui::test]
+    fn an_rtl_indicator_is_painted_behind_the_tabs(cx: &mut TestAppContext) {
+        for variant in [TabVariant::Pill, TabVariant::Segmented] {
+            for selected in 0..3 {
+                let (_, cx) = rtl_indicator_harness(cx, variant, [60., 80., 100.], selected, false);
+                let tab = rtl_indicator_tab(cx, selected);
+                cx.update(|window, cx| {
+                    let fill: Background = match variant {
+                        TabVariant::Segmented => cx.theme().tokens.background.into(),
+                        _ => cx.theme().tokens.primary.into(),
+                    };
+                    let scale = window.scale_factor();
+                    // In the order they are painted.
+                    let quads = crate::tab::tab::tests::painted_quads(window);
+                    let indicator = quads.iter().position(|quad| {
+                        quad.background == fill
+                            && (quad.bounds.left().0 / scale - tab.0).abs() <= 1.
+                            && (quad.bounds.size.width.0 / scale - tab.1).abs() <= 1.
+                    });
+                    let content = quads
+                        .iter()
+                        .position(|quad| quad.background == tab_content_color(selected).into());
+                    assert!(indicator.is_some(), "{variant:?} {selected}: no indicator");
+                    assert!(indicator < content, "{variant:?} {selected}");
+                });
+            }
+        }
+    }
+
+    /// Tabs added and removed at the end leave the indicator on its tab in
+    /// every frame, whether the others stay in place or move.
+    #[gpui::test]
+    fn an_rtl_indicator_stays_on_its_tab_as_the_end_changes(cx: &mut TestAppContext) {
+        // With room to spare, overflowing, and with the menu at the end.
+        for (width, menu) in [(50., false), (130., false), (50., true), (130., true)] {
+            for selected in 0..3 {
+                let widths = [width, width + 10., width + 20.];
+                let (view, cx) =
+                    rtl_indicator_harness(cx, TabVariant::Underline, widths, selected, menu);
+                for add in [true, false] {
+                    view.update(cx, |view, cx| {
+                        if add {
+                            view.widths.push(width + 30.);
+                        } else {
+                            view.widths.pop();
+                        }
+                        cx.notify();
+                    });
+                    draw(cx);
+                    for frame in 0..30 {
+                        let tab = rtl_indicator_tab(cx, selected);
+                        let context =
+                            format!("{width} {menu} {selected}, add {add}, frame {frame}");
+                        // A tab pushed out of the bar takes the indicator along.
+                        if tab.0 < 400. {
+                            assert_near(painted_underline(cx), tab, &context);
+                        } else {
+                            assert!(painted_indicators(cx).is_empty(), "{context}");
+                        }
+                        next_frame(cx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selecting another tab slides the indicator there from where it was,
+    /// also when tabs are added or removed in the same frame.
+    #[gpui::test]
+    fn an_rtl_indicator_slides_from_where_it_was(cx: &mut TestAppContext) {
+        type Change = fn(&mut RtlIndicatorHarness);
+        let changes: [(&str, usize, Change); 5] = [
+            ("select toward the end", 0, |view| view.selected = 2),
+            ("select toward the start", 2, |view| view.selected = 0),
+            ("add a tab and select another", 0, |view| {
+                view.widths.push(90.);
+                view.selected = 1;
+            }),
+            ("remove the selected last tab", 2, |view| {
+                view.widths.pop();
+                view.selected = 1;
+            }),
+            // The tab selected before stays selected.
+            ("remove the first tab", 2, |view| {
+                view.widths.remove(0);
+                view.selected = 1;
+            }),
+        ];
+        for (name, selected, change) in changes {
+            let (view, cx) =
+                rtl_indicator_harness(cx, TabVariant::Underline, [50., 60., 80.], selected, false);
+            let from = painted_underline(cx);
+            assert_near(from, rtl_indicator_tab(cx, selected), name);
+
+            view.update(cx, |view, cx| {
+                change(view);
+                cx.notify();
+            });
+            draw(cx);
+            assert_near(painted_underline(cx), from, name);
+
+            let to = {
+                let selected = view.read_with(cx, |view, _| view.selected);
+                rtl_indicator_tab(cx, selected)
+            };
+            let mut last = from;
+            for _ in 0..120 {
+                next_frame(cx);
+                let next = painted_underline(cx);
+                assert!(
+                    (next.0 - to.0).abs() <= (last.0 - to.0).abs() + 1.,
+                    "{name}: moved from {last:?} to {next:?}, away from {to:?}"
+                );
+                last = next;
+            }
+            assert_near(last, to, name);
+        }
+    }
+
+    /// Changing the direction puts the indicator on its tab at once.
+    #[gpui::test]
+    fn an_indicator_follows_a_change_of_direction(cx: &mut TestAppContext) {
+        for selected in 0..3 {
+            let (view, cx) =
+                rtl_indicator_harness(cx, TabVariant::Underline, [50., 60., 80.], selected, false);
+            for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+                view.update(cx, |_, cx| {
+                    direction.set_global(cx);
+                    cx.notify();
+                });
+                draw(cx);
+                for frame in 0..30 {
+                    next_frame(cx);
+                    let tab = rtl_indicator_tab(cx, selected);
+                    let context = format!("{selected} {direction:?}, frame {frame}");
+                    assert_near(painted_underline(cx), tab, &context);
+                }
+            }
+        }
+    }
+
+    /// A bar that starts between two device pixels keeps the indicator on the
+    /// pixels of its tab.
+    #[gpui::test]
+    fn an_rtl_indicator_shares_the_pixels_of_its_tab(cx: &mut TestAppContext) {
+        for selected in 0..3 {
+            let (view, cx) = rtl_indicator_harness(
+                cx,
+                TabVariant::Underline,
+                [100., 100., 100.],
+                selected,
+                false,
+            );
+            view.update(cx, |view, cx| {
+                view.width = px(400.5);
+                cx.notify();
+            });
+            settle(cx);
+            assert_eq!(painted_underline(cx), rtl_indicator_tab(cx, selected));
+        }
     }
 }
