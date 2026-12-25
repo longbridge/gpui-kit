@@ -122,6 +122,14 @@ pub(crate) mod sealed {
         {
         }
 
+        /// The caret was placed somewhere, so what is selected from there is not
+        /// the word that a search for its matches selected.
+        fn forget_selected_words(_state: &mut InputBaseState<Self>)
+        where
+            Self: InputModeKind,
+        {
+        }
+
         /// Asks for the uses of the name at the caret when it changed.
         fn sync_document_highlights(
             _state: &mut InputBaseState<Self>,
@@ -599,6 +607,9 @@ pub struct EditorExtras {
     /// The snippets being filled in, each inside a stop of the one before it.
     pub(crate) snippets: Vec<ActiveSnippet>,
     pub(crate) hover_definition: HoverDefinition,
+    /// The words that `SelectNextOccurrence` selected at the carets and their
+    /// matches. While these are the selections, it matches whole words.
+    pub(crate) selected_words: Vec<std::ops::Range<usize>>,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
 
@@ -620,6 +631,7 @@ impl Default for EditorExtras {
             rename: None,
             snippets: Vec::new(),
             hover_definition: HoverDefinition::default(),
+            selected_words: Vec::new(),
             context_menu_task: Task::ready(Ok(())),
         }
     }

@@ -115,6 +115,8 @@ actions!(
         CopyLineDown,
         AddCursorAbove,
         AddCursorBelow,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
         SelectAll,
         SelectToStartOfLine,
         SelectToEndOfLine,
@@ -4629,7 +4631,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// The range is clipped to the text and expanded to character
     /// boundaries, like [`Self::set_selected_range`]. A range already
-    /// covered by a selection adds nothing. Overlapping selections are merged.
+    /// covered by a selection adds nothing. Overlapping selections are merged,
+    /// while two that only touch stay apart.
     /// On a single-line input there is no second cursor to add, so the call
     /// replaces the selection instead.
     /// The view scrolls to the new selection.
@@ -15080,7 +15083,7 @@ mod tests {
             view.input.update(cx, |state, cx| {
                 // Cover partial overlaps, a containing range, and a bridge
                 // between two previously disjoint selections.
-                for additions in [vec![2..5], vec![0..5], vec![4..5, 2..4]] {
+                for additions in [vec![2..5], vec![0..5], vec![3..5, 2..4]] {
                     state.set_value("abcdef", window, cx);
                     state.set_selected_range(0..3, cx);
                     let active_id = state.active_selection().id;

@@ -522,6 +522,31 @@ div()
     .child(Editor::new(&this.editor))
 ```
 
+## 选中相同的内容
+
+`SelectNextOccurrence` 先选中光标处的词，之后每次把下一处相同的内容加为新的选区，到末尾后从头继续。`SelectAllOccurrences` 一次选中所有相同的内容。随后的输入会同时修改全部选区，按 Escape 回到最初的选区。
+
+匹配区分大小写。从光标开始时只匹配整个词，自己选中的文本则在任何位置都匹配。折叠区域里的匹配会让它展开。两个 action 在只读编辑器里同样可用，也不会改变搜索面板的查找内容。
+
+这些 action **没有默认快捷键**。可以只为编辑器绑定，也可以从菜单派发给当前聚焦的编辑器：
+
+```rust
+use gpui_kit::component::input::{SelectAllOccurrences, SelectNextOccurrence};
+
+const EDITOR: Option<&str> = Some("Input && mode == editor");
+
+cx.bind_keys([
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-d", SelectNextOccurrence, EDITOR),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-shift-l", SelectAllOccurrences, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-d", SelectNextOccurrence, EDITOR),
+    #[cfg(not(target_os = "macos"))]
+    KeyBinding::new("ctrl-shift-l", SelectAllOccurrences, EDITOR),
+]);
+```
+
 ## 内嵌提示
 
 在 `Lsp::inlay_hint_provider` 上设置 `InlayHintProvider` 后，Editor 会在字符之间显示简短的标签，

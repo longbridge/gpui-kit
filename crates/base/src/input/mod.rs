@@ -77,6 +77,8 @@ pub(crate) use task_window::update_in_task_window;
 mod movement;
 #[path = "base/native.rs"]
 mod native;
+#[path = "editor/occurrences.rs"]
+mod occurrences;
 #[path = "base/rope_ext.rs"]
 mod rope_ext;
 mod scrollbar_presentation;
