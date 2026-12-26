@@ -100,7 +100,7 @@ impl DisplayMap {
 
     /// A number that changes whenever a buffer line may have taken different
     /// display rows: an edit, a rewrap, a change of folds or of spacers. A wrap
-    /// width change rewraps over several frames, changing it on each.
+    /// width or font change rewraps over several frames, changing it on each.
     ///
     /// Compare versions for equality on the same map to invalidate cached
     /// queries. The counter can wrap; it is not a document revision or a count
@@ -568,19 +568,20 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
-    /// Whether some buffer line still waits to be wrapped at the current width.
+    /// Whether some buffer line still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_lines(&self) -> bool {
         self.wrap_map.wrapper().has_stale_rows()
     }
 
-    /// Whether some buffer line of `lines` still waits to be wrapped at the current width.
+    /// Whether some buffer line of `lines` still waits to be wrapped at the current width and
+    /// font.
     pub(crate) fn has_stale_lines_in(&self, lines: Range<usize>) -> bool {
         self.wrap_map.wrapper().has_stale_rows_in(lines)
     }
 
-    /// Wrap at the current width the buffer lines of `lines` that wait for it, in order, until
-    /// `deadline` passes, one line at least. Returns the line to continue from: `lines.end`
-    /// once none of `lines` waits.
+    /// Wrap at the current width and font the buffer lines of `lines` that wait to be, in order,
+    /// until `deadline` passes, one line at least. Returns the line to continue from:
+    /// `lines.end` once none of `lines` waits.
     pub(crate) fn wrap_stale_lines(
         &mut self,
         lines: Range<usize>,
@@ -630,6 +631,13 @@ impl DisplayMap {
     /// Set font parameters
     pub fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
         self.wrap_map.set_font(font, font_size, cx);
+        self.rebuild_fold_projection();
+    }
+
+    /// Take `font` as the font to wrap in, leaving every buffer line to
+    /// [`Self::wrap_stale_lines`]. Until then they keep their rows, as estimates.
+    pub(crate) fn begin_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
+        self.wrap_map.begin_font(font, font_size, cx);
         self.rebuild_fold_projection();
     }
 
@@ -781,7 +789,7 @@ impl DisplayMap {
 
     /// Get the wrap row count (before folding)
     ///
-    /// While lines wait to be wrapped after a wrap width change, their rows
+    /// While lines wait to be wrapped after a wrap width or font change, their rows
     /// are estimates and the count may change on the next frames.
     #[inline]
     pub fn wrap_row_count(&self) -> usize {

@@ -187,6 +187,11 @@ impl WrapMap {
         self.wrapper.set_font(font, font_size, cx);
     }
 
+    /// See [`TextWrapper::begin_font`].
+    pub(super) fn begin_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
+        self.wrapper.begin_font(font, font_size, cx);
+    }
+
     /// Ensure text is prepared (initializes wrapper if needed)
     pub(super) fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) -> bool {
         self.wrapper.prepare_if_need(text, cx)
