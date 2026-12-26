@@ -916,6 +916,9 @@ impl RenderOnce for Input {
             .focused(focused)
             .disabled(disabled)
             .track_focus(&frame_focus_handle)
+            .when(self.tab_index != 0, |this| {
+                this.tab_group().tab_index(self.tab_index)
+            })
             .when(!presentation.is_disabled(), |this| {
                 let state = state.clone();
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1237,6 +1240,61 @@ mod tests {
             assert_eq!(start_text_align(cx), TextAlign::Left);
             LayoutDirection::Rtl.set_global(cx);
             assert_eq!(start_text_align(cx), TextAlign::Right);
+        });
+    }
+
+    /// Tab visits an unindexed field first and keeps the suffix with its field.
+    #[gpui::test]
+    fn tab_visits_the_fields_by_their_tab_index(cx: &mut gpui::TestAppContext) {
+        use crate::input::{Editor, EditorState, Textarea, TextareaState};
+        use gpui::{AppContext as _, Entity, Focusable as _, Render};
+
+        struct Form {
+            unindexed: Entity<InputState>,
+            input: Entity<InputState>,
+            textarea: Entity<TextareaState>,
+            editor: Entity<EditorState>,
+            suffix: gpui::FocusHandle,
+        }
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(Editor::new(&self.editor).tab_index(3))
+                    .child(Textarea::new(&self.textarea).tab_index(2))
+                    .child(
+                        Input::new(&self.input)
+                            .tab_index(1)
+                            .suffix(div().id("suffix").track_focus(&self.suffix)),
+                    )
+                    .child(Input::new(&self.unindexed))
+            }
+        }
+
+        cx.update(crate::init);
+        let (form, cx) = cx.add_window_view(|window, cx| Form {
+            unindexed: cx.new(|cx| InputState::new(window, cx)),
+            input: cx.new(|cx| InputState::new(window, cx)),
+            textarea: cx.new(|cx| TextareaState::new(window, cx)),
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            suffix: cx.focus_handle().tab_stop(true),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let handles = form.read_with(cx, |form, cx| {
+            [
+                form.unindexed.focus_handle(cx),
+                form.input.focus_handle(cx),
+                form.suffix.clone(),
+                form.textarea.focus_handle(cx),
+                form.editor.focus_handle(cx),
+            ]
+        });
+
+        cx.update(|window, cx| {
+            for (ix, handle) in handles.iter().enumerate() {
+                window.focus_next(cx);
+                assert!(handle.is_focused(window), "tab {} is out of order", ix + 1);
+            }
         });
     }
 
