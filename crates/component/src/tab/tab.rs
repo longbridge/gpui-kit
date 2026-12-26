@@ -11,6 +11,9 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
+/// The widest the preview of a dragged tab gets; a longer title is truncated.
+pub(crate) const DRAG_PREVIEW_MAX_WIDTH: Rems = Rems(16.);
+
 /// Room between two [`TabVariant::Folder`] tabs, holding their separator.
 pub(super) const FOLDER_TAB_GAP: Rems = Rems(0.25);
 
@@ -534,6 +537,18 @@ impl Default for TabStyle {
     }
 }
 
+/// The text size of a tab, which the preview of a dragged one shares.
+pub(super) fn tab_text_size<T: Styled>(this: T, size: Size) -> T {
+    match size {
+        Size::XSmall => this.text_xs(),
+        Size::Large => this.text_base(),
+        _ => this.text_sm(),
+    }
+}
+
+/// Builds what stands for a tab in the overflow menu, each time the menu renders.
+pub(super) type TabMenuTitle = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 /// A Tab element for the [`super::TabBar`].
 ///
 /// Its variant decides the corner radius; a radius set with `.rounded(..)`
@@ -545,12 +560,14 @@ pub struct Tab {
     pub(super) label: Option<SharedString>,
     aria_label: Option<SharedString>,
     pub(super) icon: Option<Icon>,
+    /// The tab's row in the overflow menu when it has no label.
+    pub(super) menu_title: Option<TabMenuTitle>,
     prefix: Option<AnyElement>,
     pub(super) tab_bar_prefix: Option<bool>,
     suffix: Option<AnyElement>,
     children: Vec<AnyElement>,
     variant: TabVariant,
-    size: Size,
+    pub(super) size: Size,
     pub(super) disabled: bool,
     pub(super) selected: bool,
     pub(super) indicator_active: bool,
@@ -611,6 +628,7 @@ impl Default for Tab {
             label: None,
             aria_label: None,
             icon: None,
+            menu_title: None,
             tab_bar_prefix: None,
             children: Vec::new(),
             disabled: false,
@@ -641,6 +659,16 @@ impl Tab {
     /// Set label for the tab.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Set the title the overflow menu shows for a tab whose own title is a
+    /// child element, not a label.
+    pub(crate) fn menu_title(
+        mut self,
+        title: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.menu_title = Some(Rc::new(title));
         self
     }
 
@@ -1068,11 +1096,7 @@ impl RenderOnce for Tab {
             .h(height)
             // A folder tab's curves reach past its bounds.
             .when(!folder, |this| this.overflow_hidden())
-            .map(|this| match self.size {
-                Size::XSmall => this.text_xs(),
-                Size::Large => this.text_base(),
-                _ => this.text_sm(),
-            })
+            .map(|this| tab_text_size(this, self.size))
             .rounded(radius)
             // The focus ring follows the top of the folder shape.
             .when(folder, |this| this.rounded_t(metrics.radius))

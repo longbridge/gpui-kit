@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use super::{
     Tab, TabVariant,
-    tab::{FOLDER_TAB_GAP, FolderTabMetrics},
+    tab::{DRAG_PREVIEW_MAX_WIDTH, FOLDER_TAB_GAP, FolderTabMetrics, TabMenuTitle, tab_text_size},
 };
 use crate::button::{Button, ButtonVariants as _};
 use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -390,10 +390,11 @@ impl TabBar {
         let move_side = drop_after.clone();
         let group: SharedString = format!("tab-bar-drop-{ix}").into();
         let bar = drop_after.entity_id();
+        let size = tab.size;
 
         tab.on_drag(TabBarDrag { bar, from: ix }, move |_, _, _, cx| {
             let label = label.clone();
-            cx.new(|_| TabBarDragPreview { label })
+            cx.new(|_| TabBarDragPreview { label, size })
         })
         // Every tab hears every move of an active drag, so only the one
         // under the pointer records which half the drop lands on, and only
@@ -824,12 +825,7 @@ impl RenderOnce for TabBar {
         };
 
         let view = window.current_view();
-        let mut item_metas: Vec<(
-            Option<SharedString>,
-            Option<Icon>,
-            bool,
-            Option<TabClickHandler>,
-        )> = Vec::new();
+        let mut menu_items: Vec<TabMenuItem> = Vec::with_capacity(num_tabs);
         let selected_index = self.selected_index;
         let tabs = self.base;
         let mut rendered_tabs = Vec::with_capacity(self.children.len());
@@ -850,7 +846,13 @@ impl RenderOnce for TabBar {
 
         for (ix, child) in self.children.into_iter().enumerate() {
             let meta_label = child.label.clone();
-            item_metas.push((meta_label.clone(), child.icon.clone(), child.disabled, None));
+            menu_items.push(TabMenuItem {
+                label: meta_label.clone(),
+                icon: child.icon.clone(),
+                title: child.menu_title.clone(),
+                disabled: child.disabled,
+                on_click: None,
+            });
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
@@ -893,8 +895,8 @@ impl RenderOnce for TabBar {
                 });
             // The overflow menu item runs the same handler as the visible tab:
             // the bar's callback when set, otherwise the tab's own.
-            if let Some(meta) = item_metas.last_mut() {
-                meta.3 = tab.on_click.clone();
+            if let Some(item) = menu_items.last_mut() {
+                item.on_click = tab.on_click.clone();
             }
             // The wrapper below is the flex item the bar lays out, so a tab's
             // own `flex_grow` / `flex_basis` (e.g. `flex_1()`) must size it.
@@ -1139,20 +1141,23 @@ impl RenderOnce for TabBar {
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut this, _, _| {
                             this = this.scrollable(true);
-                            for (ix, (label, icon, disabled, on_click)) in
-                                item_metas.iter().enumerate()
-                            {
-                                let base = if let Some(label) = label.clone() {
+                            for (ix, item) in menu_items.iter().enumerate() {
+                                let base = if let Some(label) = item.label.clone() {
                                     PopupMenuItem::new(label)
-                                } else if let Some(icon) = icon.clone() {
+                                } else if let Some(icon) = item.icon.clone() {
                                     PopupMenuItem::element(move |_, _| icon.clone())
+                                } else if let Some(title) = item.title.clone() {
+                                    // Cut a long title as a label row does.
+                                    PopupMenuItem::element(move |window, cx| {
+                                        div().flex_1().min_w_0().truncate().child(title(window, cx))
+                                    })
                                 } else {
                                     PopupMenuItem::new(t!("Dock.Unnamed"))
                                 };
                                 this = this.item(
                                     base.checked(selected_index == Some(ix))
-                                        .disabled(*disabled)
-                                        .when_some(on_click.clone(), |this, on_click| {
+                                        .disabled(item.disabled)
+                                        .when_some(item.on_click.clone(), |this, on_click| {
                                             this.on_click(move |event, window, cx| {
                                                 on_click(event, window, cx)
                                             })
@@ -1171,6 +1176,15 @@ impl RenderOnce for TabBar {
 
 type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// What the overflow menu needs to list a tab.
+struct TabMenuItem {
+    label: Option<SharedString>,
+    icon: Option<Icon>,
+    title: Option<TabMenuTitle>,
+    disabled: bool,
+    on_click: Option<TabClickHandler>,
+}
+
 /// The drag payload for reordering bar tabs. Only its `from` index travels,
 /// because the bar is stateless: the drop target resolves the destination
 /// against the caller's list through [`TabBar::on_reorder`]. The index counts
@@ -1182,31 +1196,33 @@ struct TabBarDrag {
 
 /// The ghost that follows the cursor while a bar tab is dragged. It is part
 /// of [`TabBar::on_reorder`] — it has no flag of its own, and its look
-/// follows the dock's drag preview (tab_panel.rs:65-87).
+/// follows the dock's `DragPanelPreview`.
 struct TabBarDragPreview {
     label: Option<SharedString>,
+    size: Size,
 }
 
 impl Render for TabBarDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        div()
+            .debug_selector(|| "tab-bar-drag-preview".into())
             .cursor_grab()
-            .items_center()
-            .gap_2()
             .px_3()
             .py_1()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .w(px(96.))
+            // GPUI draws the preview outside `Root`, which sets the font of
+            // everything else in the window.
+            .font_family(cx.theme().font_family.clone())
+            .map(|this| tab_text_size(this, self.size))
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .bg(cx.theme().tokens.tab_active)
             .text_color(cx.theme().tab_foreground)
             .opacity(0.75)
-            .child(match self.label.clone() {
-                Some(label) => div().min_w_0().truncate().child(label).into_any_element(),
-                None => div().into_any_element(),
+            .map(|this| match self.label.clone() {
+                Some(label) => this.max_w(DRAG_PREVIEW_MAX_WIDTH).truncate().child(label),
+                // Nothing to fit, as for a tab with only an icon.
+                None => this.w_24(),
             })
     }
 }
@@ -2975,6 +2991,48 @@ mod tests {
         drag_the_first_tab_to(cx, first, before_half);
 
         assert_eq!(*calls.borrow(), [(0, 2), (0, 1)]);
+    }
+
+    /// The preview of a dragged tab is as wide as its label needs, up to its
+    /// maximum.
+    #[gpui::test]
+    fn the_drag_preview_fits_its_label(cx: &mut TestAppContext) {
+        struct OneTab(&'static str);
+
+        impl Render for OneTab {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                TabBar::new("one-tab")
+                    .on_reorder(|_, _, _, _| {})
+                    .child(Tab::new().debug_selector(|| "tab".into()).label(self.0))
+            }
+        }
+
+        cx.update(crate::theme::init);
+        let [short, long, endless] = [
+            "Todo",
+            "Quarterly budget overview",
+            "A label that is far longer than any drag preview should ever be allowed to grow",
+        ]
+        .map(|label| {
+            let (_, cx) = cx.add_window_view(|_, _| OneTab(label));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let from = cx.debug_bounds("tab").unwrap().center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(
+                from + point(px(20.), px(40.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let preview = cx
+                .debug_bounds("tab-bar-drag-preview")
+                .expect("a dragged tab draws its preview");
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+            preview.size.width
+        });
+        assert!(short < long, "{short} {long}");
+        assert!(long < endless, "{long} {endless}");
+        assert_eq!(endless, px(256.));
     }
 
     /// The line that marks where a drop lands follows the pointer from one

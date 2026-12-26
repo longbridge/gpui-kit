@@ -1693,6 +1693,7 @@ impl PopupMenu {
                     h_flex()
                         .flex_row_dir(cx)
                         .flex_1()
+                        .min_w(px(0.))
                         .min_h(item_height)
                         .items_center()
                         .gap_x_1()
@@ -2344,10 +2345,18 @@ mod tests {
                         "A very long external link label that should also truncate cleanly",
                         "https://example.com",
                     ))
+                    .item(PopupMenuItem::element(|_, _| {
+                        div()
+                            .debug_selector(|| "long-element".into())
+                            .min_w_0()
+                            .truncate()
+                            .child("A very long title drawn by an element that should truncate too")
+                    }))
             });
             MenuHost { menu }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let element = cx.debug_bounds("long-element").unwrap();
 
         let menu = host.read_with(cx, |host, _| host.menu.clone());
         menu.read_with(cx, |menu, _| {
@@ -2356,9 +2365,14 @@ mod tests {
                 "popup menu width {:?} must stay within max_w(160px) plus border",
                 menu.bounds.size.width
             );
-            // Two single-line items (~26px each) plus padding/border stay compact without wrapping.
             assert!(
-                menu.bounds.size.height < px(80.),
+                element.right() < menu.bounds.right(),
+                "an element row must end inside the menu: {element:?} in {:?}",
+                menu.bounds
+            );
+            // Three single-line items (~26px each) plus padding/border stay compact without wrapping.
+            assert!(
+                menu.bounds.size.height < px(106.),
                 "long labels should truncate to a single line instead of wrapping (height: {:?})",
                 menu.bounds.size.height
             );
