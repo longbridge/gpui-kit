@@ -289,6 +289,24 @@ ToggleGroup::new("days")
     .child(Toggle::new(1).label("Tue"))
 ```
 
+## Keyboard
+
+A `ToggleGroup` is a single tab stop. `Tab` enters it on the first checked
+toggle (the first enabled toggle when none is checked), and the next `Tab`
+leaves it.
+
+| Key | Action |
+| --- | --- |
+| `Left` / `Right` | Move focus to the previous / next enabled toggle, wrapping at either end. In a right-to-left layout the next toggle is on the left. |
+| `Home` / `End` | Move focus to the first / last enabled toggle. |
+| `Enter` / `Space` | Toggle the focused item, the same as clicking it. |
+
+Moving focus does not check or uncheck anything. Disabled toggles are skipped.
+
+Inside a [Toolbar](./toolbar.md), the toolbar owns the arrow keys. They move through
+every toggle of the group and on to the next control, and each toggle is a tab
+stop of its own, like the toolbar's other controls.
+
 ## Event Handling
 
 ### Individual Toggle Events

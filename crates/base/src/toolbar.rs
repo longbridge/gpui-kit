@@ -6,7 +6,10 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{LayoutDirection, StyledExt as _, TestSupportExt as _};
+use crate::{
+    LayoutDirection, StyledExt as _, TestSupportExt as _,
+    toggle_group::{ToggleElement, ToolbarPart},
+};
 
 /// An unstyled container that groups a set of controls and owns roving
 /// keyboard focus among them.
@@ -181,14 +184,12 @@ impl RenderOnce for Toolbar {
             .use_keyed_state(self.id, cx, |_, cx| cx.focus_handle().tab_stop(false))
             .read(cx)
             .clone();
-        let key_handler = {
-            let focus_handle = focus_handle.clone();
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                handle_key_down(disabled, axis, &focus_handle, event, window, cx);
-            }
+        let base = base.track_focus(&focus_handle);
+        let key_handler = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            handle_key_down(disabled, axis, &focus_handle, event, window, cx);
         };
 
-        base.track_focus(&focus_handle)
+        let toolbar = base
             .role(Role::Toolbar)
             .aria_orientation(match axis {
                 Axis::Horizontal => accesskit::Orientation::Horizontal,
@@ -201,7 +202,9 @@ impl RenderOnce for Toolbar {
             // Focusable items handle the press first and keep their focus.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .children(children)
-            .refine_style(&style)
+            .refine_style(&style);
+
+        ToggleElement::new(ToolbarPart, toolbar)
     }
 }
 

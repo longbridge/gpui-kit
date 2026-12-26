@@ -200,7 +200,7 @@ impl RenderOnce for Toggle {
         };
         let disabled_border = cx.theme().border.opacity(DISABLED_OPACITY);
         let outline = self.variant == ToggleVariant::Outline;
-        let instance_style = self.style.clone();
+        let instance_style = &self.style;
         let (border_corners, border_edges) =
             super::logical_corners_edges(self.border_corners, self.border_edges, cx);
 
@@ -258,14 +258,14 @@ impl RenderOnce for Toggle {
                         style
                             .bg(pressed_background)
                             .text_color(pressed_foreground)
-                            .refine_style(&instance_style)
+                            .refine_style(instance_style)
                     })
                     .disabled(|style| {
                         style
                             .text_color(disabled_foreground)
                             .when(checked, |style| style.bg(disabled_background))
                             .when(outline, |style| style.border_color(disabled_border))
-                            .refine_style(&instance_style)
+                            .refine_style(instance_style)
                     })
             })
             .refine_style(&self.style)
@@ -946,8 +946,7 @@ mod tests {
         assert!(cx.debug_bounds("focus-ring").is_none());
 
         // Keyboard focus draws the line on the focused item only.
-        cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let ring = cx
             .debug_bounds("focus-ring")

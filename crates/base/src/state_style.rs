@@ -46,10 +46,19 @@ pub(crate) fn resolve_style<'a>(
 ) -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.refine(instance);
+    refine_active_states(&mut style, active_states);
+    style
+}
+
+/// The state layers of [`resolve_style`], for a control that can change its
+/// instance style in place instead of copying it.
+pub(crate) fn refine_active_states<'a>(
+    style: &mut StyleRefinement,
+    active_states: impl IntoIterator<Item = &'a StyleRefinement>,
+) {
     for state in active_states {
         style.refine(state);
     }
-    style
 }
 
 #[cfg(test)]
