@@ -368,6 +368,9 @@ impl TableDelegate for Rows {
     ) -> impl IntoElement {
         div().child(format!("{row}:{col}"))
     }
+    fn cell_text(&self, row: usize, col: usize, _: &App) -> String {
+        format!("{row}:{col}")
+    }
 }
 struct Records {
     table: Entity<TableState<Rows>>,
@@ -376,6 +379,29 @@ impl Render for Records {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(DataTable::new(&self.table))
     }
+}
+
+#[gpui_kit::test]
+fn table_copies_the_selected_cells(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(320.))), |window, cx| {
+        cx.new(|cx| Records {
+            table: cx.new(|cx| {
+                TableState::new(Rows, window, cx)
+                    .multiple(true)
+                    .cell_selectable(true)
+            }),
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(table_cell_id(1, 0), cx);
+        window.press("shift-right", cx);
+        window.press("shift-down", cx);
+        window.press("secondary-c", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("1:0\t1:1\n2:0\t2:1"));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
