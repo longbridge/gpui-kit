@@ -1,20 +1,13 @@
-use std::{cell::RefCell, thread::LocalKey};
+use std::{cell::RefCell, mem};
 
 use gpui::{
-    AnyElement, App, Axis, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, KeyDownEvent, ParentElement, RenderOnce, Role, Stateful,
+    A11ySubtreeBuilder, AnyElement, App, Axis, Bounds, Div, Element, ElementId, FocusHandle,
+    GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
+    KeyDownEvent, LayoutId, ParentElement, Pixels, RenderOnce, Role, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder as _,
 };
-use smallvec::SmallVec;
 
-use crate::{
-    StyledExt as _,
-    roving_focus::{
-        RovingEntry, RovingFocusScope, RovingRegistry, RovingRegistryRef, RovingStack, Step,
-        move_focus,
-    },
-};
+use crate::{StyledExt as _, roving_focus::Step};
 
 /// An unstyled container for a set of toggle elements.
 ///
@@ -31,29 +24,25 @@ use crate::{
 /// - Enter and Space press the focused toggle. Moving focus never does.
 /// - Disabled toggles are skipped and never take focus from the keyboard.
 ///
-/// Inside a group, the group decides each toggle's tab stop: `tab_index` and
-/// `tab_stop` set on a toggle apply only to a standalone toggle.
+/// Inside a group, the group decides which toggle is the stop, and `tab_index`
+/// set on a toggle does not apply. A toggle with `tab_stop(false)` is never the
+/// stop, so a group of only such toggles stays out of the tab order.
 ///
 /// Inside a [`Toolbar`](crate::Toolbar) the toolbar owns the arrow keys, so the
 /// group steps aside and each toggle is an item of the toolbar like any other.
 #[derive(IntoElement)]
 pub struct ToggleGroup {
-    id: ElementId,
     base: Stateful<Div>,
     style: StyleRefinement,
     axis: Axis,
-    children: SmallVec<[AnyElement; 4]>,
 }
 
 impl ToggleGroup {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        let id = id.into();
         Self {
-            base: div().id(id.clone()),
-            id,
+            base: div().id(id.into()),
             style: StyleRefinement::default(),
             axis: Axis::Horizontal,
-            children: SmallVec::new(),
         }
     }
 
@@ -66,35 +55,343 @@ impl ToggleGroup {
     }
 }
 
-/// A toggle registered with its group during the group's layout.
+/// A toggle in its group.
 pub(crate) struct ToggleEntry {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) pressed: bool,
     pub(crate) disabled: bool,
+    /// The toggle's own setting, `false` to never be the group's stop.
+    pub(crate) tab_stop: bool,
 }
 
-impl RovingEntry for ToggleEntry {
-    fn stack() -> &'static LocalKey<RovingStack<Self>> {
-        &TOGGLE_GROUP_STACK
-    }
+/// The toggles of a group in tree order.
+type ToggleEntries = Vec<ToggleEntry>;
 
-    fn focus_handle(&self) -> &FocusHandle {
-        &self.focus_handle
-    }
-
-    fn is_selected(&self) -> bool {
-        self.pressed
-    }
-
-    fn is_disabled(&self) -> bool {
-        self.disabled
-    }
+/// What surrounds the elements that lay out or prepaint right now.
+///
+/// A group holds its children as erased elements, and each toggle renders lazily
+/// while the group lays out. So the toggles find their group here, also the ones
+/// that are nested in wrappers.
+enum Scope {
+    /// A group that lays out, and the toggles it has so far.
+    Layout(ToggleEntries),
+    /// A group that prepaints, and which of its toggles is the tab stop.
+    Prepaint(ToggleEntries, Option<usize>),
+    /// A toolbar. Its arrow keys walk the tab stops inside of it, so a group has
+    /// to leave every toggle a stop and the keys alone.
+    Toolbar,
 }
-
-pub(crate) type ToggleRegistry = RovingRegistry<ToggleEntry>;
 
 thread_local! {
-    static TOGGLE_GROUP_STACK: RovingStack<ToggleEntry> = const { RefCell::new(Vec::new()) };
+    static SCOPES: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+    /// Emptied lists for the next groups, which then allocate nothing.
+    static SPARE_ENTRIES: RefCell<Vec<ToggleEntries>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f` inside of `scope`, and return the scope as `f` left it.
+fn enter<R>(scope: Scope, f: impl FnOnce() -> R) -> (Scope, R) {
+    SCOPES.with_borrow_mut(|scopes| scopes.push(scope));
+    let result = f();
+    let scope = SCOPES.with_borrow_mut(|scopes| scopes.pop());
+    (scope.expect("scopes are left in order"), result)
+}
+
+/// Whether a toggle that renders now is in a group that moves focus itself.
+pub(crate) fn is_in_group() -> bool {
+    SCOPES.with_borrow(|scopes| matches!(scopes.last(), Some(Scope::Layout(_))))
+}
+
+/// The part an element has in the focus of a toggle group.
+pub(crate) trait TogglePart: 'static {
+    fn request_layout<R>(&mut self, request_layout: impl FnOnce() -> R) -> R {
+        request_layout()
+    }
+
+    fn prepaint<E: InteractiveElement, R>(
+        &mut self,
+        root: &mut E,
+        window: &mut Window,
+        prepaint: impl FnOnce(&mut E, &mut Window) -> R,
+    ) -> R;
+
+    fn paint(&self, _: Bounds<Pixels>, _: &mut Window) {}
+
+    fn write_a11y_info(&self, _: &mut accesskit::Node) {}
+}
+
+/// A group, or one that steps aside when `axis` is `None`.
+struct GroupPart {
+    axis: Option<Axis>,
+    entries: ToggleEntries,
+}
+
+impl TogglePart for GroupPart {
+    fn request_layout<R>(&mut self, request_layout: impl FnOnce() -> R) -> R {
+        if self.axis.is_none() {
+            return request_layout();
+        }
+        let entries = SPARE_ENTRIES.with_borrow_mut(|spare| spare.pop());
+        let (scope, result) = enter(Scope::Layout(entries.unwrap_or_default()), request_layout);
+        if let Scope::Layout(entries) = scope {
+            self.entries = entries;
+        }
+        result
+    }
+
+    fn prepaint<E: InteractiveElement, R>(
+        &mut self,
+        root: &mut E,
+        window: &mut Window,
+        prepaint: impl FnOnce(&mut E, &mut Window) -> R,
+    ) -> R {
+        let Some(axis) = self.axis else {
+            return prepaint(root, window);
+        };
+        let entries = mem::take(&mut self.entries);
+        let focused = entries
+            .iter()
+            .position(|entry| entry.focus_handle.is_focused(window));
+        let stop = tab_stop(&entries, focused);
+        let (scope, result) = enter(Scope::Prepaint(entries, stop), || prepaint(root, window));
+
+        // Focus that moves draws the window again before the next key, so only
+        // a group that has it needs to listen.
+        if let Scope::Prepaint(mut entries, _) = scope {
+            if focused.is_some() {
+                root.interactivity().on_key_down(move |event, window, cx| {
+                    handle_key_down(axis, &entries, event, window, cx);
+                });
+            } else {
+                entries.clear();
+                SPARE_ENTRIES.with_borrow_mut(|spare| spare.push(entries));
+            }
+        }
+        result
+    }
+}
+
+/// The toggle that is the group's single tab stop: the focused one while the
+/// group has focus, otherwise the first pressed one, otherwise the first.
+fn tab_stop(entries: &[ToggleEntry], focused: Option<usize>) -> Option<usize> {
+    let can_be_stop = |entry: &ToggleEntry| entry.tab_stop && !entry.disabled;
+    focused
+        .filter(|&ix| can_be_stop(&entries[ix]))
+        .or_else(|| {
+            let pressed = |entry: &ToggleEntry| entry.pressed && can_be_stop(entry);
+            entries.iter().position(pressed)
+        })
+        .or_else(|| entries.iter().position(can_be_stop))
+}
+
+fn handle_key_down(
+    axis: Axis,
+    entries: &[ToggleEntry],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.default_prevented() {
+        return;
+    }
+    let Some(step) = Step::from_keystroke(axis, &event.keystroke, cx) else {
+        return;
+    };
+    let Some(target) = entries
+        .iter()
+        .position(|entry| entry.focus_handle.is_focused(window))
+        .and_then(|current| step.target(current, entries.len(), |ix| !entries[ix].disabled))
+    else {
+        return;
+    };
+
+    cx.stop_propagation();
+    window.prevent_default();
+    window.focus(&entries[target].focus_handle, cx);
+}
+
+/// A toolbar, whose arrow keys also walk the toggles of a group inside of it.
+pub(crate) struct ToolbarPart;
+
+impl TogglePart for ToolbarPart {
+    fn request_layout<R>(&mut self, request_layout: impl FnOnce() -> R) -> R {
+        enter(Scope::Toolbar, request_layout).1
+    }
+
+    fn prepaint<E: InteractiveElement, R>(
+        &mut self,
+        root: &mut E,
+        window: &mut Window,
+        prepaint: impl FnOnce(&mut E, &mut Window) -> R,
+    ) -> R {
+        // A cached view or a virtual list lays out its content only now, and a
+        // group in there has to step aside too.
+        enter(Scope::Toolbar, || prepaint(root, window)).1
+    }
+}
+
+/// A toggle, which also marks its accessibility node disabled, as
+/// [`crate::A11yDisabledExt`] does for other controls.
+pub(crate) struct ItemPart {
+    disabled: bool,
+    /// The toggle's place in its group.
+    ix: Option<usize>,
+}
+
+impl ItemPart {
+    /// A toggle that joins the group around it with `entry`, if any.
+    pub(crate) fn new(disabled: bool, entry: Option<ToggleEntry>) -> Self {
+        let ix = entry.and_then(|entry| {
+            SCOPES.with_borrow_mut(|scopes| match scopes.last_mut() {
+                Some(Scope::Layout(entries)) => {
+                    entries.push(entry);
+                    Some(entries.len() - 1)
+                }
+                _ => None,
+            })
+        });
+        Self { disabled, ix }
+    }
+}
+
+impl TogglePart for ItemPart {
+    fn prepaint<E: InteractiveElement, R>(
+        &mut self,
+        root: &mut E,
+        window: &mut Window,
+        prepaint: impl FnOnce(&mut E, &mut Window) -> R,
+    ) -> R {
+        // The group chose its stop after this toggle rendered.
+        if let Some(ix) = self.ix {
+            SCOPES.with_borrow(|scopes| {
+                let Some(Scope::Prepaint(entries, stop)) = scopes.last() else {
+                    return;
+                };
+                let is_stop = *stop == Some(ix);
+                let focus_handle = &entries[ix].focus_handle;
+                if focus_handle.tab_stop != is_stop {
+                    let focus_handle = focus_handle.clone().tab_stop(is_stop);
+                    Root(root.interactivity()).track_focus(&focus_handle);
+                }
+            });
+        }
+        prepaint(root, window)
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        crate::reveal_tab_focus::control(bounds, window);
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        if self.disabled {
+            node.set_disabled();
+        }
+    }
+}
+
+/// An element that is already built, to call its builder methods on.
+struct Root<'a>(&'a mut Interactivity);
+
+impl InteractiveElement for Root<'_> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0
+    }
+}
+
+/// The root of a group, a toolbar or a toggle with its [`TogglePart`]. It is no
+/// element of its own: everything else is the root's.
+pub(crate) struct ToggleElement<P, E> {
+    part: P,
+    root: E,
+}
+
+impl<P: TogglePart, E: Element + InteractiveElement> ToggleElement<P, E> {
+    pub(crate) fn new(part: P, root: E) -> Self {
+        Self { part, root }
+    }
+}
+
+impl<P: TogglePart, E: InteractiveElement> InteractiveElement for ToggleElement<P, E> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.root.interactivity()
+    }
+}
+
+impl<P: TogglePart, E: Element + InteractiveElement> Element for ToggleElement<P, E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.root)
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.root.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let root = &mut self.root;
+        self.part
+            .request_layout(|| root.request_layout(id, inspector_id, window, cx))
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.part.prepaint(&mut self.root, window, |root, window| {
+            root.prepaint(id, inspector_id, bounds, request_layout, window, cx)
+        })
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.part.paint(bounds, window);
+        self.root.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.root.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.root.write_a11y_info(node);
+        self.part.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.root.a11y_synthetic_children(prepaint, builder);
+    }
 }
 
 impl Styled for ToggleGroup {
@@ -105,7 +402,7 @@ impl Styled for ToggleGroup {
 
 impl ParentElement for ToggleGroup {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
+        self.base.extend(elements);
     }
 }
 
@@ -118,40 +415,22 @@ impl InteractiveElement for ToggleGroup {
 impl StatefulInteractiveElement for ToggleGroup {}
 
 impl RenderOnce for ToggleGroup {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let axis = self.axis;
-        // The registry outlives the frame so the key handler sees the toggles
-        // rendered last, in the order the user sees them.
-        let registry = (!ToggleRegistry::is_suspended()).then(|| {
-            window
-                .use_keyed_state(self.id, cx, |_, _| {
-                    RovingRegistryRef::<ToggleEntry>::default()
-                })
-                .read(cx)
-                .clone()
-        });
+        let in_toolbar = SCOPES.with_borrow(|scopes| matches!(scopes.last(), Some(Scope::Toolbar)));
 
-        RovingFocusScope::new(
-            registry.clone(),
+        ToggleElement::new(
+            GroupPart {
+                axis: (!in_toolbar).then_some(axis),
+                entries: Vec::new(),
+            },
             self.base
                 .role(Role::Toolbar)
                 .aria_orientation(match axis {
                     Axis::Horizontal => accesskit::Orientation::Horizontal,
                     Axis::Vertical => accesskit::Orientation::Vertical,
                 })
-                .when_some(registry, |this, registry| {
-                    this.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if window.default_prevented() {
-                            return;
-                        }
-                        if let Some(step) = Step::from_keystroke(axis, &event.keystroke, cx) {
-                            move_focus(&registry, step, window, cx);
-                        }
-                    })
-                })
-                .children(self.children)
-                .refine_style(&self.style)
-                .into_any_element(),
+                .refine_style(&self.style),
         )
     }
 }
@@ -160,7 +439,8 @@ impl RenderOnce for ToggleGroup {
 mod tests {
     use super::*;
     use crate::{Toggle, Toolbar};
-    use gpui::{Context, Render, TestAppContext, VisualTestContext, px};
+    use gpui::{AnyView, AppContext as _, Context, Entity, Render};
+    use gpui::{TestAppContext, VisualTestContext, px};
     use std::rc::Rc;
 
     type Changes = Rc<RefCell<Vec<(usize, bool)>>>;
@@ -170,6 +450,7 @@ mod tests {
         axis: Axis,
         pressed: Vec<usize>,
         disabled: Vec<usize>,
+        opted_out: Vec<usize>,
         changes: Changes,
         before: FocusHandle,
         toggles: [FocusHandle; 4],
@@ -188,7 +469,7 @@ mod tests {
                     .disabled(self.disabled.contains(&ix))
                     // Explicit settings must not split the group's single stop.
                     .tab_index(5)
-                    .tab_stop(true)
+                    .tab_stop(!self.opted_out.contains(&ix))
                     .on_change(move |pressed, _, _, cx| {
                         changes.borrow_mut().push((ix, pressed));
                         entity.update(cx, |this, cx| {
@@ -282,10 +563,22 @@ mod tests {
         pressed: &[usize],
         disabled: &[usize],
     ) -> Fixture<'a> {
+        fixture_with_opted_out(cx, axis, pressed, disabled, &[])
+    }
+
+    /// The same, with `tab_stop(false)` on the `opted_out` toggles.
+    fn fixture_with_opted_out<'a>(
+        cx: &'a mut TestAppContext,
+        axis: Axis,
+        pressed: &[usize],
+        disabled: &[usize],
+        opted_out: &[usize],
+    ) -> Fixture<'a> {
         let changes = Changes::default();
         let (view, cx) = cx.add_window_view({
             let changes = changes.clone();
             let (pressed, disabled) = (pressed.to_vec(), disabled.to_vec());
+            let opted_out = opted_out.to_vec();
             move |window, cx| {
                 let before = cx.focus_handle().tab_stop(true);
                 before.focus(window, cx);
@@ -293,6 +586,7 @@ mod tests {
                     axis,
                     pressed,
                     disabled,
+                    opted_out,
                     changes,
                     before,
                     toggles: [(); 4].map(|_| cx.focus_handle()),
@@ -347,6 +641,35 @@ mod tests {
         assert_eq!(f.focused(), Some(0));
         f.tab();
         f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn a_toggle_that_opts_out_is_never_the_stop(cx: &mut TestAppContext) {
+        let mut f = fixture_with_opted_out(cx, Axis::Horizontal, &[0], &[], &[0, 1]);
+        f.tab();
+        assert_eq!(f.focused(), Some(2), "the pressed toggle opted out");
+        // The arrow keys still reach it, and the stop stays where it was.
+        assert_eq!(f.focus_after("left"), Some(1));
+        f.tab();
+        assert_eq!(f.focused(), Some(2));
+        f.tab();
+        f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn a_group_of_toggles_that_opt_out_is_no_tab_stop(cx: &mut TestAppContext) {
+        let mut f = fixture_with_opted_out(cx, Axis::Horizontal, &[1], &[], &[0, 1, 2, 3]);
+        f.tab();
+        f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+        f.shift_tab();
+        f.cx.update(|window, _| assert!(f.before.is_focused(window)));
+
+        // Focus that gets in another way does not make it one.
+        f.focus(1);
+        f.tab();
+        f.cx.update(|window, _| assert!(f.after.is_focused(window)));
+        f.shift_tab();
+        f.cx.update(|window, _| assert!(f.before.is_focused(window)));
     }
 
     #[gpui::test]
@@ -513,6 +836,85 @@ mod tests {
             cx.simulate_keystrokes("left");
             settle(cx);
             assert_eq!(focused(cx), Some(expected));
+        }
+    }
+
+    /// A toggle group in a view of its own.
+    struct GroupView {
+        toggles: [FocusHandle; 3],
+    }
+
+    impl Render for GroupView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            ToggleGroup::new("group").children(self.toggles.iter().enumerate().map(
+                |(ix, handle)| {
+                    Toggle::new(("toggle", ix))
+                        .size(px(20.))
+                        .track_focus(handle)
+                },
+            ))
+        }
+    }
+
+    /// The toolbar holds that view cached, so the group lays out only when the
+    /// toolbar is prepainted.
+    struct CachedToolbarHarness {
+        leading: FocusHandle,
+        group: Entity<GroupView>,
+        trailing: FocusHandle,
+    }
+
+    impl Render for CachedToolbarHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toolbar::new("toolbar")
+                .child(div().id("leading").size(px(10.)).track_focus(&self.leading))
+                .child(
+                    AnyView::from(self.group.clone())
+                        .cached(StyleRefinement::default().w(px(60.)).h(px(20.))),
+                )
+                .child(
+                    div()
+                        .id("trailing")
+                        .size(px(10.))
+                        .track_focus(&self.trailing),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_toolbar_moves_through_a_group_in_a_cached_view(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let leading = cx.focus_handle().tab_stop(true);
+            leading.focus(window, cx);
+            CachedToolbarHarness {
+                leading,
+                group: cx.new(|cx| GroupView {
+                    toggles: [(); 3].map(|_| cx.focus_handle()),
+                }),
+                trailing: cx.focus_handle().tab_stop(true),
+            }
+        });
+        let stops = view.read_with(cx, |this, cx| {
+            let [first, second, third] = this.group.read(cx).toggles.clone();
+            [
+                this.leading.clone(),
+                first,
+                second,
+                third,
+                this.trailing.clone(),
+            ]
+        });
+        settle(cx);
+
+        for (key, order) in [("right", [1, 2, 3, 4, 0, 1]), ("left", [0, 4, 3, 2, 1, 0])] {
+            for expected in order {
+                cx.simulate_keystrokes(key);
+                settle(cx);
+                cx.update(|window, _| {
+                    let focused = stops.iter().position(|stop| stop.is_focused(window));
+                    assert_eq!(focused, Some(expected), "{key}");
+                });
+            }
         }
     }
 

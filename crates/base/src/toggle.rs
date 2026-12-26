@@ -1,17 +1,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, MouseButton, ParentElement, Refineable as _, RenderOnce, Role, SharedString,
-    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, Window, div,
-    prelude::FluentBuilder as _, relative,
+    AnyElement, App, ClickEvent, Div, Element, ElementId, FocusHandle, InteractiveElement,
+    Interactivity, IntoElement, MouseButton, ParentElement, Refineable as _, RenderOnce, Role,
+    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, Window,
+    div, prelude::FluentBuilder as _, relative,
 };
 use smallvec::SmallVec;
 
 use crate::{
     StateStyle, StyledExt as _, TestSupportExt as _,
-    a11y_disabled::A11yDisabledExt as _,
-    toggle_group::{ToggleEntry, ToggleRegistry},
+    toggle_group::{ItemPart, ToggleElement, ToggleEntry, is_in_group},
 };
 
 type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
@@ -22,7 +21,6 @@ type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 /// application owns all layout, visual states, sizes, and variants.
 #[derive(IntoElement)]
 pub struct Toggle {
-    id: ElementId,
     base: Stateful<Div>,
     style: StyleRefinement,
     semantic_styles: ToggleStyles,
@@ -59,10 +57,8 @@ impl ToggleStyles {
 
 impl Toggle {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        let id = id.into();
         Self {
-            base: div().id(id.clone()),
-            id,
+            base: div().id(id.into()),
             style: StyleRefinement::default(),
             semantic_styles: ToggleStyles::default(),
             pressed: false,
@@ -132,13 +128,6 @@ impl Toggle {
         self.tracked_focus = Some(focus_handle.clone());
         self
     }
-
-    fn focus_handle(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
-        window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone()
-    }
 }
 
 impl Styled for Toggle {
@@ -161,35 +150,59 @@ impl InteractiveElement for Toggle {
 
 impl StatefulInteractiveElement for Toggle {}
 
+/// Place `focus_handle` in the tab order. Each setter locks the map that all
+/// handles share, so a render leaves out the ones that change nothing.
+fn with_tab_order(mut focus_handle: FocusHandle, tab_index: isize, tab_stop: bool) -> FocusHandle {
+    if focus_handle.tab_index != tab_index {
+        focus_handle = focus_handle.tab_index(tab_index);
+    }
+    if focus_handle.tab_stop != tab_stop {
+        focus_handle = focus_handle.tab_stop(tab_stop);
+    }
+    focus_handle
+}
+
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus_handle = self
-            .tracked_focus
-            .clone()
-            .unwrap_or_else(|| self.focus_handle(window, cx));
+        let style = self.resolved_style();
+        let focus_handle = self.tracked_focus.unwrap_or_else(|| {
+            let id = Element::id(&self.base).expect("a toggle has an id");
+            window
+                .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
         let pressed = self.pressed;
         let disabled = self.disabled;
-        let style = self.resolved_style();
         let on_change = self.on_change;
 
-        // Join the enclosing toggle group, if any. The group owns the single
-        // tab stop and the arrow keys, so it overrides this toggle's own
-        // tab order settings.
-        let (tab_index, tab_stop) = match ToggleRegistry::current() {
-            Some(registry) => {
-                let mut registry = registry.borrow_mut();
-                registry.register(ToggleEntry {
-                    focus_handle: focus_handle.clone(),
-                    pressed,
-                    disabled,
-                });
-                (0, registry.is_stop(&focus_handle))
-            }
-            None => (self.tab_index, self.tab_stop),
+        // The enclosing toggle group, if any, owns the single tab stop and the
+        // arrow keys, so its choice replaces this toggle's own tab order. Until
+        // it chooses, after its toggles have laid out, keep the last choice.
+        let in_group = is_in_group();
+        let (tab_index, tab_stop) = if in_group {
+            (0, focus_handle.tab_stop)
+        } else {
+            (self.tab_index, self.tab_stop)
         };
+        let focus_handle = with_tab_order(focus_handle, tab_index, tab_stop && !disabled);
+        // Keep the current focus in the dispatch tree when activation disables
+        // this control, so Tab can still leave in either direction.
+        let focusable = !disabled || focus_handle.is_focused(window);
 
-        self.base
+        let base = self
+            .base
             .test_support()
+            .when(focusable, |this| this.track_focus(&focus_handle));
+        let entry = (in_group && focusable).then_some(ToggleEntry {
+            focus_handle,
+            pressed,
+            disabled,
+            tab_stop: self.tab_stop,
+        });
+        let part = ItemPart::new(disabled, entry);
+
+        let root = base
             .role(Role::Button)
             // Match Button's neutral control geometry: a fixed-size toggle
             // centers ordinary content, while callers still own its size,
@@ -205,15 +218,6 @@ impl RenderOnce for Toggle {
             })
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
-            })
-            // Keep the current focus in the dispatch tree when activation
-            // disables this control, so Tab can still leave in either direction.
-            .when(!disabled || focus_handle.is_focused(window), |this| {
-                this.track_focus(
-                    &focus_handle
-                        .tab_index(tab_index)
-                        .tab_stop(tab_stop && !disabled),
-                )
             })
             .when(disabled, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -231,8 +235,17 @@ impl RenderOnce for Toggle {
                 },
             )
             .children(self.children)
-            .refine_style(&style)
-            .a11y_disabled(disabled)
+            .refine_style(&style);
+
+        // Inside of the observation, so that it sees the disabled state too.
+        #[cfg(feature = "test-support")]
+        {
+            root.map_inner(|root| ToggleElement::new(part, root))
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            ToggleElement::new(part, root)
+        }
     }
 }
 
@@ -247,8 +260,8 @@ mod tests {
     };
 
     use gpui::{
-        Context, Element as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render,
-        TestAppContext, VisualTestContext, accesskit, canvas, point, px,
+        Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render, TestAppContext,
+        VisualTestContext, accesskit, canvas, point, px,
     };
 
     struct Harness {

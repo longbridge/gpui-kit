@@ -7,8 +7,8 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::{
-    LayoutDirection, StyledExt as _, TestSupportExt as _, roving_focus::RovingFocusScope,
-    toggle_group::ToggleEntry,
+    LayoutDirection, StyledExt as _, TestSupportExt as _,
+    toggle_group::{ToggleElement, ToolbarPart},
 };
 
 /// An unstyled container that groups a set of controls and owns roving
@@ -184,15 +184,12 @@ impl RenderOnce for Toolbar {
             .use_keyed_state(self.id, cx, |_, cx| cx.focus_handle().tab_stop(false))
             .read(cx)
             .clone();
-        let key_handler = {
-            let focus_handle = focus_handle.clone();
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                handle_key_down(disabled, axis, &focus_handle, event, window, cx);
-            }
+        let base = base.track_focus(&focus_handle);
+        let key_handler = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            handle_key_down(disabled, axis, &focus_handle, event, window, cx);
         };
 
         let toolbar = base
-            .track_focus(&focus_handle)
             .role(Role::Toolbar)
             .aria_orientation(match axis {
                 Axis::Horizontal => accesskit::Orientation::Horizontal,
@@ -207,9 +204,7 @@ impl RenderOnce for Toolbar {
             .children(children)
             .refine_style(&style);
 
-        // The arrow keys walk the tab stops inside the toolbar, so a toggle
-        // group in it must leave every toggle a stop and the keys alone.
-        RovingFocusScope::<ToggleEntry>::new(None, toolbar.into_any_element())
+        ToggleElement::new(ToolbarPart, toolbar)
     }
 }
 

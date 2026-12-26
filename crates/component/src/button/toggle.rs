@@ -200,7 +200,7 @@ impl RenderOnce for Toggle {
         };
         let disabled_border = cx.theme().border.opacity(DISABLED_OPACITY);
         let outline = self.variant == ToggleVariant::Outline;
-        let instance_style = self.style.clone();
+        let instance_style = &self.style;
         let (border_corners, border_edges) =
             super::logical_corners_edges(self.border_corners, self.border_edges, cx);
 
@@ -258,14 +258,14 @@ impl RenderOnce for Toggle {
                         style
                             .bg(pressed_background)
                             .text_color(pressed_foreground)
-                            .refine_style(&instance_style)
+                            .refine_style(instance_style)
                     })
                     .disabled(|style| {
                         style
                             .text_color(disabled_foreground)
                             .when(checked, |style| style.bg(disabled_background))
                             .when(outline, |style| style.border_color(disabled_border))
-                            .refine_style(&instance_style)
+                            .refine_style(instance_style)
                     })
             })
             .refine_style(&self.style)
@@ -589,14 +589,6 @@ mod tests {
         cx.simulate_event(KeyUpEvent { keystroke });
     }
 
-    /// Draw the frame a group schedules once it has chosen its tab stop.
-    fn install_tab_stop(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-        });
-    }
-
     #[gpui::test]
     fn canonical_pointer_activation_fires_once_and_focuses(cx: &mut TestAppContext) {
         let (cx, changes, _) = harness(cx, false);
@@ -694,7 +686,6 @@ mod tests {
     #[gpui::test]
     fn toggle_group_keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
         let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
-        install_tab_stop(cx);
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(child_clicks.get(), 0);
@@ -713,7 +704,6 @@ mod tests {
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        install_tab_stop(cx);
         // The first item is checked; keyboard activation clears it, as a
         // pointer click on it does.
         cx.update(|window, cx| window.focus_next(cx));
@@ -948,7 +938,6 @@ mod tests {
         cx.update(crate::init);
         let (_, cx) = cx.add_window_view(|_, _| FocusHarness);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        install_tab_stop(cx);
         assert!(cx.debug_bounds("focus-ring").is_none());
 
         // Pointer-style focus draws nothing, as with Button.
