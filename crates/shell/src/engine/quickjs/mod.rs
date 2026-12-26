@@ -4404,13 +4404,11 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let viewport = bounds.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
         #[cfg(feature = "gpui-fast")]
-        let pixels = event.delta.pixel_delta_for_viewport(
-            line_height,
-            bounds.map_or_else(|| window.viewport_size(), |bounds| bounds.size),
-        );
+        let pixels = event.delta.pixel_delta_for_viewport(line_height, viewport);
         #[cfg(not(feature = "gpui-fast"))]
-        let pixels = event.delta.pixel_delta(line_height);
+        let pixels = event.delta.pixel_delta(line_height, viewport);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(lines) => Some(lines),
             _ => None,

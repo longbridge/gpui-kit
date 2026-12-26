@@ -451,10 +451,10 @@ pub(crate) fn observe_scroll(
     if let Some(previous) = previous {
         previous.interrupt(cx.background_executor().now(), cx);
     }
+    let moved = crate::event::wheel_moves(event.delta);
     if phase.capture()
         && (matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
-            || (event.touch_phase == TouchPhase::Moved
-                && event.delta.pixel_delta(px(1.)) == Point::default()))
+            || (event.touch_phase == TouchPhase::Moved && !moved))
     {
         // Keep the acquired owner's phase even when the pointer left its
         // viewport or a child consumes the packet. The real consumer still
@@ -472,7 +472,6 @@ pub(crate) fn observe_scroll(
         owner.pending_start = None;
     }
     let terminal = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
-    let moved = event.delta.pixel_delta(px(1.)) != Point::default();
     if phase.capture() {
         if event.touch_phase == TouchPhase::Started {
             owner.pending_start = Some(id);
@@ -490,7 +489,7 @@ pub(crate) fn observe_scroll(
 /// Its bubble fallback can run after the unclaimed-terminal cleanup.
 pub(crate) fn scroll_start_pending(event: &ScrollEvent, window: &Window, cx: &App) -> bool {
     event.touch_phase != TouchPhase::Started
-        && event.delta.pixel_delta(px(1.)) != Point::default()
+        && crate::event::wheel_moves(event.delta)
         && cx.try_global::<ScrollOwner>().is_some_and(|owner| {
             owner.pending_start == Some(window.window_handle().window_id())
                 || owner.claim.is_some_and(|claim| {
@@ -501,7 +500,7 @@ pub(crate) fn scroll_start_pending(event: &ScrollEvent, window: &Window, cx: &Ap
 
 /// Take a physical start only when an area acquires a nonzero packet.
 pub(crate) fn take_scroll_start(event: &ScrollEvent, window: &Window, cx: &mut App) -> bool {
-    if event.delta.pixel_delta(px(1.)) == Point::default() {
+    if !crate::event::wheel_moves(event.delta) {
         return false;
     }
     let pending = cx.default_global::<ScrollOwner>().pending_start.take();
@@ -542,7 +541,7 @@ pub(crate) fn take_scroll(hitbox: HitboxId, event: &ScrollEvent, cx: &mut App) -
         return None;
     }
     let claim = owner.claim.take().unwrap();
-    if event.delta.pixel_delta(px(1.)) != Point::default()
+    if crate::event::wheel_moves(event.delta)
         || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
     {
         owner.pending_start = None;
@@ -1459,7 +1458,6 @@ mod tests {
         assert_eq!(areas.outer.offset().y, px(-50.));
     }
 
-    #[cfg(feature = "gpui-fast")]
     #[gpui::test]
     fn page_wheel_uses_the_viewport_of_each_nested_scroll_owner(cx: &mut TestAppContext) {
         let (areas, cx) = nested(cx, true);

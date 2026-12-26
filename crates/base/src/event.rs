@@ -14,8 +14,14 @@ pub(crate) fn wheel_pixels(
     }
     #[cfg(not(feature = "gpui-fast"))]
     {
-        let _ = viewport;
-        delta.pixel_delta(line_height)
+        delta.pixel_delta(line_height, viewport)
+    }
+}
+
+pub(crate) fn wheel_moves(delta: ScrollDelta) -> bool {
+    match delta {
+        ScrollDelta::Pixels(delta) => delta != Point::default(),
+        ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => delta != Point::default(),
     }
 }
 
@@ -74,3 +80,16 @@ pub trait InteractiveElementExt: InteractiveElement {
 }
 
 impl<E: InteractiveElement> InteractiveElementExt for Stateful<E> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    #[test]
+    fn page_wheel_detects_motion_before_a_viewport_is_chosen() {
+        assert!(!wheel_moves(ScrollDelta::Pages(point(0., 0.))));
+        assert!(wheel_moves(ScrollDelta::Pages(point(0., -1.))));
+        assert!(wheel_moves(ScrollDelta::Pages(point(1., 0.))));
+    }
+}

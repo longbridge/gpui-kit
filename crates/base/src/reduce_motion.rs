@@ -66,7 +66,7 @@ pub(crate) fn init(cx: &mut App) {
 /// session without the portal) the flag is left as it is, and under GPUI's
 /// test scheduler the platform is not asked at all.
 pub fn apply_system_reduce_motion(cx: &mut App) {
-    if is_test_scheduler(cx) {
+    if cx.is_test() {
         return;
     }
     apply_preference(platform::read(), cx);
@@ -125,16 +125,6 @@ pub fn set_reduce_motion_preference(preference: ReduceMotionPreference, cx: &mut
             apply_system_reduce_motion(cx);
         }
     }
-}
-
-/// Whether the application runs on GPUI's deterministic test scheduler,
-/// which must not be woken by a platform answering from its own thread.
-fn is_test_scheduler(cx: &App) -> bool {
-    cx.background_executor()
-        .scheduler_executor()
-        .scheduler()
-        .as_test()
-        .is_some()
 }
 
 /// Writes one reading of the system preference into the flag, unless the
