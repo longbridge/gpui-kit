@@ -74,7 +74,7 @@ pub struct ThemeConfig {
     /// The corner radius of client-decorated windows, default is 0.
     #[serde(rename = "window.radius")]
     pub window_radius: Option<usize>,
-    /// Set shadows in the theme, for example the Input and Button, default is true.
+    /// Draw the shadow of custom buttons that ask for one, default is true. Menus, notifications and other popups keep their own shadow.
     #[serde(rename = "shadow")]
     pub shadow: Option<bool>,
 
