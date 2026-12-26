@@ -48,9 +48,6 @@ where
     data: Vec<T>,
     x: Option<Rc<dyn Fn(&T) -> X>>,
     series: Vec<ScatterSeries<T, Y>>,
-    dot_size: Pixels,
-    x_axis: bool,
-    grid: bool,
     x_domain: Option<(f64, f64)>,
     y_domain: Option<(f64, f64)>,
     x_tick_format: Option<TickFormat>,
@@ -76,9 +73,6 @@ where
             data: data.into_iter().collect(),
             x: None,
             series: vec![],
-            dot_size: HOVER_DOT_SIZE,
-            x_axis: true,
-            grid: true,
             x_domain: None,
             y_domain: None,
             x_tick_format: None,
@@ -196,14 +190,6 @@ where
         self
     }
 
-    /// Set the diameter of the dots, in pixels.
-    ///
-    /// Default is 8px.
-    pub fn dot_size(mut self, dot_size: impl Into<Pixels>) -> Self {
-        self.dot_size = dot_size.into();
-        self
-    }
-
     /// Set the hover tooltip's title for a datum, instead of its x value.
     pub fn tooltip_title(mut self, title: impl Fn(&T) -> SharedString + 'static) -> Self {
         self.tooltip_content.set_title(title);
@@ -222,24 +208,11 @@ where
         self
     }
 
-    /// Show or hide the x-axis line and labels.
-    ///
-    /// Default is true.
-    pub fn x_axis(mut self, x_axis: bool) -> Self {
-        self.x_axis = x_axis;
-        self
-    }
-
     /// Show the y axis's tick labels, in a gutter left of the plot.
     ///
     /// Default is false.
     pub fn y_axis(mut self, y_axis: bool) -> Self {
         self.axes.y_axis = y_axis;
-        self
-    }
-
-    pub fn grid(mut self, grid: bool) -> Self {
-        self.grid = grid;
         self
     }
 
@@ -299,12 +272,6 @@ where
             })
     }
 
-    /// The height of the plot area, above the x-axis labels.
-    fn plot_height(&self, bounds: Bounds<Pixels>) -> f32 {
-        let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
-        bounds.size.height.as_f32() - axis_gap
-    }
-
     /// Build the x and y scales for the given bounds.
     ///
     /// Shared by `paint` and `tooltip_state` so the two stay in sync. Returns `None` when there
@@ -322,7 +289,7 @@ where
         // x axis, from the left edge of the plot to the right one.
         let right = bounds.size.width.as_f32();
         let x = point_value_scale([], Some(x_domain), self.axes.plot_left(), (right, 0.));
-        let y = point_value_scale([], Some(y_domain), self.plot_height(bounds), (0., 0.));
+        let y = point_value_scale([], Some(y_domain), plot_height(bounds), (0., 0.));
         Some((x, y))
     }
 
@@ -362,12 +329,11 @@ where
         ];
         self.series[ix].fill.unwrap_or(palette[ix % palette.len()])
     }
+}
 
-    /// The diameter of the halo around the hovered dot, as far past its edge as
-    /// in the other charts. The cursor is on a point anywhere within it.
-    fn halo_size(&self) -> Pixels {
-        self.dot_size + HOVER_HALO_SIZE - HOVER_DOT_SIZE
-    }
+/// The height of the plot area, above the x-axis labels.
+fn plot_height(bounds: Bounds<Pixels>) -> f32 {
+    bounds.size.height.as_f32() - AXIS_GAP
 }
 
 /// `value` as the number a point is placed by, or `None` when it has no place on
@@ -379,7 +345,8 @@ fn drawn_value(value: impl PlotValue, domain: Option<(f64, f64)>) -> Option<f64>
 }
 
 /// The range an axis spans: the pinned `domain`, or `values` fitted from zero and
-/// widened to round ticks.
+/// widened to round ticks. The ticks are rounded in `f32`, so a value above its
+/// largest (about 3.4e38) needs a pinned `domain` to be drawn.
 fn axis_domain(domain: Option<(f64, f64)>, values: impl Iterator<Item = f64>) -> (f64, f64) {
     domain.unwrap_or_else(|| {
         let (lo, hi) = values.fold((0f64, 0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
@@ -410,7 +377,7 @@ where
     ) -> Vec<AnyElement> {
         // The y labels' gutter is measured before the x scale is laid out past it.
         if let Some((_, (_, extent))) = self.scales(bounds) {
-            let height = self.plot_height(bounds);
+            let height = plot_height(bounds);
             self.axes.measure_y_labels(extent, height, window);
         }
         vec![]
@@ -421,36 +388,42 @@ where
             return;
         };
 
-        let height = self.plot_height(bounds);
+        let height = plot_height(bounds);
         let plot = self.axes.plot_bounds(bounds, height);
 
         // Draw X axis
-        let mut axis = PlotAxis::new().stroke(cx.theme().border);
-        if self.x_axis {
-            axis = axis.x(height).x_label(self.x_labels(
+        PlotAxis::new()
+            .stroke(cx.theme().border)
+            .x(height)
+            .x_label(self.x_labels(
                 x_extent,
                 plot.size.width.as_f32(),
                 cx.theme().muted_foreground,
-            ));
-        }
-        axis.paint(&plot, window, cx);
+            ))
+            .paint(&plot, window, cx);
 
-        if self.grid {
-            self.axes.paint_grid(bounds, height, window, cx);
-        }
+        self.axes.paint_grid(bounds, height, window, cx);
 
         // Draw the dots, which grow in place as the chart appears.
-        let dot_size = self.dot_size * self.appear.get().progress();
-        for d in &self.data {
-            for point in self.points(d) {
-                let Some(center) = position(&x, &y, point) else {
-                    continue;
-                };
-                let dot = Bounds::centered_at(bounds.origin + center, size(dot_size, dot_size));
-                let color = self.series_fill(point.0, cx);
-                window.paint_quad(fill(dot, color).corner_radii(dot_size / 2.));
+        let dot_size = HOVER_DOT_SIZE * self.appear.get().progress();
+        let dots = |window: &mut Window| {
+            for d in &self.data {
+                for point in self.points(d) {
+                    let Some(center) = position(&x, &y, point) else {
+                        continue;
+                    };
+                    let dot = Bounds::centered_at(bounds.origin + center, size(dot_size, dot_size));
+                    let color = self.series_fill(point.0, cx);
+                    window.paint_quad(fill(dot, color).corner_radii(dot_size / 2.));
+                }
             }
-        }
+        };
+        // In one layer the dots share a draw order, so GPUI does not look one up
+        // for each of them. A later dot still covers an earlier one.
+        #[cfg(feature = "gpui-fast")]
+        window.paint_layer(bounds, dots);
+        #[cfg(not(feature = "gpui-fast"))]
+        window.paint_layer(dots);
 
         self.axes
             .paint_y_labels(y_extent, bounds, height, window, cx);
@@ -487,7 +460,7 @@ where
 
         // The nearest point within reach; of several in one place the last,
         // which is painted on top.
-        let mut reach = (self.halo_size() / 2.).as_f32() as f64;
+        let mut reach = (HOVER_HALO_SIZE / 2.).as_f32() as f64;
         let mut hovered = None;
         for (index, d) in self.data.iter().enumerate() {
             for center in self.points(d).filter_map(place) {
@@ -518,7 +491,7 @@ where
         let (_, x_value, _) = *points.first()?;
 
         // Follow the cursor; the crosshair and dots glide to the data point.
-        let plot = self.axes.plot_bounds(bounds, self.plot_height(bounds));
+        let plot = self.axes.plot_bounds(bounds, plot_height(bounds));
         let tooltip = Tooltip::new(cursor, bounds.size)
             .gap(px(8.))
             // Confine the crosshair to the plot area so it doesn't cross the axis labels.
@@ -531,8 +504,8 @@ where
             .dots(state.dots.iter().zip(&points).map(|(center, (ix, ..))| {
                 Dot::new(*center)
                     // The stroke rings the dot painted underneath, covering it.
-                    .size(self.dot_size + px(2.))
-                    .halo(self.halo_size())
+                    .size(HOVER_DOT_SIZE + px(2.))
+                    .halo(HOVER_HALO_SIZE)
                     .stroke(cx.theme().background)
                     .fill(self.series_fill(*ix, cx))
             }));
@@ -570,13 +543,13 @@ mod tests {
 
     type Chart = ScatterChart<(f64, f64), f64, f64>;
 
-    /// A 100x100 plot, once the x axis is off.
+    /// A 100x100 plot, above the x-axis labels.
     fn bounds() -> Bounds<Pixels> {
-        Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))
+        Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100. + AXIS_GAP)))
     }
 
     fn chart(data: impl IntoIterator<Item = (f64, f64)>) -> Chart {
-        ScatterChart::new(data).x(|d| d.0).y(|d| d.1).x_axis(false)
+        ScatterChart::new(data).x(|d| d.0).y(|d| d.1)
     }
 
     /// Where every point is drawn in [`bounds`].
@@ -600,10 +573,7 @@ mod tests {
             .name("Desktop")
             .y(|d| d.1 * 2.)
             .name("Mobile")
-            .dot_size(px(12.))
-            .x_axis(false)
             .y_axis(true)
-            .grid(false)
             .x_domain(0., 10.)
             .y_domain(-5., 5.)
             .x_tick_format(|v| format!("{v}ms"))
@@ -620,8 +590,7 @@ mod tests {
             .map(|series| (series.name.as_ref(), series.fill))
             .collect();
         assert_eq!(series, [("Desktop", Some(gpui::red())), ("Mobile", None)]);
-        assert_eq!(chart.dot_size, px(12.));
-        assert!(!chart.x_axis && chart.axes.y_axis && !chart.grid);
+        assert!(chart.axes.y_axis);
         assert_eq!(chart.x_domain, Some((0., 10.)));
         assert_eq!(chart.y_domain, Some((-5., 5.)));
         assert_eq!((chart.x_tick_format.as_ref().unwrap())(1.), "1ms");
@@ -724,20 +693,10 @@ mod tests {
         assert_eq!(hovered(50., 96.), Some((0, vec![point(px(50.), px(100.))])));
         assert_eq!(hovered(51., 2.), Some((1, vec![point(px(50.), px(0.))])));
         assert_eq!(hovered(55., 2.), Some((2, vec![point(px(56.25), px(0.))])));
-        // The reach is the halo's radius, 10px around the default dot.
+        // The reach is the halo's radius, 10px.
         assert_eq!(hovered(90., 50.).map(|(ix, _)| ix), Some(3));
         assert_eq!(hovered(89., 50.), None);
         assert_eq!(hovered(50., 50.), None);
-    }
-
-    /// A larger dot answers the cursor over all of itself.
-    #[gpui::test]
-    fn the_reach_grows_with_the_dot(cx: &mut TestAppContext) {
-        let chart = chart([(50., 50.), (100., 100.)]).dot_size(px(40.));
-        cx.update(|cx| {
-            let state = chart.tooltip_state(point(px(31.), px(50.)), bounds(), cx);
-            assert_eq!(state.map(|state| state.index), Some(0));
-        });
     }
 
     /// Of two points in one place, the one drawn last is the one on top.
@@ -834,9 +793,9 @@ mod tests {
     #[gpui::test]
     fn dots_are_painted_on_their_points(cx: &mut TestAppContext) {
         let data = [(0., 0.), (50., 100.), (f64::NAN, 1.), (100., 50.)];
-        let (dots, cx) = painted(move || chart(data).dot_size(px(10.)), cx);
+        let (dots, cx) = painted(move || chart(data), cx);
         let view = cx.update(|window, _| window.viewport_size());
-        let (width, height) = (view.width.as_f32(), view.height.as_f32());
+        let (width, height) = (view.width.as_f32(), view.height.as_f32() - AXIS_GAP);
 
         let centers: Vec<_> = dots.iter().map(|dot| dot.center()).collect();
         assert_eq!(
@@ -847,14 +806,14 @@ mod tests {
                 point(width, height / 2.)
             ]
         );
-        assert!(dots.iter().all(|dot| dot.size == size(10., 10.)));
+        assert!(dots.iter().all(|dot| dot.size == size(8., 8.)));
     }
 
     /// Nothing to draw is not an error: the axes are painted, and no tooltip
     /// opens over them.
     #[gpui::test]
     fn a_chart_without_points_paints_no_dots(cx: &mut TestAppContext) {
-        let empty = || chart([]).x_axis(true).y_axis(true);
+        let empty = || chart([]).y_axis(true);
         let (dots, cx) = painted(empty, cx);
         assert!(dots.is_empty());
         cx.update(|_, cx| {

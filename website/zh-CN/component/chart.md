@@ -426,7 +426,6 @@ ScatterChart::new(sessions)
 ScatterChart::new(requests)
     .x(|d| d.load)
     .y(|d| d.latency)
-    .dot_size(px(6.)) // 默认 8px
     .x_domain(20., 100.) // 从 0 开始没有意义时固定坐标轴
     .y_domain(0., 500.)
     .y_axis(true) // 默认关闭，与 LineChart 一致
