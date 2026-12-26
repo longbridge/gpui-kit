@@ -181,6 +181,20 @@ self.diff.update(cx, |state, cx| {
 });
 ```
 
+要隐藏其他代码行（例如函数体），使用 `set_folded` 折叠它们。折叠范围由应用决定，例如来自应用自己的
+解析器；需要保持显示的行不要放进范围：
+
+```rust
+self.diff.update(cx, |state, cx| {
+    let body = DiffLineRange::new("src/main.rs", DiffSide::Modified, 13, 40);
+    state.set_folded([body], true, cx);
+});
+```
+
+每个折叠显示为一行，注明隐藏的行数；如果其中有变更，还会注明新增和删除的行数。激活该行或跳转到其中的
+某一行会展开折叠。折叠可以嵌套：展开外层后，内层仍保持折叠。`folded_ranges()` 返回仍处于折叠状态的范围；
+将它们连同 `false` 传给 `set_folded` 可全部展开。折叠不影响选择、复制和行号，合并冲突的代码行始终显示。
+
 ## 源文件坐标与导航
 
 `DiffSide::Original` 和 `DiffSide::Modified` 分别表示原始文件和修改后文件。
@@ -240,7 +254,7 @@ self.diff.update(cx, |state, cx| {
 });
 ```
 
-替换文件会重置展开状态、选区、冲突解决结果与滚动位置，因为这些坐标属于原先的 patch。
+替换文件会重置展开状态、折叠、选区、冲突解决结果与滚动位置，因为这些坐标属于原先的 patch。
 状态修改方法会通知观察者，调用方不需要额外为 Diff 状态调用 `cx.notify()`。
 
 ## 外观

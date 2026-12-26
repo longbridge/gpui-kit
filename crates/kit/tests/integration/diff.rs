@@ -263,6 +263,48 @@ fn keyboard_expansion_exposes_original_annotation_on_an_unchanged_unified_line(
 }
 
 #[gpui_kit::test]
+fn a_fold_names_what_it_hides_and_opens_by_click_and_keyboard(cx: &mut TestAppContext) {
+    let (handle, state) = review(
+        cx,
+        "@@ -1,5 +1,6 @@\n first\n second\n-old\n+new\n+newer\n fourth\n fifth\n",
+        None,
+        DiffMode::Split,
+        vec![DiffAnnotation::line(
+            "comment",
+            DiffLinePosition::new("review.txt", DiffSide::Modified, 4),
+        )],
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        let fold = |cx: &mut App| {
+            let range = DiffLineRange::new("review.txt", DiffSide::Modified, 2, 4);
+            state.update(cx, |state, cx| state.set_folded([range], true, cx));
+        };
+        fold(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("comment-content").is_none());
+        let disclosure = window.find(("expand", 1usize));
+        assert_eq!(disclosure.label(), Some("3 folded lines · +2 −1"));
+        window.click(("expand", 1usize), cx);
+        assert!(window.try_find(("expand", 1usize)).is_none());
+        assert!(window.find("comment-content").visible());
+        assert_eq!(state.read(cx).folded_ranges().count(), 0);
+
+        fold(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.find(("expand", 1usize)).focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        window.within("review").press("enter", cx);
+        assert!(window.try_find(("expand", 1usize)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn shift_gutter_click_extends_from_anchor_and_resets_when_side_changes(cx: &mut TestAppContext) {
     let (handle, state) = review(
         cx,

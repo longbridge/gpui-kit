@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -37,6 +38,8 @@ pub(crate) enum DisplayRow {
     Fold {
         file: usize,
         pairs: Range<usize>,
+        /// Folded by the application, rather than collapsed as context.
+        folded: bool,
     },
     /// The heading of one part of a merge conflict; for a resolved conflict,
     /// the [`ConflictPart::Current`] heading stands for the whole conflict.
@@ -73,6 +76,8 @@ pub(crate) enum FoldExpansion {
     /// The lines just below the preceding source.
     Down,
     All,
+    /// All of a fold, but for the folds inside it.
+    Unfold,
 }
 
 /// Notifications from the readonly comparison surface.
@@ -145,6 +150,10 @@ struct FileRows {
     original: Vec<Option<usize>>,
     modified: Vec<Option<usize>>,
 }
+
+/// The folds of one file by the first pair and the end of the pairs they hide,
+/// so a fold comes before those inside it.
+type Folds = BTreeMap<(usize, Reverse<usize>), DiffLineRange>;
 
 /// The selected source lines of one file, resolved for membership tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +234,7 @@ pub struct DiffState {
     expansion_lines: usize,
     min_collapsed_lines: usize,
     expanded: Vec<Vec<Range<usize>>>,
+    folded: Vec<Folds>,
     collapsed: HashSet<SharedString>,
     resolutions: HashMap<(SharedString, usize), DiffConflictResolution>,
     file_rows: Vec<FileRows>,
@@ -379,6 +389,7 @@ impl DiffState {
         });
         let mut state = Self {
             expanded: vec![Vec::new(); files.len()],
+            folded: vec![Folds::new(); files.len()],
             presentations: vec![None; files.len()],
             file_ixs: file_ixs(&files),
             files,
@@ -608,6 +619,12 @@ impl DiffState {
         self.collapsed.contains(path)
     }
 
+    /// The ranges folded with [`Self::set_folded`] and not opened since, in
+    /// file and line order.
+    pub fn folded_ranges(&self) -> impl Iterator<Item = &DiffLineRange> + '_ {
+        self.folded.iter().flat_map(BTreeMap::values)
+    }
+
     pub(crate) fn rows(&self) -> &Rc<Vec<DisplayRow>> {
         &self.rows
     }
@@ -705,6 +722,7 @@ impl DiffState {
             .retain(|path| self.file_ixs.contains_key(path));
         self.resolutions.clear();
         self.expanded = vec![Vec::new(); self.files.len()];
+        self.folded = vec![Folds::new(); self.files.len()];
         self.reset_presentation();
         self.layout = None;
         self.annotations.clear();
@@ -728,18 +746,7 @@ impl DiffState {
             return;
         }
         self.mode = mode;
-        // A diff shown from its top stays there: the top row's anchor is the
-        // file's first line, and revealing it scrolls the header off when
-        // rows wrap to heights the list has not measured yet.
-        let top = self.list.logical_scroll_top();
-        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
         self.rebuild_at_anchor();
-        if at_top {
-            self.list.scroll_to(ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-        }
         self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -769,6 +776,41 @@ impl DiffState {
         self.expanded.iter_mut().for_each(Vec::clear);
         self.rebuild_at_anchor();
         cx.notify();
+    }
+
+    /// Folds the lines of each range behind one disclosure, or unfolds them.
+    ///
+    /// Leave out a line that should stay visible, such as the first line of a
+    /// function. Ranges may nest: opening the outer one keeps the inner ones
+    /// folded. In a changed range both sides fold together. Ranges are clipped
+    /// to the supplied lines, and the lines of a merge conflict always show.
+    pub fn set_folded(
+        &mut self,
+        ranges: impl IntoIterator<Item = DiffLineRange>,
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for range in ranges {
+            let Some((file, range)) = self.file_ix(range.path()).zip(self.clip_range(&range))
+            else {
+                continue;
+            };
+            let ends = [range.start_position(), range.end_position()];
+            let [Some(start), Some(end)] = ends.map(|position| self.pair_ix(&position)) else {
+                continue;
+            };
+            let pairs = (start.min(end), Reverse(start.max(end) + 1));
+            changed |= if folded {
+                self.folded[file].insert(pairs, range).is_none()
+            } else {
+                self.folded[file].remove(&pairs).is_some()
+            };
+        }
+        if changed {
+            self.rebuild_at_anchor();
+            cx.notify();
+        }
     }
 
     /// Collapses the given files to their headers, or expands them, without
@@ -1084,7 +1126,7 @@ impl DiffState {
         self.move_change(false, cx);
     }
 
-    /// Reveals part or all of a collapsed unchanged range.
+    /// Reveals part or all of a collapsed unchanged range, or opens a fold.
     pub(crate) fn expand_fold(
         &mut self,
         file: usize,
@@ -1094,11 +1136,18 @@ impl DiffState {
     ) {
         let lines = self.expansion_lines;
         let revealed = match expansion {
-            FoldExpansion::All => pairs,
+            FoldExpansion::All | FoldExpansion::Unfold => pairs,
             FoldExpansion::Up => pairs.end.saturating_sub(lines).max(pairs.start)..pairs.end,
             FoldExpansion::Down => pairs.start..(pairs.start + lines).min(pairs.end),
         };
         if let Some(expanded) = self.expanded.get_mut(file) {
+            let mut outer = 0;
+            self.folded[file].retain(|&(start, Reverse(end)), _| {
+                let inside = end <= outer;
+                outer = outer.max(end);
+                let apart = start >= revealed.end || end <= revealed.start;
+                inside || apart || expansion != FoldExpansion::Unfold
+            });
             expanded.push(revealed);
             self.rebuild_at_anchor();
             cx.notify();
@@ -1376,6 +1425,18 @@ impl DiffState {
         self.files[self.file_ix(position.path())?].line_index(position.side(), position.line())
     }
 
+    /// The index in [`DiffFile::pairs`] of the pair showing a line.
+    fn pair_ix(&self, position: &DiffLinePosition) -> Option<usize> {
+        let ix = self.line_index(position)?;
+        let pairs = self.files[self.file_ix(position.path())?].pairs();
+        let line = |pair: usize| match position.side() {
+            DiffSide::Original => pairs[pair].original(),
+            DiffSide::Modified => pairs[pair].modified(),
+        };
+        // A pair has at most one line of a side, so the search can start there.
+        (ix..pairs.len()).find(|pair| line(*pair) == Some(ix))
+    }
+
     /// Clips a range to supplied lines, normalizing a single-side range.
     fn clip_range(&self, range: &DiffLineRange) -> Option<DiffLineRange> {
         let file = &self.files[self.file_ix(range.path())?];
@@ -1445,8 +1506,10 @@ impl DiffState {
 
     fn expand_line(&mut self, position: &DiffLinePosition) -> Option<usize> {
         let row = self.source_row(position)?;
-        if let Some(DisplayRow::Fold { file, pairs }) = self.rows.get(row) {
+        if let Some(DisplayRow::Fold { file, pairs, .. }) = self.rows.get(row) {
             let (file, pairs) = (*file, pairs.clone());
+            let pair = self.pair_ix(position)?;
+            self.folded[file].retain(|&(start, Reverse(end)), _| !(start..end).contains(&pair));
             self.expanded[file].push(pairs);
             self.rebuild_at_anchor();
         }
@@ -1556,9 +1619,15 @@ impl DiffState {
     }
 
     /// Rebuilds rows and restores the source line at the top of the viewport.
+    /// While the top row is the same the list keeps its place by itself, also
+    /// at a file's header, which has no line of its own to restore.
     fn rebuild_at_anchor(&mut self) {
-        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
+        let top = self.list.logical_scroll_top().item_ix;
+        let (row, anchor) = (self.rows.get(top).cloned(), self.row_position(top));
         self.rebuild(false);
+        if self.rows.get(top) == row.as_ref() {
+            return;
+        }
         if let Some(anchor) = anchor {
             self.reveal_line(&anchor);
         }
@@ -1569,7 +1638,7 @@ impl DiffState {
     fn rebuild(&mut self, reset: bool) {
         let rows = self.project_rows();
         self.file_rows = source_rows(&self.files, &rows);
-        self.change_rows = changed_groups(&rows);
+        self.change_rows = changed_groups(&self.files, &rows);
         self.header_rows = rows
             .iter()
             .enumerate()
@@ -1603,14 +1672,20 @@ impl DiffState {
             }
             if file.pairs().is_empty() {
                 rows.push(DisplayRow::Notice(ix));
-            } else if file.status() == DiffFileStatus::Unchanged {
-                rows.extend((0..file.pairs().len()).map(|line| DisplayRow::Code {
-                    file: ix,
-                    original: None,
-                    modified: Some(line),
-                    changed: false,
-                }));
-            } else if file.status() == DiffFileStatus::Conflicted {
+                continue;
+            }
+            // Without changes there is no context to collapse.
+            let context = self
+                .context_lines
+                .filter(|_| file.status() != DiffFileStatus::Unchanged);
+            let visible = visible_pairs(
+                file,
+                context,
+                self.min_collapsed_lines,
+                &self.expanded[ix],
+                &self.folded[ix],
+            );
+            if file.status() == DiffFileStatus::Conflicted {
                 let resolutions = (0..file.conflicts().len())
                     .map(|conflict| {
                         self.resolutions
@@ -1618,23 +1693,9 @@ impl DiffState {
                             .copied()
                     })
                     .collect::<Vec<_>>();
-                let visible = visible_pairs(
-                    file,
-                    self.context_lines,
-                    self.min_collapsed_lines,
-                    &self.expanded[ix],
-                );
                 project_conflicts(&mut rows, ix, file, &visible, &resolutions);
             } else {
-                project_file(
-                    &mut rows,
-                    ix,
-                    file,
-                    self.mode,
-                    self.context_lines,
-                    self.min_collapsed_lines,
-                    &self.expanded[ix],
-                );
+                project_file(&mut rows, ix, file, self.mode, &visible);
             }
         }
         rows
@@ -1788,7 +1849,7 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
                 modified,
                 ..
             } => map(*file, *original, *modified),
-            DisplayRow::Fold { file, pairs } => {
+            DisplayRow::Fold { file, pairs, .. } => {
                 for pair in &files[*file].pairs()[pairs.clone()] {
                     map(*file, pair.original(), pair.modified());
                 }
@@ -1802,8 +1863,14 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
     file_rows
 }
 
-fn changed_groups(rows: &[DisplayRow]) -> Vec<usize> {
-    let changed = |row: &DisplayRow| matches!(row, DisplayRow::Code { changed: true, .. });
+fn changed_groups(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<usize> {
+    let changed = |row: &DisplayRow| match row {
+        DisplayRow::Code { changed, .. } => *changed,
+        DisplayRow::Fold { file, pairs, .. } => files[*file].pairs()[pairs.clone()]
+            .iter()
+            .any(|pair| pair.is_changed()),
+        _ => false,
+    };
     rows.iter()
         .enumerate()
         .filter_map(|(ix, row)| {
@@ -1849,14 +1916,25 @@ fn hunk_ends(document: &DiffFile) -> Vec<usize> {
     hunk_end
 }
 
+/// How a pair shows.
+#[derive(Clone, Copy, PartialEq)]
+enum PairDisplay {
+    Code,
+    /// Behind a disclosure, as unchanged context.
+    Collapsed,
+    /// Behind a disclosure of its own, as the application folded it.
+    Folded,
+}
+
 /// Which pairs show as code: changes with their context, expanded ranges,
-/// and collapsed ranges shorter than `min_collapsed_lines`.
+/// and collapsed ranges shorter than `min_collapsed_lines`, less the folds.
 fn visible_pairs(
     document: &DiffFile,
     context: Option<usize>,
     min_collapsed_lines: usize,
     expanded: &[Range<usize>],
-) -> Vec<bool> {
+    folded: &Folds,
+) -> Vec<PairDisplay> {
     let pairs = document.pairs();
     let hunks = document.hunks();
     let mut hunk_end = vec![pairs.len(); pairs.len()];
@@ -1899,23 +1977,36 @@ fn visible_pairs(
         .iter()
         .map(|boundary| {
             active += boundary;
-            active > 0
+            if active > 0 {
+                PairDisplay::Code
+            } else {
+                PairDisplay::Collapsed
+            }
         })
         .collect::<Vec<_>>();
     // A disclosure shorter than the threshold would hide almost nothing.
     let mut ix = 0;
     while ix < pairs.len() {
-        if visible[ix] {
+        if visible[ix] == PairDisplay::Code {
             ix += 1;
             continue;
         }
         let start = ix;
-        while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
+        while ix < pairs.len() && ix < hunk_end[start] && visible[ix] == visible[start] {
             ix += 1;
         }
         if ix - start < min_collapsed_lines {
-            visible[start..ix].fill(true);
+            visible[start..ix].fill(PairDisplay::Code);
         }
+    }
+    for (start, Reverse(end)) in folded.keys() {
+        // One that only hides collapsed context has nothing to add to it.
+        if visible[*start..*end].contains(&PairDisplay::Code) {
+            visible[*start..*end].fill(PairDisplay::Folded);
+        }
+    }
+    for conflict in document.conflicts() {
+        visible[conflict.source_lines()].fill(PairDisplay::Code);
     }
     visible
 }
@@ -1925,14 +2016,11 @@ fn project_file(
     file: usize,
     document: &DiffFile,
     mode: DiffMode,
-    context: Option<usize>,
-    min_collapsed_lines: usize,
-    expanded: &[Range<usize>],
+    visible: &[PairDisplay],
 ) {
     let pairs = document.pairs();
     let hunks = document.hunks();
     let hunk_end = hunk_ends(document);
-    let visible = visible_pairs(document, context, min_collapsed_lines, expanded);
     let mut hunk_ix = 0;
     let mut ix = 0;
     while ix < pairs.len() {
@@ -1946,18 +2034,23 @@ fn project_file(
             });
             hunk_ix += 1;
         }
-        if !visible[ix] {
+        if visible[ix] != PairDisplay::Code {
             let start = ix;
-            while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
+            while ix < pairs.len() && ix < hunk_end[start] && visible[ix] == visible[start] {
                 ix += 1;
             }
             rows.push(DisplayRow::Fold {
                 file,
                 pairs: start..ix,
+                folded: visible[start] == PairDisplay::Folded,
             });
         } else if mode == DiffMode::Unified && pairs[ix].is_changed() {
             let start = ix;
-            while ix < pairs.len() && ix < hunk_end[start] && pairs[ix].is_changed() {
+            while ix < pairs.len()
+                && ix < hunk_end[start]
+                && pairs[ix].is_changed()
+                && visible[ix] == PairDisplay::Code
+            {
                 ix += 1;
             }
             for pair in &pairs[start..ix] {
@@ -1999,7 +2092,7 @@ fn project_conflicts(
     rows: &mut Vec<DisplayRow>,
     file: usize,
     document: &DiffFile,
-    visible: &[bool],
+    visible: &[PairDisplay],
     resolutions: &[Option<DiffConflictResolution>],
 ) {
     // Each line of a conflicted file is its own pair.
@@ -2048,18 +2141,19 @@ fn project_conflicts(
             next += 1;
             continue;
         }
-        if visible[ix] {
+        if visible[ix] == PairDisplay::Code {
             rows.push(code(ix, false));
             ix += 1;
             continue;
         }
         let start = ix;
-        while ix < visible.len() && !visible[ix] {
+        while ix < visible.len() && visible[ix] == visible[start] {
             ix += 1;
         }
         rows.push(DisplayRow::Fold {
             file,
             pairs: start..ix,
+            folded: visible[start] == PairDisplay::Folded,
         });
     }
 }

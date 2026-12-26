@@ -1855,6 +1855,14 @@ Diff:
     zh-CN: "%{count} 行未变更内容"
     zh-HK: "%{count} 行未變更內容"
     zh-TW: "%{count} 行未變更的內容"
+  FoldedLine:
+    en: 1 folded line
+    zh-CN: 已折叠 1 行
+    zh-HK: 已摺疊 1 行
+  FoldedLines:
+    en: "%{count} folded lines"
+    zh-CN: "已折叠 %{count} 行"
+    zh-HK: "已摺疊 %{count} 行"
   SelectLine:
     en: Select %{side} line %{line}
     ar: "تحديد السطر %{line} (%{side})"

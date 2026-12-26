@@ -212,6 +212,24 @@ self.diff.update(cx, |state, cx| {
 });
 ```
 
+To hide other lines, such as the body of a function, fold them with
+`set_folded`. The application chooses the ranges, for example from its own
+parser, and leaves out the lines that should stay visible:
+
+```rust
+self.diff.update(cx, |state, cx| {
+    let body = DiffLineRange::new("src/main.rs", DiffSide::Modified, 13, 40);
+    state.set_folded([body], true, cx);
+});
+```
+
+A fold is one row with the number of lines it hides and, when some of them
+changed, how many were added and removed. Activating the row or going to a line
+inside opens it. Folds may nest: opening the outer one keeps the inner ones
+folded. `folded_ranges()` returns the ranges that are still folded; pass them to
+`set_folded` with `false` to unfold everything. Folds do not affect selection,
+copying or line numbers, and the lines of a merge conflict always show.
+
 ## Source coordinates and navigation
 
 `DiffSide::Original` and `DiffSide::Modified` identify the file version.
@@ -282,7 +300,7 @@ self.diff.update(cx, |state, cx| {
 });
 ```
 
-Replacing the files resets expansion, selection, conflict resolutions and
+Replacing the files resets expansion, folds, selection, conflict resolutions and
 scrolling because their coordinates belong to the previous patch. State
 mutations notify observers; callers do not need an additional `cx.notify()` for
 the Diff state.

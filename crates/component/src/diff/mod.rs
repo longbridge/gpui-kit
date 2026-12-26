@@ -1184,7 +1184,11 @@ fn render_row(
                 .unwrap_or_else(|| render_notice(file, cx))
         }
         DisplayRow::Hunk { file, hunk } => render_hunk_separator(*file, *hunk, &code, cx),
-        DisplayRow::Fold { file, pairs } => render_fold(*file, pairs.clone(), &code, cx),
+        DisplayRow::Fold {
+            file,
+            pairs,
+            folded,
+        } => render_fold(*file, pairs.clone(), *folded, &code, cx),
         DisplayRow::Conflict {
             file,
             conflict,
@@ -1297,6 +1301,7 @@ fn render_hunk_separator(
 fn render_fold(
     file: usize,
     pairs: std::ops::Range<usize>,
+    folded: bool,
     code: &CodePresentation,
     cx: &App,
 ) -> AnyElement {
@@ -1309,7 +1314,35 @@ fn render_fold(
         .find(|hunk| hunk.pairs().contains(&pairs.start))
         .map_or(0..document.pairs().len(), |hunk| hunk.pairs());
     let lines = code.expansion_lines;
-    let partial = pairs.len() > lines;
+    let partial = !folded && pairs.len() > lines;
+    let count = pairs.len();
+    let (icon, label, expand_label, expansion) = if folded {
+        let label = match count {
+            1 => t!("Diff.FoldedLine"),
+            _ => t!("Diff.FoldedLines", count = count),
+        };
+        // Changed lines never collapse by themselves, so a fold tells of them.
+        let changed = document.pairs()[pairs.clone()]
+            .iter()
+            .filter(|pair| pair.is_changed());
+        let added = changed.clone().filter_map(|pair| pair.modified()).count();
+        let removed = changed.filter_map(|pair| pair.original()).count();
+        let label = match added + removed {
+            0 => label.to_string(),
+            _ => format!("{label} · +{added} −{removed}"),
+        };
+        let icon = IconName::ChevronRight;
+        (icon, label.clone(), label, FoldExpansion::Unfold)
+    } else {
+        let icon = if partial {
+            IconName::ChevronsUpDown
+        } else {
+            IconName::ChevronDown
+        };
+        let label = t!("Diff.UnchangedLines", count = count).to_string();
+        let expand_label = t!("Diff.ExpandLines", count = count).to_string();
+        (icon, label, expand_label, FoldExpansion::All)
+    };
     let expand = |id: (&'static str, usize), expansion: FoldExpansion| {
         let state = code.state.clone();
         let pairs = pairs.clone();
@@ -1345,14 +1378,10 @@ fn render_fold(
             )
         })
         .child(
-            expand(("expand", pairs.start), FoldExpansion::All)
-                .icon(if partial {
-                    IconName::ChevronsUpDown
-                } else {
-                    IconName::ChevronDown
-                })
-                .label(t!("Diff.UnchangedLines", count = pairs.len()).to_string())
-                .accessibility_label(t!("Diff.ExpandLines", count = pairs.len()).to_string()),
+            expand(("expand", pairs.start), expansion)
+                .icon(icon)
+                .label(label)
+                .accessibility_label(expand_label),
         )
         .into_any_element()
 }
@@ -2521,6 +2550,8 @@ fn has_line_ending_change(
 mod copy_tests;
 #[cfg(test)]
 mod decoration_tests;
+#[cfg(test)]
+mod fold_tests;
 #[cfg(test)]
 mod header_tests;
 #[cfg(test)]

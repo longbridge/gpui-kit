@@ -26,6 +26,7 @@ enum DiffStoryAction {
     Context(Option<usize>),
     Expand,
     Collapse,
+    Fold(bool),
     Inline(usize),
     Separator(usize),
     Indicator(usize),
@@ -163,6 +164,13 @@ impl DiffStory {
             DiffStoryAction::Collapse => self
                 .state
                 .update(cx, |state, cx| state.collapse_unchanged(cx)),
+            DiffStoryAction::Fold(folded) => self.state.update(cx, |state, cx| {
+                let ranges = match folded {
+                    true => state.files().iter().flat_map(indented).collect(),
+                    false => state.folded_ranges().cloned().collect::<Vec<_>>(),
+                };
+                state.set_folded(ranges, folded, cx);
+            }),
             DiffStoryAction::Inline(inline) => {
                 self.inline = inline;
                 self.rebuild_state(cx);
@@ -292,6 +300,9 @@ impl DiffStory {
                         .separator()
                         .menu("Expand all", Box::new(DiffStoryAction::Expand))
                         .menu("Collapse all", Box::new(DiffStoryAction::Collapse))
+                        .separator()
+                        .menu("Fold indented lines", Box::new(DiffStoryAction::Fold(true)))
+                        .menu("Unfold all", Box::new(DiffStoryAction::Fold(false)))
                     })
                     .submenu("Inline changes", window, cx, move |menu, _, _| {
                         INLINE
@@ -552,6 +563,24 @@ impl Render for DiffStory {
                     ),
             )
     }
+}
+
+/// Each run of indented lines, as an application without a parser may fold it.
+fn indented(file: &DiffFile) -> Vec<DiffLineRange> {
+    let lines = file.source_lines().collect::<Vec<_>>();
+    let inside = |text: &str| text.is_empty() || text.starts_with(' ');
+    lines
+        .chunk_by(|(before, a), (after, b)| {
+            let follows = before.side() != after.side() || before.line() + 1 == after.line();
+            follows && inside(a) == inside(b)
+        })
+        .filter(|run| run.iter().any(|(_, text)| text.starts_with(' ')))
+        .map(|run| {
+            let (start, end) = (&run[0].0, &run[run.len() - 1].0);
+            DiffLineRange::new(file.path().clone(), start.side(), start.line(), end.line())
+                .with_end_side(end.side())
+        })
+        .collect()
 }
 
 fn example_files(example: usize) -> Vec<DiffFile> {
