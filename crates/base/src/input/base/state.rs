@@ -4293,6 +4293,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
             let old_text = self.text.clone();
             self.text.replace(range.clone(), new_text);
+            self.search_session.adjust_range(&range, new_text.len());
             self.document_revision = self.document_revision.wrapping_add(1);
             self.mode.adjust_bracket_matches(&range, new_text.len());
             if token_aware {
@@ -5545,6 +5546,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             let old_text = self.text.clone();
             self.mode.adjust_auto_closed_pair(range, new_text.len());
             self.text.replace(range.clone(), new_text);
+            self.search_session.adjust_range(range, new_text.len());
 
             recorded |= self.push_history(
                 &old_text,
@@ -6154,8 +6156,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if mask_changed {
             // Masking rewrites the whole document, so ranges recorded against
             // the old text no longer point at anything.
+            self.search_session
+                .adjust_range(&(0..old_text.len()), self.text.len());
             M::reset_annotations(self);
         } else {
+            self.search_session.adjust_range(&range, new_text.len());
             M::adjust_annotations(self, &range, new_text.len());
         }
         if mask_changed {
@@ -6319,6 +6324,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if self.ime_original_text.is_none() {
             self.ime_original_text = Some(old_text.clone());
         }
+        self.search_session.adjust_range(&range, new_text.len());
         M::adjust_annotations(self, &range, new_text.len());
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
@@ -9750,6 +9756,89 @@ mod tests {
                 assert!(!state.replace_current_search_match("> ", window, cx));
                 assert_eq!(state.replace_all_search_matches("> ", window, cx), 0);
                 assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn search_range_tracks_edits_and_undo_independently_of_the_caret(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a a a a", window, cx);
+                state.set_selected_range(2..5, cx);
+                state.set_search_range(Some(state.selected_range()), cx);
+                state.set_search_query("a", false, cx);
+                assert_eq!(state.search_session().matcher.label(), "1/2");
+                assert_eq!(state.next_search_match(cx), Some(4..5));
+                assert_eq!(state.next_search_match(cx), Some(2..3));
+                state.set_selected_range(0..0, cx);
+                assert!(state.replace_current_search_match("中文", window, cx));
+                assert_eq!(state.text().to_string(), "a 中文 a a");
+                assert_eq!(state.search_session().range(), Some(2..10));
+                state.replace_text_in_range_silent(Some(0..0), "x", window, cx);
+                assert_eq!(state.search_session().range(), Some(3..11));
+                state.set_search_regex(true, cx);
+                state.set_search_query("中文|a", false, cx);
+                assert_eq!(state.replace_all_search_matches("Z", window, cx), 2);
+                assert_eq!(state.text().to_string(), "xa Z Z a");
+                assert_eq!(state.search_session().range(), Some(3..6));
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), "xa 中文 a a");
+                assert_eq!(state.search_session().range(), Some(3..11));
+                state.close_search(cx);
+                assert_eq!(state.search_session().range(), None);
+                state.set_search_query("a", false, cx);
+                assert_eq!(state.search_session().matcher.len(), 3);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn search_range_in_a_single_line_keeps_its_unicode_neighbors(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("雪xx雪", window, cx);
+                state.set_search_query("x", false, cx);
+                state.set_search_range(Some(3..5), cx);
+                assert_eq!(state.replace_all_search_matches("中", window, cx), 2);
+                assert_eq!(state.text().to_string(), "雪中中雪");
+                assert_eq!(state.search_session().range(), Some(3..9));
+                let mut matcher = state.search_session().matcher.clone();
+                matcher.update(&Rope::from("x"));
+                assert!(matcher.is_empty());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn search_range_keeps_original_offsets_and_word_boundaries(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("雪aaa É é", window, cx);
+                state.set_search_query("aa", false, cx);
+                state.set_search_range(Some(4..6), cx);
+                assert_eq!(&*state.search_session().matcher.matched_ranges(), &[4..6]);
+                state.set_search_whole_word(true, cx);
+                assert!(state.search_session().matcher.is_empty());
+                state.set_search_whole_word(false, cx);
+                state.set_search_regex(true, cx);
+                state.set_search_query("^aa", false, cx);
+                assert!(state.search_session().matcher.is_empty());
+                state.set_search_query("a*", false, cx);
+                assert_eq!(&*state.search_session().matcher.matched_ranges(), &[4..6]);
+                state.set_search_regex(false, cx);
+                state.set_search_query("é", true, cx);
+                state.set_search_range(Some(8..usize::MAX), cx);
+                assert_eq!(&*state.search_session().matcher.matched_ranges(), &[10..12]);
+                state.set_search_range(Some(2..2), cx);
+                assert!(state.search_session().matcher.is_empty());
+                assert_eq!(state.replace_all_search_matches("!", window, cx), 0);
             });
         });
     }

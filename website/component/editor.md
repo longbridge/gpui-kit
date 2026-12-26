@@ -602,6 +602,14 @@ The editor has a built-in search panel. Press `Ctrl-F` (Windows/Linux) or
 `Cmd-F` (macOS) while the editor is focused to open it. `Enter` jumps to the
 next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 
+Select text and open Find. Click **Find in Selection** or press `Alt-L`
+(Windows/Linux) or `Cmd-Option-L` (macOS) in the panel to limit matches and
+replacements to that selection. Edit the query to look for something inside
+it. Navigation keeps the original range. Edits move its bounds with the text
+and insertions at either edge are included. Toggle again or close the panel
+to search the whole document. A word or line boundary is still tested against
+the original document, even at an edge of the range.
+
 `Alt-R` (Windows/Linux) or `Cmd-Option-R` (macOS), like the last toggle in the
 search field, reads the query as a regular expression in the syntax of the
 [`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
@@ -648,6 +656,13 @@ let editor = cx.new(|cx| EditorState::new(window, cx).searchable(false));
 editor.update(cx, |state, cx| {
     state.set_search_query("needle", true, cx);
 });
+
+// Limit the search to a UTF-8 byte range. None clears the limit.
+editor.update(cx, |state, cx| {
+    let selected = state.selected_range();
+    state.set_search_range(Some(selected), cx);
+});
+let range = editor.read(cx).search_session().range();
 
 // Navigate; each call scrolls the match into view
 editor.update(cx, |state, cx| {

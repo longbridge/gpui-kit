@@ -33,6 +33,7 @@ actions!(
         /// Treat the search query as a regular expression or as literal text,
         /// as the search panel's toggle does.
         ToggleSearchRegex,
+        ToggleSearchInSelection,
     ]
 );
 
@@ -44,6 +45,15 @@ pub(super) fn init(cx: &mut App) {
             "alt-r"
         },
         ToggleSearchRegex,
+        Some(CONTEXT),
+    )]);
+    cx.bind_keys([KeyBinding::new(
+        if cx.platform_info().is_mac() {
+            "cmd-alt-l"
+        } else {
+            "alt-l"
+        },
+        ToggleSearchInSelection,
         Some(CONTEXT),
     )]);
 }
@@ -215,6 +225,20 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     fn toggle_whole_word(&mut self, cx: &mut Context<Self>) {
         let whole_word = !self.session.is_whole_word();
         self.change_search(|state, cx| state.set_search_whole_word(whole_word, cx), cx);
+    }
+
+    fn toggle_selection(&mut self, cx: &mut Context<Self>) {
+        self.change_search(
+            |state, cx| {
+                let range = state.selected_range();
+                if state.search_session().range().is_some() {
+                    state.set_search_range(None, cx);
+                } else if !range.is_empty() {
+                    state.set_search_range(Some(range), cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn toggle_regex(&mut self, cx: &mut Context<Self>) {
@@ -389,6 +413,12 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
             self.session.matcher.label()
         };
         let allow_replace = self.replaceable(cx);
+        let in_selection = self.session.range().is_some();
+        let can_scope = in_selection
+            || self
+                .editor
+                .read_with(cx, |editor, _| !editor.selected_range().is_empty())
+                .unwrap_or(false);
         if !allow_replace {
             self.session.replace_mode = false;
         }
@@ -404,6 +434,9 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
             .on_action(cx.listener(Self::on_action_tab_prev))
             .on_action(cx.listener(Self::on_action_replace))
             .on_action(cx.listener(|this, _: &ToggleSearchRegex, _, cx| this.toggle_regex(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSearchInSelection, _, cx| this.toggle_selection(cx)),
+            )
             .font_family(cx.theme().font_family.clone())
             .items_center()
             .py_2()
@@ -455,6 +488,26 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                                     .tooltip(t!("Input.Whole Word"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.toggle_whole_word(cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("find-in-selection")
+                                                    .selected(in_selection)
+                                                    .toggled(in_selection)
+                                                    .disabled(!can_scope)
+                                                    .xsmall()
+                                                    .compact()
+                                                    .text()
+                                                    .icon(
+                                                        gpui_kit_assets::IconName::SquareDashedText,
+                                                    )
+                                                    .tooltip_with_action(
+                                                        t!("Input.Find in Selection"),
+                                                        &ToggleSearchInSelection,
+                                                        Some(CONTEXT),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_selection(cx)
                                                     })),
                                             )
                                             .child(

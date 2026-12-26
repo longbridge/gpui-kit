@@ -1254,6 +1254,38 @@ fn search_whole_word_filters_navigation_and_persists_across_query_edits(cx: &mut
 }
 
 #[gpui_kit::test]
+fn search_in_selection_limits_the_panel_and_replace_all(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "cat cat cat cat");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| state.set_selected_range(4..11, cx));
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within("search-panel").click("find-in-selection", cx);
+        assert_eq!(state.read(cx).search_session().range(), Some(4..11));
+        window.press("secondary-a", cx);
+        window.input("cat", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(state.read(cx).search_session().matcher.len(), 2);
+        window.press("tab", cx);
+        window.input("fox", cx);
+        window.within("search-panel").click("replace-all", cx);
+        assert_eq!(state.read(cx).value(), "cat fox fox cat");
+        window.press(platform_shortcut("cmd-alt-l", "alt-l"), cx);
+        assert_eq!(state.read(cx).search_session().range(), None);
+        assert_eq!(state.read(cx).search_session().matcher.len(), 2);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_whole_word_replace_all_uses_only_filtered_matches(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "cat catalog cat cat_2 cat");
     cx.update_window(handle.into(), |_, window, cx| {

@@ -775,6 +775,11 @@ Input:
     zh-CN: 全部替换
     zh-HK: 全部替換
     zh-TW: 全部取代
+  Find in Selection:
+    en: Find in Selection
+    zh-CN: 在选区中查找
+    zh-HK: 在選取範圍中尋找
+    zh-TW: 在選取範圍中尋找
   Whole Word:
     en: Whole Word
     ar: "مطابقة الكلمة كاملة"

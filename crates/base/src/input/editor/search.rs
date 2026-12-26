@@ -3,6 +3,7 @@ use aho_corasick::AhoCorasick;
 use gpui::{Context, SharedString, Window};
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
+use sum_tree::Bias;
 
 use super::{
     InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
@@ -29,6 +30,7 @@ pub struct SearchMatcher {
     replacing: bool,
     whole_word: bool,
     regex: bool,
+    range: Option<Range<usize>>,
 }
 
 /// One search over an input: the query, how the built-in panel shows it, and
@@ -90,6 +92,27 @@ impl SearchSession {
     /// run since. Matches are highlighted while this holds.
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    /// The byte range being searched, or `None` for the whole input.
+    pub fn range(&self) -> Option<Range<usize>> {
+        self.matcher.range.clone()
+    }
+
+    // Edits are reported in application order, including a batch and its undo.
+    // An insertion at either edge belongs to the range. In particular undoing
+    // a deletion must put the restored text back inside even an empty range.
+    pub(super) fn adjust_range(&mut self, edit: &Range<usize>, inserted: usize) {
+        let Some(range) = &mut self.matcher.range else {
+            return;
+        };
+        if edit.end <= range.start && edit.start < range.start {
+            range.start = range.start - edit.len() + inserted;
+            range.end = range.end - edit.len() + inserted;
+        } else if edit.start < range.end || (edit.is_empty() && edit.start == range.end) {
+            range.start = range.start.min(edit.start);
+            range.end = range.end.max(edit.end) - edit.len() + inserted;
+        }
     }
 
     /// Whether matches must be whole words. Set through the input state's
@@ -224,6 +247,30 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Limit search, navigation and replacement to a UTF-8 byte range.
+    ///
+    /// Pass `Some(state.selected_range())` to keep searching that selection
+    /// when the caret moves. Edits move the bounds with the text. Insertions
+    /// at either edge are included. An empty range finds nothing. Bounds are
+    /// clipped inward to the document and valid cursor positions. Pass `None`
+    /// or close the search to return to the whole document.
+    pub fn set_search_range(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        let range = range.map(|range| {
+            let start = self.cursor_boundary(range.start.min(self.text.len()), Bias::Right);
+            let end = self.cursor_boundary(range.end.min(self.text.len()), Bias::Left);
+            start..end.max(start)
+        });
+        if self.search_session.matcher.range != range {
+            self.change_search(
+                |session| {
+                    session.matcher.range = range;
+                    session.matcher.update_matches();
+                },
+                cx,
+            );
+        }
+    }
+
     /// Require search matches to be whole words.
     ///
     /// A match is a whole word when the character immediately before it and
@@ -267,6 +314,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// End the search: hide the built-in panel and the match highlights. The
     /// query is kept so the next [`InputBaseState::open_search`] resumes it.
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.set_search_range(None, cx);
         self.search_session.close();
         cx.notify();
     }
@@ -351,7 +399,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                 text.replace(range.clone(), replacement);
             }
             let text = text.to_string();
-            self.replace_text_in_range_silent(Some(0..self.text.len()), &text, window, cx);
+            // Keep validation and masking on the single-edit path, but only
+            // replace the searched range so its bounds follow the edit.
+            let scope = self.search_session.range().unwrap_or(0..self.text.len());
+            let end = text.len() - (self.text.len() - scope.end);
+            self.replace_text_in_range_silent(
+                Some(self.range_to_utf16(&scope)),
+                &text[scope.start..end],
+                window,
+                cx,
+            );
         }
         self.scroll_to(0, Some(MoveDirection::Down), cx);
         count
@@ -416,6 +473,7 @@ impl SearchMatcher {
             replacing: false,
             whole_word: false,
             regex: false,
+            range: None,
         }
     }
 
@@ -608,22 +666,57 @@ impl SearchMatcher {
 
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
+        // A clone of a session's matcher can be updated with an unrelated
+        // rope, without going through the editor's edit notifications.
+        if let Some(range) = &mut self.range {
+            range.start = self.text.clip_offset(range.start, Bias::Right);
+            range.end = self
+                .text
+                .clip_offset(range.end, Bias::Left)
+                .max(range.start);
+        }
+        let scope = self.range.clone().unwrap_or(0..self.text.len());
         if self.regex {
             if let Some(pattern) = &self.pattern {
                 let text = self.text.to_string();
-                ranges.extend(
-                    pattern
-                        .find_iter(&text)
-                        .map(|found| found.range())
-                        // A match of no characters has nothing to highlight or replace.
-                        .filter(|range| !range.is_empty()),
-                );
+                if self.range.is_some() {
+                    // Keep the document context of ^, $ and word boundaries.
+                    // An earlier overlapping match must not hide one in scope.
+                    let mut at = scope.start;
+                    while at < scope.end {
+                        let Some(found) = pattern.find_at(&text, at) else {
+                            break;
+                        };
+                        if found.end() > scope.end {
+                            break;
+                        }
+                        if found.is_empty() {
+                            let Some(c) = text[found.end()..].chars().next() else {
+                                break;
+                            };
+                            at = found.end() + c.len_utf8();
+                        } else {
+                            ranges.push(found.range());
+                            at = found.end();
+                        }
+                    }
+                } else {
+                    ranges.extend(
+                        pattern
+                            .find_iter(&text)
+                            .map(|found| found.range())
+                            .filter(|range| !range.is_empty()),
+                    );
+                }
             }
         } else if let Some(query) = &self.unicode_query {
             let text = self.text.to_string();
-            let mut start = 0;
+            let mut start = scope.start;
             while let Some(found) = query.find_at(&text, start) {
                 let range = found.range();
+                if range.end > scope.end {
+                    break;
+                }
                 if self.whole_word && !has_whole_word_boundaries(&text, &range) {
                     // Look again from the next character, so this match does
                     // not hide a later one that overlaps it.
@@ -640,9 +733,12 @@ impl SearchMatcher {
                 // Filter overlapping matches before enforcing non-overlap, so an
                 // earlier match that fails the boundary check cannot consume a
                 // later match that passes it.
-                let mut previous_end = 0;
+                let mut previous_end = scope.start;
                 for found in query.find_overlapping_iter(text.as_bytes()) {
                     let range = found.range();
+                    if range.end > scope.end {
+                        break;
+                    }
                     if range.start < previous_end || !has_whole_word_boundaries(&text, &range) {
                         continue;
                     }
@@ -652,8 +748,8 @@ impl SearchMatcher {
             } else {
                 ranges.extend(
                     query
-                        .stream_find_iter(text.as_bytes())
-                        .map(|result| result.expect("input search match").range()),
+                        .find_iter(&text.as_bytes()[scope.clone()])
+                        .map(|m| m.start() + scope.start..m.end() + scope.start),
                 );
             }
         }

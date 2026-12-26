@@ -460,6 +460,8 @@ editor.update(cx, |state, cx| {
 });
 ```
 
+选中文本后打开查找，点击**在选区中查找**，或在面板中按 `Alt-L`（Windows/Linux）或 `Cmd-Option-L`（macOS），即可将查找和替换限制在选区内。修改查询内容便能在其中搜索。跳转到匹配项时保留原范围，编辑时边界随文本移动，在两端插入的文本也包含在内。再次切换或关闭面板后恢复全文搜索。选区边缘的整词和行边界仍按原文判断。
+
 只读编辑器仍可搜索——替换界面会自动隐藏。
 
 ### 自定义搜索界面
@@ -476,6 +478,13 @@ let editor = cx.new(|cx| EditorState::new(window, cx).searchable(false));
 editor.update(cx, |state, cx| {
     state.set_search_query("needle", true, cx);
 });
+
+// 限制搜索的 UTF-8 字节范围。传入 None 取消限制。
+editor.update(cx, |state, cx| {
+    let selected = state.selected_range();
+    state.set_search_range(Some(selected), cx);
+});
+let range = editor.read(cx).search_session().range();
 
 // 在匹配项之间移动，每次调用都会把匹配项滚动到可见区域
 editor.update(cx, |state, cx| {
