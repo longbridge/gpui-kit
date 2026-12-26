@@ -5680,19 +5680,17 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Replace each range of the ascending `edits` with its text as one undo step.
+    /// The texts are inserted as they are, see [`Self::normalize_input`].
     ///
     /// The text between them is not part of the edit, so the folds there stay
     /// closed. The cursor stays where it is in the text, after the replacement if
     /// it was inside of one.
     pub(crate) fn replace_ranges_in_place(
         &mut self,
-        mut edits: Vec<(Range<usize>, String)>,
+        edits: Vec<(Range<usize>, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for (_, new_text) in &mut edits {
-            *new_text = self.normalize_input(new_text).into_owned();
-        }
         self.selections.remove_all_but_active();
         let selection_before = *self.active_selection();
         let mut cursor = self.cursor();
@@ -9787,10 +9785,14 @@ mod tests {
                     ("a=1 b=2", r"(?<key>\w)=(?<n>\d)", "$n=${key}s", "1=as 2=bs"),
                     ("a=1 b=2", r"\w=\d", "[$0]", "[a=1] [b=2]"),
                     // A group that is not in the pattern or not in the match is
-                    // empty. `$1st` names the group `1st`.
+                    // empty.
                     ("a b", "(a)|(b)", "<$1$2$3$no>", "<a> <b>"),
                     ("a b", "(a)|(b)", "<$1|$2>", "<a|> <|b>"),
-                    ("a b", "(a|b)", "$1st ${1}st", " ast  bst"),
+                    // A number ends at the last digit that still names a group.
+                    ("a=1 b=2", r"(\w)=(\d)", "$1_$2", "a_1 b_2"),
+                    ("a=1 b=2", r"(\w)=(\d)", "$12$20", "a210 b220"),
+                    ("a b", "(a|b)", "$1st ${1}st", "ast ast bst bst"),
+                    ("a b", "(a|b)", "$$1_ $$$1_", "$1_ $a_ $1_ $b_"),
                     ("a b", "(a|b)", "$$1 $ $$$1", "$1 $ $a $1 $ $b"),
                     // The groups depend on the text around the match.
                     (

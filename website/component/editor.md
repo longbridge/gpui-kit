@@ -610,8 +610,9 @@ is not valid matches nothing and marks the field.
 
 With this on, the replacement can refer to the capture groups of the match:
 `$1` or `${1}`, `$name`, `$0` for the whole match, and `$$` for a dollar sign.
-A group that is not in the match inserts nothing. Letters after a number belong
-to the name, so write `${1}st` rather than `$1st`. A literal search inserts the
+A group that is not in the match inserts nothing. `$1st` is group 1 and then
+`st`; a number ends at the last digit that still names a group, so in a pattern
+with two groups `$12` is group 1 and then `2`. A literal search inserts the
 replacement exactly as typed.
 
 ```rust
