@@ -606,8 +606,15 @@ next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 search field, reads the query as a regular expression in the syntax of the
 [`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
 match at every line unless the pattern sets other flags, and matches of no characters are left out. A pattern that
-is not valid matches nothing and marks the field. Replacements stay literal:
-`$1` inserts `$1`.
+is not valid matches nothing and marks the field.
+
+Replacements are literal by default. With regular expressions on, click
+`$1` in the replace field or press `Alt-E` (Windows/Linux) or `Cmd-Option-E`
+(macOS) to expand capture groups. For example, replace `(\w+), (\w+)` with
+`$2 $1` to turn `Lee, May` into `May Lee`. Use `$0` for the entire match,
+`${name}` for a named group and `$$` for a dollar sign. A missing group
+inserts nothing. Replace All uses the captures of each original match and
+undoes in one step. Turning regex off makes replacements literal again.
 
 ```rust
 // Open the find panel programmatically
@@ -669,6 +676,10 @@ editor.update(cx, |state, cx| {
 
 // True while the pattern is not valid, for example half typed
 let invalid = editor.read(cx).search_session().matcher.is_invalid();
+
+// Expand groups in regex replacements. The default is false.
+editor.update(cx, |state, cx| state.set_search_expand_captures(true, cx));
+let expand = editor.read(cx).search_session().expands_captures();
 
 // Replace, when the editor is editable
 editor.update(cx, |state, cx| {

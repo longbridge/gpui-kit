@@ -790,6 +790,11 @@ Input:
     zh-CN: 正则表达式
     zh-HK: 正則表達式
     zh-TW: 正規表示式
+  Expand Capture Groups:
+    en: Expand Capture Groups
+    zh-CN: 展开捕获组
+    zh-HK: 展開擷取群組
+    zh-TW: 展開擷取群組
   Invalid:
     en: Invalid
     zh-CN: 无效

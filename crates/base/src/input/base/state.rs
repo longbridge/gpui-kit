@@ -5679,33 +5679,27 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Replace each of the ascending `ranges` with `new_text` as one undo step.
+    /// Apply the ascending, normalized search edits as one undo step.
     ///
     /// The text between them is not part of the edit, so the folds there stay
     /// closed. The cursor stays where it is in the text, after the replacement if
     /// it was inside of one.
     pub(crate) fn replace_ranges_in_place(
         &mut self,
-        ranges: &[Range<usize>],
-        new_text: &str,
+        edits: &[(Range<usize>, String)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_text = self.normalize_input(new_text).into_owned();
         self.selections.remove_all_but_active();
         let selection_before = *self.active_selection();
         let mut cursor = self.cursor();
-        for range in ranges.iter().rev() {
+        for (range, new_text) in edits.iter().rev() {
             if range.start < cursor {
                 cursor = cursor.max(range.end) - range.len() + new_text.len();
             }
         }
-        let edits: Vec<_> = ranges
-            .iter()
-            .map(|range| (range.clone(), new_text.clone()))
-            .collect();
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
-        self.replace_text_in_ranges(&edits, window, cx);
+        self.replace_text_in_ranges(edits, window, cx);
 
         self.selections.remove_all_but_active();
         self.set_cursor_to(cursor);
@@ -9714,6 +9708,71 @@ mod tests {
                 check(state, &text, 41);
                 state.redo(&Redo, window, cx);
                 check(state, &expected, 81);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn single_line_capture_replacements_use_each_match(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("A1 雪234", window, cx);
+                state.set_search_regex(true, cx);
+                state.set_search_query(r"(\p{L})(\d+)", false, cx);
+                state.set_search_expand_captures(true, cx);
+                assert_eq!(state.replace_all_search_matches("$2-$1", window, cx), 2);
+                assert_eq!(state.text().to_string(), "1-A 234-雪");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn regex_capture_replacements_use_the_original_text_and_one_undo(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                let original = "猫12\r\nabc3\r\n雪";
+                state.set_value(original, window, cx);
+                state.set_selected_range(original.len()..original.len(), cx);
+                state.set_search_regex(true, cx);
+                state.set_search_query(r"^(?<word>\p{L}+)(\d+)?$", false, cx);
+                assert!(!state.search_session().expands_captures());
+                state.set_search_expand_captures(true, cx);
+                assert_eq!(
+                    state.replace_all_search_matches("$2-${word}-$$", window, cx),
+                    3
+                );
+                let replaced = "12-猫-$\r\n3-abc-$\r\n-雪-$";
+                assert_eq!(state.text().to_string(), replaced);
+                assert_eq!(state.cursor(), replaced.len());
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), original);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.text().to_string(), replaced);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn regex_capture_replacement_moves_past_the_expanded_match(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("cat dog", window, cx);
+                state.set_search_regex(true, cx);
+                state.set_search_query("(cat|dog)", false, cx);
+                state.set_search_expand_captures(true, cx);
+                assert!(state.replace_current_search_match("$0 $1", window, cx));
+                assert_eq!(state.text().to_string(), "cat cat dog");
+                assert_eq!(state.search_session().matcher.label(), "3/3");
+                state.set_search_regex(false, cx);
+                state.set_search_query("cat", false, cx);
+                assert_eq!(state.replace_all_search_matches("$1", window, cx), 2);
+                assert_eq!(state.text().to_string(), "$1 $1 dog");
             });
         });
     }

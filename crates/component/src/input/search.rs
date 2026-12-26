@@ -28,6 +28,7 @@ actions!(
         Tab,
         /// Replace the current search match, as the search panel's Replace button does.
         ReplaceNext,
+        ToggleCaptureExpansion,
         /// Replace every search match, as the search panel's Replace All button does.
         ReplaceAll,
         /// Treat the search query as a regular expression or as literal text,
@@ -37,6 +38,15 @@ actions!(
 );
 
 pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        if cx.platform_info().is_mac() {
+            "cmd-alt-e"
+        } else {
+            "alt-e"
+        },
+        ToggleCaptureExpansion,
+        Some(CONTEXT),
+    )]);
     cx.bind_keys([KeyBinding::new(
         if cx.platform_info().is_mac() {
             "cmd-alt-r"
@@ -243,6 +253,16 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
             .unwrap_or(false)
     }
 
+    fn toggle_capture_expansion(&mut self, cx: &mut Context<Self>) {
+        if self.session.replace_mode && self.session.is_regex() && self.replaceable(cx) {
+            let enabled = !self.session.expands_captures();
+            self.change_search(
+                |state, cx| state.set_search_expand_captures(enabled, cx),
+                cx,
+            );
+        }
+    }
+
     pub(super) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_with_focus(true, window, cx);
     }
@@ -402,6 +422,9 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
             .on_action(cx.listener(Self::on_action_escape))
             .on_action(cx.listener(Self::on_action_tab))
             .on_action(cx.listener(Self::on_action_tab_prev))
+            .on_action(cx.listener(|this, _: &ToggleCaptureExpansion, _, cx| {
+                this.toggle_capture_expansion(cx)
+            }))
             .on_action(cx.listener(Self::on_action_replace))
             .on_action(cx.listener(|this, _: &ToggleSearchRegex, _, cx| this.toggle_regex(cx)))
             .font_family(cx.theme().font_family.clone())
@@ -547,6 +570,25 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                         .child(
                             Input::new(&self.replace_input)
                                 .focus_bordered(false)
+                                .when(self.session.is_regex(), |input| {
+                                    input.suffix(
+                                        Button::new("expand-captures")
+                                            .label("$1")
+                                            .xsmall()
+                                            .compact()
+                                            .text()
+                                            .selected(self.session.expands_captures())
+                                            .toggled(self.session.expands_captures())
+                                            .tooltip_with_action(
+                                                t!("Input.Expand Capture Groups"),
+                                                &ToggleCaptureExpansion,
+                                                Some(CONTEXT),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_capture_expansion(cx)
+                                            })),
+                                    )
+                                })
                                 .small()
                                 .w(self.input_width)
                                 .shadow_none(),
