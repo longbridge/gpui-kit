@@ -638,6 +638,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
+            // A tab bar places its indicator from the bounds of the last frame,
+            // and GPUI Fast does not render an unchanged view again.
+            window.refresh();
             window.draw(cx).clear(cx);
             window.painted_quads()
         })
