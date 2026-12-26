@@ -619,6 +619,26 @@ Lines pass through the candle centers and reveal with the candles. The price sca
 
 The tooltip lists available lines after open, high, low and close, with the name and color passed to `line`. Formatter indices start at 4 in the order added. Even when the average is missing, the index for `upper` stays at 5.
 
+#### Y Axis
+
+`CandlestickChart` shares `y_axis`, `y_axis_label_placement`, `y_tick_count`, `y_tick_format` and `y_domain` with `LineChart` and `AreaChart`. Without `y_domain` the scale still fits the quotes and price lines rather than starting at zero; with `y_domain` set, candles and price lines are clipped to the plot area.
+
+```rust
+use gpui_kit::component::plot::AxisLabelPlacement;
+
+CandlestickChart::new(data)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .y_axis(true)
+    .y_tick_count(4)
+    .y_tick_format(|v| format!("${v:.2}"))
+    .y_axis_label_placement(AxisLabelPlacement::Outside)
+    .y_domain(90.0, 125.0)
+```
+
 ### SankeyChart
 
 A sankey diagram visualizes flows between nodes, ideal for financial statements, energy flows, and traffic analysis. The layout algorithm mirrors [d3-sankey](https://github.com/d3/d3-sankey).
