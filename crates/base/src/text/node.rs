@@ -2708,14 +2708,6 @@ impl Paragraph {
                 .all(|node| node.text.is_empty() && node.image.is_none())
     }
 
-    /// Return length of children text.
-    pub(crate) fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| node.text.len())
-            .sum::<usize>()
-    }
-
     pub(crate) fn merge(&mut self, other: Self) {
         self.children.extend(other.children);
         self.invalidate_render_cache();
