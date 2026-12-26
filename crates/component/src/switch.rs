@@ -1,7 +1,7 @@
 use crate::{
     ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
     ThemeStyled as _,
-    styled::{DISABLED_OPACITY, is_focus_visible},
+    styled::{DISABLED_OPACITY, is_focus_visible, opaque_background},
     text::Text,
     tooltip::ComponentTooltip,
 };
@@ -323,7 +323,7 @@ impl RenderOnce for Switch {
                                 .inset_s(thumb_x, cx)
                                 .bg(toggle_bg)
                                 .when(self.disabled, |this| {
-                                    this.bg(cx.theme().background).child(
+                                    this.bg(opaque_background(cx)).child(
                                         div()
                                             .absolute()
                                             .inset_0()

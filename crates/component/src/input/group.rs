@@ -25,7 +25,7 @@ use crate::{
     button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants},
     h_flex,
     input::{Input, Textarea},
-    styled::DISABLED_OPACITY,
+    styled::{DISABLED_OPACITY, Faded},
     v_flex,
 };
 
@@ -423,9 +423,6 @@ impl InputGroupAddon {
             .font_medium()
             .input_text_size(presentation.size)
             .text_color(cx.theme().muted_foreground)
-            .when(presentation.disabled, |this| {
-                this.text_color(cx.theme().muted_foreground.opacity(DISABLED_OPACITY))
-            })
             .cursor_text()
             .map(|this| match self.alignment {
                 InputGroupAddonAlignment::InlineStart => this.ps(rems(0.375), cx),
@@ -741,19 +738,13 @@ impl RenderOnce for InputGroupText {
     }
 }
 
-/// An icon inherits the addon's color and a button is told that it is disabled,
-/// but [`InputGroupText`] sets its own color and cannot see the group's state.
+/// An [`InputGroupButton`] is told that it is disabled and fades itself. Nothing
+/// else can see the group's state.
 fn disabled_addon_child(mut child: AnyElement) -> AnyElement {
-    if button_element::unwrapped_element(&mut child)
-        .downcast_mut::<ViewElement<InputGroupText>>()
-        .is_some()
-    {
-        div()
-            .opacity(DISABLED_OPACITY)
-            .child(child)
-            .into_any_element()
+    if button_element::InputGroupButtonElement::from_element(&mut child).is_some() {
+        child
     } else {
-        addon_child(child)
+        Faded::new(addon_child(child)).into_any_element()
     }
 }
 

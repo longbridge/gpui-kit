@@ -1,8 +1,9 @@
 pub use crate::component_traits::{Collapsible, Disableable, Selectable};
 pub use crate::sizing::{Sizable, Size, StyleSized};
 use gpui::{
-    App, Bounds, BoxShadow, Corners, Edges, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, StyleRefinement, Styled, Window, canvas, div, hsla,
+    AnyElement, App, Bounds, BoxShadow, Corners, Div, Edges, Element, ElementId, FocusHandle,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    ParentElement, Pixels, StyleRefinement, Styled, Window, canvas, div, hsla,
     prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{FocusableExt, RoleOverride, StyledExt, box_shadow, h_flex, v_flex};
@@ -48,7 +49,100 @@ pub(crate) fn concentric_radius(outer: Pixels, inset: Pixels) -> Pixels {
 /// faded fill does not show through. It assumes the control sits on the theme
 /// background.
 pub(crate) fn disabled_on_fill(color: Hsla, cx: &App) -> Hsla {
-    cx.theme().background.blend(color.opacity(DISABLED_OPACITY))
+    opaque_background(cx).blend(color.opacity(DISABLED_OPACITY))
+}
+
+/// The theme background without its transparency, which a theme for a translucent
+/// window may give it.
+pub(crate) fn opaque_background(cx: &App) -> Hsla {
+    let background = cx.theme().background;
+    if !background.is_transparent() {
+        background.alpha(1.)
+    } else if cx.theme().is_dark() {
+        gpui::black()
+    } else {
+        gpui::white()
+    }
+}
+
+/// Draws `child` at [`DISABLED_OPACITY`] without a layout node of its own, so the
+/// child is laid out as it is while enabled.
+pub(crate) struct Faded {
+    fade: Div,
+    child: AnyElement,
+}
+
+impl Faded {
+    pub(crate) fn new(child: impl IntoElement) -> Self {
+        Self {
+            fade: div().opacity(DISABLED_OPACITY),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl Element for Faded {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        self.fade.interactivity().prepaint(
+            None,
+            None,
+            bounds,
+            bounds.size,
+            window,
+            cx,
+            |_, _, _, window, cx| {
+                child.prepaint(window, cx);
+            },
+        )
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        self.fade
+            .interactivity()
+            .paint(None, None, bounds, None, window, cx, |_, window, cx| {
+                child.paint(window, cx)
+            })
+    }
 }
 
 /// The colour of a popup surface's hairline ring in this theme.
@@ -496,15 +590,16 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AnyElement, AppContext as _, Background, Context, Entity, Quad, Render, TestAppContext,
+        AppContext as _, Background, Context, Entity, Quad, Render, TestAppContext,
         VisualTestContext,
     };
 
     use super::*;
     use crate::{
         Theme, ThemeConfig,
-        button::{Toggle, ToggleVariants as _},
+        button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _},
         checkbox::Checkbox,
+        input::{InputGroup, InputGroupAddon, InputGroupButton},
         radio::Radio,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
         slider::{Slider, SliderState},
@@ -735,5 +830,102 @@ mod tests {
                 .into_any_element()
         });
         assert_eq!(track(in_a_setting), track(alone));
+    }
+
+    /// Only an [`InputGroupButton`] is told that its group is disabled.
+    #[gpui::test]
+    fn a_disabled_group_fades_each_addon_child_once(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let fills = |disabled, cx: &mut TestAppContext| {
+            painted(cx, disabled, |_, disabled| {
+                InputGroup::new("group")
+                    .disabled(disabled)
+                    .addon(
+                        InputGroupAddon::new("addon")
+                            .w(px(300.))
+                            .child(div().h_4().flex_1().bg(gpui::red()))
+                            .child(InputGroupButton::new("button").primary().label("Run"))
+                            .child(div().size_4().ml_auto().bg(gpui::blue())),
+                    )
+                    .into_any_element()
+            })
+        };
+        let enabled = fills(false, cx);
+        let disabled = fills(true, cx);
+        let primary: Background = cx.update(|cx| cx.theme().tokens.button_primary.into());
+        for color in [gpui::red().into(), gpui::blue().into(), primary] {
+            let find = |quads: &[Quad], color: Background| {
+                quads
+                    .iter()
+                    .find(|quad| quad.background == color)
+                    .unwrap_or_else(|| panic!("nothing is painted in {color:?}"))
+                    .bounds
+            };
+            assert_eq!(
+                find(&enabled, color),
+                find(&disabled, color.opacity(DISABLED_OPACITY)),
+                "being disabled moved a child"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_mark_stays_visible_on_a_transparent_background(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            for (background, alpha) in [(gpui::white(), 0.), (gpui::white(), 0.5)] {
+                Theme::global_mut(cx).background = background.opacity(alpha);
+                assert_eq!(disabled_on_fill(gpui::white(), cx), gpui::white());
+                assert_eq!(disabled_on_fill(gpui::black(), cx).a, 1.);
+            }
+        });
+        let thumb = painted(cx, true, |_, disabled| {
+            Switch::new("switch").disabled(disabled).into_any_element()
+        });
+        assert!(
+            thumb
+                .iter()
+                .any(|quad| quad.background == gpui::white().into()),
+            "the track shows through the thumb"
+        );
+    }
+
+    #[gpui::test]
+    fn a_disabled_button_on_its_own_fill_fades_its_text(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let color = |disabled, cx: &mut TestAppContext| {
+            let quads = painted(cx, disabled, |_, disabled| {
+                Button::new("button")
+                    .primary()
+                    .bg(gpui::green())
+                    .disabled(disabled)
+                    .child(TextColor)
+                    .into_any_element()
+            });
+            quads
+                .iter()
+                .find(|quad| quad.bounds.size == gpui::size(px(7.), px(7.)).scale(2.))
+                .expect("the text color is painted")
+                .background
+        };
+        assert_eq!(color(true, cx), color(false, cx).opacity(DISABLED_OPACITY));
+    }
+
+    /// A square in the color that text would have in its place.
+    #[derive(IntoElement)]
+    struct TextColor;
+
+    impl gpui::RenderOnce for TextColor {
+        fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+            canvas(
+                |_, _, _| {},
+                |bounds, _, window, _| {
+                    let color = window.text_style().color;
+                    window.paint_quad(gpui::fill(bounds, color));
+                },
+            )
+            .flex_none()
+            .size(px(7.))
+        }
     }
 }

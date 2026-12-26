@@ -14,7 +14,7 @@ use crate::{
     icon::IconNamed as _,
     input::Input,
     kbd::Kbd,
-    styled::{DISABLED_OPACITY, disabled_on_fill, is_focus_visible},
+    styled::{DISABLED_OPACITY, Faded, disabled_on_fill, is_focus_visible},
 };
 
 use gpui_base::questionnaire::{
@@ -928,7 +928,14 @@ impl RenderOnce for QuestionnaireChoice {
             .child(
                 self.indicator_renderer
                     .as_ref()
-                    .map(|renderer| renderer(&choice_state, window, cx))
+                    .map(|renderer| {
+                        let indicator = renderer(&choice_state, window, cx);
+                        if disabled {
+                            Faded::new(indicator).into_any_element()
+                        } else {
+                            indicator
+                        }
+                    })
                     .unwrap_or_else(default_indicator),
             )
             .into_any_element();

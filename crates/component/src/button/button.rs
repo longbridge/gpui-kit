@@ -691,7 +691,16 @@ impl RenderOnce for Button {
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
         let selected_style = style.selected(self.outline, cx);
-        let disabled_style = style.disabled(self.outline, selected, cx);
+        let mut disabled_style = style.disabled(self.outline, selected, cx);
+        if instance_style.background.is_some() {
+            // The caller's fill stays as it is, so the text has to show the state.
+            let enabled = if selected {
+                &selected_style
+            } else {
+                &normal_style
+            };
+            disabled_style.fg = enabled.fg.opacity(DISABLED_OPACITY);
+        }
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,

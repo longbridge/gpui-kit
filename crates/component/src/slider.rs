@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use crate::{ActiveTheme, AxisExt, StyledExt, ThemeStyled as _, styled::DISABLED_OPACITY};
+use crate::{
+    ActiveTheme, AxisExt, StyledExt, ThemeStyled as _,
+    styled::{DISABLED_OPACITY, opaque_background},
+};
 pub use gpui_base::ValueMapping;
 #[allow(deprecated)]
 pub use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
@@ -300,7 +303,7 @@ impl RenderOnce for Slider {
                 // so an opaque disc keeps the track from showing through it.
                 .map(|this| {
                     if disabled {
-                        this.bg(cx.theme().background)
+                        this.bg(opaque_background(cx))
                             .border_1()
                             .border_color(disabled_thumb_border)
                     } else {

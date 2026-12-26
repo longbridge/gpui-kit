@@ -157,7 +157,12 @@ fade with the element.
 `crates/component/src/styled.rs`. Fade every part once: the base already fades the
 text of a disabled `Input`, and a nested control already fades itself.
 Compositing over `background` assumes that the control sits on it, so on another
-surface a mark, text or thumb keeps a trace of the page color.
+surface a mark, text or thumb keeps a trace of the page color. The result is
+opaque even when the theme's `background` is not.
+
+A caller's content that cannot see the disabled state, such as a `Label` in an
+`InputGroupAddon`, is wrapped in `Faded`. It fades the element without a layout
+node of its own, so nothing moves when the control is disabled.
 
 ## Root and Part Styling
 
