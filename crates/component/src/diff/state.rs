@@ -728,18 +728,7 @@ impl DiffState {
             return;
         }
         self.mode = mode;
-        // A diff shown from its top stays there: the top row's anchor is the
-        // file's first line, and revealing it scrolls the header off when
-        // rows wrap to heights the list has not measured yet.
-        let top = self.list.logical_scroll_top();
-        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
         self.rebuild_at_anchor();
-        if at_top {
-            self.list.scroll_to(ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-        }
         self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -1556,9 +1545,15 @@ impl DiffState {
     }
 
     /// Rebuilds rows and restores the source line at the top of the viewport.
+    /// While the top row is the same the list keeps its place by itself, also
+    /// at a file's header, which has no line of its own to restore.
     fn rebuild_at_anchor(&mut self) {
-        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
+        let top = self.list.logical_scroll_top().item_ix;
+        let (row, anchor) = (self.rows.get(top).cloned(), self.row_position(top));
         self.rebuild(false);
+        if self.rows.get(top) == row.as_ref() {
+            return;
+        }
         if let Some(anchor) = anchor {
             self.reveal_line(&anchor);
         }
