@@ -973,7 +973,11 @@ fn render_diff(
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            if state.record_paint(bounds.size, painted, sticky) || rehinted {
+                            let settled = state.settle_revealed_line();
+                            if state.record_paint(bounds.size, painted, sticky)
+                                || rehinted
+                                || settled
+                            {
                                 cx.notify();
                             }
                         });

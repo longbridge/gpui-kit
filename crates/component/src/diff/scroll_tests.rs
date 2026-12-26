@@ -3,7 +3,10 @@ use gpui::{
     ScrollEvent, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Diff, DiffEvent, DiffLinePosition, DiffSide, DiffState, document::fixture};
+use super::{
+    Diff, DiffAnnotation, DiffEvent, DiffLinePosition, DiffMode, DiffSide, DiffState,
+    document::fixture,
+};
 
 /// Every line changed, so the unified patch is two rows per line.
 const LINES: usize = 300;
@@ -106,6 +109,134 @@ fn a_revealed_line_lands_below_the_pinned_header(cx: &mut TestAppContext) {
         gap >= row_height,
         "line {gap:?} below the viewport top, rows {row_height:?} tall"
     );
+}
+
+/// A tall note under line 149 and one of the usual kind under line 150.
+struct AnnotatedHost {
+    state: Entity<DiffState>,
+    soft_wrap: bool,
+}
+
+impl Render for AnnotatedHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let note = |id: &'static str, line| {
+            DiffAnnotation::line(
+                id,
+                DiffLinePosition::new("long.txt", DiffSide::Modified, line),
+            )
+        };
+        div().w(px(400.)).h(px(200.)).child(
+            Diff::new(&self.state)
+                .size_full()
+                .soft_wrap(self.soft_wrap)
+                .annotations([note("tall", 149), note("short", 150)])
+                .render_annotation(|annotation, _, _| {
+                    let height = if *annotation.id() == "tall".into() {
+                        px(1500.)
+                    } else {
+                        px(40.)
+                    };
+                    div().h(height).into_any_element()
+                }),
+        )
+    }
+}
+
+fn annotated_patch(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<DiffState>,
+    Entity<AnnotatedHost>,
+    &mut VisualTestContext,
+) {
+    cx.update(crate::init);
+    let text = |word: &str| {
+        (0..LINES)
+            .map(|ix| format!("{word} {ix}\n"))
+            .collect::<String>()
+    };
+    let file = fixture::modified("long.txt", &text("old"), &text("new"));
+    let state = cx.new(|cx| DiffState::new([file], cx));
+    let (host, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| AnnotatedHost {
+            state,
+            soft_wrap: false,
+        }
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    (state, host, cx)
+}
+
+/// Draws three frames, in each of which line 150 and its annotation are in
+/// view, at one place clear of the pinned header.
+fn assert_line_stays_clear(state: &Entity<DiffState>, cx: &mut VisualTestContext) {
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    let mut places = Vec::new();
+    for _ in 0..3 {
+        draw(cx);
+        places.push(cx.update(|_, cx| {
+            let state = state.read(cx);
+            let row = state.source_row(&position).expect("line has a row");
+            let list = state.list();
+            let viewport = list.viewport_bounds();
+            let bounds = list.bounds_for_item(row).expect("target row is rendered");
+            assert!(bounds.size.height > px(40.), "{bounds:?}");
+            assert!(bounds.bottom() <= viewport.bottom(), "{bounds:?}");
+            bounds.top() - viewport.top()
+        }));
+    }
+    let bar = cx.update(|_, cx| {
+        let state = state.read(cx);
+        // No space is left above the first row shown.
+        assert!(state.list().logical_scroll_top().offset_in_item >= px(0.));
+        state.pinned_bar_height().expect("the header is pinned")
+    });
+    assert!(places[0] >= bar, "{places:?} under {bar:?}");
+    assert!(
+        places
+            .iter()
+            .all(|place| (*place - places[0]).abs() < px(1.)),
+        "{places:?}"
+    );
+}
+
+#[gpui::test]
+fn a_line_is_revealed_below_a_tall_annotation_not_drawn_yet(cx: &mut TestAppContext) {
+    let (state, _, cx) = annotated_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+    assert_line_stays_clear(&state, cx);
+}
+
+#[gpui::test]
+fn a_revealed_line_stays_clear_when_the_layout_changes_with_it(cx: &mut TestAppContext) {
+    let (state, host, cx) = annotated_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    // Again, now that the rows around the line are measured.
+    for soft_wrap in [false, true] {
+        host.update(cx, |host, cx| {
+            state.update(cx, |state, cx| state.scroll_to_line(position.clone(), cx));
+            host.soft_wrap = soft_wrap;
+            cx.notify();
+        });
+        assert_line_stays_clear(&state, cx);
+    }
+}
+
+#[gpui::test]
+fn a_revealed_line_stays_clear_when_the_rows_change_with_it(cx: &mut TestAppContext) {
+    let (state, _, cx) = annotated_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    for mode in [DiffMode::Split, DiffMode::Unified] {
+        state.update(cx, |state, cx| {
+            state.scroll_to_line(position.clone(), cx);
+            state.set_mode(mode, cx);
+        });
+        assert_line_stays_clear(&state, cx);
+    }
 }
 
 #[gpui::test]
