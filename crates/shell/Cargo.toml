@@ -37,11 +37,12 @@ gpui-fast = [
     "gpui-kit/gpui-fast",
     "gpui-webview?/gpui-fast",
 ]
-default = ["gpui-pre", "quickjs", "components", "webview"]
+default = ["gpui-pre", "quickjs", "components"]
 # The `gpui-component` catalog (`gpui_shell::components`), which scripts import
 # as `"gpui-component"`. Without it the runtime binds `gpui-base` only and does
 # not depend on the styled component library at all.
 components = ["dep:gpui-component"]
+# Trusted applications only. Navigation grants cannot contain browser subrequests.
 # `WebView` and `WebViewState` in the `"gpui-component"` catalog: a native web
 # page, through `gpui-webview`. GPUI overlays render above the page only with
 # GPUI Fast's window composition, so this selects GPUI Fast for the whole

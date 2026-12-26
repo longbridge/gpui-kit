@@ -326,8 +326,13 @@ layer only reports the state.
 
 ### WebView
 
-`"gpui-component"` exports `WebViewState` and `WebView` (the default `webview`
-feature). The state owns a native web page — WKWebView, WebView2 or WebKitGTK —
+WebView is off by default. Only build with `--features webview` for trusted
+scripts and trusted pages. A document grant checks navigation. It cannot
+restrict subresources, frames or requests made inside the browser. Treat
+page messages as untrusted input, even when the top-level URL is approved.
+
+With this feature, `"gpui-component"` exports `WebViewState` and `WebView`.
+The state owns a native web page — WKWebView, WebView2 or WebKitGTK —
 so the document and its history survive renders; `WebView` places it in the
 layout and takes shell style for its size.
 
@@ -357,9 +362,10 @@ WebView.new(this.page)
 Only `http` and `https` documents load, whether the script or the page
 navigates, and each needs the network grant a `fetch` of it would: a `GET` in
 `capabilities.network.hosts` or `capabilities.network.http`. A navigation that
-is not granted is cancelled, and a message from a page that is not granted is
-dropped. The feature builds the runtime
-on GPUI Fast; on Linux the page needs an X11 or XWayland window (start with
+is not granted is cancelled. Incoming messages are checked against the reported
+URL. On Linux, a frame can report the main page's URL. Check message contents
+independently before acting. The feature builds the runtime on GPUI Fast.
+On Linux the page needs an X11 or XWayland window (start with
 `WAYLAND_DISPLAY=` in a Wayland session), and on Windows it draws above GPUI
 content it overlaps. [`examples/js_webview`](../../examples/js_webview/main.js)
 is a small browser built on it.
