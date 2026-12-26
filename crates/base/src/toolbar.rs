@@ -45,7 +45,6 @@ use crate::{
 pub struct Toolbar {
     id: ElementId,
     base: crate::ObservedElement<Stateful<Div>>,
-    style: StyleRefinement,
     disabled: bool,
     axis: Axis,
     children: SmallVec<[AnyElement; 4]>,
@@ -56,7 +55,6 @@ impl Toolbar {
         let id = id.into();
         Self {
             base: div().id(id.clone()).test_support(),
-            style: StyleRefinement::default(),
             disabled: false,
             axis: Axis::Horizontal,
             children: SmallVec::new(),
@@ -148,7 +146,7 @@ fn handle_key_down(
 
 impl Styled for Toolbar {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.base.style()
     }
 }
 
@@ -170,7 +168,6 @@ impl RenderOnce for Toolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             base,
-            style,
             disabled,
             axis,
             children,
@@ -201,8 +198,7 @@ impl RenderOnce for Toolbar {
             // toolbar itself and take focus away from the rest of the window.
             // Focusable items handle the press first and keep their focus.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .children(children)
-            .refine_style(&style);
+            .children(children);
 
         ToggleElement::new(ToolbarPart, toolbar)
     }

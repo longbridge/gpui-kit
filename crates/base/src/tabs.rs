@@ -244,7 +244,6 @@ impl RenderOnce for Tab {
 pub struct Tabs {
     id: ElementId,
     base: gpui::Stateful<Div>,
-    style: StyleRefinement,
     axis: Axis,
     synthetic_children: Option<Box<dyn FnOnce(&mut gpui::A11ySubtreeBuilder)>>,
     tab_stop: bool,
@@ -256,7 +255,6 @@ impl Tabs {
         let id = id.into();
         Self {
             base: div().id(id.clone()),
-            style: StyleRefinement::default(),
             axis: Axis::Horizontal,
             synthetic_children: None,
             tab_stop: true,
@@ -439,7 +437,7 @@ fn handle_key_down(
 
 impl Styled for Tabs {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.base.style()
     }
 }
 
@@ -470,7 +468,6 @@ impl RenderOnce for Tabs {
         let Self {
             id,
             base,
-            style,
             axis,
             synthetic_children,
             tab_stop,
@@ -507,7 +504,6 @@ impl RenderOnce for Tabs {
                     }
                 })
                 .children(children)
-                .refine_style(&style)
                 .into_any_element(),
         }
     }

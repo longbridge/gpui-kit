@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
 };
 
-use crate::{StyledExt as _, roving_focus::Step};
+use crate::roving_focus::Step;
 
 /// An unstyled container for a set of toggle elements.
 ///
@@ -33,7 +33,6 @@ use crate::{StyledExt as _, roving_focus::Step};
 #[derive(IntoElement)]
 pub struct ToggleGroup {
     base: Stateful<Div>,
-    style: StyleRefinement,
     axis: Axis,
 }
 
@@ -41,7 +40,6 @@ impl ToggleGroup {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             base: div().id(id.into()),
-            style: StyleRefinement::default(),
             axis: Axis::Horizontal,
         }
     }
@@ -394,7 +392,7 @@ impl<P: TogglePart, E: Element + InteractiveElement> Element for ToggleElement<P
 
 impl Styled for ToggleGroup {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.base.style()
     }
 }
 
@@ -422,13 +420,10 @@ impl RenderOnce for ToggleGroup {
                 axis: (!in_toolbar).then_some(axis),
                 entries: Vec::new(),
             },
-            self.base
-                .role(Role::Toolbar)
-                .aria_orientation(match axis {
-                    Axis::Horizontal => accesskit::Orientation::Horizontal,
-                    Axis::Vertical => accesskit::Orientation::Vertical,
-                })
-                .refine_style(&self.style),
+            self.base.role(Role::Toolbar).aria_orientation(match axis {
+                Axis::Horizontal => accesskit::Orientation::Horizontal,
+                Axis::Vertical => accesskit::Orientation::Vertical,
+            }),
         )
     }
 }
