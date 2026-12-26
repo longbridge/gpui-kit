@@ -1,11 +1,12 @@
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollDelta,
-    ScrollEvent, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+    AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels,
+    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    point, px,
 };
 
 use super::{
-    Diff, DiffAnnotation, DiffEvent, DiffLinePosition, DiffMode, DiffSide, DiffState,
-    document::fixture,
+    Diff, DiffAnnotation, DiffEvent, DiffLinePosition, DiffMode, DiffSide, DiffState, ScrollDown,
+    ScrollUp, document::fixture,
 };
 
 /// Every line changed, so the unified patch is two rows per line.
@@ -236,6 +237,64 @@ fn a_revealed_line_stays_clear_when_the_rows_change_with_it(cx: &mut TestAppCont
             state.set_mode(mode, cx);
         });
         assert_line_stays_clear(&state, cx);
+    }
+}
+
+/// Where the viewport top is, in the whole patch.
+fn scrolled(state: &Entity<DiffState>, cx: &mut VisualTestContext) -> Pixels {
+    cx.update(|_, cx| -state.read(cx).list().scroll_px_offset_for_scrollbar().y)
+}
+
+/// An app's key handler can reveal a line and let the key go on to the diff,
+/// which then scrolls before the next frame.
+#[gpui::test]
+fn a_scroll_right_after_revealing_a_line_goes_on_from_it(cx: &mut TestAppContext) {
+    let (state, _, cx) = annotated_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    cx.update(|window, cx| {
+        let focus = state.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    // The first reveal pins a header, whose measured height the next ones use.
+    state.update(cx, |state, cx| state.scroll_to_line(position.clone(), cx));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let step = cx.update(|window, _| window.rem_size() * 1.5);
+    let scrolls: [(Box<dyn gpui::Action>, Pixels); 2] =
+        [(Box::new(ScrollDown), step), (Box::new(ScrollUp), -step)];
+    for (action, distance) in scrolls {
+        state.update(cx, |state, cx| state.scroll_to_line(position.clone(), cx));
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let revealed = scrolled(&state, cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.scroll_to_line(position.clone(), cx));
+            window.dispatch_action(action, cx);
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let moved = scrolled(&state, cx) - revealed;
+        assert!(
+            (moved - distance).abs() < px(1.),
+            "{moved:?}, not {distance:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_place_scrolled_to_after_a_line_is_exact(cx: &mut TestAppContext) {
+    let (state, _, cx) = annotated_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    state.update(cx, |state, cx| {
+        state.scroll_to_line(position, cx);
+        state.scroll_to_file("long.txt", cx);
+    });
+    for _ in 0..3 {
+        draw(cx);
+        assert_eq!(scrolled(&state, cx), px(0.));
     }
 }
 

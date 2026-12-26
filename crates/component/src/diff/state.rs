@@ -253,9 +253,10 @@ pub struct DiffState {
     /// Where the pinned header overlay last placed, to re-render on a wheel
     /// scroll only when the pin moves.
     last_pin: (Option<usize>, Pixels),
-    /// Whether the rendering `Diff` pins file headers; off, scrolling to a
-    /// line must not clear a bar that is not there.
-    sticky_header: bool,
+    /// The next frame lowers the row at the viewport top to clear the pinned
+    /// header bar: [`scroll_to_line`](Self::scroll_to_line) put a line there,
+    /// and nothing has scrolled to another place since.
+    lower_top: bool,
     /// The list width the row-height hint was last applied at.
     hinted_width: Option<Pixels>,
     annotations: HashSet<(Option<DiffLinePosition>, SharedString, ElementId)>,
@@ -413,7 +414,7 @@ impl DiffState {
             row_height: None,
             pinned_bar: None,
             last_pin: (None, px(0.)),
-            sticky_header: true,
+            lower_top: false,
             hinted_width: None,
             annotations: HashSet::new(),
             window: None,
@@ -641,20 +642,13 @@ impl DiffState {
     pub(crate) fn set_content_width(&mut self, width: Pixels) {
         self.content_width = width;
     }
-    /// Records the painted body size, widest painted row, and whether the
-    /// `Diff` pins file headers. Returns whether a size changed, so the frame
-    /// must be laid out again.
-    pub(crate) fn record_paint(
-        &mut self,
-        viewport: Size<Pixels>,
-        painted_width: Pixels,
-        sticky_header: bool,
-    ) -> bool {
+    /// Records the painted body size and widest painted row. Returns whether
+    /// a size changed, so the frame must be laid out again.
+    pub(crate) fn record_paint(&mut self, viewport: Size<Pixels>, painted_width: Pixels) -> bool {
         let wider = painted_width > self.content_width;
         if wider {
             self.content_width = painted_width;
         }
-        self.sticky_header = sticky_header;
         let resized = self.viewport != viewport;
         self.viewport = viewport;
         wider || resized
@@ -947,7 +941,7 @@ impl DiffState {
         }
         if self.expand_line(&position).is_some() {
             self.reveal_line(&position);
-            self.clear_pinned_header();
+            self.lower_top = true;
             cx.notify();
         }
     }
@@ -1032,39 +1026,50 @@ impl DiffState {
         ))
     }
 
-    /// Lowers the line revealed at the viewport top by the pinned header
-    /// bar's height, so it is readable rather than covered by the overlay. A
-    /// painted bar gives the height; before one was painted two code rows
-    /// stand in, over-clearing a little rather than leaving the line hidden.
-    /// [`reveal_line`](Self::reveal_line) stays exact for anchor restoration,
-    /// which must not drift per rebuild.
+    /// Scrolls to an exact place, which the next frame leaves as it is.
+    pub(crate) fn scroll_to(&mut self, offset: ListOffset) {
+        self.lower_top = false;
+        self.list.scroll_to(offset);
+    }
+
+    /// Lowers the line [`scroll_to_line`](Self::scroll_to_line) put at the
+    /// viewport top by the pinned header bar's height, so it is readable
+    /// rather than covered by the overlay. A painted bar gives the height;
+    /// before one was painted two code rows stand in, over-clearing a little
+    /// rather than leaving the line hidden.
     ///
     /// The rows above may not have been measured yet, and one that holds an
     /// annotation is much taller than its hint. So the line keeps its place
     /// with a negative offset, under which the list measures them, and
-    /// [`settle_revealed_line`](Self::settle_revealed_line) then scrolls to
-    /// the row that is there.
-    fn clear_pinned_header(&self) {
-        if !self.sticky_header {
+    /// [`settle_lowered_top`](Self::settle_lowered_top) then scrolls to the
+    /// row that is there. Call this while rendering, right before the list
+    /// lays out: anything else that scrolls from a negative offset, or
+    /// remeasures under one, goes wrong.
+    pub(crate) fn lower_revealed_top(&mut self, pinned: bool) {
+        // The first frame lays out without a width, so its row heights are
+        // not the ones to settle on.
+        if !std::mem::take(&mut self.lower_top) || self.viewport.width <= px(0.) {
             return;
         }
-        let measured = self.pinned_bar;
-        if let Some(clearance) = measured.or_else(|| self.row_height.map(|height| height * 2.)) {
-            let ListOffset {
-                item_ix,
-                offset_in_item,
-            } = self.list.logical_scroll_top();
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: offset_in_item - clearance,
-            });
+        let bar = self
+            .pinned_bar
+            .or_else(|| self.row_height.map(|height| height * 2.));
+        let mut top = self.list.logical_scroll_top();
+        // Past the last row the list is at its end, where it stays.
+        if let Some(bar) = bar.filter(|_| pinned && top.item_ix < self.rows.len()) {
+            // A layout change made the list keep its place as a share of the
+            // top row, which has none above it. This makes it a distance.
+            self.list.remeasure_items(top.item_ix..top.item_ix + 1);
+            top.offset_in_item -= bar;
+            self.list.scroll_to(top);
         }
     }
 
-    /// Fills the space [`scroll_to_line`](Self::scroll_to_line) left above
-    /// its line with the rows that belong there, now that the list's layout
-    /// has measured them. Returns whether it did, which needs another frame.
-    pub(crate) fn settle_revealed_line(&self) -> bool {
+    /// Fills the space [`lower_revealed_top`](Self::lower_revealed_top) left
+    /// above the line with the rows that belong there, now that the list's
+    /// layout has measured them. Returns whether it did, which needs another
+    /// frame.
+    pub(crate) fn settle_lowered_top(&self) -> bool {
         let ListOffset {
             item_ix,
             offset_in_item,
@@ -1088,7 +1093,7 @@ impl DiffState {
         else {
             return;
         };
-        self.list.scroll_to(ListOffset {
+        self.scroll_to(ListOffset {
             item_ix,
             offset_in_item: px(0.),
         });
@@ -1165,7 +1170,7 @@ impl DiffState {
         };
         let top = self.list.logical_scroll_top();
         if top.item_ix > header || (top.item_ix == header && top.offset_in_item > px(0.)) {
-            self.list.scroll_to(ListOffset {
+            self.scroll_to(ListOffset {
                 item_ix: header,
                 offset_in_item: px(0.),
             });
@@ -1279,7 +1284,9 @@ impl DiffState {
         let range = self.select_user_range(anchor, position.clone(), cx);
         cx.emit(DiffEvent::SelectionEnded(range));
         if let Some(row) = self.expand_line(&position) {
+            let top = self.list.logical_scroll_top().item_ix;
             self.list.scroll_to_reveal_item(row);
+            self.lower_top &= self.list.logical_scroll_top().item_ix == top;
         }
     }
 
@@ -1341,12 +1348,6 @@ impl DiffState {
         }
         if self.layout.is_some() {
             self.list.remeasure();
-            // `remeasure` keeps the place as a share of the top row, which
-            // has none for a line `scroll_to_line` lowered.
-            let top = self.list.logical_scroll_top();
-            if top.offset_in_item < px(0.) {
-                self.list.remeasure_items(top.item_ix..top.item_ix + 1);
-            }
         }
         self.layout = Some(key);
         self.row_height = Some(row_height);
@@ -1528,7 +1529,7 @@ impl DiffState {
                 .or(groups.last().copied())
         };
         if let Some(ix) = target {
-            self.list.scroll_to(ListOffset {
+            self.scroll_to(ListOffset {
                 item_ix: ix,
                 offset_in_item: px(0.),
             });
@@ -1586,10 +1587,7 @@ impl DiffState {
     /// While the top row is the same the list keeps its place by itself, also
     /// at a file's header, which has no line of its own to restore.
     fn rebuild_at_anchor(&mut self) {
-        let ListOffset {
-            item_ix: top,
-            offset_in_item,
-        } = self.list.logical_scroll_top();
+        let top = self.list.logical_scroll_top().item_ix;
         let (row, anchor) = (self.rows.get(top).cloned(), self.row_position(top));
         self.rebuild(false);
         if self.rows.get(top) == row.as_ref() {
@@ -1597,13 +1595,6 @@ impl DiffState {
         }
         if let Some(anchor) = anchor {
             self.reveal_line(&anchor);
-            // `scroll_to_line` lowered it, and no frame has settled it yet.
-            if offset_in_item < px(0.) {
-                self.list.scroll_to(ListOffset {
-                    item_ix: self.list.logical_scroll_top().item_ix,
-                    offset_in_item,
-                });
-            }
         }
     }
 
@@ -1619,6 +1610,7 @@ impl DiffState {
             .filter_map(|(ix, row)| matches!(row, DisplayRow::File(_)).then_some(ix))
             .collect();
         if reset {
+            self.lower_top = false;
             self.list.reset(rows.len());
         } else {
             let old = &self.rows;

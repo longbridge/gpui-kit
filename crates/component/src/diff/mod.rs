@@ -687,6 +687,7 @@ fn render_diff(
         state.set_content_width(width);
     }
     state.sync_annotations(&props.annotations.items);
+    state.lower_revealed_top(props.sticky_header && props.header_visible);
     let viewport_width = state.viewport().width;
     let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
         let original = viewport_width * props.split_ratio;
@@ -917,7 +918,7 @@ fn render_diff(
             if !body_focused(this, window, cx) {
                 return;
             }
-            this.list().scroll_to(ListOffset::default());
+            this.scroll_to(ListOffset::default());
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &Last, window, cx| {
@@ -959,7 +960,6 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    let sticky = props.sticky_header && props.header_visible;
                     move |bounds, _, cx| {
                         state.update(cx, |state, cx| {
                             // Runs after the list's prepaint, which drops
@@ -973,11 +973,8 @@ fn render_diff(
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            let settled = state.settle_revealed_line();
-                            if state.record_paint(bounds.size, painted, sticky)
-                                || rehinted
-                                || settled
-                            {
+                            let settled = state.settle_lowered_top();
+                            if state.record_paint(bounds.size, painted) || rehinted || settled {
                                 cx.notify();
                             }
                         });
