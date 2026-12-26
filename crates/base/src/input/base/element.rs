@@ -12995,6 +12995,26 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_presentational_editor_captures_no_accessibility_runs(cx: &mut TestAppContext) {
+        for (role, has_runs) in [(Some(gpui::Role::MultilineTextInput), true), (None, false)] {
+            let (editor, window) = decoration_editor(cx, "one\ntwo\n", false);
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| {
+                editor.update(cx, |state, _| {
+                    state.set_accessibility(crate::input::InputAccessibility::new(role))
+                });
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    editor.read(cx).a11y_text_cache.is_some(),
+                    has_runs,
+                    "{role:?}"
+                );
+            });
+        }
+    }
+
     /// Per-keystroke cost of a large editor while an accessibility client is
     /// active (#4791). Run with `--ignored --nocapture` to print the timings.
     #[gpui::test]
