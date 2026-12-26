@@ -1,17 +1,18 @@
 ---
 title: Chart
-description: Beautiful charts and graphs for data visualization including line, bar, area, pie, radar, candlestick, and sankey charts.
+description: Beautiful charts and graphs for data visualization including line, bar, area, scatter, pie, radar, candlestick, and sankey charts.
 ---
 
 # Chart
 
-A comprehensive charting library providing Line, Bar, Area, Pie, Radar, Candlestick, and Sankey charts for data visualization. The charts feature smooth animations, customizable styling, tooltips, legends, and automatic theming that adapts to your application's theme.
+A comprehensive charting library providing Line, Bar, Area, Scatter, Pie, Radar, Candlestick, and Sankey charts for data visualization. The charts feature smooth animations, customizable styling, tooltips, legends, and automatic theming that adapts to your application's theme.
 
 ## Import
 
 ```rust
 use gpui_kit::component::chart::{
-    LineChart, BarChart, AreaChart, PieChart, RadarChart, CandlestickChart, SankeyChart,
+    LineChart, BarChart, AreaChart, ScatterChart, PieChart, RadarChart, CandlestickChart,
+    SankeyChart,
 };
 ```
 
@@ -402,6 +403,57 @@ A pinned range keeps the 10px of headroom the default leaves above the highest v
 
 The i-th item of data sits on the i-th point, so the data has to be contiguous from the first point: a missing item shifts every later one a point to the left.
 
+### ScatterChart
+
+A scatter chart places each datum by two numbers, one along each axis, to show how they relate, such as load against latency.
+
+#### Basic Scatter Chart
+
+```rust
+ScatterChart::new(requests)
+    .x(|d| d.load)
+    .y(|d| d.latency)
+    .name("Latency")
+```
+
+Both `x` and `y` return a number. Each axis runs from zero to a round number past the largest value; with negative values it starts at a round number below the smallest. A point whose x or y is not finite is not drawn and does not stretch either axis.
+
+#### Several Series
+
+Each `y` adds a series, and the `fill` and `name` after it belong to that series. Without a `fill` the series take the theme's chart colors in turn.
+
+To color the data by group, give each group a series and return `f64::NAN` for the data outside it:
+
+```rust
+ScatterChart::new(sessions)
+    .x(|d| d.change)
+    .y(|d| if d.change >= 0. { d.range } else { f64::NAN })
+    .fill(cx.theme().chart_bullish)
+    .name("Up")
+    .y(|d| if d.change < 0. { d.range } else { f64::NAN })
+    .fill(cx.theme().chart_bearish)
+    .name("Down")
+```
+
+#### Scatter Chart Customization
+
+```rust
+ScatterChart::new(requests)
+    .x(|d| d.load)
+    .y(|d| d.latency)
+    .dot_size(px(6.)) // 8px by default
+    .x_domain(20., 100.) // Pin an axis where zero is not a meaningful start
+    .y_domain(0., 500.)
+    .y_axis(true) // Off by default, as in LineChart
+    .x_tick_format(|v| format!("{v:.0}%"))
+    .y_tick_format(|v| format!("{v:.0} ms"))
+    .tooltip_title(|d| d.endpoint.clone())
+```
+
+A point outside a pinned range is not drawn. Nothing is drawn unless `min` is below `max`, so widen a range that holds a single value before passing it in.
+
+The tooltip is titled with the x value and has a row for each series. `tooltip_title` and `tooltip_value` replace that text, with the same arguments as on `AreaChart`.
+
 ### PieChart
 
 A pie chart displays data as slices of a circular chart, ideal for showing proportions.
@@ -747,13 +799,14 @@ LineChart::new(data)
 | Chart | On hover |
 | --- | --- |
 | `LineChart`, `AreaChart` | A crosshair and a dot per series glide along the line to the hovered point; the dot grows a halo. |
+| `ScatterChart` | The nearest point within reach of the cursor grows a halo, and a crosshair marks its place on both axes. The tooltip has a row for each series with a point at that datum. |
 | `BarChart` | A highlight band the width of a bar slides to the hovered bar, and the other bars fade behind it. |
 | `PieChart` | The hovered slice lifts out of the ring and the others fade; the tooltip shows the value and its share, via `tooltip_value` if one is set. |
 | `RadarChart` | A dot per series glides along the polygon to the hovered spoke. |
 | `CandlestickChart` | A band highlights the hovered candle. The tooltip lists open, high, low and close followed by available line values. |
 | `SankeyChart` | The links of the hovered node keep their color while the rest fade; the tooltip shows the node's name and throughput, via `tooltip_name` / `tooltip_value` if set. |
 
-The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `AreaChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
+The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `AreaChart`, `ScatterChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
 
 A tooltip row reads as a swatch, a name and a value. `PieChart::tooltip_name` and `SankeyChart::tooltip_name` set that name from the datum under the cursor — the slice's name, the node's name — which for a chart showing one number per datum is what the row wants. Unset, a pie falls back to `name`, the single name the whole series carries, and a sankey's row carries no name at all: a swatch and a number with a gap between them.
 
@@ -825,7 +878,7 @@ The emphasis is animated with the styled layer's motion tokens (`cx.theme().moti
 
 ### Appear
 
-The data draws in the first time a chart is painted, over 1000 ms on `easeOutQuart`, Chart.js' default curve: lines, areas, candlesticks and a sankey diagram are revealed from the left the way ECharts, Highcharts and Recharts draw them, bars grow out of the zero line together, a pie sweeps clockwise from its first slice, and a radar grows out of its center. Axes, grid lines and tick labels are there from the first frame, and the tooltip waits until the data is whole.
+The data draws in the first time a chart is painted, over 1000 ms on `easeOutQuart`, Chart.js' default curve: lines, areas, candlesticks and a sankey diagram are revealed from the left the way ECharts, Highcharts and Recharts draw them, bars grow out of the zero line together, scatter dots grow in place, a pie sweeps clockwise from its first slice, and a radar grows out of its center. Axes, grid lines and tick labels are there from the first frame, and the tooltip waits until the data is whole.
 
 The appear runs once per id. New data paints in place, so a chart fed live quotes does not draw in again on every tick. To replay it when the chart starts showing something else, such as another symbol or period, hand it a key:
 
@@ -1001,6 +1054,7 @@ let chart = LineChart::new(data)
 - [LineChart]
 - [BarChart]
 - [AreaChart]
+- [ScatterChart]
 - [PieChart]
 - [RadarChart]
 - [CandlestickChart]
@@ -1336,6 +1390,7 @@ impl LiveChart {
 [LineChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.LineChart.html
 [BarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.BarChart.html
 [AreaChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.AreaChart.html
+[ScatterChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.ScatterChart.html
 [PieChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.PieChart.html
 [RadarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadarChart.html
 [CandlestickChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.CandlestickChart.html
