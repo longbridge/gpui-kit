@@ -445,20 +445,20 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             paragraph.push_str(&part);
         }
         NodeData::Element { name, attrs, .. } => match name.local {
-            local_name!("em") | local_name!("i") => {
+            local_name!("em") | local_name!("i") | local_name!("var") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().italic()));
             }
             local_name!("strong") | local_name!("b") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().bold()));
             }
-            local_name!("del") | local_name!("s") => {
+            local_name!("del") | local_name!("s") | local_name!("strike") => {
                 merge_children_with_mark(
                     node,
                     paragraph,
                     Some(TextMark::default().strikethrough()),
                 );
             }
-            local_name!("u") => {
+            local_name!("u") | local_name!("ins") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().underline()));
             }
             local_name!("sup") => {
@@ -467,7 +467,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("sub") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().subscript()));
             }
-            local_name!("code") => {
+            local_name!("code") | local_name!("kbd") | local_name!("samp") | local_name!("tt") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
             }
             local_name!("mark") => {
@@ -479,19 +479,18 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 );
             }
             local_name!("a") => {
-                let link_mark = LinkMark {
-                    url: attr_value(&attrs, local_name!("href"))
-                        .unwrap_or_default()
-                        .into(),
-                    title: attr_value(&attrs, local_name!("title")).map(Into::into),
-                    ..Default::default()
-                };
+                // Without an address, as an anchor to jump to, it is no link.
+                let link_mark = attr_value(&attrs, local_name!("href"))
+                    .filter(|href| !href.is_empty())
+                    .map(|href| {
+                        TextMark::default().link(LinkMark {
+                            url: href.into(),
+                            title: attr_value(&attrs, local_name!("title")).map(Into::into),
+                            ..Default::default()
+                        })
+                    });
 
-                merge_children_with_mark(
-                    node,
-                    paragraph,
-                    Some(TextMark::default().link(link_mark)),
-                );
+                merge_children_with_mark(node, paragraph, link_mark);
             }
             local_name!("q") => {
                 let depth = quote_depth(node);
@@ -1054,6 +1053,37 @@ mod tests {
             String::from_utf8(cleaned).unwrap(),
             "<p>and <em><code>code</code> <i>italic</i></em> text"
         );
+    }
+
+    /// The same tag is drawn alike in an HTML document and as inline HTML in a
+    /// Markdown one.
+    #[test]
+    fn inline_tags_are_marked_as_in_markdown() {
+        for html in [
+            "<kbd>x</kbd>",
+            "<samp>x</samp>",
+            "<tt>x</tt>",
+            "<ins>x</ins>",
+            "<var>x</var>",
+            "<strike>x</strike>",
+            "<a href=\"https://example.com\">x</a>",
+            "<a id=\"top\">x</a>",
+        ] {
+            let mark = |document: ParsedDocument| {
+                let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                    panic!("expected a paragraph, got {:?}", document.blocks);
+                };
+                let mark = paragraph.children.last().unwrap().marks.first();
+                mark.map(|(_, mark)| mark.clone()).unwrap_or_default()
+            };
+            let source = format!("Press {html}");
+            let cx = &mut NodeContext::default();
+            assert_eq!(
+                mark(super::parse(&source, cx).unwrap()),
+                mark(crate::text::format::markdown::parse(&source, cx).unwrap()),
+                "{html}"
+            );
+        }
     }
 
     #[test]
