@@ -10,8 +10,8 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::{
-    LayoutDirection, StateStyle, StyledExt as _, TestSupportExt as _,
-    a11y_disabled::A11yDisabledExt as _,
+    StateStyle, StyledExt as _, TestSupportExt as _, a11y_disabled::A11yDisabledExt as _,
+    roving_focus::Step,
 };
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -406,13 +406,6 @@ fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &Window, cx: &mu
     changed
 }
 
-enum Step {
-    Next,
-    Previous,
-    First,
-    Last,
-}
-
 fn handle_key_down(
     axis: Axis,
     tab_stop: bool,
@@ -421,51 +414,18 @@ fn handle_key_down(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let modifiers = &event.keystroke.modifiers;
-    if modifiers.modified() {
+    let Some(step) = Step::from_keystroke(axis, &event.keystroke, cx) else {
         return;
-    }
-    let rtl = LayoutDirection::global(cx).is_rtl();
-    let step = match (axis, event.keystroke.key.as_str()) {
-        (Axis::Horizontal, "left") if rtl => Step::Next,
-        (Axis::Horizontal, "left") => Step::Previous,
-        (Axis::Horizontal, "right") if rtl => Step::Previous,
-        (Axis::Horizontal, "right") => Step::Next,
-        (Axis::Vertical, "up") => Step::Previous,
-        (Axis::Vertical, "down") => Step::Next,
-        (_, "home") => Step::First,
-        (_, "end") => Step::Last,
-        _ => return,
     };
 
     let target = {
         let entries = registry.borrow();
-        let Some(current) = entries
+        let Some(target) = entries
             .iter()
             .position(|entry| entry.focus_handle.is_focused(window))
+            .and_then(|current| step.target(current, entries.len(), |ix| !entries[ix].disabled))
         else {
             return;
-        };
-        let enabled: Vec<usize> = (0..entries.len())
-            .filter(|&ix| !entries[ix].disabled)
-            .collect();
-        let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
-            return;
-        };
-        let target = match step {
-            Step::First => first,
-            Step::Last => last,
-            Step::Next => enabled
-                .iter()
-                .copied()
-                .find(|&ix| ix > current)
-                .unwrap_or(first),
-            Step::Previous => enabled
-                .iter()
-                .rev()
-                .copied()
-                .find(|&ix| ix < current)
-                .unwrap_or(last),
         };
         entries[target].focus_handle.clone()
     };

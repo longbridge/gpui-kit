@@ -589,6 +589,14 @@ mod tests {
         cx.simulate_event(KeyUpEvent { keystroke });
     }
 
+    /// Draw the frame a group schedules once it has chosen its tab stop.
+    fn install_tab_stop(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
     #[gpui::test]
     fn canonical_pointer_activation_fires_once_and_focuses(cx: &mut TestAppContext) {
         let (cx, changes, _) = harness(cx, false);
@@ -686,6 +694,7 @@ mod tests {
     #[gpui::test]
     fn toggle_group_keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
         let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
+        install_tab_stop(cx);
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(child_clicks.get(), 0);
@@ -704,6 +713,7 @@ mod tests {
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        install_tab_stop(cx);
         // The first item is checked; keyboard activation clears it, as a
         // pointer click on it does.
         cx.update(|window, cx| window.focus_next(cx));
@@ -938,6 +948,7 @@ mod tests {
         cx.update(crate::init);
         let (_, cx) = cx.add_window_view(|_, _| FocusHarness);
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        install_tab_stop(cx);
         assert!(cx.debug_bounds("focus-ring").is_none());
 
         // Pointer-style focus draws nothing, as with Button.
@@ -946,8 +957,7 @@ mod tests {
         assert!(cx.debug_bounds("focus-ring").is_none());
 
         // Keyboard focus draws the line on the focused item only.
-        cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let ring = cx
             .debug_bounds("focus-ring")

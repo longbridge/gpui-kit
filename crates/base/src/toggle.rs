@@ -8,7 +8,11 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{StateStyle, StyledExt as _, TestSupportExt as _, a11y_disabled::A11yDisabledExt as _};
+use crate::{
+    StateStyle, StyledExt as _, TestSupportExt as _,
+    a11y_disabled::A11yDisabledExt as _,
+    toggle_group::{ToggleEntry, ToggleRegistry},
+};
 
 type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 
@@ -168,6 +172,22 @@ impl RenderOnce for Toggle {
         let style = self.resolved_style();
         let on_change = self.on_change;
 
+        // Join the enclosing toggle group, if any. The group owns the single
+        // tab stop and the arrow keys, so it overrides this toggle's own
+        // tab order settings.
+        let (tab_index, tab_stop) = match ToggleRegistry::current() {
+            Some(registry) => {
+                let mut registry = registry.borrow_mut();
+                registry.register(ToggleEntry {
+                    focus_handle: focus_handle.clone(),
+                    pressed,
+                    disabled,
+                });
+                (0, registry.is_stop(&focus_handle))
+            }
+            None => (self.tab_index, self.tab_stop),
+        };
+
         self.base
             .test_support()
             .role(Role::Button)
@@ -191,8 +211,8 @@ impl RenderOnce for Toggle {
             .when(!disabled || focus_handle.is_focused(window), |this| {
                 this.track_focus(
                     &focus_handle
-                        .tab_index(self.tab_index)
-                        .tab_stop(self.tab_stop && !disabled),
+                        .tab_index(tab_index)
+                        .tab_stop(tab_stop && !disabled),
                 )
             })
             .when(disabled, |this| {

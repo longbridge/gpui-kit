@@ -1,14 +1,19 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, thread::LocalKey};
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, ClickEvent, Div, Element, ElementId, FocusHandle,
-    GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
-    KeyDownEvent, KeyboardClickEvent, LayoutId, ParentElement, Pixels, RenderOnce, Role, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
+    AnyElement, App, Axis, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement,
+    Interactivity, IntoElement, KeyDownEvent, KeyboardClickEvent, ParentElement, RenderOnce, Role,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
 };
 use smallvec::SmallVec;
 
-use crate::{LayoutDirection, StyledExt as _};
+use crate::{
+    StyledExt as _,
+    roving_focus::{
+        RovingEntry, RovingFocusScope, RovingRegistry, RovingRegistryRef, RovingStack, Step,
+        move_focus,
+    },
+};
 
 pub(crate) type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 
@@ -72,126 +77,30 @@ pub(crate) struct RadioEntry {
     pub(crate) size_of_set: Option<usize>,
 }
 
-#[derive(Default)]
-pub(crate) struct RadioRegistry {
-    entries: Vec<RadioEntry>,
-    /// The radio that is the group's single tab stop, chosen after the last
-    /// layout. Radios read it while they render.
-    stop: Option<FocusHandle>,
-}
-
-impl RadioRegistry {
-    /// The registry of the radio group currently laying out, if any.
-    pub(crate) fn current() -> Option<RadioRegistryRef> {
-        RADIO_GROUP_STACK.with(|stack| stack.borrow().last().cloned())
+impl RovingEntry for RadioEntry {
+    fn stack() -> &'static LocalKey<RovingStack<Self>> {
+        &RADIO_GROUP_STACK
     }
 
-    pub(crate) fn is_stop(&self, focus_handle: &FocusHandle) -> bool {
-        self.stop.as_ref() == Some(focus_handle)
+    fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
     }
 
-    pub(crate) fn register(&mut self, entry: RadioEntry) {
-        self.entries.push(entry);
+    fn is_selected(&self) -> bool {
+        self.checked
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.disabled
     }
 }
 
-pub(crate) type RadioRegistryRef = Rc<RefCell<RadioRegistry>>;
+pub(crate) type RadioRegistry = RovingRegistry<RadioEntry>;
+
+type RadioRegistryRef = RovingRegistryRef<RadioEntry>;
 
 thread_local! {
-    static RADIO_GROUP_STACK: RefCell<Vec<RadioRegistryRef>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Wraps a radio group so the radios rendered while it lays out register with
-/// it, the same way [`crate::Tabs`] collects its tabs: radios nested in
-/// wrappers still count, and the registry matches what was rendered last.
-struct RadioGroupScope {
-    registry: RadioRegistryRef,
-    inner: AnyElement,
-}
-
-impl Element for RadioGroupScope {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        self.registry.borrow_mut().entries.clear();
-        RADIO_GROUP_STACK.with(|stack| stack.borrow_mut().push(self.registry.clone()));
-        let layout_id = self.inner.request_layout(window, cx);
-        RADIO_GROUP_STACK.with(|stack| stack.borrow_mut().pop());
-        (layout_id, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if sync_tab_stop(&self.registry, window) {
-            // `window.refresh()` is ignored while drawing, so schedule the
-            // follow-up refresh on the next frame for radios to pick up the stop.
-            window.on_next_frame(|window, _| window.refresh());
-        }
-        self.inner.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.inner.paint(window, cx);
-    }
-}
-
-/// Make exactly one enabled radio the group's tab stop: the focused radio
-/// while the group has focus, otherwise the checked radio, otherwise the first.
-/// Returns `true` when the chosen stop changed and radios need another render.
-fn sync_tab_stop(registry: &RadioRegistryRef, window: &Window) -> bool {
-    let mut registry = registry.borrow_mut();
-    let enabled = |entry: &&RadioEntry| !entry.disabled;
-    let stop = registry
-        .entries
-        .iter()
-        .filter(enabled)
-        .find(|entry| entry.focus_handle.is_focused(window))
-        .or_else(|| registry.entries.iter().filter(enabled).find(|e| e.checked))
-        .or_else(|| registry.entries.iter().find(|entry| !entry.disabled))
-        .map(|entry| entry.focus_handle.clone());
-
-    if registry.stop != stop {
-        registry.stop = stop;
-        true
-    } else {
-        false
-    }
-}
-
-enum Step {
-    Next,
-    Previous,
+    static RADIO_GROUP_STACK: RovingStack<RadioEntry> = const { RefCell::new(Vec::new()) };
 }
 
 fn handle_key_down(
@@ -202,60 +111,27 @@ fn handle_key_down(
 ) {
     // A parent that already handled the key (Questionnaire moves its own
     // radio cards in the capture phase) owns it.
-    if event.keystroke.modifiers.modified() || window.default_prevented() {
+    if window.default_prevented() {
         return;
     }
-    let rtl = LayoutDirection::global(cx).is_rtl();
-    let step = match event.keystroke.key.as_str() {
-        "down" => Step::Next,
-        "up" => Step::Previous,
-        "right" if rtl => Step::Previous,
-        "right" => Step::Next,
-        "left" if rtl => Step::Next,
-        "left" => Step::Previous,
+    // All four arrows work in either axis, and Home and End do nothing.
+    let axis = match event.keystroke.key.as_str() {
+        "up" | "down" => Axis::Vertical,
+        "left" | "right" => Axis::Horizontal,
         _ => return,
     };
-
-    let (target, on_change) = {
-        let entries = &registry.borrow().entries;
-        let Some(current) = entries
-            .iter()
-            .position(|entry| entry.focus_handle.is_focused(window))
-        else {
-            return;
-        };
-        let enabled: Vec<usize> = (0..entries.len())
-            .filter(|&ix| !entries[ix].disabled)
-            .collect();
-        let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
-            return;
-        };
-        let target = match step {
-            Step::Next => enabled
-                .iter()
-                .copied()
-                .find(|&ix| ix > current)
-                .unwrap_or(first),
-            Step::Previous => enabled
-                .iter()
-                .rev()
-                .copied()
-                .find(|&ix| ix < current)
-                .unwrap_or(last),
-        };
-        let entry = &entries[target];
-        let on_change = (!entry.checked).then(|| entry.on_change.clone()).flatten();
-        (entry.focus_handle.clone(), on_change)
+    let Some(ix) = Step::from_keystroke(axis, &event.keystroke, cx)
+        .and_then(|step| move_focus(registry, step, window, cx))
+    else {
+        return;
     };
 
-    cx.stop_propagation();
-    window.prevent_default();
-    window.focus(&target, cx);
-    if sync_tab_stop(registry, window) {
-        window.refresh();
-    }
     // Selection follows focus in a radio group. The handler runs after the
     // registry borrow ends, because it usually rerenders the group.
+    let on_change = {
+        let entry = &registry.borrow().entries[ix];
+        (!entry.checked).then(|| entry.on_change.clone()).flatten()
+    };
     if let Some(on_change) = on_change {
         let event = ClickEvent::Keyboard(KeyboardClickEvent::default());
         on_change(true, &event, window, cx);
@@ -314,9 +190,9 @@ impl RenderOnce for RadioGroup {
             }
         };
 
-        RadioGroupScope {
-            registry: registry.clone(),
-            inner: radio_group(base, axis)
+        RovingFocusScope::new(
+            Some(registry.clone()),
+            radio_group(base, axis)
                 .on_key_down(key_handler)
                 // The items register during layout. Use their declared total
                 // since the group may render only part of the set.
@@ -332,7 +208,7 @@ impl RenderOnce for RadioGroup {
                 .children(children)
                 .refine_style(&style)
                 .into_any_element(),
-        }
+        )
     }
 }
 

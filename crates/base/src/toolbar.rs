@@ -6,7 +6,10 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{LayoutDirection, StyledExt as _, TestSupportExt as _};
+use crate::{
+    LayoutDirection, StyledExt as _, TestSupportExt as _, roving_focus::RovingFocusScope,
+    toggle_group::ToggleEntry,
+};
 
 /// An unstyled container that groups a set of controls and owns roving
 /// keyboard focus among them.
@@ -188,7 +191,8 @@ impl RenderOnce for Toolbar {
             }
         };
 
-        base.track_focus(&focus_handle)
+        let toolbar = base
+            .track_focus(&focus_handle)
             .role(Role::Toolbar)
             .aria_orientation(match axis {
                 Axis::Horizontal => accesskit::Orientation::Horizontal,
@@ -201,7 +205,11 @@ impl RenderOnce for Toolbar {
             // Focusable items handle the press first and keep their focus.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .children(children)
-            .refine_style(&style)
+            .refine_style(&style);
+
+        // The arrow keys walk the tab stops inside the toolbar, so a toggle
+        // group in it must leave every toggle a stop and the keys alone.
+        RovingFocusScope::<ToggleEntry>::new(None, toolbar.into_any_element())
     }
 }
 
