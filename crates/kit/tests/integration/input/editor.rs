@@ -1254,6 +1254,39 @@ fn search_whole_word_filters_navigation_and_persists_across_query_edits(cx: &mut
 }
 
 #[gpui_kit::test]
+fn search_in_selection_needs_a_selection_and_resets_on_escape(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "cat cat");
+    let toggle = platform_shortcut("cmd-alt-l", "alt-l");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| state.set_selected_range(4..4, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.within("search-panel").find("find-in-selection");
+        assert_eq!(button.disabled(), Some(true));
+        window.press(toggle, cx);
+        assert_eq!(state.read(cx).search_session().range(), None);
+
+        state.update(cx, |state, cx| {
+            state.set_selected_range_with_direction(4..7, true, cx);
+        });
+        window.render_frame(cx);
+        window.press(toggle, cx);
+        assert_eq!(state.read(cx).search_session().range(), Some(4..7));
+        window.render_frame(cx);
+        let button = window.within("search-panel").find("find-in-selection");
+        assert_eq!(button.checked(), Some(true));
+        window.press("escape", cx);
+        assert_eq!(state.read(cx).search_session().range(), None);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_in_selection_limits_the_panel_and_replace_all(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "cat cat cat cat");
     cx.update_window(handle.into(), |_, window, cx| {

@@ -89,6 +89,7 @@ icons/settings-2.svg
 icons/settings.svg
 icons/sort-ascending.svg
 icons/sort-descending.svg
+icons/square-dashed-text.svg
 icons/square-terminal.svg
 icons/square.svg
 icons/star-fill.svg

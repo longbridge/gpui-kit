@@ -498,9 +498,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                                     .xsmall()
                                                     .compact()
                                                     .text()
-                                                    .icon(
-                                                        gpui_kit_assets::IconName::SquareDashedText,
-                                                    )
+                                                    .icon(IconName::SquareDashedText)
                                                     .tooltip_with_action(
                                                         t!("Input.Find in Selection"),
                                                         &ToggleSearchInSelection,
