@@ -217,11 +217,15 @@ impl RenderOnce for Rating {
         let focused = !disabled && state.read(cx).focus_handle.is_focused(window);
         // The single tab stop: the focused star, otherwise the star of the
         // value, or the first star when the value is zero.
-        let focused_star = state.read(cx).focused_star.filter(|_| focused);
+        let focused_star = if focused {
+            state.read(cx).focused_star
+        } else {
+            None
+        };
         let tab_stop = focused_star.unwrap_or(value).min(max).max(1);
         // Remember the star that `Tab` entered on, and forget it with the focus.
         let focused_star = focused.then_some(tab_stop);
-        if state.read(cx).focused_star != focused_star {
+        if !disabled && state.read(cx).focused_star != focused_star {
             state.update(cx, |state, _| state.focused_star = focused_star);
         }
         let ring = cx.theme().ring;
@@ -910,6 +914,19 @@ mod tests {
         f.set_disabled(false);
         f.shift_tab();
         assert_eq!(f.focused_star(), Some(3));
+    }
+
+    /// An application can disable the rating while it saves the new value.
+    #[gpui::test]
+    fn focus_returns_to_its_star_when_the_rating_is_enabled_again(cx: &mut TestAppContext) {
+        let mut f = form(cx, 3);
+        f.click(3);
+        assert_eq!(f.at(), (2, Some(3)));
+        f.set_disabled(true);
+        f.set_disabled(false);
+        assert_eq!(f.at(), (2, Some(3)));
+        f.press("enter");
+        assert_eq!(f.at(), (3, Some(3)));
     }
 
     /// The value a user picked can end up above a `max` that shrinks later.
