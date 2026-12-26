@@ -1,6 +1,9 @@
 use crate::{
     ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
-    ThemeStyled as _, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip,
+    ThemeStyled as _,
+    styled::{DISABLED_OPACITY, is_focus_visible, opaque_background},
+    text::Text,
+    tooltip::ComponentTooltip,
 };
 use gpui::{
     AbsoluteLength, App, Background, ElementId, Hsla, InteractiveElement, IntoElement,
@@ -205,11 +208,10 @@ impl RenderOnce for Switch {
         let unchecked_bg: Background = cx.theme().tokens.switch.into();
         // GPUI's element opacity multiplies each primitive's alpha instead of
         // compositing the subtree as one group, so fading the whole control
-        // would let the track show through the thumb. Fading the track alone
-        // lands on the pixels a grouped fade would: the thumb is `background`.
-        let disabled_bg = if checked { checked_bg } else { unchecked_bg }.opacity(0.5);
+        // would let the track show through the thumb. The two fade on their own
+        // instead, the thumb over an opaque disc.
+        let disabled_bg = if checked { checked_bg } else { unchecked_bg }.opacity(DISABLED_OPACITY);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
-        let disabled_label_color = cx.theme().muted_foreground;
 
         // In rems, like the label beside the track and the checkbox and radio
         // indicators, so the control follows the window's rem size. At the
@@ -256,11 +258,7 @@ impl RenderOnce for Switch {
             BaseSwitch::new(self.id.clone())
                 .checked(checked)
                 .disabled(self.disabled)
-                .styles(|styles| {
-                    styles.disabled(|style| {
-                        style.text_color(disabled_label_color).cursor_not_allowed()
-                    })
-                })
+                .styles(|styles| styles.disabled(|style| style.cursor_not_allowed()))
                 .when_some(accessibility_label, |this, label| {
                     this.accessibility_label(label)
                 })
@@ -324,6 +322,15 @@ impl RenderOnce for Switch {
                                 .size(rems(bar_width))
                                 .inset_s(thumb_x, cx)
                                 .bg(toggle_bg)
+                                .when(self.disabled, |this| {
+                                    this.bg(opaque_background(cx)).child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .rounded(radius)
+                                            .bg(toggle_bg.opacity(DISABLED_OPACITY)),
+                                    )
+                                })
                                 .when(cfg!(test), |this| {
                                     this.child(
                                         div().size_full().debug_selector(|| "switch-thumb".into()),
@@ -338,6 +345,7 @@ impl RenderOnce for Switch {
                                 this.debug_selector(|| "switch-label".into())
                             })
                             .min_w_0()
+                            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                             .line_height(rems(bg_height))
                             .child(label)
                             .map(|this| match self.size {

@@ -13,6 +13,7 @@ pub use crate::select::Caret;
 
 use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::styled::DISABLED_OPACITY;
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
     StyleSized, StyledExt, h_flex,
@@ -672,7 +673,7 @@ where
         let outline_visible = self.state.open || (is_focused && !self.state.disabled);
         let disabled = self.state.disabled;
 
-        let (bg, fg) = input_style(disabled, cx);
+        let (bg, fg) = input_style(cx);
 
         self.state.list.update(cx, |list, cx| {
             list.set_searchable(searchable, cx);
@@ -708,7 +709,8 @@ where
             clear_button(cx)
                 .map(|this| {
                     if disabled {
-                        this.disabled(true)
+                        // The field already fades it.
+                        this.disabled(true).text_color(cx.theme().foreground)
                     } else {
                         this.on_click(cx.listener(Self::clean))
                     }
@@ -1090,12 +1092,12 @@ fn render_trigger_container(
         .when(appearance, |this| {
             this.bg(bg)
                 .text_color(fg)
-                .when(disabled, |this| this.opacity(0.5))
                 .border_color(cx.theme().input)
                 .rounded(cx.theme().radius)
         })
         .input_size(size)
         .input_text_size(size)
+        .when(disabled, |this| this.opacity(DISABLED_OPACITY))
         .refine_style(style)
         .when(outline_visible && appearance, |this| {
             this.border_1().border_color(cx.theme().ring)

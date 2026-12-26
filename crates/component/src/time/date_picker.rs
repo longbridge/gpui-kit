@@ -12,6 +12,7 @@ use rust_i18n::t;
 
 use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::styled::DISABLED_OPACITY;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -762,13 +763,13 @@ impl RenderOnce for DatePicker {
             .unwrap_or(state.number_of_months)
             .max(1);
         let month_count = number_of_months as f32;
-        let show_clean = self.cleanable && state.date.is_some();
+        let show_clean = self.cleanable && !self.disabled && state.date.is_some();
         let display_title = state
             .display_value()
             .or(self.placeholder)
             .unwrap_or_else(|| t!("DatePicker.placeholder").into());
 
-        let (bg, fg) = input_style(self.disabled, cx);
+        let (bg, fg) = input_style(cx);
 
         let picker_state = self.state.clone();
 
@@ -810,7 +811,6 @@ impl RenderOnce for DatePicker {
                     .when(self.appearance, |this| {
                         this.bg(bg)
                             .text_color(fg)
-                            .when(self.disabled, |this| this.opacity(0.5))
                             .border_1()
                             .border_color(cx.theme().input)
                             .rounded(cx.theme().radius)
@@ -824,6 +824,7 @@ impl RenderOnce for DatePicker {
                     )
                     .input_text_size(self.size)
                     .input_size(self.size)
+                    .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                     .when(!self.disabled, |this| {
                         this.on_click(
                             window.listener_for(&self.state, DatePickerState::toggle_calendar),
@@ -854,19 +855,18 @@ impl RenderOnce for DatePicker {
                                     })
                                     .child(display_title),
                             )
-                            .when(!self.disabled, |this| {
-                                this.when(show_clean, |this| {
+                            .map(|this| {
+                                if show_clean {
                                     this.child(clear_button(cx).on_click(
                                         window.listener_for(&self.state, DatePickerState::clean),
                                     ))
-                                })
-                                .when(!show_clean, |this| {
+                                } else {
                                     this.child(
                                         Icon::new(IconName::Calendar)
                                             .xsmall()
                                             .text_color(cx.theme().muted_foreground),
                                     )
-                                })
+                                }
                             }),
                     ),
             )

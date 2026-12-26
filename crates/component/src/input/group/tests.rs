@@ -14,19 +14,21 @@ fn validation_takes_precedence_over_focus_and_remains_visible_when_disabled() {
         assert_eq!(focused.ring, Some(theme.ring.opacity(0.5)));
 
         let disabled = GroupAppearance::new(&theme, true, true, false);
-        assert_eq!(disabled.border, theme.input);
+        assert_eq!(disabled.border, theme.input.opacity(0.5));
         assert_eq!(disabled.ring, None);
 
         for focused in [false, true] {
             for disabled in [false, true] {
                 let invalid = GroupAppearance::new(&theme, focused, disabled, true);
-                assert_eq!(invalid.border, theme.danger);
+                let opacity = if disabled { 0.5 } else { 1. };
+                assert_eq!(invalid.border, theme.danger.opacity(opacity));
                 assert_eq!(
                     invalid.ring,
                     Some(
                         theme
                             .danger
                             .opacity(if theme.is_dark() { 0.4 } else { 0.2 })
+                            .opacity(opacity)
                     )
                 );
             }

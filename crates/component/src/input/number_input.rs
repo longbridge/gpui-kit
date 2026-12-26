@@ -10,8 +10,9 @@ use gpui::{
 
 use crate::{Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _};
 
-use super::{Input, InputState, input::input_style};
+use super::{Input, InputState};
 use crate::ThemeStyled as _;
+use crate::styled::DISABLED_OPACITY;
 use gpui_base::NumberInput as BaseNumberInput;
 pub use gpui_base::{NumberInputEvent, NumberStep, StepAction};
 use rust_i18n::t;
@@ -150,20 +151,22 @@ impl RenderOnce for NumberInput {
         }
 
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
-        let (bg, _) = input_style(self.disabled, cx);
-        let border_color = if self.disabled {
-            cx.theme().input.opacity(0.5)
+        let (bg, border_color) = (cx.theme().input_background(), cx.theme().input);
+        let (bg, border_color) = if self.disabled {
+            (
+                bg.opacity(DISABLED_OPACITY),
+                border_color.opacity(DISABLED_OPACITY),
+            )
         } else {
-            cx.theme().input
+            (bg, border_color)
         };
         // Transparent like a ghost button, but tinted to the frame on hover.
         let button_foreground = cx.theme().secondary_foreground;
         let button_hover = cx.theme().input.opacity(0.4);
         let button_active = cx.theme().input.opacity(0.6);
-        // A step button at the `min`/`max` bound is disabled on its own, and
-        // takes the ghost Button's disabled foreground. A disabled input dims
-        // the whole frame instead, so the buttons keep their color there.
-        let button_disabled_foreground = cx.theme().muted_foreground.opacity(0.5);
+        // A step button is disabled with the input, or on its own at the
+        // `min`/`max` bound.
+        let button_disabled_foreground = button_foreground.opacity(DISABLED_OPACITY);
         let input_disabled = self.disabled;
         let button_size = self.size;
         // The buttons sit inside the 1px frame, so their corners are a pixel
@@ -189,13 +192,12 @@ impl RenderOnce for NumberInput {
                         .items_center()
                         .justify_center()
                         .text_color(button_foreground)
-                        .hover(move |this| this.bg(button_hover))
-                        .active(move |this| this.bg(button_active))
                         .when(!input_disabled, |this| {
-                            this.styles(|styles| {
-                                styles
-                                    .disabled(|style| style.text_color(button_disabled_foreground))
-                            })
+                            this.hover(move |this| this.bg(button_hover))
+                                .active(move |this| this.bg(button_active))
+                        })
+                        .styles(|styles| {
+                            styles.disabled(|style| style.text_color(button_disabled_foreground))
                         })
                         // The frame owns the control height, so the buttons fill it
                         // rather than setting their own and outgrowing the border.
@@ -230,13 +232,12 @@ impl RenderOnce for NumberInput {
                         .items_center()
                         .justify_center()
                         .text_color(button_foreground)
-                        .hover(move |this| this.bg(button_hover))
-                        .active(move |this| this.bg(button_active))
                         .when(!input_disabled, |this| {
-                            this.styles(|styles| {
-                                styles
-                                    .disabled(|style| style.text_color(button_disabled_foreground))
-                            })
+                            this.hover(move |this| this.bg(button_hover))
+                                .active(move |this| this.bg(button_active))
+                        })
+                        .styles(|styles| {
+                            styles.disabled(|style| style.text_color(button_disabled_foreground))
                         })
                         .h_full()
                         .map(|this| match button_size {
@@ -266,7 +267,6 @@ impl RenderOnce for NumberInput {
                     })
             })
             .refine_style(&self.style)
-            .when(self.disabled, |this| this.opacity(0.5))
             .child(content)
             .when(
                 focused && self.appearance && self.focus_ring_enabled,

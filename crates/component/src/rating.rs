@@ -1,5 +1,7 @@
 use crate::theme::ActiveTheme;
-use crate::{Disableable, Icon, IconName, Sizable, Size, StyledExt, h_flex};
+use crate::{
+    Disableable, Icon, IconName, Sizable, Size, StyledExt, h_flex, styled::DISABLED_OPACITY,
+};
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _};
 use rust_i18n::t;
 use std::rc::Rc;
@@ -141,6 +143,7 @@ impl RenderOnce for Rating {
             .flex_row_dir(cx)
             .id(id)
             .flex_nowrap()
+            .when(disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.style)
             .on_hover(window.listener_for(&state, move |state, hovered, _, cx| {
                 if !hovered && state.hovered_value != 0 {
@@ -173,7 +176,9 @@ impl RenderOnce for Rating {
                             .p_0p5()
                             .flex_none()
                             .flex_shrink_0()
-                            .when(filled || hovered, |this| this.text_color(active_color))
+                            .when(filled || (hovered && !disabled), |this| {
+                                this.text_color(active_color)
+                            })
                             .child(
                                 Icon::new(if filled {
                                     IconName::StarFill

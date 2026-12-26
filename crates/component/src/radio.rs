@@ -3,15 +3,15 @@ use std::{rc::Rc, time::Duration};
 use crate::{
     ActiveTheme, AxisExt, IconName, Sizable, Size, StyledExt,
     checkbox::{checkbox_check_icon, unchecked_border_color},
-    styled::is_focus_visible,
+    styled::{DISABLED_OPACITY, is_focus_visible},
     text::Text,
     tooltip::ComponentTooltip,
     v_flex,
 };
 use crate::{StyleSized as _, ThemeStyled as _};
 use gpui::{
-    AnyElement, App, Axis, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AnyElement, App, Axis, Background, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder, relative, rems,
 };
 use gpui_base::{LogicalStyledExt as _, Radio as BaseRadio, RadioGroup as BaseRadioGroup};
@@ -198,18 +198,17 @@ impl RenderOnce for Radio {
             .clone()
             .or_else(|| self.label.as_ref().map(|label| label.get_text(cx)));
 
-        let (border_color, bg) = if checked {
-            (cx.theme().primary, cx.theme().primary)
-        } else {
-            (
-                unchecked_border_color(cx.theme()),
-                cx.theme().input.opacity(0.5),
-            )
-        };
-        let (border_color, bg) = if disabled {
-            (border_color.opacity(0.5), bg.opacity(0.5))
-        } else {
-            (border_color, bg)
+        let primary: Background = cx.theme().tokens.primary.into();
+        let unchecked_border = unchecked_border_color(cx.theme());
+        let unchecked_bg: Background = cx.theme().input_background().into();
+        let (border_color, bg) = match (checked, disabled) {
+            (true, false) => (cx.theme().primary, primary),
+            (true, true) => (cx.theme().transparent, primary.opacity(DISABLED_OPACITY)),
+            (false, false) => (unchecked_border, unchecked_bg),
+            (false, true) => (
+                unchecked_border.opacity(DISABLED_OPACITY),
+                unchecked_bg.opacity(DISABLED_OPACITY),
+            ),
         };
 
         self.base
@@ -248,11 +247,7 @@ impl RenderOnce for Radio {
                     .rounded_full_style(cx)
                     .border_1()
                     .border_color(border_color)
-                    .map(|this| match self.checked {
-                        false => this.bg(cx.theme().input_background()),
-                        true if disabled => this.bg(bg),
-                        true => this.bg(cx.theme().tokens.primary),
-                    })
+                    .bg(bg)
                     .child(checkbox_check_icon(
                         self.id,
                         self.size,
@@ -268,15 +263,9 @@ impl RenderOnce for Radio {
                         .w_full()
                         .line_height(relative(1.25))
                         .gap_1()
+                        .when(disabled, |this| this.opacity(DISABLED_OPACITY))
                         .when_some(self.label, |this, label| {
-                            this.child(
-                                div()
-                                    .size_full()
-                                    .when(self.disabled, |this| {
-                                        this.text_color(cx.theme().muted_foreground)
-                                    })
-                                    .child(label),
-                            )
+                            this.child(div().size_full().child(label))
                         })
                         .children(self.children),
                 )

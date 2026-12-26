@@ -11,7 +11,10 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt,
-    styled::{FocusLine, FocusRingLayer, focus_style_in, is_focus_visible},
+    styled::{
+        DISABLED_OPACITY, FocusLine, FocusRingLayer, disabled_on_fill, focus_style_in,
+        is_focus_visible,
+    },
     tooltip::ComponentTooltip,
 };
 
@@ -189,6 +192,14 @@ impl RenderOnce for Toggle {
         let rounding = cx.theme().radius;
         let pressed_background = cx.theme().tokens.accent;
         let pressed_foreground = cx.theme().accent_foreground;
+        let disabled_background = pressed_background.background.opacity(DISABLED_OPACITY);
+        let disabled_foreground = if checked {
+            disabled_on_fill(pressed_foreground, cx)
+        } else {
+            window.text_style().color.opacity(DISABLED_OPACITY)
+        };
+        let disabled_border = cx.theme().border.opacity(DISABLED_OPACITY);
+        let outline = self.variant == ToggleVariant::Outline;
         let instance_style = self.style.clone();
         let (border_corners, border_edges) =
             super::logical_corners_edges(self.border_corners, self.border_edges, cx);
@@ -222,7 +233,7 @@ impl RenderOnce for Toggle {
             .when(border_corners.bottom_right, |this| {
                 this.rounded_br(rounding)
             })
-            .when(self.variant == ToggleVariant::Outline, |this| {
+            .when(outline, |this| {
                 this.when(border_edges.left, |this| this.border_l_1())
                     .when(border_edges.right, |this| this.border_r_1())
                     .when(border_edges.top, |this| this.border_t_1())
@@ -242,12 +253,20 @@ impl RenderOnce for Toggle {
                     .text_color(cx.theme().accent_foreground)
             })
             .styles(|styles| {
-                styles.pressed(|style| {
-                    style
-                        .bg(pressed_background)
-                        .text_color(pressed_foreground)
-                        .refine_style(&instance_style)
-                })
+                styles
+                    .pressed(|style| {
+                        style
+                            .bg(pressed_background)
+                            .text_color(pressed_foreground)
+                            .refine_style(&instance_style)
+                    })
+                    .disabled(|style| {
+                        style
+                            .text_color(disabled_foreground)
+                            .when(checked, |style| style.bg(disabled_background))
+                            .when(outline, |style| style.border_color(disabled_border))
+                            .refine_style(&instance_style)
+                    })
             })
             .refine_style(&self.style)
             .children(self.children)
