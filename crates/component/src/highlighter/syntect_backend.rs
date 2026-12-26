@@ -39,17 +39,22 @@ static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_new
 
 /// Lines between two saved parser states: about what one edit parses again.
 const BLOCK_LINES: usize = 16;
+/// How many blocks back a state is looked for before a block gets its own.
+const SHARED_STATE_BLOCKS: usize = 128;
 /// The editor draws longer lines without highlights. Syntect cannot stop inside
 /// a line, so they are not parsed either: the scopes before one go on after it.
 const MAX_LINE_BYTES: usize = 10_000;
 
-/// How long a keystroke, and the first highlight of a document, may parse
-/// before the rest goes to the background.
-const EDIT_PARSE_BUDGET: Duration = Duration::from_millis(8);
+/// How long an edit may parse the blocks it touched, and the first highlight of
+/// a document its top. What is left goes to the background, and with an edit so
+/// does everything below it.
+const EDIT_PARSE_BUDGET: Duration = Duration::from_millis(4);
 const FIRST_PARSE_BUDGET: Duration = Duration::from_millis(24);
 /// How long the rest is parsed at a time. A browser page does it on its own
 /// thread, which has to draw and take input in between.
 const PARSE_SLICE: Duration = Duration::from_millis(16);
+/// For a parse that goes on wherever there is something to parse.
+const WHOLE_TEXT: Range<usize> = 0..usize::MAX;
 
 /// Fold candidates of documents up to this size are found on the keystroke; a
 /// larger document keeps its old ones until typing pauses.
@@ -58,8 +63,6 @@ const FOLD_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Highlight names, ordered and non-overlapping.
 type Highlights = Vec<(Range<usize>, &'static str)>;
-/// [`Highlights`] of one line, counted from its start.
-type LineHighlights = Arc<[(Range<usize>, &'static str)]>;
 /// What [`semantic_name`] said about the scopes met so far.
 type ScopeNames = HashMap<Scope, Option<&'static str>>;
 
@@ -80,7 +83,11 @@ pub(crate) fn highlight_code(
     let Some(syntax) = find_syntax(language) else {
         return Vec::new();
     };
-    resolve_styles(&parse(syntax, code), &(0..code.len()), resolver)
+    resolve_styles(
+        [(0, parse(syntax, code).as_slice())],
+        &(0..code.len()),
+        resolver,
+    )
 }
 
 /// Highlight names for `text`, for presentations that resolve styles later.
@@ -198,9 +205,13 @@ impl LineState {
 /// Consecutive lines and the state in front of the first of them.
 #[derive(Clone)]
 struct Block {
-    start: Arc<LineState>,
-    lines: Arc<Vec<LineHighlights>>,
-    /// The lines are still to be parsed from `start`; until then they keep the
+    /// Where the block starts in the text. It ends where the next one starts.
+    start: usize,
+    state: Arc<LineState>,
+    /// Counted from the start of the block, so an edit further up leaves them
+    /// as they are. None of them goes over the end of a line.
+    highlights: Arc<[(Range<usize>, &'static str)]>,
+    /// The lines are still to be parsed from `state`; until then they keep the
     /// highlights they had.
     stale: bool,
 }
@@ -212,225 +223,251 @@ struct Block {
 /// nothing further down can differ, otherwise the next block is stale too. A
 /// letter usually ends in its own block, an opened comment runs to the end.
 ///
-/// Clones share their blocks, so the background parses a copy.
+/// Clones share what their blocks hold, so the background parses a copy.
 #[derive(Clone)]
 struct Document {
     syntax: &'static SyntaxReference,
     text: Rope,
+    /// In the order of the text, never empty, the first one from its start.
     blocks: Vec<Block>,
+    /// The first stale block, or how many blocks there are. Only
+    /// [`Self::update_first_stale`] changes it.
+    first_stale: usize,
     names: ScopeNames,
     /// What the tests hold to a limit, instead of the time it took.
     #[cfg(test)]
     parsed_lines: usize,
+    #[cfg(test)]
+    search_steps: Cell<usize>,
 }
 
 impl Document {
     fn new(syntax: &'static SyntaxReference, text: Rope) -> Self {
-        let lines = vec![LineHighlights::default(); text.lines_len()];
         Self {
             syntax,
             text,
-            blocks: stale_blocks(&Arc::new(LineState::new(syntax)), &lines),
+            blocks: vec![Block {
+                start: 0,
+                state: Arc::new(LineState::new(syntax)),
+                highlights: Arc::default(),
+                stale: true,
+            }],
+            first_stale: 0,
             names: ScopeNames::new(),
             #[cfg(test)]
             parsed_lines: 0,
+            #[cfg(test)]
+            search_steps: Cell::default(),
         }
     }
 
-    /// Follows `edits`, made one after another, to `text`.
-    fn edit<'a>(&mut self, edits: impl IntoIterator<Item = &'a InputEdit>, text: &Rope) {
+    /// Follows `edits`, made one after another, to `text`. Returns the part of
+    /// it they reach over.
+    fn edit<'a>(
+        &mut self,
+        edits: impl IntoIterator<Item = &'a InputEdit>,
+        text: &Rope,
+    ) -> Range<usize> {
+        let mut len = self.text.len();
+        let mut edited: Option<Range<usize>> = None;
         self.text = text.clone();
-        let followed = edits
-            .into_iter()
-            .all(|edit| self.edit_lines(edit).is_some());
-        let lines: usize = self.blocks.iter().map(|block| block.lines.len()).sum();
-        if !followed || lines != text.lines_len() {
+        for edit in edits {
+            if edit.start_byte > edit.old_end_byte.min(edit.new_end_byte) || edit.old_end_byte > len
+            {
+                len = usize::MAX;
+                break;
+            }
+            self.edit_blocks(edit);
+            len = len - edit.old_end_byte + edit.new_end_byte;
+            edited = Some(match edited {
+                Some(edited) => {
+                    let end = if edited.end >= edit.old_end_byte {
+                        edited.end - edit.old_end_byte + edit.new_end_byte
+                    } else {
+                        edit.new_end_byte
+                    };
+                    edited.start.min(edit.start_byte)..end
+                }
+                None => edit.start_byte..edit.new_end_byte,
+            });
+        }
+        if len != text.len() {
             // The edits are of a text this document has not seen.
             *self = Self::new(self.syntax, text.clone());
+            return 0..text.len();
         }
+        edited.unwrap_or(0..0)
     }
 
-    /// Replaces the lines `edit` touched, or returns `None` when there are no
-    /// such lines. What did not change on them keeps its highlights.
-    fn edit_lines(&mut self, edit: &InputEdit) -> Option<()> {
-        let (start, old_end, new_end) = (
-            edit.start_position,
-            edit.old_end_position,
-            edit.new_end_position,
-        );
-        let mut first = 0;
-        let mut first_row = 0;
-        while first_row + self.blocks.get(first)?.lines.len() <= start.row {
-            first_row += self.blocks[first].lines.len();
-            first += 1;
-        }
-        let mut last = first;
-        let mut end_row = first_row + self.blocks[first].lines.len();
-        while end_row <= old_end.row {
-            last += 1;
-            end_row += self.blocks.get(last)?.lines.len();
-        }
+    /// Makes one stale block of those `edit` touched. What did not change in it
+    /// keeps its highlights, so typing in a word does not take its color away
+    /// while the block waits for its parse.
+    fn edit_blocks(&mut self, edit: &InputEdit) {
+        let moved = |offset: usize| offset - edit.old_end_byte + edit.new_end_byte;
+        let first = self.block_at(edit.start_byte);
+        let last = self.block_at(edit.old_end_byte);
+        let (start, last_start) = (self.blocks[first].start, self.blocks[last].start);
 
-        let mut lines: Vec<LineHighlights> = self.blocks[first..=last]
+        let before = self.blocks[first]
+            .highlights
             .iter()
-            .flat_map(|block| block.lines.iter().cloned())
-            .collect();
-        let (start_line, old_end_line) = (start.row - first_row, old_end.row - first_row);
-        let before = lines[start_line]
+            .map(|(range, name)| (range.start..range.end.min(edit.start_byte - start), *name))
+            .take_while(|(range, _)| range.start < range.end);
+        let after = self.blocks[last]
+            .highlights
             .iter()
-            .filter(|(range, _)| range.end <= start.column)
-            .cloned();
-        let after = lines[old_end_line]
-            .iter()
-            .filter(|(range, _)| range.start >= old_end.column)
+            .filter(|(range, _)| last_start + range.end > edit.old_end_byte)
             .map(|(range, name)| {
-                let moved = |column: usize| column - old_end.column + new_end.column;
-                (moved(range.start)..moved(range.end), *name)
+                let from = (last_start + range.start).max(edit.old_end_byte);
+                let to = last_start + range.end;
+                (moved(from) - start..moved(to) - start, *name)
             });
-        let replacement = match new_end.row.checked_sub(start.row)? {
-            0 => vec![before.chain(after).collect()],
-            added => {
-                let mut replacement = vec![LineHighlights::default(); added + 1];
-                replacement[0] = before.collect();
-                replacement[added] = after.collect();
-                replacement
-            }
-        };
-        lines.splice(start_line..=old_end_line, replacement);
-
-        let start = self.blocks[first].start.clone();
-        self.blocks
-            .splice(first..=last, stale_blocks(&start, &lines));
-        Some(())
+        self.blocks[first].highlights = before.chain(after).collect();
+        self.blocks[first].stale = true;
+        self.blocks.drain(first + 1..=last);
+        for block in &mut self.blocks[first + 1..] {
+            block.start = moved(block.start);
+        }
+        self.update_first_stale(first);
     }
 
-    /// Parses stale lines from the top until `out_of_time`, asked after every
-    /// line. Returns whether nothing is stale any more.
-    fn parse(&mut self, mut out_of_time: impl FnMut() -> bool) -> bool {
-        let mut row = 0;
-        let mut index = 0;
-        while index < self.blocks.len() {
-            let block = &mut self.blocks[index];
-            let count = block.lines.len();
-            if !block.stale {
-                row += count;
-                index += 1;
-                continue;
-            }
+    /// Finds the first stale block again after the blocks from `changed` on
+    /// have changed.
+    fn update_first_stale(&mut self, changed: usize) {
+        let from = self.first_stale.min(changed);
+        let parsed = self.blocks[from..].iter().take_while(|block| !block.stale);
+        self.first_stale = from + parsed.count();
+    }
 
-            let mut state = (*block.start).clone();
-            let lines = Arc::make_mut(&mut block.lines);
-            let mut parsed = 0;
-            let mut stopped = false;
-            while parsed < count && !stopped {
-                let start = self.text.line_start_offset(row + parsed);
-                let end = match row + parsed + 1 {
-                    next if next < self.text.lines_len() => self.text.line_start_offset(next),
-                    _ => self.text.len(),
-                };
-                lines[parsed] = if start == end || end - start > MAX_LINE_BYTES {
-                    LineHighlights::default()
-                } else {
-                    let line = self.text.slice(start..end).to_string();
-                    state.parse_line(&line, &mut self.names).into()
-                };
-                parsed += 1;
-                stopped = out_of_time();
-            }
+    /// The block `offset` is in.
+    fn block_at(&self, offset: usize) -> usize {
+        self.blocks_until(|start| start <= offset).saturating_sub(1)
+    }
+
+    /// How many blocks from the top have a start that `is_before` holds for.
+    fn blocks_until(&self, is_before: impl Fn(usize) -> bool) -> usize {
+        self.blocks.partition_point(|block| {
             #[cfg(test)]
-            {
-                self.parsed_lines += parsed;
-            }
+            self.search_steps.set(self.search_steps.get() + 1);
+            is_before(block.start)
+        })
+    }
 
-            block.stale = false;
-            if parsed < count {
-                let rest = Block {
-                    start: Arc::new(state),
-                    lines: Arc::new(lines.split_off(parsed)),
-                    stale: true,
-                };
-                self.blocks.insert(index + 1, rest);
-            } else if let Some(next) = self.blocks.get_mut(index + 1)
-                && *next.start != state
-            {
-                next.start = Arc::new(state);
-                next.stale = true;
+    /// Parses the stale blocks that `within` touches, from the top, until
+    /// `out_of_time`, asked after every line. Returns whether nothing is stale
+    /// any more, anywhere.
+    fn parse(&mut self, within: Range<usize>, mut out_of_time: impl FnMut() -> bool) -> bool {
+        let first = self.block_at(within.start).max(self.first_stale);
+        let mut index = first;
+        while let Some(block) = self.blocks.get(index)
+            && block.start <= within.end
+        {
+            if block.stale && self.parse_block(index, &mut out_of_time) {
+                break;
             }
-            if stopped {
-                return !self.blocks[index + 1..].iter().any(|block| block.stale);
-            }
-            row += parsed;
             index += 1;
         }
-        true
+        self.update_first_stale(first);
+        self.first_stale == self.blocks.len()
+    }
+
+    /// Parses one block. Its lines after [`BLOCK_LINES`], and the ones there was
+    /// no time for, become a block of their own. Returns whether time ran out.
+    fn parse_block(&mut self, index: usize, out_of_time: &mut impl FnMut() -> bool) -> bool {
+        let block = &self.blocks[index];
+        let first_row = self.text.offset_to_point(block.start).row;
+        let end_row = match self.blocks.get(index + 1) {
+            Some(next) => self.text.offset_to_point(next.start).row,
+            None => self.text.lines_len(),
+        };
+        // A block a few lines were added to stays whole rather than leaving a
+        // tiny one behind.
+        let last_row = if end_row - first_row > BLOCK_LINES + BLOCK_LINES / 2 {
+            first_row + BLOCK_LINES
+        } else {
+            end_row
+        };
+
+        let mut state = (*block.state).clone();
+        let mut highlights = Highlights::new();
+        let mut row = first_row;
+        let mut stopped = false;
+        while row < last_row && !stopped {
+            let line = self.text.line_start_offset(row)..self.text.line_start_offset(row + 1);
+            if !line.is_empty() && line.len() <= MAX_LINE_BYTES {
+                let offset = line.start.saturating_sub(block.start);
+                let line = self.text.slice(line).to_string();
+                let parsed = state.parse_line(&line, &mut self.names).into_iter();
+                highlights.extend(
+                    parsed.map(|(range, name)| (offset + range.start..offset + range.end, name)),
+                );
+            }
+            row += 1;
+            stopped = out_of_time();
+        }
+        #[cfg(test)]
+        {
+            self.parsed_lines += row - first_row;
+        }
+
+        let state = self.shared_state(index, state);
+        if row < end_row {
+            let start = self.text.line_start_offset(row);
+            let block = &self.blocks[index];
+            let parsed = start - block.start;
+            let rest = Block {
+                start,
+                state,
+                highlights: block
+                    .highlights
+                    .iter()
+                    .filter(|(range, _)| range.start >= parsed)
+                    .map(|(range, name)| (range.start - parsed..range.end - parsed, *name))
+                    .collect(),
+                stale: true,
+            };
+            self.blocks.insert(index + 1, rest);
+        } else if let Some(next) = self.blocks.get_mut(index + 1)
+            && next.state != state
+        {
+            next.state = state;
+            next.stale = true;
+        }
+        let block = &mut self.blocks[index];
+        block.highlights = highlights.into();
+        block.stale = false;
+        stopped
+    }
+
+    /// `state`, found after the block at `index`. Most blocks have one of a few
+    /// states in front, so one close by often has the same to share.
+    fn shared_state(&self, index: usize, state: LineState) -> Arc<LineState> {
+        let near = index.saturating_sub(SHARED_STATE_BLOCKS)..self.blocks.len().min(index + 2);
+        match self.blocks[near]
+            .iter()
+            .rev()
+            .find(|block| *block.state == state)
+        {
+            Some(block) => block.state.clone(),
+            // A clone leaves out the room the parser made to push more.
+            None => Arc::new(state.clone()),
+        }
     }
 
     /// Whether parsing the rest may change the highlights of `range`: a parse
-    /// goes down from the first stale line and never changes anything above it.
+    /// goes down from a stale line and never changes anything above it.
     fn may_change(&self, range: &Range<usize>) -> bool {
-        let mut row = 0;
-        for block in &self.blocks {
-            if block.stale {
-                return self.text.line_start_offset(row) < range.end;
-            }
-            row += block.lines.len();
-        }
-        false
+        self.blocks
+            .get(self.first_stale)
+            .is_some_and(|block| block.start < range.end)
     }
 
-    /// Highlights of the lines `range` touches.
-    fn highlights(&self, range: &Range<usize>) -> Highlights {
-        let first_row = self.text.offset_to_point(range.start).row;
-        let mut row = 0;
-        let mut highlights = Highlights::new();
-        for block in &self.blocks {
-            if row + block.lines.len() <= first_row {
-                row += block.lines.len();
-                continue;
-            }
-            for line in block.lines.iter() {
-                if row >= first_row {
-                    let start = self.text.line_start_offset(row);
-                    if start >= range.end {
-                        return highlights;
-                    }
-                    for (range, name) in line.iter() {
-                        push_highlight(
-                            &mut highlights,
-                            start + range.start..start + range.end,
-                            name,
-                        );
-                    }
-                }
-                row += 1;
-            }
-        }
-        highlights
+    /// The blocks that `range` touches, which are all that drawing it looks at.
+    fn blocks_in(&self, range: &Range<usize>) -> &[Block] {
+        let first = self.block_at(range.start);
+        let end = self.blocks_until(|start| start < range.end);
+        &self.blocks[first..end.max(first)]
     }
-}
-
-/// `lines` as blocks to parse. Each starts from `start` until the parse of the
-/// one before it says otherwise.
-fn stale_blocks(start: &Arc<LineState>, lines: &[LineHighlights]) -> Vec<Block> {
-    let mut blocks = Vec::with_capacity(lines.len() / BLOCK_LINES + 1);
-    let mut rest = lines;
-    while !rest.is_empty() {
-        // A block a few lines were added to stays whole rather than leaving a
-        // tiny one behind.
-        let count = if rest.len() > BLOCK_LINES + BLOCK_LINES / 2 {
-            BLOCK_LINES
-        } else {
-            rest.len()
-        };
-        let (block, after) = rest.split_at(count);
-        blocks.push(Block {
-            start: start.clone(),
-            lines: Arc::new(block.to_vec()),
-            stale: true,
-        });
-        rest = after;
-    }
-    blocks
 }
 
 /// The theme's highlight name for a TextMate scope, or `None` to let an
@@ -559,31 +596,37 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
 
 /// Turns the highlights overlapping `range` into gap-free style runs.
 ///
-/// `highlights` is ordered and non-overlapping, so the first candidate is found
-/// by binary search instead of scanning the whole document on every frame.
-fn resolve_styles(
-    highlights: &[(Range<usize>, &'static str)],
+/// `parts` are in the order of the text, each with the offset that its
+/// highlights are counted from.
+fn resolve_styles<'a>(
+    parts: impl IntoIterator<Item = (usize, &'a [(Range<usize>, &'static str)])>,
     range: &Range<usize>,
     resolver: &dyn HighlightStyleResolver,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let first = highlights.partition_point(|(highlight, _)| highlight.end <= range.start);
     let mut runs = Vec::new();
     let mut cursor = range.start;
 
-    for (highlight, name) in &highlights[first..] {
-        if highlight.start >= range.end {
-            break;
+    for (offset, highlights) in parts {
+        // `highlights` is ordered and non-overlapping, so the first candidate is
+        // found by binary search instead of scanning all of them on every frame.
+        let first =
+            highlights.partition_point(|(highlight, _)| offset + highlight.end <= range.start);
+
+        for (highlight, name) in &highlights[first..] {
+            if offset + highlight.start >= range.end {
+                break;
+            }
+            let start = (offset + highlight.start).max(range.start);
+            let end = (offset + highlight.end).min(range.end);
+            if start >= end || end <= cursor {
+                continue;
+            }
+            if cursor < start {
+                runs.push((cursor..start, HighlightStyle::default()));
+            }
+            runs.push((start..end, resolver.style(name).unwrap_or_default()));
+            cursor = end;
         }
-        let start = highlight.start.max(range.start);
-        let end = highlight.end.min(range.end);
-        if start >= end || end <= cursor {
-            continue;
-        }
-        if cursor < start {
-            runs.push((cursor..start, HighlightStyle::default()));
-        }
-        runs.push((start..end, resolver.style(name).unwrap_or_default()));
-        cursor = end;
     }
 
     if cursor < range.end {
@@ -614,19 +657,15 @@ impl SyntectInputHighlighter {
         }
     }
 
-    /// Highlights the document after a change: at once what fits the budget,
-    /// the rest in the background.
+    /// Highlights the document after a change: `now` at once, as far as the
+    /// budget goes, the rest in the background.
     fn parse(
         &mut self,
+        now: Range<usize>,
+        budget: Duration,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
-        first: bool,
     ) {
-        let budget = if first {
-            FIRST_PARSE_BUDGET
-        } else {
-            EDIT_PARSE_BUDGET
-        };
         let started = Instant::now();
         // Replacing the task drops the previous one: a slice still being parsed
         // is of the text before this change.
@@ -636,7 +675,7 @@ impl SyntectInputHighlighter {
         if self
             .document
             .borrow_mut()
-            .parse(|| started.elapsed() >= budget)
+            .parse(now, || started.elapsed() >= budget)
         {
             return;
         }
@@ -657,14 +696,15 @@ impl SyntectInputHighlighter {
                     let started = Instant::now();
                     document
                         .borrow_mut()
-                        .parse(|| started.elapsed() >= PARSE_SLICE)
+                        .parse(WHOLE_TEXT, || started.elapsed() >= PARSE_SLICE)
                 } else {
                     let mut slice = document.borrow().clone();
                     let (slice, complete) = cx
                         .background_executor()
                         .spawn(async move {
                             let started = Instant::now();
-                            let complete = slice.parse(|| started.elapsed() >= PARSE_SLICE);
+                            let complete =
+                                slice.parse(WHOLE_TEXT, || started.elapsed() >= PARSE_SLICE);
                             (slice, complete)
                         })
                         .await;
@@ -743,19 +783,20 @@ impl InputHighlighter for SyntectInputHighlighter {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
-        let first = {
+        let (now, budget) = {
             let mut document = self.document.borrow_mut();
-            // A new text in place of the old one is drawn for the first time.
-            let first = edit.is_none_or(|edit| {
-                edit.start_byte == 0 && edit.old_end_byte == document.text.len()
-            });
             match edit {
-                Some(edit) => document.edit([&edit], text),
-                None => *document = Document::new(document.syntax, text.clone()),
+                // A new text in place of the old one is drawn for the first time.
+                Some(edit) if edit.start_byte > 0 || edit.old_end_byte < document.text.len() => {
+                    (document.edit([&edit], text), EDIT_PARSE_BUDGET)
+                }
+                _ => {
+                    *document = Document::new(document.syntax, text.clone());
+                    (WHOLE_TEXT, FIRST_PARSE_BUDGET)
+                }
             }
-            first
         };
-        self.parse(window, cx, first);
+        self.parse(now, budget, window, cx);
         self.update_folds(text, folding, window, cx);
     }
 
@@ -769,10 +810,11 @@ impl InputHighlighter for SyntectInputHighlighter {
         let Some((_, text)) = edits.last() else {
             return;
         };
-        self.document
+        let now = self
+            .document
             .borrow_mut()
             .edit(edits.iter().map(|(edit, _)| edit), text);
-        self.parse(window, cx, false);
+        self.parse(now, EDIT_PARSE_BUDGET, window, cx);
         self.update_folds(text, folding, window, cx);
     }
 
@@ -785,7 +827,11 @@ impl InputHighlighter for SyntectInputHighlighter {
         if document.may_change(range) {
             self.awaited.set(true);
         }
-        resolve_styles(&document.highlights(range), range, resolver)
+        let parts = document
+            .blocks_in(range)
+            .iter()
+            .map(|block| (block.start, &*block.highlights));
+        resolve_styles(parts, range, resolver)
     }
 
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
@@ -931,7 +977,11 @@ mod tests {
                 Some(HighlightStyle::default())
             }
         }
-        let runs = resolve_styles(&[(2..4, "keyword"), (6..8, "string")], &(0..10), &Named);
+        let runs = resolve_styles(
+            [(0, [(2..4, "keyword"), (6..8, "string")].as_slice())],
+            &(0..10),
+            &Named,
+        );
         let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
         assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
     }
@@ -969,27 +1019,58 @@ mod tests {
             }
         }
 
-        fn edit(&mut self, range: Range<usize>, new_text: &str) {
+        fn edit(&mut self, range: Range<usize>, new_text: &str) -> Range<usize> {
             let edit = self.change(range, new_text);
-            self.document.edit([&edit], &self.text);
+            self.document.edit([&edit], &self.text)
         }
 
         /// How many lines were parsed to bring the highlights up to date.
         fn parse(&mut self) -> usize {
             let before = self.document.parsed_lines;
-            assert!(self.document.parse(|| false));
+            assert!(self.document.parse(WHOLE_TEXT, || false));
             self.document.parsed_lines - before
         }
 
         #[track_caller]
         fn assert_matches_a_full_parse(&self) {
             assert_eq!(
-                self.document.highlights(&(0..self.text.len())),
+                joined(&self.document, 0..self.text.len()),
                 parse(self.syntax, &self.text.to_string()),
                 "{}",
                 self.text
             );
         }
+
+        /// What the document keeps to find its blocks by.
+        #[track_caller]
+        fn assert_blocks_are_in_place(&self) {
+            let blocks = &self.document.blocks;
+            assert_eq!(blocks[0].start, 0);
+            assert!(blocks.is_sorted_by(|block, next| block.start < next.start));
+            for block in blocks {
+                let row = self.text.offset_to_point(block.start).row;
+                assert_eq!(self.text.line_start_offset(row), block.start);
+            }
+            let first_stale = blocks.iter().position(|block| block.stale);
+            assert_eq!(
+                self.document.first_stale,
+                first_stale.unwrap_or(blocks.len())
+            );
+        }
+    }
+
+    /// The highlights of `range` the way [`parse`] gives them, over line ends.
+    fn joined(document: &Document, range: Range<usize>) -> Highlights {
+        let mut highlights = Highlights::new();
+        for block in document.blocks_in(&range) {
+            for (highlight, name) in block.highlights.iter() {
+                let highlight = block.start + highlight.start..block.start + highlight.end;
+                if highlight.end > range.start && highlight.start < range.end {
+                    push_highlight(&mut highlights, highlight, name);
+                }
+            }
+        }
+        highlights
     }
 
     /// A text of `count` lines, without an ending after the last one.
@@ -1062,25 +1143,34 @@ mod tests {
             for repeat in [1, 5] {
                 let mut edited = Edited::new(language, &source.repeat(repeat));
                 for _ in 0..60 {
-                    let mut offsets = [0, 0].map(|_| {
-                        let offset = numbers.below(edited.text.len() + 1);
-                        edited.text.floor_char_boundary(offset)
-                    });
-                    offsets.sort_unstable();
-                    let [start, mut end] = offsets;
-                    if numbers.below(4) > 0 {
-                        // Mostly an insertion, or a few characters replaced.
-                        let near = (start + numbers.below(4)).min(edited.text.len());
-                        end = end.min(edited.text.ceil_char_boundary(near));
-                    }
-                    edited.edit(start..end, pieces[numbers.below(pieces.len())]);
+                    let edits: Vec<InputEdit> = (0..1 + numbers.below(3))
+                        .map(|_| {
+                            let mut offsets = [0, 0].map(|_| {
+                                let offset = numbers.below(edited.text.len() + 1);
+                                edited.text.floor_char_boundary(offset)
+                            });
+                            offsets.sort_unstable();
+                            let [start, mut end] = offsets;
+                            if numbers.below(4) > 0 {
+                                // Mostly an insertion, or a few characters replaced.
+                                let near = (start + numbers.below(4)).min(edited.text.len());
+                                end = end.min(edited.text.ceil_char_boundary(near));
+                            }
+                            edited.change(start..end, pieces[numbers.below(pieces.len())])
+                        })
+                        .collect();
+                    let now = edited.document.edit(&edits, &edited.text);
+                    edited.assert_blocks_are_in_place();
 
-                    // The next edit often finds the last one parsed in part.
+                    // The next edit often finds the last one parsed in part, at
+                    // the edit as on a keystroke, or from the top.
+                    let within = [now, WHOLE_TEXT][numbers.below(2)].clone();
                     let mut lines = numbers.below(24);
-                    edited.document.parse(|| {
+                    edited.document.parse(within, || {
                         lines = lines.saturating_sub(1);
                         lines == 0
                     });
+                    edited.assert_blocks_are_in_place();
                     if numbers.below(3) == 0 {
                         edited.parse();
                         edited.assert_matches_a_full_parse();
@@ -1133,7 +1223,7 @@ mod tests {
     fn a_parse_stops_after_the_line_that_ran_out_of_time() {
         let mut edited = Edited::new("typescript", &format!("/*\n{}", items(100)));
         let mut turns = 0;
-        while !edited.document.parse(|| true) {
+        while !edited.document.parse(WHOLE_TEXT, || true) {
             turns += 1;
             assert_eq!(edited.document.parsed_lines, turns);
         }
@@ -1142,11 +1232,11 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_shifts_later_highlights_and_drops_touched_ones() {
+    fn an_edit_shifts_later_highlights_and_leaves_the_new_text_without() {
         let mut edited = Edited::new("typescript", "const a = \"b\"; let c;\nlet d;\n");
         edited.parse();
         let highlighted = |edited: &Edited| -> Vec<String> {
-            let all = edited.document.highlights(&(0..edited.text.len()));
+            let all = joined(&edited.document, 0..edited.text.len());
             all.into_iter()
                 .filter(|(_, name)| matches!(*name, "keyword" | "string"))
                 .map(|(range, _)| edited.text.slice(range).to_string())
@@ -1156,9 +1246,11 @@ mod tests {
 
         // Before anything is parsed again.
         edited.edit(11..11, "bbb");
-        assert_eq!(highlighted(&edited), ["const", "let", "let"]);
+        assert_eq!(highlighted(&edited), ["const", "\"", "b\"", "let", "let"]);
         edited.edit(5..6, "\n\n");
-        assert_eq!(highlighted(&edited), ["const", "let", "let"]);
+        assert_eq!(highlighted(&edited), ["const", "\"", "b\"", "let", "let"]);
+        edited.edit(3..19, "");
+        assert_eq!(highlighted(&edited), ["conlet", "let"]);
     }
 
     #[test]
@@ -1176,13 +1268,48 @@ mod tests {
         let long = format!("const long = \"{}\"; /*\n", "x".repeat(MAX_LINE_BYTES));
         let mut edited = Edited::new("typescript", &format!("{long}let a;\n"));
         edited.parse();
+        assert_eq!(joined(&edited.document, 0..long.len()), Highlights::new());
         assert_eq!(
-            edited.document.highlights(&(0..long.len())),
-            Highlights::new()
-        );
-        assert_eq!(
-            edited.document.highlights(&(long.len()..long.len() + 1))[0].1,
+            joined(&edited.document, long.len()..long.len() + 1)[0].1,
             "keyword"
+        );
+    }
+
+    #[test]
+    fn drawing_looks_at_the_lines_drawn_and_not_at_the_document() {
+        let steps = |count: usize| {
+            let mut edited = Edited::new("typescript", &items(count));
+            edited.parse();
+            // The end is still to be parsed again.
+            let end = edited.text.line_start_offset(count - 1);
+            edited.edit(end..end, "/*");
+
+            let [start, end] = [0, 60].map(|line| edited.text.line_start_offset(count / 2 + line));
+            let before = edited.document.search_steps.get();
+            assert!(!edited.document.may_change(&(start..end)));
+            let blocks = edited.document.blocks_in(&(start..end));
+            assert!(blocks.len() <= 60 / BLOCK_LINES + 2);
+            edited.document.search_steps.get() - before
+        };
+        let (short, long) = (steps(280), steps(2_240));
+        assert!(
+            long <= short + 2 * 3,
+            "{long} steps for 8 times the lines, {short} before: both ends of what is \
+             drawn are found by halving the blocks"
+        );
+    }
+
+    #[test]
+    fn blocks_with_the_same_state_in_front_share_it() {
+        let mut edited = Edited::new("typescript", &items(1_000));
+        edited.parse();
+        let blocks = &edited.document.blocks;
+        assert!(blocks.len() > 50);
+        assert!(
+            blocks[1..]
+                .iter()
+                .all(|block| Arc::ptr_eq(&block.state, &blocks[1].state)),
+            "only the start of the text has a state of its own"
         );
     }
 
@@ -1305,7 +1432,7 @@ mod tests {
                 .borrow_mut()
                 .edit([&edit], &edited.text);
             let mut lines = 0;
-            highlighter.document.borrow_mut().parse(|| {
+            highlighter.document.borrow_mut().parse(WHOLE_TEXT, || {
                 lines += 1;
                 lines == 2 * BLOCK_LINES
             });
@@ -1351,12 +1478,54 @@ mod tests {
             cx.cx.run_until_parked();
             assert_eq!(highlighter.document.borrow().parsed_lines - parsed, count);
             assert_eq!(
-                highlighter
-                    .document
-                    .borrow()
-                    .highlights(&(0..edited.text.len())),
+                joined(&highlighter.document.borrow(), 0..edited.text.len()),
                 parse(edited.syntax, &edited.text.to_string())
             );
+        }
+
+        /// The lines below keep their highlights until the background has the
+        /// new ones, and are drawn again then.
+        #[gpui::test]
+        fn opening_a_comment_parses_its_block_at_once_and_the_rest_later(cx: &mut TestAppContext) {
+            let (state, mut highlighter, cx) = highlighter(cx);
+            for count in [200, 2_000] {
+                let mut edited = Edited::new("typescript", &items(count));
+                assert_eq!(edited.text.len() > SYNC_FOLD_MAX_BYTES, count == 2_000);
+                cx.update(|window, cx| {
+                    state.update(cx, |_, cx| {
+                        highlighter.update(None, &edited.text, false, window, cx)
+                    });
+                });
+                cx.cx.run_until_parked();
+                let redraws = Rc::new(Cell::new(0));
+                let _subscription = cx.update(|_, cx| {
+                    let redraws = redraws.clone();
+                    cx.observe(&state, move |_, _| redraws.set(redraws.get() + 1))
+                });
+
+                let parsed = highlighter.document.borrow().parsed_lines;
+                let line = edited.text.line_start_offset(count / 2);
+                let edit = edited.change(line..line, "/*");
+                cx.update(|window, cx| {
+                    state.update(cx, |_, cx| {
+                        highlighter.update(Some(edit), &edited.text, false, window, cx)
+                    });
+                });
+                let limit = BLOCK_LINES + BLOCK_LINES / 2;
+                assert!(highlighter.document.borrow().parsed_lines - parsed <= limit);
+                assert!(!is_keyword(&highlighter, line..line + 5));
+                let below = edited.text.line_start_offset(count / 2 + limit);
+                assert!(is_keyword(&highlighter, below..below + 5));
+                assert_eq!(redraws.get(), 0);
+
+                cx.cx.run_until_parked();
+                assert!(!is_keyword(&highlighter, below..below + 5));
+                assert_eq!(redraws.get(), 1);
+                assert_eq!(
+                    joined(&highlighter.document.borrow(), 0..edited.text.len()),
+                    parse(edited.syntax, &edited.text.to_string())
+                );
+            }
         }
     }
 
