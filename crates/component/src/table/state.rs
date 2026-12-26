@@ -14,14 +14,14 @@ use crate::{
         SelectPageUp, SelectPrevColumn, SelectUp,
     },
     h_flex,
-    input::SelectAll,
+    input::{Copy, SelectAll},
     menu::{ContextMenuExt, KeyboardTrigger, PopupMenu, ShowContextMenu, open_at_position},
     scroll::{ScrollableMask, Scrollbar},
     v_flex,
 };
 use gpui::{
-    AnyElement, AppContext, AvailableSpace, Axis, Bounds, ClickEvent, ContentMask, Context, Div,
-    DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, AppContext, AvailableSpace, Axis, Bounds, ClickEvent, ClipboardItem, ContentMask,
+    Context, Div, DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InteractiveElement, IntoElement, KeyDownEvent, ListSizingBehavior,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful,
@@ -1131,6 +1131,52 @@ where
         let mode_changed = !self.selection_mode.is_row();
         self.selection_mode = SelectionMode::Row;
         self.selection_changed(changed, mode_changed, cx);
+    }
+
+    /// Copies the selected cells, unless text in the window is selected or the
+    /// delegate gives no text for them.
+    pub(super) fn action_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        let text = (self.cell_selectable
+            && self.focus_handle.is_focused(window)
+            && !gpui_base::TextSelection::has_selection(window, cx))
+        .then(|| self.selected_cells_text(cx))
+        .flatten();
+        match text {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// The selected cells as spreadsheets exchange them: a line for each row,
+    /// with a tab between the columns. `None` when all of them are empty.
+    fn selected_cells_text(&self, cx: &App) -> Option<String> {
+        let (rows, cols) = self.selected_cells()?;
+        let rows = rows.start..rows.end.min(self.delegate.rows_count(cx));
+        let cols: Vec<usize> = cols.filter(|ix| self.is_col_selectable(*ix)).collect();
+
+        let mut text = String::new();
+        let mut is_empty = true;
+        for row_ix in rows.clone() {
+            if row_ix > rows.start {
+                text.push('\n');
+            }
+            for (ix, col_ix) in cols.iter().enumerate() {
+                if ix > 0 {
+                    text.push('\t');
+                }
+                let cell = self.delegate.cell_text(row_ix, *col_ix, cx);
+                is_empty &= cell.is_empty();
+                if cell.contains(['\t', '\n', '\r']) || cell.starts_with('"') {
+                    // Quoted, or else a spreadsheet splits the cell.
+                    text.push('"');
+                    text.push_str(&cell.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(&cell);
+                }
+            }
+        }
+        (!is_empty).then_some(text)
     }
 
     /// Set whether a row click with the secondary modifier or Shift held
@@ -7360,6 +7406,7 @@ mod tests {
             has_fixed_cols: bool,
             has_draggable_content: bool,
             has_selectable_text: bool,
+            input: Option<Entity<crate::input::InputState>>,
         }
 
         struct DraggedContent;
@@ -7390,20 +7437,32 @@ mod tests {
             }
             fn render_td(
                 &mut self,
-                _: usize,
-                _: usize,
+                row_ix: usize,
+                col_ix: usize,
                 _: &mut Window,
                 _: &mut Context<TableState<Self>>,
             ) -> impl IntoElement {
                 div()
                     .id("content")
                     .size_full()
+                    .when_some(
+                        self.input.as_ref().filter(|_| (row_ix, col_ix) == (1, 2)),
+                        |cell, input| cell.child(crate::input::Input::new(input)),
+                    )
                     .when(self.has_draggable_content, |this| {
                         this.on_drag((), |_, _, _, cx| cx.new(|_| DraggedContent))
                     })
                     .when(self.has_selectable_text, |this| {
                         this.child(SelectableText::new("text", "cell"))
                     })
+            }
+            fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
+                match (row_ix, col_ix) {
+                    (0, 3) => String::new(),
+                    (4, 2) => "say \"hi\"".into(),
+                    (4, 3) => "\"a\"\tb\nc".into(),
+                    _ => format!("{row_ix}.{col_ix}"),
+                }
             }
         }
 
@@ -7458,6 +7517,7 @@ mod tests {
                         has_fixed_cols: false,
                         has_draggable_content: false,
                         has_selectable_text: false,
+                        input: None,
                     };
                     configure(TableState::new(delegate, window, cx)).cell_selectable(true)
                 });
@@ -8015,6 +8075,94 @@ mod tests {
             check(cx, &table, 2..3, 2..3, (2, 2));
             release(cx, &table, (3, 3));
             check(cx, &table, 2..3, 2..3, (2, 2));
+        }
+
+        #[gpui::test]
+        fn copies_the_range_as_tab_separated_text(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let copied = |cx: &mut VisualTestContext| {
+                cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+                cx.dispatch_action(Copy);
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap()
+            };
+
+            assert_eq!(copied(cx), "2.2");
+            // The column that opts out is not in the text either.
+            cx.simulate_keystrokes("shift-down shift-left");
+            assert_eq!(copied(cx), "2.0\t2.2\n3.0\t3.2");
+            table.update(cx, |table, cx| {
+                table.set_selected_cell(4, 2, cx);
+                table.extend_cells(4, 3, cx);
+            });
+            assert_eq!(copied(cx), "say \"hi\"\t\"\"\"a\"\"\tb\nc\"");
+
+            // An empty cell in the range keeps its place, and alone it is not copied.
+            table.update(cx, |table, cx| {
+                table.set_selected_cell(0, 2, cx);
+                table.extend_cells(0, 4, cx);
+            });
+            assert_eq!(copied(cx), "0.2\t\t0.4");
+            table.update(cx, |table, cx| table.set_selected_cell(0, 3, cx));
+            assert_eq!(copied(cx), "before");
+
+            // Rows are left to the application.
+            table.update(cx, |table, cx| table.set_selected_row(1, cx));
+            assert_eq!(copied(cx), "before");
+        }
+
+        #[gpui::test]
+        fn copies_only_the_rows_that_are_left(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            table.update(cx, |table, cx| {
+                table.extend_cells(5, 2, cx);
+                table.delegate.rows = 4;
+                assert_eq!(table.selected_cells_text(cx).as_deref(), Some("2.2\n3.2"));
+                table.delegate.rows = 1;
+                assert_eq!(table.selected_cells_text(cx), None);
+            });
+        }
+
+        #[gpui::test]
+        fn disabling_cell_selection_leaves_copy_to_the_application(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            table.update(cx, |table, cx| {
+                table.cell_selectable = false;
+                table.set_selected_cell(2, 2, cx);
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            cx.dispatch_action(Copy);
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("before"));
+        }
+
+        #[gpui::test]
+        fn copy_in_a_cell_input_leaves_the_table_selection_alone(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let input =
+                cx.update(|window, cx| cx.new(|cx| crate::input::InputState::new(window, cx)));
+            table.update(cx, |table, cx| {
+                table.delegate_mut().input = Some(input.clone());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+            cx.simulate_input("abc");
+            assert_eq!(input.read_with(cx, |input, _| input.value()), "abc");
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            cx.dispatch_action(Copy);
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("before"));
+        }
+
+        #[gpui::test]
+        fn a_single_selection_leaves_copying_to_the_application(cx: &mut TestAppContext) {
+            let (_, _, cx) = open_table(cx, false);
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            cx.dispatch_action(Copy);
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("before"));
         }
 
         #[gpui::test]
