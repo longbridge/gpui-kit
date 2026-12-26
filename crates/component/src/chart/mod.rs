@@ -164,6 +164,15 @@ pub(crate) struct ValueExtent {
 }
 
 impl ValueExtent {
+    pub(crate) fn new(lo: f64, hi: f64, bottom: f32, top: f32) -> Self {
+        Self {
+            lo,
+            hi,
+            bottom,
+            top,
+        }
+    }
+
     /// The value the scale puts at pixel `y`.
     pub(crate) fn value_at(&self, y: f32) -> f64 {
         if self.bottom == self.top {
@@ -407,8 +416,8 @@ impl<T: 'static> TooltipContent<T> {
     }
 }
 
-/// The grid, value-axis labels and reference lines a point chart (`LineChart`,
-/// `AreaChart`) draws, and the builders both charts forward to it.
+/// The grid, value-axis labels and reference lines shared by `LineChart`,
+/// `AreaChart`, and `CandlestickChart`, and the builders they forward to it.
 pub(crate) struct PointAxes {
     pub(crate) y_axis: bool,
     pub(crate) y_axis_label_placement: AxisLabelPlacement,
@@ -451,6 +460,11 @@ impl PointAxes {
         }
     }
 
+    /// Reset the measured gutter back to the minimum when no extent is available.
+    pub(crate) fn reset_y_label_gap(&mut self) {
+        self.y_label_gap = VALUE_AXIS_GAP;
+    }
+
     /// Measure the gutter the y labels need outside the plot, before the x
     /// scale is laid out past it.
     pub(crate) fn measure_y_labels(
@@ -489,7 +503,10 @@ impl PointAxes {
         let left = self.plot_left();
         Bounds {
             origin: bounds.origin + point(px(left), px(0.)),
-            size: Size::new(bounds.size.width - px(left), px(height)),
+            size: Size::new(
+                (bounds.size.width - px(left)).max(px(0.)),
+                px(height.max(0.)),
+            ),
         }
     }
 
@@ -512,9 +529,13 @@ impl PointAxes {
         cx: &mut App,
     ) {
         let plot = self.plot_bounds(bounds, height);
-        let mut rows = self.tick_positions(height);
-        rows.pop();
         let width = plot.size.width.as_f32();
+        let plot_height = plot.size.height.as_f32();
+        if width <= 0. || plot_height <= 0. {
+            return;
+        }
+        let mut rows = self.tick_positions(plot_height);
+        rows.pop();
         let columns: Vec<f32> = (0..self.grid_columns)
             .map(|i| width * i as f32 / self.grid_columns as f32)
             .collect();
@@ -1061,12 +1082,12 @@ mod tests {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
             crate::test_redraw(window, cx);
-            let border: Background = cx.theme().border.into();
+            let grid: Background = cx.theme().chart_grid.into();
             let quads = window.painted_quads();
             let last_grid = quads
                 .iter()
-                .rposition(|q| q.background == border)
-                .expect("axis and grid quads");
+                .rposition(|q| q.background == grid)
+                .expect("grid quads");
             let candle_ixs: Vec<usize> = quads
                 .iter()
                 .enumerate()

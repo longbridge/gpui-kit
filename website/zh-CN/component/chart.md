@@ -593,6 +593,26 @@ CandlestickChart::new(quotes)
 
 悬停时，提示框在开、高、低、收之后列出有值的折线，名称和颜色取自 `line`。折线的格式化下标从 4 开始，按添加顺序固定。即使当天没有五日均价，`upper` 的下标仍为 5。
 
+#### Y 轴
+
+`CandlestickChart` 与 `LineChart`、`AreaChart` 共用 `y_axis`、`y_axis_label_placement`、`y_tick_count`、`y_tick_format` 和 `y_domain`。未设置 `y_domain` 时，纵轴仍按行情与折线的价格范围自适应（不会拉到 0）；设置 `y_domain` 后，K 线和价格折线会裁剪在绘图区域内。
+
+```rust
+use gpui_kit::component::plot::AxisLabelPlacement;
+
+CandlestickChart::new(data)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .y_axis(true)
+    .y_tick_count(4)
+    .y_tick_format(|v| format!("${v:.2}"))
+    .y_axis_label_placement(AxisLabelPlacement::Outside)
+    .y_domain(90.0, 125.0)
+```
+
 ### SankeyChart
 
 桑基图用于展示节点之间的流量关系，适合财报资金流向、能源流动和流量分析等场景。布局算法对标 [d3-sankey](https://github.com/d3/d3-sankey)。

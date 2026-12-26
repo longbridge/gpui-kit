@@ -1305,6 +1305,8 @@ impl ChartCard {
                             .close(|(_, d)| d.close)
                             .line("SMA 5", accent, |(i, _)| average(*i, 5))
                             .line("SMA 20", deep, |(i, _)| average(*i, 20))
+                            .y_axis(true)
+                            .y_tick_format(|v| format!("${v:.0}"))
                             .tick_margin(5)
                             .tooltip_value(|_, _, value| format!("${value:.2}").into())
                             .id("candlestick-chart-averages"),

@@ -1,8 +1,8 @@
 use std::{cell::OnceCell, hash::Hash, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Hsla, IntoElement, Pixels, Point, SharedString, Window,
-    fill, point, px,
+    AnyElement, App, Bounds, ContentMask, ElementId, Hsla, IntoElement, Pixels, Point,
+    SharedString, Size, Window, fill, point, px,
 };
 use gpui_component_macros::IntoPlot;
 use rust_i18n::t;
@@ -10,7 +10,7 @@ use rust_i18n::t;
 use crate::{
     ActiveTheme,
     plot::{
-        Curve, Grid, PathCaches, Plot, PlotAppear, PlotAxis, origin_point,
+        AxisLabelPlacement, Curve, PathCaches, Plot, PlotAppear, PlotAxis, origin_point,
         scale::{PlotValue, Scale, ScaleBand, ScaleLinear},
         shape::Line,
         tooltip::{CrossLine, Tooltip, TooltipState},
@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TooltipContent, build_band_labels, caller_id,
-    labeled_items, reveal_mask,
+    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, PointAxes, TooltipContent, ValueExtent,
+    build_band_labels, caller_id, labeled_items, reveal_mask,
 };
 
 struct PriceLine<Y> {
@@ -78,6 +78,8 @@ where
     max_band_width: Pixels,
     x_axis: bool,
     grid: bool,
+    y_domain: Option<(Y, Y)>,
+    axes: PointAxes,
     bullish: Option<Hsla>,
     bearish: Option<Hsla>,
     id: ElementId,
@@ -111,6 +113,8 @@ where
             max_band_width: px(MAX_BAND_WIDTH),
             x_axis: true,
             grid: true,
+            y_domain: None,
+            axes: PointAxes::default(),
             bullish: None,
             bearish: None,
             id: caller_id(),
@@ -309,6 +313,56 @@ where
         self
     }
 
+    /// Pin the y axis to `min..=max` instead of fitting the quotes and price
+    /// lines.
+    ///
+    /// Keeps the 10px headroom above `max`, and clips candles and price lines
+    /// to the plot area so values outside the range stop at its edge. Nothing
+    /// is drawn when `min` equals `max`.
+    pub fn y_domain(mut self, min: Y, max: Y) -> Self {
+        self.y_domain = Some((min, max));
+        self
+    }
+
+    /// Show the y axis's tick labels, one at each of the `y_tick_count` ticks.
+    ///
+    /// Default is false.
+    pub fn y_axis(mut self, y_axis: bool) -> Self {
+        self.axes.y_axis = y_axis;
+        self
+    }
+
+    /// Set where the y-axis tick labels sit: in a gutter left of the plot, or
+    /// inside it beside their grid lines.
+    ///
+    /// Default is [`AxisLabelPlacement::Outside`].
+    pub fn y_axis_label_placement(mut self, placement: AxisLabelPlacement) -> Self {
+        self.axes.y_axis_label_placement = placement;
+        self
+    }
+
+    /// Set how many ticks the y axis carries, evenly spaced from the baseline
+    /// to the top edge with both ends included.
+    ///
+    /// The ticks place the horizontal grid lines and the tick labels, and each
+    /// label reads the value the scale puts at its height. Values below 2 are
+    /// raised to 2.
+    ///
+    /// Default is 5.
+    pub fn y_tick_count(mut self, count: usize) -> Self {
+        self.axes.y_tick_count = count.max(2);
+        self
+    }
+
+    /// Set the text of each y-axis tick label from the value at its tick.
+    pub fn y_tick_format<S>(mut self, format: impl Fn(f64) -> S + 'static) -> Self
+    where
+        S: Into<SharedString> + 'static,
+    {
+        self.axes.y_tick_format = Some(Rc::new(move |value| format(value).into()));
+        self
+    }
+
     /// Set the color of a candle that closed above its open.
     ///
     /// Defaults to the theme's `chart.bullish` color. Markets that read a rise
@@ -348,14 +402,16 @@ where
     /// the candles and the hover band stay aligned.
     fn x_scale(&self, bounds: Bounds<Pixels>) -> Option<ScaleBand<X>> {
         let x_fn = self.x.as_ref()?;
+        if self.has_degenerate_y_domain() {
+            return None;
+        }
+        let left = self.axes.plot_left();
+        let right = bounds.size.width.as_f32().max(left);
         Some(
-            ScaleBand::new(
-                self.data.iter().map(|v| x_fn(v)),
-                [0., bounds.size.width.as_f32()],
-            )
-            .max_band_width(self.max_band_width.as_f32())
-            .padding_inner(0.4)
-            .padding_outer(0.2),
+            ScaleBand::new(self.data.iter().map(|v| x_fn(v)), [left, right])
+                .max_band_width(self.max_band_width.as_f32())
+                .padding_inner(0.4)
+                .padding_outer(0.2),
         )
     }
 
@@ -382,15 +438,93 @@ where
         bounds.size.height.as_f32() - if self.x_axis { AXIS_GAP } else { 0. }
     }
 
-    fn y_scale(&self, prices: impl Iterator<Item = Y>, height: f32) -> ScaleLinear<Y> {
-        if self.lines.is_empty() {
-            return ScaleLinear::new(prices, [height, 10.]);
+    /// Collect the min/max bounds from all complete quotes in `self.data`.
+    fn quote_prices(&self) -> Option<impl Iterator<Item = Y>> {
+        let (open_fn, high_fn, low_fn, close_fn) = (
+            self.open.as_ref()?,
+            self.high.as_ref()?,
+            self.low.as_ref()?,
+            self.close.as_ref()?,
+        );
+        Some(quote_bounds(
+            self.data
+                .iter()
+                .map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
+        ))
+    }
+
+    fn y_scale_and_extent(
+        &self,
+        prices: impl Iterator<Item = Y>,
+        height: f32,
+    ) -> (ScaleLinear<Y>, Option<ValueExtent>) {
+        let (top, bottom) = self.axes.y_padding;
+        let mut lo: Option<(Y, f64)> = None;
+        let mut hi: Option<(Y, f64)> = None;
+        let mut observe = |v: Y| {
+            let Some(f) = v.to_f64().filter(|f| f.is_finite()) else {
+                return;
+            };
+            lo = Some(match lo {
+                Some((cur, cur_f)) if cur_f <= f => (cur, cur_f),
+                _ => (v, f),
+            });
+            hi = Some(match hi {
+                Some((cur, cur_f)) if cur_f >= f => (cur, cur_f),
+                _ => (v, f),
+            });
+        };
+
+        if let Some((min, max)) = self.y_domain {
+            observe(min);
+            observe(max);
+        } else {
+            for v in prices {
+                observe(v);
+            }
+            for line in &self.lines {
+                for v in line.values.iter().flatten().copied() {
+                    observe(v);
+                }
+            }
         }
-        let lines = self
-            .lines
-            .iter()
-            .flat_map(|line| line.values.iter().flatten().copied());
-        ScaleLinear::new(prices.chain(lines), [height, 10.])
+
+        match (lo, hi) {
+            (Some((lo_y, lo_f)), Some((hi_y, hi_f))) if lo_f < hi_f => {
+                let extent = ValueExtent::new(lo_f, hi_f, height - bottom, top);
+                (
+                    ScaleLinear::new([lo_y, hi_y], [height - bottom, top]),
+                    Some(extent),
+                )
+            }
+            _ => (ScaleLinear::new([], [height - bottom, top]), None),
+        }
+    }
+
+    fn resolve_y_scale(&self, height: f32) -> (ScaleLinear<Y>, Option<ValueExtent>) {
+        if self.y_domain.is_some() {
+            self.y_scale_and_extent(std::iter::empty(), height)
+        } else if let Some(prices) = self.quote_prices() {
+            self.y_scale_and_extent(prices, height)
+        } else {
+            let (top, bottom) = self.axes.y_padding;
+            (ScaleLinear::new([], [height - bottom, top]), None)
+        }
+    }
+
+    fn has_degenerate_y_domain(&self) -> bool {
+        let Some((min, max)) = self.y_domain else {
+            return false;
+        };
+        match (min.to_f64(), max.to_f64()) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() => a == b,
+            _ => true,
+        }
+    }
+
+    #[cfg(test)]
+    fn y_scale(&self, prices: impl Iterator<Item = Y>, height: f32) -> ScaleLinear<Y> {
+        self.y_scale_and_extent(prices, height).0
     }
 }
 
@@ -422,9 +556,20 @@ where
     fn prepaint(
         &mut self,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) -> Vec<AnyElement> {
+        // Measure the outside y-label gutter before the x scale is laid out
+        // past it. When outside labels are off, keep prepaint lazy with no
+        // data traversal.
+        if self.axes.y_axis && self.axes.y_axis_label_placement == AxisLabelPlacement::Outside {
+            let height = self.plot_height(bounds);
+            if let Some(extent) = self.resolve_y_scale(height).1 {
+                self.axes.measure_y_labels(extent, height, window);
+            } else {
+                self.axes.reset_y_label_gap();
+            }
+        }
         // Lay the scale out only when read: a frame without hover leaves it to
         // `paint`, and a prepaint that is retried does not traverse the data.
         self.frame_x_scale = Some((bounds.size.width, OnceCell::new()));
@@ -456,14 +601,19 @@ where
         let band_width = x.band_width();
 
         // Y scale
-        let prices = quote_bounds(
-            self.data
-                .iter()
-                .map(|d| [high_fn(d), low_fn(d), open_fn(d), close_fn(d)]),
-        );
-        let y = self.y_scale(prices, height);
+        let (y, extent) = self.resolve_y_scale(height);
 
         // Draw X axis
+        // The axis runs under the plot only, clear of a value-axis gutter, so
+        // its labels shift back by the gutter the x scale already includes.
+        let left = self.axes.plot_left();
+        let axis_bounds = Bounds {
+            origin: bounds.origin + point(px(left), px(0.)),
+            size: Size::new(
+                (bounds.size.width - px(left)).max(px(0.)),
+                bounds.size.height,
+            ),
+        };
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
         if self.x_axis {
             let labels = build_band_labels(
@@ -473,18 +623,19 @@ where
                 band_width,
                 &labeled_items(self.data.len(), None, self.tick_margin),
                 cx.theme().muted_foreground,
-            );
+            )
+            .into_iter()
+            .map(|mut label| {
+                label.tick -= px(left);
+                label
+            });
             axis = axis.x(height).x_label(labels);
         }
-        axis.paint(&bounds, window, cx);
+        axis.paint(&axis_bounds, window, cx);
 
         // Draw grid
         if self.grid {
-            Grid::new()
-                .y((0..=3).map(|i| height * i as f32 / 4.0))
-                .stroke(cx.theme().border)
-                .dash_array(&[px(4.), px(2.)])
-                .paint(&bounds, window);
+            self.axes.paint_grid(bounds, height, window, cx);
         }
 
         // Draw candlesticks
@@ -496,8 +647,11 @@ where
         let low_fn = low_fn.clone();
         let close_fn = close_fn.clone();
 
+        let mask = self.y_domain.is_some().then(|| ContentMask {
+            bounds: self.axes.plot_bounds(bounds, height),
+        });
         // The candles draw in from the left under a mask.
-        let reveal = reveal_mask(bounds, 0., self.appear.get().progress());
+        let reveal = reveal_mask(bounds, left, self.appear.get().progress());
         let candles = |window: &mut Window| {
             let mut centers = (!self.lines.is_empty()).then(|| vec![None; self.data.len()]);
             for (index, d) in self.data.iter().enumerate() {
@@ -572,31 +726,37 @@ where
         };
         // In one layer the candles share a draw order, so GPUI does not look
         // one up for each of their quads.
-        window.with_content_mask(reveal, |window| {
-            #[cfg(feature = "gpui-fast")]
-            let centers = window.paint_layer(bounds, candles);
-            #[cfg(not(feature = "gpui-fast"))]
-            let centers = window.paint_layer(candles);
-            if let Some(centers) = centers {
-                let caches = PathCaches::for_paint("candle-lines", window, cx);
-                caches.update(cx, |caches, _| {
-                    let mut slot = 0;
-                    for line in &self.lines {
-                        line.segments(&centers, &y, |points| {
-                            Line::new()
-                                .data(points.iter().copied())
-                                .x(|p| Some(p.x))
-                                .y(|p| Some(p.y))
-                                .curve(Curve::Linear)
-                                .stroke(line.color)
-                                .stroke_width(2.)
-                                .paint_cached(&bounds, caches.slot(slot), window);
-                            slot += 1;
-                        });
-                    }
-                });
-            }
+        window.with_content_mask(mask, |window| {
+            window.with_content_mask(reveal, |window| {
+                #[cfg(feature = "gpui-fast")]
+                let centers = window.paint_layer(bounds, candles);
+                #[cfg(not(feature = "gpui-fast"))]
+                let centers = window.paint_layer(candles);
+                if let Some(centers) = centers {
+                    let caches = PathCaches::for_paint("candle-lines", window, cx);
+                    caches.update(cx, |caches, _| {
+                        let mut slot = 0;
+                        for line in &self.lines {
+                            line.segments(&centers, &y, |points| {
+                                Line::new()
+                                    .data(points.iter().copied())
+                                    .x(|p| Some(p.x))
+                                    .y(|p| Some(p.y))
+                                    .curve(Curve::Linear)
+                                    .stroke(line.color)
+                                    .stroke_width(2.)
+                                    .paint_cached(&bounds, caches.slot(slot), window);
+                                slot += 1;
+                            });
+                        }
+                    });
+                }
+            });
         });
+
+        if let Some(extent) = extent {
+            self.axes.paint_y_labels(extent, bounds, height, window, cx);
+        }
     }
 
     fn id(&self) -> Option<ElementId> {
@@ -626,9 +786,15 @@ where
         _cx: &App,
     ) -> Option<TooltipState> {
         let x_fn = self.x.as_ref()?;
+        if self.has_degenerate_y_domain() {
+            return None;
+        }
 
-        // Ignore the x-axis label gutter so hovering the labels doesn't show a tooltip.
-        if position.y.as_f32() > self.plot_height(bounds) {
+        // Ignore the x-axis and y-axis label gutters so hovering the labels
+        // doesn't show a tooltip.
+        if position.y.as_f32() > self.plot_height(bounds)
+            || position.x.as_f32() < self.axes.plot_left()
+        {
             return None;
         }
 
@@ -1052,5 +1218,429 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Harness { ran: ran.clone() });
         cx.update(crate::test_redraw);
         assert!(ran.get());
+    }
+
+    #[test]
+    fn y_domain_pins_the_price_scale_and_extent() {
+        let base = chart(Rc::new(Cell::new(0))).y_domain(80., 120.);
+        let (scale, extent) = base.y_scale_and_extent([0., 500.].into_iter(), 110.);
+        let extent = extent.expect("finite domain produces extent");
+        assert_eq!(scale.tick(&80.), Some(110.));
+        assert_eq!(scale.tick(&100.), Some(60.));
+        assert_eq!(scale.tick(&120.), Some(10.));
+        assert_eq!(extent.value_at(110.), 80.);
+        assert_eq!(extent.value_at(10.), 120.);
+        assert!((extent.value_at(0.) - 124.).abs() < 1e-4);
+
+        // Reversed bounds still map the lower value to the bottom.
+        let reversed = chart(Rc::new(Cell::new(0))).y_domain(120., 80.);
+        let (scale, extent) = reversed.y_scale_and_extent(std::iter::empty(), 110.);
+        assert_eq!(scale.tick(&80.), Some(110.));
+        assert_eq!(scale.tick(&120.), Some(10.));
+        assert_eq!(extent.unwrap().value_at(110.), 80.);
+
+        // Equal or non-finite bounds produce a flat scale with no extent and draw nothing.
+        let flat = chart(Rc::new(Cell::new(0))).y_domain(100., 100.);
+        let (scale, extent) = flat.y_scale_and_extent(std::iter::empty(), 110.);
+        assert_eq!(scale.tick(&100.), None);
+        assert!(extent.is_none());
+
+        let half_nan = chart(Rc::new(Cell::new(0))).y_domain(100., f64::NAN);
+        let (scale, extent) = half_nan.y_scale_and_extent(std::iter::empty(), 110.);
+        assert_eq!(scale.tick(&100.), None);
+        assert!(extent.is_none());
+
+        // No finite quotes and no domain produce no extent, so no bogus labels are painted.
+        let empty = chart(Rc::new(Cell::new(0)));
+        let (scale, extent) = empty.y_scale_and_extent([f64::NAN, f64::INFINITY].into_iter(), 110.);
+        assert_eq!(scale.tick(&100.), None);
+        assert!(extent.is_none());
+    }
+
+    #[gpui::test]
+    fn outside_y_axis_auto_fits_quotes_and_lines_and_reserves_gutter(cx: &mut TestAppContext) {
+        let prepaint_labels = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let paint_labels = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let gutter = Rc::new(Cell::new(0f32));
+        let chart_left = Rc::new(Cell::new(px(0.)));
+        let hovered_center = Rc::new(Cell::new(0f32));
+
+        struct Harness {
+            prepaint_labels: Rc<std::cell::RefCell<Vec<String>>>,
+            paint_labels: Rc<std::cell::RefCell<Vec<String>>>,
+            gutter: Rc<Cell<f32>>,
+            chart_left: Rc<Cell<Pixels>>,
+            hovered_center: Rc<Cell<f32>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let seen_prepaint = self.prepaint_labels.clone();
+                let seen_paint = self.paint_labels.clone();
+                let gutter = self.gutter.clone();
+                let chart_left = self.chart_left.clone();
+                let hovered_center = self.hovered_center.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        seen_prepaint.borrow_mut().clear();
+                        let active = Rc::new(std::cell::RefCell::new(seen_prepaint.clone()));
+                        let active_for_fmt = active.clone();
+                        // No y_domain: auto-fit must include the overlay line at 100_000,
+                        // producing labels wide enough to expand the gutter past VALUE_AXIS_GAP.
+                        let mut chart = CandlestickChart::new(vec![
+                            ("A", 50_000., 85_000., 45_000., 80_000.),
+                            ("B", 60_000., 90_000., 55_000., 85_000.),
+                        ])
+                        .x(|d| d.0)
+                        .open(|d| d.1)
+                        .high(|d| d.2)
+                        .low(|d| d.3)
+                        .close(|d| d.4)
+                        .bullish(gpui::rgb(0x247b51))
+                        .line("MA", gpui::rgb(0x2563eb), |d| {
+                            Some(if d.0 == "A" { 100_000. } else { 70_000. })
+                        })
+                        .y_axis(true)
+                        .y_tick_count(4)
+                        .y_tick_format(move |v| {
+                            let label = format!("${v:.2}");
+                            active_for_fmt.borrow().borrow_mut().push(label.clone());
+                            label
+                        });
+                        chart.prepaint(bounds, window, cx);
+                        let left = chart.axes.plot_left();
+                        assert!(
+                            left > crate::chart::VALUE_AXIS_GAP,
+                            "wide outside y-axis labels expand the gutter past VALUE_AXIS_GAP (got {left})"
+                        );
+                        // Hover inside the y-axis gutter must not hit a candle.
+                        assert!(
+                            chart
+                                .tooltip_state(point(px(left / 2.), px(40.)), bounds, cx)
+                                .is_none()
+                        );
+                        // Hover inside the plot area hits a candle past the gutter.
+                        let tip = chart
+                            .tooltip_state(point(px(left + 40.), px(40.)), bounds, cx)
+                            .expect("hover inside plot hits a candle");
+                        assert!(tip.cross_line.x.as_f32() >= left);
+                        hovered_center.set(tip.cross_line.x.as_f32());
+                        gutter.set(left);
+                        chart_left.set(bounds.left());
+                        (chart, active)
+                    },
+                    move |bounds, (mut chart, active), window, cx| {
+                        seen_paint.borrow_mut().clear();
+                        *active.borrow_mut() = seen_paint;
+                        chart.paint(bounds, window, cx);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness {
+            prepaint_labels: prepaint_labels.clone(),
+            paint_labels: paint_labels.clone(),
+            gutter: gutter.clone(),
+            chart_left: chart_left.clone(),
+            hovered_center: hovered_center.clone(),
+        });
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            assert_eq!(prepaint_labels.borrow().len(), 4);
+            assert_eq!(*prepaint_labels.borrow(), *paint_labels.borrow());
+            let left = gutter.get();
+            assert!(left > crate::chart::VALUE_AXIS_GAP);
+            // Every painted candle quad starts past the y-axis gutter, and the
+            // hovered candle center aligns with one of the painted candle quads.
+            let bull = gpui::Background::from(gpui::rgb(0x247b51));
+            let scale = window.scale_factor();
+            let min_left = (chart_left.get() + px(left) - px(1.)).as_f32() * scale;
+            let expected_center = (chart_left.get() + px(hovered_center.get())).as_f32() * scale;
+            let candles: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == bull)
+                .collect();
+            assert!(!candles.is_empty());
+            assert!(candles.iter().all(|q| q.bounds.left().0 >= min_left));
+            assert!(candles.iter().any(|q| {
+                let quad_center = (q.bounds.left().0 + q.bounds.right().0) / 2.;
+                (quad_center - expected_center).abs() <= scale
+            }));
+        });
+    }
+
+    #[gpui::test]
+    fn inside_y_axis_leaves_no_gutter_and_clamps_tick_count(cx: &mut TestAppContext) {
+        let formatted = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+
+        struct Harness {
+            seen: Rc<std::cell::RefCell<Vec<String>>>,
+            ran: Rc<Cell<bool>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let seen_paint = self.seen.clone();
+                let seen_fmt = self.seen.clone();
+                let ran = self.ran.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        let ohlc_reads = Rc::new(Cell::new(0));
+                        let r_x = ohlc_reads.clone();
+                        let r_o = ohlc_reads.clone();
+                        let r_h = ohlc_reads.clone();
+                        let r_l = ohlc_reads.clone();
+                        let r_c = ohlc_reads.clone();
+                        let mut chart = CandlestickChart::new(vec![
+                            ("A", 10., 30., 5., 20.),
+                            ("B", 20., 35., 15., 25.),
+                        ])
+                        .x(move |d| {
+                            r_x.set(r_x.get() + 1);
+                            d.0
+                        })
+                        .open(move |d| {
+                            r_o.set(r_o.get() + 1);
+                            d.1
+                        })
+                        .high(move |d| {
+                            r_h.set(r_h.get() + 1);
+                            d.2
+                        })
+                        .low(move |d| {
+                            r_l.set(r_l.get() + 1);
+                            d.3
+                        })
+                        .close(move |d| {
+                            r_c.set(r_c.get() + 1);
+                            d.4
+                        })
+                        .y_axis(true)
+                        .y_axis_label_placement(AxisLabelPlacement::Inside)
+                        .y_tick_count(0) // clamped to 2
+                        .y_tick_format(move |v| {
+                            let label = format!("{v:.0}");
+                            seen_fmt.borrow_mut().push(label.clone());
+                            label
+                        });
+                        chart.prepaint(bounds, window, cx);
+                        assert_eq!(chart.axes.plot_left(), 0.);
+                        assert_eq!(
+                            ohlc_reads.get(),
+                            0,
+                            "inside y-axis keeps prepaint lazy without traversing x or OHLC data"
+                        );
+                        chart
+                    },
+                    move |bounds, mut chart, window, cx| {
+                        seen_paint.borrow_mut().clear();
+                        chart.paint(bounds, window, cx);
+                        assert_eq!(seen_paint.borrow().len(), 2);
+                        assert_eq!(seen_paint.borrow().last().map(String::as_str), Some("5"));
+                        ran.set(true);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let ran = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Harness {
+            seen: formatted,
+            ran: ran.clone(),
+        });
+        cx.update(crate::test_redraw);
+        assert!(ran.get());
+    }
+
+    #[gpui::test]
+    fn pinned_y_domain_clips_candles_to_plot_area_without_bleeding_past_x_axis(
+        cx: &mut TestAppContext,
+    ) {
+        let plot_bottom = Rc::new(Cell::new(px(0.)));
+        let formatted = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+
+        struct View {
+            plot_bottom: Rc<Cell<Pixels>>,
+            formatted: Rc<std::cell::RefCell<Vec<String>>>,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let plot_bottom = self.plot_bottom.clone();
+                let formatted = self.formatted.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        let fmt = formatted.clone();
+                        let mut chart = chart(Rc::new(Cell::new(0)))
+                            .bullish(gpui::rgb(0x247b51))
+                            .y_domain(12., 22.)
+                            .y_axis(true)
+                            .y_tick_format(move |v| {
+                                let label = format!("{v:.0}");
+                                fmt.borrow_mut().push(label.clone());
+                                label
+                            });
+                        plot_bottom.set(bounds.top() + px(chart.plot_height(bounds)));
+                        chart.prepaint(bounds, window, cx);
+                        chart
+                    },
+                    move |bounds, mut chart, window, cx| {
+                        chart.paint(bounds, window, cx);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| View {
+            plot_bottom: plot_bottom.clone(),
+            formatted: formatted.clone(),
+        });
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            let bull = gpui::Background::from(gpui::rgb(0x247b51));
+            let scale = window.scale_factor();
+            let max_bottom = plot_bottom.get().as_f32() * scale + 0.5;
+            let candles: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == bull)
+                .collect();
+            assert!(!candles.is_empty());
+            assert!(
+                candles
+                    .iter()
+                    .all(|q| q.content_mask.bounds.bottom().0 <= max_bottom),
+                "pinned y_domain clips candle mask at the x-axis baseline"
+            );
+            assert!(
+                !formatted.borrow().is_empty(),
+                "y-axis labels still render when y_domain clips candles"
+            );
+        });
+
+        // Candles completely outside a pinned domain produce no visible quads.
+        struct OffscreenView;
+        impl Render for OffscreenView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                chart(Rc::new(Cell::new(0)))
+                    .bullish(gpui::rgb(0x247b51))
+                    .y_domain(100., 200.)
+                    .grid(false)
+                    .x_axis(false)
+                    .interactive(false)
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| OffscreenView);
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            let bull = gpui::Background::from(gpui::rgb(0x247b51));
+            let visible_candles = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == bull)
+                .count();
+            assert_eq!(visible_candles, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn degenerate_y_domain_and_narrow_bounds_skip_labels_tooltip_and_grid(cx: &mut TestAppContext) {
+        let formatted = Rc::new(Cell::new(0usize));
+        let checked = Rc::new(Cell::new(false));
+
+        struct DegenerateView {
+            formatted: Rc<Cell<usize>>,
+            checked: Rc<Cell<bool>>,
+        }
+        impl Render for DegenerateView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let formatted = self.formatted.clone();
+                let checked = self.checked.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        let fmt = formatted.clone();
+                        let mut chart = chart(Rc::new(Cell::new(0)))
+                            .bullish(gpui::rgb(0x247b51))
+                            .y_domain(100., 100.)
+                            .y_axis(true)
+                            .y_tick_format(move |v| {
+                                fmt.set(fmt.get() + 1);
+                                format!("{v:.0}")
+                            });
+                        chart.prepaint(bounds, window, cx);
+                        assert!(
+                            chart
+                                .tooltip_state(point(px(150.), px(40.)), bounds, cx)
+                                .is_none(),
+                            "degenerate y_domain does not show a tooltip on an empty plot"
+                        );
+                        checked.set(true);
+                        chart
+                    },
+                    move |bounds, mut chart, window, cx| {
+                        chart.paint(bounds, window, cx);
+                    },
+                )
+                .size(px(300.))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| DegenerateView {
+            formatted: formatted.clone(),
+            checked: checked.clone(),
+        });
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            assert!(checked.get());
+            assert_eq!(formatted.get(), 0, "degenerate y_domain paints no y labels");
+            let bull = gpui::Background::from(gpui::rgb(0x247b51));
+            assert_eq!(
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| q.background == bull)
+                    .count(),
+                0
+            );
+        });
+
+        // Container narrower than the outside y-axis gutter must not draw gridlines into the gutter.
+        struct NarrowView;
+        impl Render for NarrowView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                canvas(
+                    move |bounds, window, cx| {
+                        let mut chart = chart(Rc::new(Cell::new(0))).y_axis(true);
+                        chart.prepaint(bounds, window, cx);
+                        chart
+                    },
+                    move |bounds, mut chart, window, cx| {
+                        chart.paint(bounds, window, cx);
+                    },
+                )
+                .w(px(20.))
+                .h(px(200.))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| NarrowView);
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            let grid_color = gpui::Background::from(cx.theme().chart_grid);
+            let grid_quads = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == grid_color)
+                .count();
+            assert_eq!(
+                grid_quads, 0,
+                "narrow container narrower than y-axis gutter paints no grid quads"
+            );
+        });
     }
 }
