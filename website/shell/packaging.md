@@ -31,6 +31,11 @@ Its `capabilities` are granted as written, so ask only for what the application 
 
 `gpui-shell new clock` creates a directory in this shape to start from.
 
+The bundler resolves links within the application. It stops if a linked file
+or directory points outside the application. Inspect the archive contents
+before sharing it. For example, use `tar -tzf clock-1.0.0-linux.tar.gz` on
+the generated Linux archive.
+
 ## Bundling with one command
 
 ```bash

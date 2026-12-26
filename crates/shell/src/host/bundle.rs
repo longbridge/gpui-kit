@@ -659,20 +659,20 @@ impl Entry {
 /// bundled application does not write them back; see `set_editor_files`.
 fn add_application(tree: &mut Tree, root: &Path, prefix: &str, exclude: &Path) -> Result<()> {
     tree.directory(prefix);
-    let mut visited = BTreeSet::new();
-    add_directory(tree, root, prefix, exclude, true, &mut visited)
+    let root = root.canonicalize()?;
+    add_directory(tree, &root, &root, prefix, exclude, &mut BTreeSet::new())
 }
 
 fn add_directory(
     tree: &mut Tree,
+    root: &Path,
     directory: &Path,
     prefix: &str,
     exclude: &Path,
-    is_root: bool,
     visited: &mut BTreeSet<PathBuf>,
 ) -> Result<()> {
     // A symbolic link back up the tree would otherwise copy forever.
-    if !visited.insert(directory.canonicalize()?) {
+    if !visited.insert(directory.to_path_buf()) {
         return Ok(());
     }
     let mut entries = fs::read_dir(directory)
@@ -691,22 +691,39 @@ fn add_directory(
         let left_out = name.starts_with('.')
             || name == "node_modules"
             || name == typings::FILE_NAME
-            || (is_root && (name == typings::CONFIG_FILE_NAME || name == AGENTS_FILE));
-        let path = entry.path();
-        if left_out || path.canonicalize().is_ok_and(|path| path == exclude) {
+            || (directory == root && (name == typings::CONFIG_FILE_NAME || name == AGENTS_FILE));
+        if left_out {
             continue;
         }
-        // Follows symbolic links: the bundle holds what they point at.
+        // Retain the resolved path for the archive writer, never an unchecked link.
+        let path = entry
+            .path()
+            .canonicalize()
+            .with_context(|| format!("cannot resolve bundle entry {}", entry.path().display()))?;
+        let relative = path.strip_prefix(root).with_context(|| {
+            format!(
+                "bundle entry {} points outside the application",
+                entry.path().display()
+            )
+        })?;
+        if (exclude != root && exclude.starts_with(root) && path.starts_with(exclude))
+            || relative
+                .iter()
+                .any(|part| part == "node_modules" || part.as_encoded_bytes().starts_with(b"."))
+        {
+            continue;
+        }
         let metadata =
             fs::metadata(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let inner = format!("{prefix}/{name}");
         if metadata.is_dir() {
             tree.directory(&inner);
-            add_directory(tree, &path, &inner, exclude, false, visited)?;
+            add_directory(tree, root, &path, &inner, exclude, visited)?;
         } else if metadata.is_file() {
             tree.add(inner, Contents::File(path), is_executable(&metadata));
         }
     }
+    visited.remove(directory);
     Ok(())
 }
 
