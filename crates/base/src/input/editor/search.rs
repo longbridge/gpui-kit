@@ -1,11 +1,15 @@
 use crate::input::InputModeKind;
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, Input};
 use gpui::{Context, SharedString, Window};
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
+use sum_tree::Bias;
 
 use super::{
-    InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
+    InputBaseState, Replace, RopeExt as _, Search,
+    decorations::{adjust_point_for_edits, prefix_deltas},
+    movement::MoveDirection,
+    state::ScrollPadding,
 };
 
 /// Stateful, presentation-independent search engine used by text inputs.
@@ -29,6 +33,11 @@ pub struct SearchMatcher {
     replacing: bool,
     whole_word: bool,
     regex: bool,
+    /// The part of the text to search, `None` for all of it.
+    range: Option<Range<usize>>,
+    /// What `range` was when `matched_ranges` were found. An edit moves `range`,
+    /// also one that leaves the text the same.
+    searched_range: Option<Range<usize>>,
 }
 
 /// One search over an input: the query, how the built-in panel shows it, and
@@ -83,6 +92,7 @@ impl SearchSession {
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.active = false;
+        self.matcher.range = None;
     }
 
     /// Whether a search is in progress: the built-in panel is open, or a
@@ -102,6 +112,13 @@ impl SearchSession {
     /// state's [`InputBaseState::set_search_regex`] or the panel's toggle.
     pub fn is_regex(&self) -> bool {
         self.matcher.is_regex()
+    }
+
+    /// The part of the text the search is limited to, `None` for all of it. Set
+    /// through the input state's [`InputBaseState::set_search_range`] or the
+    /// panel's toggle.
+    pub fn range(&self) -> Option<Range<usize>> {
+        self.matcher.range.clone()
     }
 
     pub(crate) fn update_query(&mut self, query: impl Into<String>, case_insensitive: bool) {
@@ -264,8 +281,27 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// End the search: hide the built-in panel and the match highlights. The
-    /// query is kept so the next [`InputBaseState::open_search`] resumes it.
+    /// Limit the search to a UTF-8 byte range of the text, or search all of it
+    /// with `None`.
+    ///
+    /// Only matches that lie inside the range are highlighted, counted,
+    /// navigated and replaced. The text around it still decides what is a whole
+    /// word or the start of a line. To search in the selection, pass
+    /// [`InputBaseState::selected_range`].
+    ///
+    /// The range stays on its text across later edits. Text inserted at either
+    /// end becomes part of it, and so does a replacement that reaches over an
+    /// end, such as one of the whole text. It lasts across query and option
+    /// changes, until [`InputBaseState::close_search`].
+    pub fn set_search_range(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        if self.search_session.range() != range {
+            self.change_search(|session| session.matcher.set_range(range), cx);
+        }
+    }
+
+    /// End the search: hide the built-in panel and the match highlights, and
+    /// drop the range of [`InputBaseState::set_search_range`]. The query is kept
+    /// so the next [`InputBaseState::open_search`] resumes it.
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
         self.search_session.close();
         cx.notify();
@@ -416,6 +452,8 @@ impl SearchMatcher {
             replacing: false,
             whole_word: false,
             regex: false,
+            range: None,
+            searched_range: None,
         }
     }
 
@@ -427,7 +465,7 @@ impl SearchMatcher {
 
     /// Update the source text and recompute matches.
     pub fn update(&mut self, text: &Rope) {
-        if self.text.eq(text) {
+        if self.text.eq(text) && self.range == self.searched_range {
             self.replacing = false;
             return;
         }
@@ -519,6 +557,34 @@ impl SearchMatcher {
         self.regex
     }
 
+    /// Limit the matches to a range of the current text, finding them again.
+    fn set_range(&mut self, range: Option<Range<usize>>) {
+        self.range = range.map(|range| {
+            let start = self.text.clip_offset(range.start, Bias::Left);
+            start..self.text.clip_offset(range.end, Bias::Right).max(start)
+        });
+        self.update_matches();
+    }
+
+    /// Keep the range on its text across a sorted, disjoint batch of
+    /// `(pre_edit_range, inserted_len)` edits.
+    ///
+    /// Unlike a decoration, the range takes in text inserted right at its start
+    /// or end, so undoing a deletion there brings the deleted text back into it.
+    pub(super) fn adjust_range(&mut self, edits: &[(Range<usize>, usize)]) {
+        let Some(range) = &mut self.range else {
+            return;
+        };
+        let deltas = prefix_deltas(edits);
+        let start = adjust_point_for_edits(range.start, edits, &deltas);
+        let ix = edits.partition_point(|(edited, _)| edited.end <= range.end);
+        let end = match edits.get(ix) {
+            Some((edited, inserted_len)) if edited.start < range.end => edited.start + inserted_len,
+            _ => range.end,
+        };
+        *range = start..end.saturating_add_signed(deltas[ix]);
+    }
+
     /// Whether the query is not a valid regular expression, so nothing can
     /// match it. A pattern that compiles to more than the [`regex`] crate's
     /// size limit is invalid too; a literal or an empty query never is.
@@ -607,31 +673,44 @@ impl SearchMatcher {
     }
 
     fn update_matches(&mut self) {
+        let Range { start, end } = self.range.clone().unwrap_or(0..self.text.len());
         let mut ranges = Vec::new();
         if self.regex {
             if let Some(pattern) = &self.pattern {
                 let text = self.text.to_string();
-                ranges.extend(
-                    pattern
-                        .find_iter(&text)
-                        .map(|found| found.range())
-                        // A match of no characters has nothing to highlight or replace.
-                        .filter(|range| !range.is_empty()),
-                );
+                // Search the whole text from an offset rather than a slice of it,
+                // which would hide from the pattern what surrounds the range.
+                let mut offset = start;
+                while let Some(found) = pattern.find_at(&text, offset)
+                    && found.end() <= end
+                {
+                    offset = found.end();
+                    if !found.is_empty() {
+                        ranges.push(found.range());
+                        continue;
+                    }
+                    // A match of no characters has nothing to highlight or replace.
+                    let Some(next) = text[offset..].chars().next() else {
+                        break;
+                    };
+                    offset += next.len_utf8();
+                }
             }
         } else if let Some(query) = &self.unicode_query {
             let text = self.text.to_string();
-            let mut start = 0;
-            while let Some(found) = query.find_at(&text, start) {
+            let mut offset = start;
+            while let Some(found) = query.find_at(&text, offset)
+                && found.end() <= end
+            {
                 let range = found.range();
                 if self.whole_word && !has_whole_word_boundaries(&text, &range) {
                     // Look again from the next character, so this match does
                     // not hide a later one that overlaps it.
-                    start =
+                    offset =
                         range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
                     continue;
                 }
-                start = range.end.max(range.start + 1);
+                offset = range.end.max(range.start + 1);
                 ranges.push(range);
             }
         } else if let Some(query) = &self.query {
@@ -641,7 +720,7 @@ impl SearchMatcher {
                 // earlier match that fails the boundary check cannot consume a
                 // later match that passes it.
                 let mut previous_end = 0;
-                for found in query.find_overlapping_iter(text.as_bytes()) {
+                for found in query.find_overlapping_iter(Input::new(&text).range(start..end)) {
                     let range = found.range();
                     if range.start < previous_end || !has_whole_word_boundaries(&text, &range) {
                         continue;
@@ -652,11 +731,13 @@ impl SearchMatcher {
             } else {
                 ranges.extend(
                     query
-                        .stream_find_iter(text.as_bytes())
-                        .map(|result| result.expect("input search match").range()),
+                        .stream_find_iter(&text.as_bytes()[start..end])
+                        .map(|result| result.expect("input search match"))
+                        .map(|found| start + found.start()..start + found.end()),
                 );
             }
         }
+        self.searched_range = self.range.clone();
         self.matched_ranges = Rc::new(ranges);
         if !self.replacing || self.is_empty() {
             self.current_match_ix = 0;
@@ -1026,5 +1107,154 @@ mod tests {
         assert_eq!(matcher.matched_ranges().as_ref(), &[0..text.len()]);
         matcher.update(&Rope::from("a xcat"));
         assert_eq!(matcher.matched_ranges().as_ref(), &[3..6]);
+    }
+
+    #[test]
+    fn a_range_limits_matches_count_and_navigation() {
+        // 0..3, 4..7, 8..11, 12..15
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("foo foo foo foo"));
+        matcher.update_query("foo", true);
+
+        // A match that reaches out of the range on either side is not in it.
+        matcher.set_range(Some(1..14));
+        assert_eq!(matcher.matched_ranges().as_ref(), &[4..7, 8..11]);
+        assert_eq!(matcher.label(), "1/2");
+        assert_eq!(matcher.next(), Some(8..11));
+        assert_eq!(matcher.next(), Some(4..7));
+        assert_eq!(matcher.next_back(), Some(8..11));
+
+        // The range stays in effect when the query changes.
+        matcher.update_query("o f", true);
+        assert_eq!(matcher.matched_ranges().as_ref(), &[2..5, 6..9, 10..13]);
+
+        matcher.set_range(Some(5..5));
+        assert!(matcher.is_empty());
+        assert_eq!(matcher.next(), None);
+
+        matcher.set_range(None);
+        matcher.update_query("foo", true);
+        assert_eq!(matcher.len(), 4);
+    }
+
+    #[test]
+    fn a_range_starts_the_scan_instead_of_filtering_it() {
+        // Over the whole text the match is 0..2, which hides the one at 1..3.
+        for regex in [false, true] {
+            let mut matcher = SearchMatcher::new();
+            matcher.update(&Rope::from("aaa"));
+            matcher.update_query("aa", false);
+            matcher.set_regex(regex);
+            matcher.set_range(Some(1..3));
+            assert_eq!(matcher.matched_ranges().as_ref(), &[1..3], "regex: {regex}");
+        }
+    }
+
+    #[test]
+    fn a_range_that_cuts_a_word_or_a_line_does_not_end_it() {
+        // The range takes "cat cat\ncat" out of the middle of two words.
+        let text = "concat cat\ncatalog";
+        let range = 3..14;
+        for (query, case_insensitive) in [("cat", false), ("cat", true)] {
+            for regex in [false, true] {
+                let mut matcher = SearchMatcher::new();
+                matcher.update(&Rope::from(text));
+                matcher.update_query(query, case_insensitive);
+                matcher.set_regex(regex);
+                matcher.set_range(Some(range.clone()));
+                assert_eq!(matcher.matched_ranges().as_ref(), &[3..6, 7..10, 11..14]);
+                matcher.set_whole_word(true);
+                assert_eq!(matcher.matched_ranges().as_ref(), &[7..10]);
+            }
+        }
+
+        let mut matcher = regex_matcher(text, "^cat", false);
+        matcher.set_range(Some(range.clone()));
+        assert_eq!(matcher.matched_ranges().as_ref(), &[11..14]);
+        matcher.update_query("cat$", false);
+        assert_eq!(matcher.matched_ranges().as_ref(), &[7..10]);
+
+        // The same for a query that is folded as Unicode.
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("été été étés"));
+        matcher.update_query("ÉTÉ", true);
+        matcher.set_range(Some(6..17));
+        assert_eq!(matcher.matched_ranges().as_ref(), &[6..11, 12..17]);
+        matcher.set_whole_word(true);
+        assert_eq!(matcher.matched_ranges().as_ref(), &[6..11]);
+        matcher.set_range(Some(6..9));
+        assert!(matcher.is_empty());
+    }
+
+    #[test]
+    fn a_range_leaves_out_matches_of_no_characters() {
+        let mut matcher = regex_matcher("aa 猫 aa", "a*", false);
+        matcher.set_range(Some(1..9));
+        assert_eq!(matcher.matched_ranges().as_ref(), &[1..2, 7..9]);
+        matcher.update_query("^|$", false);
+        assert!(matcher.is_empty());
+    }
+
+    #[test]
+    fn a_range_is_clipped_to_the_text() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("猫 cat"));
+        matcher.update_query("cat", true);
+        for (range, clipped) in [
+            (1..100, 0..7),
+            (4..7, 4..7),
+            (100..200, 7..7),
+            // Reversed, so nothing is in it.
+            (Range { start: 6, end: 2 }, 6..6),
+        ] {
+            matcher.set_range(Some(range.clone()));
+            assert_eq!(matcher.range, Some(clipped), "{range:?}");
+        }
+    }
+
+    #[test]
+    fn a_range_stays_on_its_text_across_edits() {
+        for (edits, range) in [
+            // Before and after the range.
+            (vec![(0..0, 3)], 13..23),
+            (vec![(2..6, 1)], 7..17),
+            (vec![(25..26, 9)], 10..20),
+            // Inside of it.
+            (vec![(12..12, 5)], 10..25),
+            (vec![(12..18, 0)], 10..14),
+            // Replacing its first or last text.
+            (vec![(10..13, 5)], 10..22),
+            (vec![(17..20, 1)], 10..18),
+            // Up to its ends, which stay where they are in the text.
+            (vec![(7..10, 0)], 7..17),
+            (vec![(20..23, 0)], 10..20),
+            // Text inserted at an end becomes part of it.
+            (vec![(10..10, 2)], 10..22),
+            (vec![(20..20, 2)], 10..22),
+            // Across an end, and all of it.
+            (vec![(8..12, 6)], 8..22),
+            (vec![(18..22, 6)], 10..24),
+            (vec![(5..25, 3)], 5..8),
+            // Several at once.
+            (
+                vec![(0..2, 0), (10..12, 0), (15..15, 4), (20..22, 9)],
+                8..20,
+            ),
+        ] {
+            let mut matcher = SearchMatcher::new();
+            matcher.update(&Rope::from("x".repeat(30)));
+            matcher.set_range(Some(10..20));
+            matcher.adjust_range(&edits);
+            assert_eq!(matcher.range, Some(range), "{edits:?}");
+        }
+
+        // A range emptied by an edit takes its text back when it is undone.
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("x".repeat(30)));
+        matcher.set_range(Some(10..20));
+        matcher.adjust_range(&[(10..20, 0)]);
+        assert_eq!(matcher.range, Some(10..10));
+        matcher.adjust_range(&[(10..10, 10)]);
+        assert_eq!(matcher.range, Some(10..20));
     }
 }

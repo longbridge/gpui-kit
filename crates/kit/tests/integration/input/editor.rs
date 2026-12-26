@@ -1404,6 +1404,97 @@ fn search_regex_panel_keeps_a_pattern_of_several_lines(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn search_in_selection_limits_the_panel_until_it_is_turned_off(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "foo\nfoo foobar\nfoo\nfoo");
+    let matches = |cx: &App| {
+        let matcher = &state.read(cx).search_session().matcher;
+        matcher.matched_ranges().as_ref().clone()
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input("foo", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Nothing is selected, so there is nothing to search in.
+        let toggle = window.within("search-panel").find("in-selection");
+        assert_eq!(toggle.disabled(), Some(true));
+        assert_eq!(toggle.checked(), Some(false));
+        assert_eq!(matches(cx).len(), 5);
+
+        state.update(cx, |state, cx| state.set_selected_range(4..18, cx));
+        window.render_frame(cx);
+        let toggle = window.within("search-panel").find("in-selection");
+        assert_ne!(toggle.disabled(), Some(true));
+        window.within("search-panel").click("in-selection", cx);
+        assert_eq!(state.read(cx).search_session().range(), Some(4..18));
+        assert_eq!(matches(cx), [4..7, 8..11, 15..18]);
+
+        // It keeps to that text when the selection moves away.
+        state.update(cx, |state, cx| state.set_selected_range(0..0, cx));
+        window.render_frame(cx);
+        let toggle = window.within("search-panel").find("in-selection");
+        assert_eq!(toggle.checked(), Some(true));
+        assert_ne!(toggle.disabled(), Some(true));
+        window.within("search-panel").click("prev", cx);
+        assert_eq!(state.read(cx).search_session().matcher.label(), "3/3");
+        window.within("search-panel").click("next", cx);
+        assert_eq!(state.read(cx).search_session().matcher.label(), "1/3");
+
+        window.within("search-panel").click("whole-word", cx);
+        assert_eq!(matches(cx), [4..7, 15..18]);
+        window.within("search-panel").click("whole-word", cx);
+
+        window.within("search-panel").click("in-selection", cx);
+        assert_eq!(state.read(cx).search_session().range(), None);
+        assert_eq!(matches(cx).len(), 5);
+        window.render_frame(cx);
+        let toggle = window.within("search-panel").find("in-selection");
+        assert_eq!(toggle.checked(), Some(false));
+        assert_eq!(toggle.disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_in_selection_starts_off_in_a_reopened_panel(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "foo foo foo");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| state.set_selected_range(4..7, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within("search-panel").click("in-selection", cx);
+        assert_eq!(state.read(cx).search_session().matcher.label(), "1/1");
+        window.within("search-panel").click("close", cx);
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let toggle = window.within("search-panel").find("in-selection");
+        assert_eq!(toggle.checked(), Some(false));
+        assert_eq!(state.read(cx).search_session().range(), None);
+        assert_eq!(state.read(cx).search_session().matcher.len(), 3);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_panel_finds_a_selection_of_several_lines_until_its_field_is_edited(
     cx: &mut TestAppContext,
 ) {

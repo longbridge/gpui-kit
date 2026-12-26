@@ -222,6 +222,19 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         self.change_search(|state, cx| state.set_search_regex(regex, cx), cx);
     }
 
+    /// Limit the search to what is selected in the editor now, or search all of
+    /// its text again.
+    fn toggle_in_selection(&mut self, cx: &mut Context<Self>) {
+        let in_selection = self.session.range().is_none();
+        self.change_search(
+            |state, cx| {
+                let range = in_selection.then(|| state.selected_range());
+                state.set_search_range(range, cx);
+            },
+            cx,
+        );
+    }
+
     /// Change the search of the editor and mirror its recomputed session back
     /// into the panel.
     fn change_search(
@@ -240,6 +253,12 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     fn replaceable(&self, cx: &App) -> bool {
         self.editor
             .read_with(cx, |editor, _| editor.is_replaceable())
+            .unwrap_or(false)
+    }
+
+    fn has_selection(&self, cx: &App) -> bool {
+        self.editor
+            .read_with(cx, |editor, _| !editor.selected_range().is_empty())
             .unwrap_or(false)
     }
 
@@ -388,6 +407,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
         } else {
             self.session.matcher.label()
         };
+        let in_selection = self.session.range().is_some();
         let allow_replace = self.replaceable(cx);
         if !allow_replace {
             self.session.replace_mode = false;
@@ -472,6 +492,22 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.toggle_regex(cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("in-selection")
+                                                    .selected(in_selection)
+                                                    .toggled(in_selection)
+                                                    .disabled(
+                                                        !in_selection && !self.has_selection(cx),
+                                                    )
+                                                    .xsmall()
+                                                    .compact()
+                                                    .text()
+                                                    .icon(IconName::SquareDashedText)
+                                                    .tooltip(t!("Input.Find in Selection"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_in_selection(cx);
                                                     })),
                                             ),
                                     )

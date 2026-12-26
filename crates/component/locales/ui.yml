@@ -790,6 +790,10 @@ Input:
     zh-CN: 正则表达式
     zh-HK: 正則表達式
     zh-TW: 正規表示式
+  Find in Selection:
+    en: Find in Selection
+    zh-CN: 在选区中查找
+    zh-HK: 在選取範圍中尋找
   Invalid:
     en: Invalid
     zh-CN: 无效

@@ -908,7 +908,7 @@ pub(crate) fn adjust_range_for_edits(
 
 /// Adjust a point offset across a sorted, disjoint batch of `(pre_edit_range, inserted_len)` edits
 /// in `O(log K)` time, matching sequential application of [`adjust_point_for_edit`].
-fn adjust_point_for_edits(
+pub(super) fn adjust_point_for_edits(
     offset: usize,
     edits: &[(Range<usize>, usize)],
     prefix_deltas: &[isize],

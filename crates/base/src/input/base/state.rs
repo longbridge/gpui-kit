@@ -4202,6 +4202,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 edits.reverse();
             }
             M::adjust_annotations_batch(state, edits);
+            state.search_session.matcher.adjust_range(edits);
             state
                 .display_map
                 .adjust_folds_for_edits(run_start, &state.text, edits);
@@ -5566,6 +5567,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // One batched update for annotations, folds, and wrap layout instead of one per edit.
         M::adjust_annotations_batch(self, &ascending_edits);
+        self.search_session.matcher.adjust_range(&ascending_edits);
         self.display_map
             .adjust_folds_for_edits(&initial_text, &self.text, &ascending_edits);
         if ascending_edits.len() == 1 && ascending_edits[0].0 == (0..initial_text.len()) {
@@ -6155,8 +6157,14 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             // Masking rewrites the whole document, so ranges recorded against
             // the old text no longer point at anything.
             M::reset_annotations(self);
+            self.search_session
+                .matcher
+                .adjust_range(&[(0..old_text.len(), self.text.len())]);
         } else {
             M::adjust_annotations(self, &range, new_text.len());
+            self.search_session
+                .matcher
+                .adjust_range(&[(range.clone(), new_text.len())]);
         }
         if mask_changed {
             // A segment-based history entry no longer matches the masked
@@ -6320,6 +6328,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.ime_original_text = Some(old_text.clone());
         }
         M::adjust_annotations(self, &range, new_text.len());
+        self.search_session
+            .matcher
+            .adjust_range(&[(range.clone(), new_text.len())]);
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
         }
@@ -9803,6 +9814,122 @@ mod tests {
                 state.set_search_query("f.+", true, cx);
                 let matcher = &state.search_session().matcher;
                 assert_eq!(matcher.matched_ranges().as_ref(), &[2..5]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_search_range_follows_edits_and_undo(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let matches = |state: &InputBaseState<EditorMode>| {
+                    let text = state.text().to_string();
+                    let range = state.search_session().range().unwrap();
+                    let matcher = &state.search_session().matcher;
+                    (text[range].to_string(), matcher.label())
+                };
+                state.set_value("foo [foo foo] foo", window, cx);
+                state.set_search_query("foo", true, cx);
+                state.set_search_range(Some(4..13), cx);
+                assert_eq!(matches(state), ("[foo foo]".into(), "1/2".into()));
+
+                // Before the range, inside of it, and after it.
+                for (at, insert, expected, label) in [
+                    (0, "foo ", "[foo foo]", "1/2"),
+                    (9, "foo ", "[foo foo foo]", "1/3"),
+                    (22, "foo ", "[foo foo foo]", "1/3"),
+                ] {
+                    state.set_selected_range(at..at, cx);
+                    state.insert(insert, window, cx);
+                    assert_eq!(matches(state), (expected.into(), label.into()), "{at}");
+                }
+                assert_eq!(state.text().to_string(), "foo foo [foo foo foo] foo foo");
+
+                // Navigation wraps inside of it.
+                for start in [13, 17, 9] {
+                    assert_eq!(state.next_search_match(cx), Some(start..start + 3));
+                }
+                assert_eq!(state.previous_search_match(cx), Some(17..20));
+
+                for _ in 0..3 {
+                    state.undo(&Undo, window, cx);
+                }
+                assert_eq!(state.text().to_string(), "foo [foo foo] foo");
+                assert_eq!(matches(state), ("[foo foo]".into(), "1/2".into()));
+
+                // A match at each end of the range, removed and brought back.
+                state.set_search_range(Some(5..12), cx);
+                assert_eq!(state.replace_all_search_matches("", window, cx), 2);
+                assert_eq!(state.text().to_string(), "foo [ ] foo");
+                assert_eq!(matches(state), (" ".into(), "0/0".into()));
+                state.undo(&Undo, window, cx);
+                assert_eq!(matches(state), ("foo foo".into(), "1/2".into()));
+
+                // The same text over an end of the range moves it all the same.
+                state.replace_text_in_ranges(&[(0..8, "foo [foo".into())], window, cx);
+                assert_eq!(state.search_session().range(), Some(0..12));
+                assert_eq!(state.search_session().matcher.len(), 3);
+
+                state.set_search_range(None, cx);
+                assert_eq!(state.search_session().range(), None);
+                assert_eq!(state.search_session().matcher.len(), 4);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_search_range_follows_composed_text(cx: &mut TestAppContext) {
+        fn check<M: InputModeKind>(input_view: InputView<M>, cx: &mut TestAppContext) {
+            let input = input_view.input;
+            let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value("foo foo", window, cx);
+                    state.set_search_query("foo", true, cx);
+                    state.set_search_range(Some(4..7), cx);
+                    state.set_selected_range(0..0, cx);
+                    state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert_eq!(state.search_session().range(), Some(6..9));
+                    state.replace_text_in_range(None, "你", window, cx);
+                    assert_eq!(state.text().to_string(), "你foo foo");
+                    assert_eq!(state.search_session().range(), Some(7..10));
+                    let matcher = &state.search_session().matcher;
+                    assert_eq!(matcher.matched_ranges().as_ref(), &[7..10]);
+                });
+            });
+        }
+        check(InputView::<EditorMode>::new(cx), cx);
+        check(InputView::<InputMode>::build(cx, |state| state), cx);
+    }
+
+    #[gpui::test]
+    fn test_search_range_lasts_until_the_search_is_closed(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("cat cat catalog cat", window, cx);
+                state.set_search_query("cat", true, cx);
+                state.set_search_range(Some(4..15), cx);
+                assert_eq!(state.search_session().matcher.len(), 2);
+
+                state.set_search_whole_word(true, cx);
+                assert_eq!(state.search_session().matcher.len(), 1);
+                state.set_search_regex(true, cx);
+                state.set_search_query(r"cat\w*", true, cx);
+                let matcher = &state.search_session().matcher;
+                assert_eq!(matcher.matched_ranges().as_ref(), &[4..7, 8..15]);
+
+                state.close_search(cx);
+                assert_eq!(state.search_session().range(), None);
+                assert_eq!(state.next_search_match(cx), Some(4..7));
+                assert_eq!(state.search_session().matcher.len(), 4);
             });
         });
     }
