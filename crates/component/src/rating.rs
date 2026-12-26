@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, BoxShadow, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    Keystroke, ParentElement, RenderOnce, Role, StyleRefinement, Styled, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    Keystroke, MouseButton, ParentElement, RenderOnce, Role, StyleRefinement, Styled, Window, div,
+    point, prelude::FluentBuilder as _, px,
 };
 use gpui::{ClickEvent, Hsla, StatefulInteractiveElement};
 
@@ -114,8 +114,10 @@ struct RaitingState {
     value: usize,
     /// To store the currently hovered value.
     hovered_value: usize,
-    /// One handle for each star, so the keyboard can move focus between them.
-    focus_handles: Vec<FocusHandle>,
+    /// The focus of the rating, which the star that is the tab stop tracks.
+    focus_handle: FocusHandle,
+    /// The star (1..=max) that has focus, `None` while the rating has none.
+    focused_star: Option<usize>,
 }
 
 /// The value a key sets, or `None` for a key the rating does not use.
@@ -157,11 +159,11 @@ fn handle_key_down(
 
     cx.stop_propagation();
     window.prevent_default();
-    // Zero has no star of its own, so its focus is on the first one.
-    let star = state.read(cx).focus_handles.get(new.max(1) - 1).cloned();
-    if let Some(star) = star {
-        window.focus(&star, cx);
-    }
+    state.update(cx, |state, cx| {
+        // Zero has no star of its own, so its focus is on the first one.
+        state.focused_star = Some(new.max(1));
+        cx.notify();
+    });
     if new != value {
         set_value(state, new, on_click, window, cx);
     }
@@ -196,11 +198,12 @@ impl RenderOnce for Rating {
         let active_color = self.color.unwrap_or(cx.theme().yellow);
         let on_click = self.on_click.clone();
 
-        let state = window.use_keyed_state(id.clone(), cx, |_, _| RaitingState {
+        let state = window.use_keyed_state(id.clone(), cx, |_, cx| RaitingState {
             default_value,
             value: default_value,
             hovered_value: 0,
-            focus_handles: Vec::new(),
+            focus_handle: cx.focus_handle().tab_stop(true),
+            focused_star: None,
         });
 
         // Reset state if outside has changed `value` prop.
@@ -210,22 +213,17 @@ impl RenderOnce for Rating {
                 state.value = default_value;
             });
         }
-        // A disabled rating takes no focus, so it needs no handles.
-        if !disabled && state.read(cx).focus_handles.len() != max {
-            state.update(cx, |state, cx| {
-                state.focus_handles.resize_with(max, || cx.focus_handle());
-            });
-        }
         let value = state.read(cx).value.min(max);
-        let focused_star = if disabled {
-            None
-        } else {
-            let stars = &state.read(cx).focus_handles;
-            stars.iter().position(|star| star.is_focused(window))
-        };
+        let focused = !disabled && state.read(cx).focus_handle.is_focused(window);
         // The single tab stop: the focused star, otherwise the star of the
         // value, or the first star when the value is zero.
-        let tab_stop = focused_star.map_or(value.max(1), |ix| ix + 1);
+        let focused_star = state.read(cx).focused_star.filter(|_| focused);
+        let tab_stop = focused_star.unwrap_or(value).min(max).max(1);
+        // Remember the star that `Tab` entered on, and forget it with the focus.
+        let focused_star = focused.then_some(tab_stop);
+        if state.read(cx).focused_star != focused_star {
+            state.update(cx, |state, _| state.focused_star = focused_star);
+        }
         let ring = cx.theme().ring;
         let radius = cx.theme().radius;
 
@@ -277,9 +275,8 @@ impl RenderOnce for Rating {
                                 })
                                 .with_size(size),
                             )
-                            .when(!disabled, |this| {
-                                let star = state.read(cx).focus_handles[ix - 1].clone();
-                                this.track_focus(&star.tab_stop(ix == tab_stop))
+                            .when(!disabled && ix == tab_stop, |this| {
+                                this.track_focus(&state.read(cx).focus_handle)
                                     .focus_visible(move |style| {
                                         style.rounded(radius).shadow(vec![BoxShadow {
                                             color: ring,
@@ -289,29 +286,45 @@ impl RenderOnce for Rating {
                                             inset: false,
                                         }])
                                     })
-                                    .on_mouse_move(window.listener_for(
-                                        &state,
-                                        move |state, _, _, cx| {
-                                            if state.hovered_value != ix {
-                                                state.hovered_value = ix;
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .on_key_down(crate::actions::claim_enter)
-                                    .on_click({
-                                        let state = state.clone();
-                                        let on_click = on_click.clone();
-                                        move |_: &ClickEvent, window, cx| {
-                                            let new = if value >= ix {
-                                                ix.saturating_sub(1)
-                                            } else {
-                                                ix
-                                            };
-
-                                            set_value(&state, new, on_click.as_ref(), window, cx);
+                            })
+                            .when(!disabled, |this| {
+                                // A press moves focus to its star, as it does
+                                // for an element with a handle of its own.
+                                this.on_mouse_down(
+                                    MouseButton::Left,
+                                    window.listener_for(&state, move |state, _, window, cx| {
+                                        if window.default_prevented() {
+                                            return;
                                         }
-                                    })
+                                        window.prevent_default();
+                                        state.focused_star = Some(ix);
+                                        window.focus(&state.focus_handle, cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_move(window.listener_for(
+                                    &state,
+                                    move |state, _, _, cx| {
+                                        if state.hovered_value != ix {
+                                            state.hovered_value = ix;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .on_key_down(crate::actions::claim_enter)
+                                .on_click({
+                                    let state = state.clone();
+                                    let on_click = on_click.clone();
+                                    move |_: &ClickEvent, window, cx| {
+                                        let new = if value >= ix {
+                                            ix.saturating_sub(1)
+                                        } else {
+                                            ix
+                                        };
+
+                                        set_value(&state, new, on_click.as_ref(), window, cx);
+                                    }
+                                })
                             })
                             .a11y_disabled(disabled),
                     );
@@ -320,7 +333,7 @@ impl RenderOnce for Rating {
                 this
             })
             // Keys only get here while a star has focus.
-            .when(focused_star.is_some(), |this| {
+            .when(focused, |this| {
                 this.on_key_down(move |event, window, cx| {
                     handle_key_down(&state, max, on_click.as_ref(), event, window, cx)
                 })
