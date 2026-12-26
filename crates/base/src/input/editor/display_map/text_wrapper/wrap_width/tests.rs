@@ -984,6 +984,38 @@ fn a_new_width_or_an_edit_midway_still_ends_as_a_full_wrap(cx: &mut TestAppConte
     });
 }
 
+/// Font and width changes and an edit in the middle of a wrap leave no line wrapped for an
+/// older font, width or text.
+#[gpui::test]
+fn a_new_font_midway_still_ends_as_a_full_wrap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = mixed_text();
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(300.)));
+        wrapper.prepare_if_need(&text, cx);
+
+        // The width still fits the breaks measured in the old font, but they don't count.
+        let before = rows(&wrapper);
+        wrapper.begin_font(font("Arial"), px(18.), cx);
+        assert_eq!(rows(&wrapper), before, "no line is wrapped until asked for");
+        wrapper.wrap_stale_rows(0..30, None, cx);
+        wrapper.begin_wrap_width(Some(px(310.)), cx);
+        wrapper.wrap_stale_rows(20..60, None, cx);
+        wrapper.begin_font(font("Arial"), px(22.), cx);
+        wrapper.wrap_stale_rows(100..130, None, cx);
+        wrapper.begin_wrap_width(Some(px(305.)), cx);
+
+        let start = text.line_start_offset(70) + 3;
+        let inserted = Rope::from("inserted 中文 text\nand a new line long enough to wrap");
+        let mut edited = text.clone();
+        edited.replace(start..start, &inserted.to_string());
+        wrapper.update(&edited, &(start..start), &inserted, cx);
+        assert!(wrapper.has_stale_rows());
+
+        wrap_a_line_per_call(&mut wrapper, cx);
+        assert_cold(&wrapper, cx);
+    });
+}
+
 /// Turning wrapping on after the first layout wraps every line, with the same result as
 /// wrapping from the start.
 #[gpui::test]
