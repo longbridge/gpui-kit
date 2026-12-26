@@ -210,18 +210,22 @@ impl RenderOnce for Rating {
                 state.value = default_value;
             });
         }
-        state.update(cx, |state, cx| {
-            state.focus_handles.resize_with(max, || cx.focus_handle());
-        });
+        // A disabled rating takes no focus, so it needs no handles.
+        if !disabled && state.read(cx).focus_handles.len() != max {
+            state.update(cx, |state, cx| {
+                state.focus_handles.resize_with(max, || cx.focus_handle());
+            });
+        }
         let value = state.read(cx).value.min(max);
+        let focused_star = if disabled {
+            None
+        } else {
+            let stars = &state.read(cx).focus_handles;
+            stars.iter().position(|star| star.is_focused(window))
+        };
         // The single tab stop: the focused star, otherwise the star of the
         // value, or the first star when the value is zero.
-        let tab_stop = state
-            .read(cx)
-            .focus_handles
-            .iter()
-            .position(|star| star.is_focused(window))
-            .map_or(value.max(1), |ix| ix + 1);
+        let tab_stop = focused_star.map_or(value.max(1), |ix| ix + 1);
         let ring = cx.theme().ring;
         let radius = cx.theme().radius;
 
@@ -239,7 +243,6 @@ impl RenderOnce for Rating {
             }))
             .map(|mut this| {
                 for ix in 1..=max {
-                    let focus_handle = state.read(cx).focus_handles[ix - 1].clone();
                     let filled = ix <= value;
                     let hovered = state.read(cx).hovered_value >= ix;
 
@@ -275,7 +278,8 @@ impl RenderOnce for Rating {
                                 .with_size(size),
                             )
                             .when(!disabled, |this| {
-                                this.track_focus(&focus_handle.tab_stop(ix == tab_stop))
+                                let star = state.read(cx).focus_handles[ix - 1].clone();
+                                this.track_focus(&star.tab_stop(ix == tab_stop))
                                     .focus_visible(move |style| {
                                         style.rounded(radius).shadow(vec![BoxShadow {
                                             color: ring,
@@ -315,7 +319,8 @@ impl RenderOnce for Rating {
 
                 this
             })
-            .when(!disabled, |this| {
+            // Keys only get here while a star has focus.
+            .when(focused_star.is_some(), |this| {
                 this.on_key_down(move |event, window, cx| {
                     handle_key_down(&state, max, on_click.as_ref(), event, window, cx)
                 })
