@@ -7,7 +7,7 @@ use gpui_kit::component::{
     button::Button,
     chart::{
         AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, SankeyChart,
-        SankeyLabel,
+        SankeyLabel, ScatterChart,
     },
     dock::PanelControl,
     h_flex,
@@ -452,6 +452,8 @@ enum ChartCard {
     AreaLinear,
     AreaGradient,
     AreaInProgress,
+    Scatter,
+    ScatterMultiple,
     Candlestick,
     CandlestickAverages,
     CandlestickNarrow,
@@ -1283,6 +1285,69 @@ impl ChartCard {
                     .trend(change_percent(last, open), "since the open")
                     .note("A pinned y axis, and room for the minutes still to come")
             }
+            Self::Scatter => {
+                let busiest = data
+                    .metrics
+                    .iter()
+                    .max_by(|a, b| a.sessions.total_cmp(&b.sessions));
+                let mut card = Card::new("Orders by Sessions", "2025, a dot per month")
+                    .chart(
+                        ScatterChart::new(data.metrics.clone())
+                            .x(|d| d.sessions)
+                            .y(|d| d.orders)
+                            .name("Orders")
+                            .x_domain(25_000., 45_000.)
+                            .y_domain(1_400., 2_200.)
+                            .y_axis(true)
+                            .x_tick_format(compact)
+                            .y_tick_format(compact)
+                            .tooltip_title(|d| {
+                                format!("{}, {} sessions", d.month, compact(d.sessions)).into()
+                            })
+                            .id("scatter-chart"),
+                    )
+                    .note("Neither axis starts at zero");
+                if let Some(busiest) = busiest {
+                    card = card.headline(format!(
+                        "{} had the most sessions and {} orders",
+                        busiest.month,
+                        compact(busiest.orders)
+                    ));
+                }
+                card
+            }
+            Self::ScatterMultiple => {
+                let up = cx.theme().chart_bullish;
+                let down = cx.theme().chart_bearish;
+                let change = |d: &StockPrice| change_percent(d.close, d.open);
+                let range = |d: &StockPrice| (d.high - d.low) / d.open * 100.;
+                let sessions = data.stock_prices.len();
+                let rising = data.stock_prices.iter().filter(|d| change(d) >= 0.).count();
+                Card::new("Daily Move and Range", "ACME, a dot per session")
+                    .legend(up, "Up")
+                    .legend(down, "Down")
+                    .chart(
+                        // A session is in one series and has no point in the other.
+                        ScatterChart::new(data.stock_prices.clone())
+                            .x(change)
+                            .y(move |d| if change(d) >= 0. { range(d) } else { f64::NAN })
+                            .fill(up)
+                            .name("Range")
+                            .y(move |d| if change(d) < 0. { range(d) } else { f64::NAN })
+                            .fill(down)
+                            .name("Range")
+                            .y_axis(true)
+                            .x_tick_format(|value| format!("{value:.0}%"))
+                            .y_tick_format(|value| format!("{value:.0}%"))
+                            .tooltip_title(move |d| {
+                                format!("{}, {:+.2}%", d.date, change(d)).into()
+                            })
+                            .tooltip_value(|_, _, value| format!("{value:.2}%").into())
+                            .id("scatter-chart-multiple"),
+                    )
+                    .headline(format!("{rising} of {sessions} sessions closed up"))
+                    .note("High to low against open to close")
+            }
             // Forty sessions do not fit forty labels, so every card thins them.
             Self::Candlestick => self.candlestick(data, "Daily", 0.8, 5, "candlestick-chart"),
             Self::CandlestickAverages => {
@@ -1655,6 +1720,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ]),
         ChartSection::after_rule([Line, LineLinear, LineStepAfter, LineDots]),
         ChartSection::after_rule([Area, AreaLinear, AreaGradient, AreaInProgress]),
+        ChartSection::after_rule([Scatter, ScatterMultiple]),
         ChartSection::after_rule([
             Candlestick,
             CandlestickAverages,

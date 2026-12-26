@@ -1347,7 +1347,7 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
 
 /// Widen `lo..hi` outward so `count` evenly spaced ticks land on 1, 2, 2.5 or 5
 /// times a power of ten.
-fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
+pub(super) fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
     let steps = count.saturating_sub(1).max(1) as f32;
     let span = hi - lo;
     // Every value is the same (zero, since the extent always holds zero), so
