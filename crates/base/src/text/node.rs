@@ -1600,7 +1600,7 @@ fn table_selected_source(table: &Table) -> String {
         let cells: Vec<String> = row
             .children
             .iter()
-            .map(|cell| cell_source(cell).trim().to_string())
+            .map(|cell| cell_source(cell).trim().replace('|', "\\|"))
             .collect();
         lines.push(format!("| {} |", cells.join(" | ")));
 
@@ -7062,6 +7062,25 @@ mod tests {
         assert_eq!(
             block.selected_text(SelectionFormat::Source),
             "| Name | Age |\n| :-- | --: |\n| Alice | 30 |\n"
+        );
+    }
+
+    #[test]
+    fn a_copied_table_keeps_a_pipe_inside_its_cell() {
+        let cell = |text: &str| TableCell {
+            children: selected_paragraph(text),
+            width: None,
+        };
+        let block = BlockNode::Table(table_of(
+            vec![
+                vec![cell("Type"), cell("Means")],
+                vec![cell("A | B"), cell("either")],
+            ],
+            vec![ColumnumnAlign::Left, ColumnumnAlign::Left],
+        ));
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            "| Type | Means |\n| :-- | :-- |\n| A \\| B | either |\n"
         );
     }
 

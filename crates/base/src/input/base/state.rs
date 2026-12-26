@@ -191,6 +191,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-h", Backspace, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-d", Delete, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
@@ -240,7 +242,11 @@ pub(crate) fn init(cx: &mut App) {
             Some(CONTEXT),
         ),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-p", MoveUp, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-n", MoveDown, Some(CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
         KeyBinding::new("alt-up", SignatureHelpPrevious, Some(CONTEXT)),
         KeyBinding::new("alt-down", SignatureHelpNext, Some(CONTEXT)),
@@ -366,6 +372,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
+        // GTK, and most editors on Windows and Linux, redo with Ctrl+Shift+Z.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-.", ToggleCodeActions, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -7224,6 +7233,34 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn redo_answers_both_platform_shortcuts(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        #[cfg(target_os = "macos")]
+        let (undo, redos) = ("cmd-z", ["cmd-shift-z"]);
+        #[cfg(not(target_os = "macos"))]
+        let (undo, redos) = ("ctrl-z", ["ctrl-y", "ctrl-shift-z"]);
+        cx.simulate_input("a");
+        for redo in redos {
+            cx.simulate_keystrokes(undo);
+            assert_eq!(input.read_with(&cx, |state, _| state.value()), "");
+            cx.simulate_keystrokes(redo);
+            assert_eq!(
+                input.read_with(&cx, |state, _| state.value()),
+                "a",
+                "{redo} redoes"
+            );
+        }
     }
 
     #[gpui::test]
@@ -14782,6 +14819,10 @@ mod tests {
         assert_cursors(&mut cx, &view.input, "ab|c\nde");
         cx.simulate_keystrokes("ctrl-b");
         assert_cursors(&mut cx, &view.input, "a|bc\nde");
+        cx.simulate_keystrokes("ctrl-n");
+        assert_cursors(&mut cx, &view.input, "abc\nd|e");
+        cx.simulate_keystrokes("ctrl-p");
+        assert_cursors(&mut cx, &view.input, "a|bc\nde");
         cx.simulate_keystrokes("ctrl-h");
         assert_cursors(&mut cx, &view.input, "|bc\nde");
         cx.simulate_keystrokes("ctrl-f ctrl-k");
@@ -14793,6 +14834,8 @@ mod tests {
             .update(&mut cx, |state, cx| state.set_selected_range(0..2, cx));
         cx.simulate_keystrokes("ctrl-k");
         assert_cursors(&mut cx, &view.input, "|e");
+        cx.simulate_keystrokes("ctrl-d");
+        assert_cursors(&mut cx, &view.input, "|");
     }
 
     /// `on_mac` where Up and Down go on to the document edges, `elsewhere` where the caret stays put.

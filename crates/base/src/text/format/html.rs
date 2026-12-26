@@ -59,6 +59,7 @@ const BLOCK_ELEMENTS: [&str; 36] = [
 #[derive(Default)]
 struct HtmlParagraph {
     content: Paragraph,
+    starts_with_block: bool,
     ends_with_break: bool,
 }
 
@@ -84,10 +85,26 @@ impl HtmlParagraph {
         self.ends_with_break = true;
     }
 
+    /// Ends the line of the text so far, where a block starts or ends.
+    fn end_line(&mut self) {
+        if self.content.is_empty() {
+            self.starts_with_block = true;
+        } else if !self.ends_with_break
+            && !self
+                .content
+                .children
+                .last()
+                .is_some_and(|node| node.text.ends_with('\n'))
+        {
+            self.push_break();
+        }
+    }
+
     fn take(&mut self) -> Paragraph {
         if self.ends_with_break {
             trim_trailing_break(&mut self.content);
         }
+        self.starts_with_block = false;
         self.ends_with_break = false;
         self.content.take()
     }
@@ -381,6 +398,15 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             parse_paragraph(&mut child_paragraph, &child);
 
             if !child_paragraph.content.is_empty() {
+                // The child's first block had no preceding text of its own.
+                // Its line break belongs to the text before the inline wrapper.
+                if child_paragraph.starts_with_block {
+                    if merged_text.is_empty() {
+                        paragraph.end_line();
+                    } else if !merged_text.ends_with('\n') {
+                        merged_text.push('\n');
+                    }
+                }
                 ends_with_break = Some(child_paragraph.ends_with_break);
             }
             for node in child_paragraph.content.children {
@@ -419,20 +445,20 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             paragraph.push_str(&part);
         }
         NodeData::Element { name, attrs, .. } => match name.local {
-            local_name!("em") | local_name!("i") => {
+            local_name!("em") | local_name!("i") | local_name!("var") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().italic()));
             }
             local_name!("strong") | local_name!("b") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().bold()));
             }
-            local_name!("del") | local_name!("s") => {
+            local_name!("del") | local_name!("s") | local_name!("strike") => {
                 merge_children_with_mark(
                     node,
                     paragraph,
                     Some(TextMark::default().strikethrough()),
                 );
             }
-            local_name!("u") => {
+            local_name!("u") | local_name!("ins") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().underline()));
             }
             local_name!("sup") => {
@@ -441,7 +467,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("sub") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().subscript()));
             }
-            local_name!("code") => {
+            local_name!("code") | local_name!("kbd") | local_name!("samp") | local_name!("tt") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
             }
             local_name!("mark") => {
@@ -453,19 +479,18 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 );
             }
             local_name!("a") => {
-                let link_mark = LinkMark {
-                    url: attr_value(&attrs, local_name!("href"))
-                        .unwrap_or_default()
-                        .into(),
-                    title: attr_value(&attrs, local_name!("title")).map(Into::into),
-                    ..Default::default()
-                };
+                // Without an address, as an anchor to jump to, it is no link.
+                let link_mark = attr_value(&attrs, local_name!("href"))
+                    .filter(|href| !href.is_empty())
+                    .map(|href| {
+                        TextMark::default().link(LinkMark {
+                            url: href.into(),
+                            title: attr_value(&attrs, local_name!("title")).map(Into::into),
+                            ..Default::default()
+                        })
+                    });
 
-                merge_children_with_mark(
-                    node,
-                    paragraph,
-                    Some(TextMark::default().link(link_mark)),
-                );
+                merge_children_with_mark(node, paragraph, link_mark);
             }
             local_name!("q") => {
                 let depth = quote_depth(node);
@@ -477,6 +502,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("br") => {
                 paragraph.push_break();
             }
+            local_name!("style") | local_name!("script") | local_name!("title") => {}
             local_name!("img") => {
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
@@ -499,6 +525,17 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     title: title.map(Into::into),
                     ..Default::default()
                 });
+            }
+            // A block where only inline content fits, as in a table cell, keeps
+            // its text on lines of its own.
+            _ if matches!(name.local.as_ref(), "li" | "pre" | "center" | "tr")
+                || BLOCK_ELEMENTS.contains(&name.local.as_ref()) =>
+            {
+                paragraph.end_line();
+                for child in node.children.borrow().iter() {
+                    parse_paragraph(paragraph, child);
+                }
+                paragraph.end_line();
             }
             _ => {
                 merge_children_with_mark(node, paragraph, None);
@@ -809,7 +846,7 @@ fn parse_node(
                     span: None,
                 })
             }
-            local_name!("style") | local_name!("script") => None,
+            local_name!("style") | local_name!("script") | local_name!("title") => None,
             _ => {
                 if BLOCK_ELEMENTS.contains(&name.local.trim()) {
                     let mut children: Vec<BlockNode> = vec![];
@@ -1019,6 +1056,37 @@ mod tests {
         );
     }
 
+    /// The same tag is drawn alike in an HTML document and as inline HTML in a
+    /// Markdown one.
+    #[test]
+    fn inline_tags_are_marked_as_in_markdown() {
+        for html in [
+            "<kbd>x</kbd>",
+            "<samp>x</samp>",
+            "<tt>x</tt>",
+            "<ins>x</ins>",
+            "<var>x</var>",
+            "<strike>x</strike>",
+            "<a href=\"https://example.com\">x</a>",
+            "<a id=\"top\">x</a>",
+        ] {
+            let mark = |document: ParsedDocument| {
+                let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                    panic!("expected a paragraph, got {:?}", document.blocks);
+                };
+                let mark = paragraph.children.last().unwrap().marks.first();
+                mark.map(|(_, mark)| mark.clone()).unwrap_or_default()
+            };
+            let source = format!("Press {html}");
+            let cx = &mut NodeContext::default();
+            assert_eq!(
+                mark(super::parse(&source, cx).unwrap()),
+                mark(crate::text::format::markdown::parse(&source, cx).unwrap()),
+                "{html}"
+            );
+        }
+    }
+
     #[test]
     fn test_text_before_a_list_or_a_quote_stays_before_it() {
         for (html, markdown) in [
@@ -1028,6 +1096,28 @@ mod tests {
             ),
             ("Steps<ol><li>Go</li></ol>", "Steps\n\n1. Go"),
             ("Before<blockquote>Quote</blockquote>", "Before\n\n> Quote"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+    }
+
+    /// The page title and the source of styles and scripts are not page text,
+    /// wherever they stand.
+    #[test]
+    fn test_title_styles_and_scripts_are_not_drawn() {
+        for (html, markdown) in [
+            (
+                "<html><head><title>Tab title</title></head><body><p>Hi</p></body></html>",
+                "Hi",
+            ),
+            ("<div><style>p { color: red }</style><p>Hi</p></div>", "Hi"),
+            ("<h1><style>h1 { margin: 0 }</style>Hi</h1>", "# Hi"),
+            ("<p>Hi<span><script>track()</script></span></p>", "Hi"),
+            (
+                "<table><tr><td><style>td { margin: 0 }</style>Hi</td></tr></table>",
+                "| Hi |\n| :-- |",
+            ),
         ] {
             let document = super::parse(html, &mut NodeContext::default()).unwrap();
             assert_eq!(document.to_markdown(), markdown, "{html}");
@@ -1750,5 +1840,51 @@ mod tests {
         };
         assert_eq!(script_runs(paragraph, TextScript::Sub), ["x"]);
         assert!(script_runs(paragraph, TextScript::Super).is_empty());
+    }
+
+    /// Paragraphs, lists and line `<div>`s in a table cell, a heading or a
+    /// `<pre>` each keep a line of their own, as a browser draws them.
+    #[test]
+    fn blocks_inside_a_table_cell_keep_their_own_lines() {
+        fn cell_text(html: &str) -> String {
+            let html = format!("<table><tr><td>{html}</td></tr></table>");
+            let document = super::parse(&html, &mut NodeContext::default()).unwrap();
+            let BlockNode::Table(table) = &document.blocks[0] else {
+                panic!("expected a table, got {:?}", document.blocks);
+            };
+            table.children[0].children[0].children.text()
+        }
+
+        for (html, text) in [
+            ("<p>One</p><p>Two</p>", "One\nTwo"),
+            ("<p>One</p>\n  <p>Two</p>\n", "One\nTwo"),
+            ("Before<p>One</p>after", "Before\nOne\nafter"),
+            ("<ul><li>A</li><li><b>B</b></li></ul>", "A\nB"),
+            ("<div><div>A</div><div>B</div></div>C", "A\nB\nC"),
+            ("<div>A<br></div><div>B</div>", "A\nB"),
+            ("<p>One</p><p></p>", "One"),
+            ("<pre>a</pre><pre>b</pre>", "a\nb"),
+            ("<center>a</center><center>b</center>", "a\nb"),
+            (
+                "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>",
+                "a\nb",
+            ),
+            ("One<span><div>Two</div></span>Three", "One\nTwo\nThree"),
+            ("<b>One<div>Two</div>Three</b>", "One\nTwo\nThree"),
+            ("One <b>two</b> three", "One two three"),
+        ] {
+            assert_eq!(cell_text(html), text, "{html}");
+        }
+
+        let html = "<pre><div>let a = 1;</div><div>let b = 2;</div></pre>";
+        let document = super::parse(html, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.to_markdown(), "```\nlet a = 1;\nlet b = 2;\n```");
+        for (html, text) in [
+            ("<pre><div>a</div>\n<div>b</div></pre>", "a\n\nb"),
+            ("<pre>a\n<div>b</div>c</pre>", "a\nb\nc"),
+        ] {
+            let doc = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(doc.to_markdown(), format!("```\n{text}\n```"), "{html}");
+        }
     }
 }

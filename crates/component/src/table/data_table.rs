@@ -306,6 +306,7 @@ where
                         window.listener_for(&self.state, TableState::action_extend_page_down),
                     )
                     .on_action(window.listener_for(&self.state, TableState::action_select_all))
+                    .on_action(window.listener_for(&self.state, TableState::action_copy))
             })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {

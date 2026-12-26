@@ -393,6 +393,7 @@ let state = cx.new(|cx| {
 | Shift 点击，`Shift` + `↑/↓/←/→/Home/End/PageUp/PageDown` | 选中从锚点到当前单元格的范围；锚点是最近一次不带 Shift 选中的单元格 |
 | 拖动 | 选中拖过的单元格，拖到边缘时自动滚动 |
 | ⌘A / Ctrl+A | 已选中单元格时，选中所有单元格 |
+| ⌘C / Ctrl+C | 复制选中的单元格 |
 | 点击，或按方向键 | 回到只选中一个单元格 |
 | `Escape` | 清除选择 |
 
@@ -405,6 +406,10 @@ if let Some((rows, cols)) = state.read(cx).selected_cells() {
     println!("行 {rows:?}，列 {cols:?}");
 }
 ```
+
+同时启用 `multiple(true)` 和 `cell_selectable(true)` 后，复制选区与导出数据都使用 `cell_text`。请确认委托返回的文本适合写入剪贴板。复制时会跳过不可选的列，并为带有制表符或换行的单元格加上引号，方便粘贴到电子表格。
+
+菜单项可以向聚焦的表格派发 `gpui_kit::component::input::Copy`。已选中的文本优先。选中整行或选区内没有文本时，复制由应用处理。
 
 ### 读取和写入选中状态
 
