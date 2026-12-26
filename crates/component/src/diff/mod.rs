@@ -763,11 +763,9 @@ fn render_diff(
         .map(|file| {
             let next_header = state.header_rows().get(file + 1).copied();
             let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
-            // Pinned, nothing sits right above the bar: it keeps its top line.
-            let placement = HeaderPlacement {
-                after_collapsed: false,
-                ..HeaderPlacement::resolve(state, &code.files, file)
-            };
+            // The same placement as the header row: the pinned copy keeps its
+            // borders and so its height, and the title does not move as it pins.
+            let placement = HeaderPlacement::resolve(state, &code.files, file);
             // The bar must be opaque over the rows it covers, with whatever
             // background the application gave the Diff itself.
             let background = props
