@@ -1642,12 +1642,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Projects the tab index of the component that draws this input.
-    #[doc(hidden)]
-    pub fn set_tab_index(&mut self, tab_index: isize) {
-        self.focus_handle = self.focus_handle.clone().tab_index(tab_index);
-    }
-
     /// Set disabled mode.
     ///
     /// Undo and redo do nothing while the input is disabled. Their history is kept

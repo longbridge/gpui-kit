@@ -141,11 +141,6 @@ impl TextInputState {
             .update(cx, |state, cx| state.set_disabled(disabled, cx)))
     }
 
-    pub(crate) fn set_tab_index(&self, tab_index: isize, cx: &mut App) {
-        dispatch!(self, |state| state
-            .update(cx, |state, _| state.set_tab_index(tab_index)))
-    }
-
     pub(crate) fn set_readonly(&self, readonly: bool, cx: &mut App) {
         dispatch!(self, |state| state
             .update(cx, |state, cx| state.set_readonly(readonly, cx)))

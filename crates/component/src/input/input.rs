@@ -781,7 +781,6 @@ impl RenderOnce for Input {
         );
         state.set_disabled(self.disabled, cx);
         state.set_readonly(self.readonly, cx);
-        state.set_tab_index(self.tab_index, cx);
         state.set_text_align(text_align, cx);
         let custom = self.context_menu_builder.clone();
         let misspelling = state.context_menu_misspelling();
@@ -920,6 +919,9 @@ impl RenderOnce for Input {
             .focused(focused)
             .disabled(disabled)
             .track_focus(&frame_focus_handle)
+            .when(self.tab_index != 0, |this| {
+                this.tab_group().tab_index(self.tab_index)
+            })
             .when(!presentation.is_disabled(), |this| {
                 let state = state.clone();
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1240,16 +1242,18 @@ mod tests {
         });
     }
 
-    /// The fields are drawn last to first, and Tab follows their `tab_index`.
+    /// Tab visits an unindexed field first and keeps the suffix with its field.
     #[gpui::test]
     fn tab_visits_the_fields_by_their_tab_index(cx: &mut gpui::TestAppContext) {
         use crate::input::{Editor, EditorState, Textarea, TextareaState};
         use gpui::{AppContext as _, Entity, Focusable as _, Render};
 
         struct Form {
+            unindexed: Entity<InputState>,
             input: Entity<InputState>,
             textarea: Entity<TextareaState>,
             editor: Entity<EditorState>,
+            suffix: gpui::FocusHandle,
         }
         impl Render for Form {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -1257,20 +1261,29 @@ mod tests {
                     .size_full()
                     .child(Editor::new(&self.editor).tab_index(3))
                     .child(Textarea::new(&self.textarea).tab_index(2))
-                    .child(Input::new(&self.input).tab_index(1))
+                    .child(
+                        Input::new(&self.input)
+                            .tab_index(1)
+                            .suffix(div().id("suffix").track_focus(&self.suffix)),
+                    )
+                    .child(Input::new(&self.unindexed))
             }
         }
 
         cx.update(crate::init);
         let (form, cx) = cx.add_window_view(|window, cx| Form {
+            unindexed: cx.new(|cx| InputState::new(window, cx)),
             input: cx.new(|cx| InputState::new(window, cx)),
             textarea: cx.new(|cx| TextareaState::new(window, cx)),
             editor: cx.new(|cx| EditorState::new(window, cx)),
+            suffix: cx.focus_handle().tab_stop(true),
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let handles = form.read_with(cx, |form, cx| {
             [
+                form.unindexed.focus_handle(cx),
                 form.input.focus_handle(cx),
+                form.suffix.clone(),
                 form.textarea.focus_handle(cx),
                 form.editor.focus_handle(cx),
             ]
