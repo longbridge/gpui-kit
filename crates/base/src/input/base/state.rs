@@ -366,6 +366,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
+        // GTK, and most editors on Windows and Linux, redo with Ctrl+Shift+Z.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-.", ToggleCodeActions, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -7224,6 +7227,34 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn redo_answers_both_platform_shortcuts(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        #[cfg(target_os = "macos")]
+        let (undo, redos) = ("cmd-z", ["cmd-shift-z"]);
+        #[cfg(not(target_os = "macos"))]
+        let (undo, redos) = ("ctrl-z", ["ctrl-y", "ctrl-shift-z"]);
+        cx.simulate_input("a");
+        for redo in redos {
+            cx.simulate_keystrokes(undo);
+            assert_eq!(input.read_with(&cx, |state, _| state.value()), "");
+            cx.simulate_keystrokes(redo);
+            assert_eq!(
+                input.read_with(&cx, |state, _| state.value()),
+                "a",
+                "{redo} redoes"
+            );
+        }
     }
 
     #[gpui::test]
