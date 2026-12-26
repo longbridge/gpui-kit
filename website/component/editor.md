@@ -606,8 +606,13 @@ next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 search field, reads the query as a regular expression in the syntax of the
 [`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
 match at every line unless the pattern sets other flags, and matches of no characters are left out. A pattern that
-is not valid matches nothing and marks the field. Replacements stay literal:
-`$1` inserts `$1`.
+is not valid matches nothing and marks the field.
+
+With this on, the replacement can refer to the capture groups of the match:
+`$1` or `${1}`, `$name`, `$0` for the whole match, and `$$` for a dollar sign.
+A group that is not in the match inserts nothing. Letters after a number belong
+to the name, so write `${1}st` rather than `$1st`. A literal search inserts the
+replacement exactly as typed.
 
 ```rust
 // Open the find panel programmatically

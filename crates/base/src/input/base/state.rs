@@ -5679,31 +5679,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Replace each of the ascending `ranges` with `new_text` as one undo step.
+    /// Replace each range of the ascending `edits` with its text as one undo step.
     ///
     /// The text between them is not part of the edit, so the folds there stay
     /// closed. The cursor stays where it is in the text, after the replacement if
     /// it was inside of one.
     pub(crate) fn replace_ranges_in_place(
         &mut self,
-        ranges: &[Range<usize>],
-        new_text: &str,
+        mut edits: Vec<(Range<usize>, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_text = self.normalize_input(new_text).into_owned();
+        for (_, new_text) in &mut edits {
+            *new_text = self.normalize_input(new_text).into_owned();
+        }
         self.selections.remove_all_but_active();
         let selection_before = *self.active_selection();
         let mut cursor = self.cursor();
-        for range in ranges.iter().rev() {
+        for (range, new_text) in edits.iter().rev() {
             if range.start < cursor {
                 cursor = cursor.max(range.end) - range.len() + new_text.len();
             }
         }
-        let edits: Vec<_> = ranges
-            .iter()
-            .map(|range| (range.clone(), new_text.clone()))
-            .collect();
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
         self.replace_text_in_ranges(&edits, window, cx);
 
@@ -9719,7 +9716,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_regex_search_replaces_each_match_once_with_literal_text(cx: &mut TestAppContext) {
+    fn test_regex_search_replaces_each_match_once(cx: &mut TestAppContext) {
         let input_view = InputView::<EditorMode>::new(cx);
         let input = input_view.input;
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -9729,27 +9726,170 @@ mod tests {
                 state.set_value("a1 b2 a3", window, cx);
                 state.set_search_query(r"([a-z])\d", true, cx);
                 state.set_search_regex(true, cx);
-                // The replacement holds a match of its own, which is not
-                // replaced again.
-                for (ix, step) in ["$1 c0 b2 a3", "$1 c0 $1 c0 a3", "$1 c0 $1 c0 $1 c0"]
-                    .into_iter()
-                    .enumerate()
-                {
+                // The replacement is a match of its own, which is not replaced
+                // again. It is shorter than its template, and the next match is
+                // still found right after it.
+                for (ix, step) in ["a0 b2 a3", "a0 b0 a3", "a0 b0 a0"].into_iter().enumerate() {
                     assert_eq!(state.search_session().matcher.current(), Some(ix));
-                    assert!(state.replace_current_search_match("$1 c0", window, cx));
+                    assert!(state.replace_current_search_match("${1}0", window, cx));
                     assert_eq!(state.text().to_string(), step);
                 }
 
                 state.set_value("one\r\n\r\ntwo\r\n", window, cx);
                 state.set_search_query("^.*$", true, cx);
-                assert_eq!(state.replace_all_search_matches("$0", window, cx), 2);
-                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+                assert_eq!(state.replace_all_search_matches("<$0>", window, cx), 2);
+                assert_eq!(state.text().to_string(), "<one>\r\n\r\n<two>\r\n");
 
                 // A pattern that matches no characters has nothing to replace.
                 state.set_search_query("^", true, cx);
                 assert!(!state.replace_current_search_match("> ", window, cx));
                 assert_eq!(state.replace_all_search_matches("> ", window, cx), 0);
-                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+                assert_eq!(state.text().to_string(), "<one>\r\n\r\n<two>\r\n");
+            });
+        });
+    }
+
+    /// Replace the matches one by one and then all at once, which have to agree.
+    fn check_replacement<M: InputModeKind>(
+        state: &mut InputBaseState<M>,
+        (text, query, replacement, expected): (&str, &str, &str, &str),
+        window: &mut Window,
+        cx: &mut Context<InputBaseState<M>>,
+    ) {
+        state.set_value(text, window, cx);
+        state.set_search_query(query, false, cx);
+        let count = state.search_session().matcher.len();
+        assert!(count > 0, "{query}");
+        for _ in 0..count {
+            assert!(state.replace_current_search_match(replacement, window, cx));
+        }
+        assert_eq!(state.text().to_string(), expected, "{query} one by one");
+
+        state.set_value(text, window, cx);
+        assert_eq!(
+            state.replace_all_search_matches(replacement, window, cx),
+            count
+        );
+        assert_eq!(state.text().to_string(), expected, "{query} all at once");
+    }
+
+    #[gpui::test]
+    fn test_regex_replacement_expands_capture_groups(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_regex(true, cx);
+                for case in [
+                    ("a=1 b=2", r"(\w)=(\d)", "$2=$1", "1=a 2=b"),
+                    ("a=1 b=2", r"(?<key>\w)=(?<n>\d)", "$n=${key}s", "1=as 2=bs"),
+                    ("a=1 b=2", r"\w=\d", "[$0]", "[a=1] [b=2]"),
+                    // A group that is not in the pattern or not in the match is
+                    // empty. `$1st` names the group `1st`.
+                    ("a b", "(a)|(b)", "<$1$2$3$no>", "<a> <b>"),
+                    ("a b", "(a)|(b)", "<$1|$2>", "<a|> <|b>"),
+                    ("a b", "(a|b)", "$1st ${1}st", " ast  bst"),
+                    ("a b", "(a|b)", "$$1 $ $$$1", "$1 $ $a $1 $ $b"),
+                    // The groups depend on the text around the match.
+                    (
+                        "xcatx cat",
+                        r"\B(cat)\B|(cat)",
+                        "<$1|$2>",
+                        "x<cat|>x <|cat>",
+                    ),
+                    ("aa\naa", "^(a)|(a)", "<$1|$2>", "<a|><|a>\n<a|><|a>"),
+                    ("aa\naa", "(a)$|(a)", "<$1|$2>", "<|a><a|>\n<|a><a|>"),
+                    ("one\r\ntwo\r\n", r"^(\w)(\w+)$", "$2$1", "neo\r\nwot\r\n"),
+                    ("one\r\ntwo", r"(\w+)(\s+)(\w+)", "$3$2$1", "two\r\none"),
+                    (
+                        "clé=été 键=値🦀",
+                        r"(\w+)=(\w+)",
+                        "$2=$1",
+                        "été=clé 値=键🦀",
+                    ),
+                ] {
+                    check_replacement(state, case, window, cx);
+                }
+
+                // The bounds of a whole word do not shift the group numbers.
+                state.set_search_whole_word(true, cx);
+                let case = ("cat cats", "(cat)(s)?", "$2-$1", "-cat s-cat");
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_regex_replacement_expands_capture_groups_in_one_line(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_regex(true, cx);
+                let case = ("é=1 bb=22", r"(\w+)=(\d+)", "$2=$1$1", "1=éé 22=bbbb");
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_literal_search_inserts_the_replacement_as_typed(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let case = (
+                    "(a) (a)",
+                    "(a)",
+                    "$0 $1 ${1} $$",
+                    "$0 $1 ${1} $$ $0 $1 ${1} $$",
+                );
+                check_replacement(state, case, window, cx);
+
+                // Turning the option off ends the expansion.
+                state.set_search_regex(true, cx);
+                check_replacement(state, ("a a", "(a)", "$1$1", "aa aa"), window, cx);
+                state.set_search_regex(false, cx);
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_regex_replace_all_is_one_undo_step_and_keeps_the_cursor(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // One replacement is longer than its match and one is shorter.
+                let text = "a=1\nb=22222\nlast";
+                let replaced = "aaaa1\nbbbb2\nlast";
+                state.set_value(text, window, cx);
+                let last = text.find("last").unwrap();
+                state.set_selected_range(last..last, cx);
+
+                state.set_search_regex(true, cx);
+                state.set_search_query(r"(\w)=(\d)\d*", true, cx);
+                assert_eq!(
+                    state.replace_all_search_matches("$1$1$1$1$2", window, cx),
+                    2
+                );
+                assert_eq!(state.text().to_string(), replaced);
+                let last = replaced.find("last").unwrap();
+                assert_eq!(state.selected_range(), last..last);
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), text);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.text().to_string(), replaced);
             });
         });
     }

@@ -250,7 +250,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// other flags, `^` and `$` match at every line and `.` stops at the end of
     /// one. A pattern that names a line break, as `\n` or `\s` does, can match
     /// across lines. Matches of no characters, as `a*` finds between other
-    /// letters, are left out. Replacements stay literal: `$1` inserts `$1`.
+    /// letters, are left out.
+    ///
+    /// A replacement can refer to the capture groups of the match, as
+    /// [`regex::Captures::expand`] describes: `$1` or `${1}`, `$name`, `$0` for
+    /// the whole match, and `$$` for a dollar sign.
     ///
     /// While a pattern is not valid there are no matches, and
     /// [`SearchMatcher::is_invalid`] tells it from a query that finds nothing.
@@ -291,6 +295,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Replace the current match and move on to the next one. Returns whether
     /// there was a match to replace.
+    ///
+    /// The `replacement` is inserted as it is, unless the query is a regular
+    /// expression: see [`InputBaseState::set_search_regex`].
     pub fn replace_current_search_match(
         &mut self,
         replacement: &str,
@@ -302,10 +309,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.sync_search_matcher();
         let matcher = &mut self.search_session.matcher;
-        let Some(range) = matcher
+        let current_ix = matcher.current_match_index();
+        let Some((range, replacement)) = matcher
             .matched_ranges()
-            .get(matcher.current_match_index())
-            .cloned()
+            .get(current_ix..=current_ix)
+            .and_then(|current| matcher.replacements(current, replacement).pop())
         else {
             return false;
         };
@@ -316,7 +324,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
-        self.replace_text_in_range_silent(Some(range_utf16), replacement, window, cx);
+        self.replace_text_in_range_silent(Some(range_utf16), &replacement, window, cx);
         // The replacement can match the query itself, as `Foo` for `foo`
         // does, and is not to be replaced again.
         self.sync_search_matcher();
@@ -327,6 +335,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Replace every match. Returns how many were replaced.
+    ///
+    /// The `replacement` is inserted as it is, unless the query is a regular
+    /// expression: see [`InputBaseState::set_search_regex`].
     pub fn replace_all_search_matches(
         &mut self,
         replacement: &str,
@@ -341,14 +352,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         if ranges.is_empty() {
             return 0;
         }
+        let edits = self
+            .search_session
+            .matcher
+            .replacements(&ranges, replacement);
         self.search_session.matcher.begin_replacement();
-        let count = ranges.len();
+        let count = edits.len();
         if self.is_multi_line() {
-            self.replace_ranges_in_place(&ranges, replacement, window, cx);
+            self.replace_ranges_in_place(edits, window, cx);
         } else {
             let mut text = self.text.clone();
-            for range in ranges.iter().rev() {
-                text.replace(range.clone(), replacement);
+            for (range, replacement) in edits.into_iter().rev() {
+                text.replace(range, &replacement);
             }
             let text = text.to_string();
             self.replace_text_in_range_silent(Some(0..self.text.len()), &text, window, cx);
@@ -554,6 +569,36 @@ impl SearchMatcher {
             Some(ix) => format!("{}/{}", ix + 1, self.len()),
             None => "0/0".into(),
         }
+    }
+
+    /// Pair each of `ranges`, which are matches in the current text, with the
+    /// text that replaces it.
+    fn replacements(
+        &self,
+        ranges: &[Range<usize>],
+        replacement: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let template = self.pattern.as_ref().filter(|_| replacement.contains('$'));
+        let Some(pattern) = template else {
+            return ranges
+                .iter()
+                .map(|range| (range.clone(), replacement.to_string()))
+                .collect();
+        };
+        let text = self.text.to_string();
+        ranges
+            .iter()
+            .map(|range| {
+                // Match in the whole text again: `^` or `\b` depends on what is
+                // around the match, and so can the groups.
+                let captures = pattern
+                    .captures_at(&text, range.start)
+                    .expect("input search match");
+                let mut expanded = String::new();
+                captures.expand(replacement, &mut expanded);
+                (range.clone(), expanded)
+            })
+            .collect()
     }
 
     fn peek(&self) -> Option<Range<usize>> {
