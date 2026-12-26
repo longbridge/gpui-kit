@@ -89,13 +89,7 @@ pub(crate) fn init(cx: &mut App) {
     if cx.has_global::<GlobalLayoutDirection>() {
         return;
     }
-    let is_test = cx
-        .background_executor()
-        .scheduler_executor()
-        .scheduler()
-        .as_test()
-        .is_some();
-    let direction = if is_test {
+    let direction = if cx.is_test() {
         LayoutDirection::Ltr
     } else {
         LayoutDirection::system()
