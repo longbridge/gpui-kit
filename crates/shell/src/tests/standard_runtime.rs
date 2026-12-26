@@ -78,6 +78,31 @@ fn llrt_pure_modules_execute_inside_the_shell_runtime(cx: &mut TestAppContext) {
     );
 }
 
+/// The limit the declarations offer for data from outside.
+#[test]
+fn decompression_stops_at_max_output_length() {
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    runtime
+        .load_source(
+            "max-output-length.js",
+            r#"
+import { View } from "gpui-kit";
+import { deflateSync, inflateSync, gzipSync, gunzipSync } from "zlib";
+
+const text = "a".repeat(1000);
+for (const [pack, unpack] of [[deflateSync, inflateSync], [gzipSync, gunzipSync]]) {
+  const packed = pack(text);
+  if (unpack(packed, { maxOutputLength: 1000 }).toString() !== text) throw Error("under the limit");
+  let error;
+  try { unpack(packed, { maxOutputLength: 999 }); } catch (thrown) { error = thrown; }
+  if (!(error instanceof RangeError)) throw Error(`past the limit: ${error}`);
+}
+export default class Probe extends View {}
+"#,
+        )
+        .expect("maxOutputLength is honored");
+}
+
 const TEXT_CODING: &str = r#"
 import { div, View } from "gpui-kit";
 import { v_flex } from "gpui-base";
