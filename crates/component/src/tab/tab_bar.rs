@@ -416,28 +416,31 @@ impl TabBar {
         // end edge past it, mirrored in a right-to-left strip. It is an
         // absolutely positioned overlay, so the tab's own borders and width
         // stay unchanged while it is shown.
-        .group(group.clone())
         .drop_line(
-            div()
-                // GPUI applies a group's drag style only to an element with a
-                // hitbox, which this style of its own gives the line.
-                .drag_over::<TabBarDrag>(|style, _, _, _| style)
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(px(2.))
-                .map(|this| {
-                    if after != rtl {
-                        this.right_0()
-                    } else {
-                        this.left_0()
-                    }
-                })
-                .can_drop(move |drag, _, _| {
-                    drag.downcast_ref::<TabBarDrag>()
-                        .is_some_and(|drag| drag.bar == bar)
-                })
-                .group_drag_over::<TabBarDrag>(group, move |this| this.bg(drop_color)),
+            // The group is of this overlay, as big as the tab: one on the tab
+            // itself would replace the caller's.
+            div().absolute().inset_0().group(group.clone()).child(
+                div()
+                    // GPUI applies a group's drag style only to an element with a
+                    // hitbox, which this style of its own gives the line.
+                    .drag_over::<TabBarDrag>(|style, _, _, _| style)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .map(|this| {
+                        if after != rtl {
+                            this.right_0()
+                        } else {
+                            this.left_0()
+                        }
+                    })
+                    .can_drop(move |drag, _, _| {
+                        drag.downcast_ref::<TabBarDrag>()
+                            .is_some_and(|drag| drag.bar == bar)
+                    })
+                    .group_drag_over::<TabBarDrag>(group, move |this| this.bg(drop_color)),
+            ),
         )
         .on_drop::<TabBarDrag>(move |drag, window, cx| {
             if drag.bar != bar {
@@ -3055,6 +3058,51 @@ mod tests {
         assert!(short < long, "{short} {long}");
         assert!(long < endless, "{long} {endless}");
         assert_eq!(endless, px(256.));
+    }
+
+    /// A tab keeps the hover group its caller gave it, which may show a close
+    /// button only on the tab under the pointer.
+    #[gpui::test]
+    fn a_reorderable_tab_keeps_the_group_of_its_caller(cx: &mut TestAppContext) {
+        struct Closable;
+
+        impl Render for Closable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let close = div()
+                    .size_4()
+                    .invisible()
+                    .group_hover("closable", |this| this.visible())
+                    .bg(gpui::red());
+                TabBar::new("closable-tabs")
+                    .on_reorder(|_, _, _, _| {})
+                    .child(
+                        Tab::new()
+                            .debug_selector(|| "tab".into())
+                            .group("closable")
+                            .label("First")
+                            .suffix(close),
+                    )
+            }
+        }
+
+        cx.update(crate::theme::init);
+        let (_, cx) = cx.add_window_view(|_, _| Closable);
+        let shows_close = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let red: gpui::Background = gpui::red().into();
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == red)
+            })
+        };
+        assert!(!shows_close(cx));
+
+        let tab = cx.debug_bounds("tab").unwrap().center();
+        cx.simulate_mouse_move(tab, None, Modifiers::none());
+
+        assert!(shows_close(cx));
     }
 
     /// The line that marks where a drop lands follows the pointer from one
