@@ -41,13 +41,26 @@ pub trait ListDelegate: Sized + 'static {
     ///
     /// Return None will skip the item.
     ///
-    /// NOTE: Every item should have same height.
+    /// NOTE: Every item should have same height, unless
+    /// [`Self::variable_item_height`] returns true.
     fn render_item(
         &mut self,
         ix: IndexPath,
         window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item>;
+
+    /// Return true to size each item to its own content instead of one item's
+    /// height, default is false.
+    ///
+    /// Items are measured at the list's width, so content that wraps makes its
+    /// item taller. Those in view are measured on every render and the others
+    /// over the next frames, again when one in view changed its height, so
+    /// [`Self::render_item`] is also called for items that are not drawn.
+    /// Section headers and footers keep one height each.
+    fn variable_item_height(&self, cx: &App) -> bool {
+        false
+    }
 
     /// Return the accessible name of the item at the given index, default is None.
     ///
