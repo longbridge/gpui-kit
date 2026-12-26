@@ -441,7 +441,6 @@ ScatterChart::new(sessions)
 ScatterChart::new(requests)
     .x(|d| d.load)
     .y(|d| d.latency)
-    .dot_size(px(6.)) // 8px by default
     .x_domain(20., 100.) // Pin an axis where zero is not a meaningful start
     .y_domain(0., 500.)
     .y_axis(true) // Off by default, as in LineChart
