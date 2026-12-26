@@ -23,7 +23,7 @@ use crate::{
     ActiveTheme as _, Edges, Icon, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT,
     animation::cubic_bezier,
     button::{Button, ButtonVariants as _},
-    styled::toast_shadow,
+    styled::{faded_shadow, toast_shadow},
     v_flex,
 };
 
@@ -458,6 +458,9 @@ impl Render for Notification {
         let closing = transition_status == ToastTransitionStatus::Ending;
         let icon = self.shown_icon(cx);
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
+        // The animation sets the shadow after the caller's style, so it fades
+        // the caller's own shadow when there is one.
+        let shadow = self.style.box_shadow.clone().unwrap_or_else(toast_shadow);
 
         BaseToast::new("notification")
             .transition_status(transition_status)
@@ -471,7 +474,6 @@ impl Render for Notification {
             .border_color(cx.theme().border)
             .bg(cx.theme().tokens.popover)
             .rounded(cx.theme().radius_lg)
-            .shadow(toast_shadow(1.))
             .py_3p5()
             .px_4()
             .gap_3()
@@ -554,7 +556,9 @@ impl Render for Notification {
                 move |this, delta| {
                     if closing {
                         let opacity = 1. - delta;
-                        let that = this.opacity(opacity).shadow(toast_shadow(opacity.powi(3)));
+                        let that = this
+                            .opacity(opacity)
+                            .shadow(faded_shadow(&shadow, opacity.powi(3)));
                         let y_offset = match placement {
                             Anchor::TopLeft | Anchor::TopRight | Anchor::TopCenter => {
                                 -delta * NOTIFICATION_TRANSITION_OFFSET
@@ -578,16 +582,14 @@ impl Render for Notification {
                             _ => px(0.),
                         };
                         let opacity = delta;
-                        // GPUI paints a drop shadow *under* the card and has no
-                        // group compositing, so a card that is still translucent
-                        // does not hide its own shadow and it shows through as a
-                        // dark slab. Ramping the ink by the cube of the fade
-                        // keeps it out of sight until the card can cover it —
-                        // where this used to drop the shadow outright past a
-                        // threshold, which popped.
+                        // A card that is still translucent does not hide its own
+                        // shadow, which shows through as a dark slab. Ramping the
+                        // ink by the cube of the fade keeps it out of sight until
+                        // the card can cover it — where this used to drop the
+                        // shadow outright past a threshold, which popped.
                         this.top(px(0.) + y_offset)
                             .opacity(opacity)
-                            .shadow(toast_shadow(opacity.powi(3)))
+                            .shadow(faded_shadow(&shadow, opacity.powi(3)))
                     }
                 },
             )
@@ -2032,5 +2034,39 @@ mod tests {
                 "the notification pushed from on_close should be mounted: {remaining:?}"
             );
         });
+    }
+
+    /// A shadow the caller sets replaces the default one, through the animation
+    /// and at rest; an empty list removes it.
+    #[gpui::test]
+    fn a_toast_shadow_respects_the_callers_style(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (list, cx) = cx.add_window_view(|window, cx| NotificationList::new(window, cx));
+        let mut custom = toast_shadow().remove(0);
+        custom.blur_radius = px(7.);
+        for shadows in [None, Some(vec![]), Some(vec![custom])] {
+            let expected = shadows.clone().unwrap_or_else(toast_shadow);
+            let note = Notification::new().message("Saved").autohide(false);
+            let note = match shadows {
+                Some(shadows) => note.shadow(shadows),
+                None => note,
+            };
+            list.update_in(cx, |list, window, cx| {
+                list.clear(window, cx);
+                list.push(note, window, cx)
+            });
+            flush_dismiss(cx);
+            cx.update(|window, cx| {
+                crate::test_redraw(window, cx);
+                let painted = &window.rendered_scene().shadows;
+                assert_eq!(painted.len(), expected.len());
+                for (shadow, style) in painted.iter().zip(&expected) {
+                    assert_eq!(
+                        shadow.blur_radius,
+                        style.blur_radius.scale(window.scale_factor())
+                    );
+                }
+            });
+        }
     }
 }
