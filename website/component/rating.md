@@ -105,6 +105,19 @@ Rating::new("rating")
     })
 ```
 
+## Keyboard
+
+A `Rating` is a single tab stop. `Tab` enters it on the star of the current value (the first star when the value is `0`), and the next `Tab` leaves it.
+
+| Key | Action |
+| --- | --- |
+| `Right` / `Up` | Raise the value by one |
+| `Left` / `Down` | Lower the value by one, down to `0` |
+| `Home` / `End` | Set the value to `0` / `max` |
+| `Enter` / `Space` | Click the focused star |
+
+Focus follows the value, and `on_click` receives each new value as it does for a click. In a right-to-left layout, `Left` and `Right` swap. A disabled rating takes no focus.
+
 ## API Reference
 
 - [Rating]
