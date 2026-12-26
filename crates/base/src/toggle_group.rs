@@ -266,10 +266,8 @@ impl TogglePart for ItemPart {
                 let Some(Scope::Prepaint(entries, stop)) = scopes.last() else {
                     return;
                 };
-                let is_stop = *stop == Some(ix);
-                let focus_handle = &entries[ix].focus_handle;
-                if focus_handle.tab_stop != is_stop {
-                    let focus_handle = focus_handle.clone().tab_stop(is_stop);
+                if *stop == Some(ix) {
+                    let focus_handle = entries[ix].focus_handle.clone().tab_stop(true);
                     Root(root.interactivity()).track_focus(&focus_handle);
                 }
             });

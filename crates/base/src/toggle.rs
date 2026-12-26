@@ -88,16 +88,19 @@ impl Toggle {
         self
     }
 
-    fn resolved_style(&self) -> StyleRefinement {
-        crate::state_style::resolve_style(
-            &self.style,
+    /// Layers the active states onto the instance style in place. A toggle renders
+    /// once, so it needs no copy of its style.
+    fn resolved_style(&mut self) -> &StyleRefinement {
+        crate::state_style::refine_active_states(
+            &mut self.style,
             [
                 self.pressed.then_some(&self.semantic_styles.pressed),
                 self.disabled.then_some(&self.semantic_styles.disabled),
             ]
             .into_iter()
             .flatten(),
-        )
+        );
+        &self.style
     }
 
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
@@ -163,8 +166,8 @@ fn with_tab_order(mut focus_handle: FocusHandle, tab_index: isize, tab_stop: boo
 }
 
 impl RenderOnce for Toggle {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let style = self.resolved_style();
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.resolved_style();
         let focus_handle = self.tracked_focus.unwrap_or_else(|| {
             let id = Element::id(&self.base).expect("a toggle has an id");
             window
@@ -177,11 +180,11 @@ impl RenderOnce for Toggle {
         let on_change = self.on_change;
 
         // The enclosing toggle group, if any, owns the single tab stop and the
-        // arrow keys, so its choice replaces this toggle's own tab order. Until
-        // it chooses, after its toggles have laid out, keep the last choice.
+        // arrow keys. It chooses after its toggles have laid out, and then only
+        // the chosen one becomes a stop.
         let in_group = is_in_group();
         let (tab_index, tab_stop) = if in_group {
-            (0, focus_handle.tab_stop)
+            (0, false)
         } else {
             (self.tab_index, self.tab_stop)
         };
@@ -235,7 +238,7 @@ impl RenderOnce for Toggle {
                 },
             )
             .children(self.children)
-            .refine_style(&style);
+            .refine_style(&self.style);
 
         // Inside of the observation, so that it sees the disabled state too.
         #[cfg(feature = "test-support")]
