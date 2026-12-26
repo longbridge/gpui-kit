@@ -1366,6 +1366,42 @@ fn search_regex_key_keeps_the_field_focused_while_a_pattern_is_typed(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn search_panel_expands_capture_groups_only_when_requested(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "a1 b22");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| {
+            state.set_search_regex(true, cx);
+            state.set_search_query(r"([a-z])(\d+)", false, cx);
+        });
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.input("$2-$1", cx);
+        assert_eq!(
+            window
+                .within("search-panel")
+                .find("expand-captures")
+                .checked(),
+            Some(false)
+        );
+        window.press(platform_shortcut("cmd-alt-e", "alt-e"), cx);
+        assert!(state.read(cx).search_session().expands_captures());
+        window.render_frame(cx);
+        window.within("search-panel").click("expand-captures", cx);
+        assert!(!state.read(cx).search_session().expands_captures());
+        window.within("search-panel").click("expand-captures", cx);
+        window.within("search-panel").click("replace-all", cx);
+        assert_eq!(state.read(cx).value(), "1-a 22-b");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_regex_panel_keeps_a_pattern_of_several_lines(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "foo foobar foobar");
     let pattern = "(?x)foo # comment\nbar";

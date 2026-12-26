@@ -438,7 +438,9 @@ cx.bind_keys([
 
 编辑器内置搜索面板。编辑器聚焦时按 `Ctrl-F`（Windows/Linux）或 `Cmd-F`（macOS）打开。`Enter` 跳到下一个匹配，`Shift+Enter` 跳到上一个，`Escape` 关闭面板。
 
-按 `Alt-R`（Windows/Linux）或 `Cmd-Option-R`（macOS），或点击搜索框中的最后一个开关，查询会按 [`regex`](https://docs.rs/regex) crate 的语法作为正则表达式处理。该选项默认关闭。默认情况下，`^` 和 `$` 匹配每一行的开头和结尾。不含任何字符的匹配会被忽略。表达式无效时没有匹配，搜索框会显示为无效状态。替换文本始终按字面处理：`$1` 插入的就是 `$1`。
+按 `Alt-R`（Windows/Linux）或 `Cmd-Option-R`（macOS），或点击搜索框中的最后一个开关，查询会按 [`regex`](https://docs.rs/regex) crate 的语法作为正则表达式处理。该选项默认关闭。默认情况下，`^` 和 `$` 匹配每一行的开头和结尾。不含任何字符的匹配会被忽略。表达式无效时没有匹配，搜索框会显示为无效状态。
+
+替换文本默认按字面处理。启用正则表达式后，点击替换框中的 `$1`，或按 `Alt-E`（Windows/Linux）或 `Cmd-Option-E`（macOS）展开捕获组。例如，用 `$2 $1` 替换 `(\w+), (\w+)`，即可将 `Lee, May` 改为 `May Lee`。`$0` 表示整个匹配，`${name}` 表示命名组，`$$` 插入一个美元符号。缺失的组展开为空文本。全部替换使用每个原始匹配的捕获组，一次撤销即可还原。关闭正则表达式后，替换文本仍按字面处理。
 
 ```rust
 // 以代码方式打开查找面板
@@ -497,6 +499,10 @@ editor.update(cx, |state, cx| {
 
 // 表达式无效时为 true，例如还没有输入完
 let invalid = editor.read(cx).search_session().matcher.is_invalid();
+
+// 正则替换时展开捕获组，默认关闭
+editor.update(cx, |state, cx| state.set_search_expand_captures(true, cx));
+let expand = editor.read(cx).search_session().expands_captures();
 
 // 替换（编辑器可编辑时）
 editor.update(cx, |state, cx| {

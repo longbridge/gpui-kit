@@ -44,6 +44,7 @@ pub struct SearchSession {
     pub case_insensitive: bool,
     pub query: String,
     pub replacement: String,
+    expand_captures: bool,
     pub anchor_offset: Option<usize>,
     pub matcher: SearchMatcher,
     /// A search is in progress and its matches are highlighted: the panel is
@@ -60,6 +61,7 @@ impl Default for SearchSession {
             case_insensitive: true,
             query: String::new(),
             replacement: String::new(),
+            expand_captures: false,
             anchor_offset: None,
             matcher: SearchMatcher::new(),
         }
@@ -102,6 +104,33 @@ impl SearchSession {
     /// state's [`InputBaseState::set_search_regex`] or the panel's toggle.
     pub fn is_regex(&self) -> bool {
         self.matcher.is_regex()
+    }
+
+    /// Whether replacements expand capture groups when regex search is on.
+    pub fn expands_captures(&self) -> bool {
+        self.expand_captures
+    }
+
+    // Look up captures against the original document, even for Replace All.
+    // Matching a slice in isolation would change line and word boundaries.
+    fn capture_replacer<'a>(
+        &self,
+        template: &'a str,
+    ) -> Option<impl Fn(&Range<usize>) -> String + use<'a>> {
+        if !self.expand_captures || !template.contains('$') {
+            return None;
+        }
+        let pattern = self.matcher.pattern.clone()?;
+        let text = self.matcher.text.to_string();
+        Some(move |range: &Range<usize>| {
+            let captures = pattern
+                .captures_at(&text, range.start)
+                .expect("a current search match has captures");
+            debug_assert_eq!(captures.get(0).unwrap().range(), *range);
+            let mut result = String::new();
+            captures.expand(template, &mut result);
+            result
+        })
     }
 
     pub(crate) fn update_query(&mut self, query: impl Into<String>, case_insensitive: bool) {
@@ -250,7 +279,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// other flags, `^` and `$` match at every line and `.` stops at the end of
     /// one. A pattern that names a line break, as `\n` or `\s` does, can match
     /// across lines. Matches of no characters, as `a*` finds between other
-    /// letters, are left out. Replacements stay literal: `$1` inserts `$1`.
+    /// letters, are left out. Replacements stay literal unless enabled with
+    /// [`Self::set_search_expand_captures`].
     ///
     /// While a pattern is not valid there are no matches, and
     /// [`SearchMatcher::is_invalid`] tells it from a query that finds nothing.
@@ -261,6 +291,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_search_regex(&mut self, regex: bool, cx: &mut Context<Self>) {
         if self.search_session.is_regex() != regex {
             self.change_search(|session| session.matcher.set_regex(regex), cx);
+        }
+    }
+
+    /// Expand capture groups in replacements for regular expressions.
+    ///
+    /// Off by default. Literal searches always use the replacement as given.
+    /// With this option and regex search on, [`regex::Captures::expand`]
+    /// replaces `$0` with the match, `$1` and `${name}` with groups, and
+    /// `$$` with one dollar sign. Missing groups contribute no text.
+    pub fn set_search_expand_captures(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.search_session.expand_captures != enabled {
+            self.search_session.expand_captures = enabled;
+            cx.notify();
         }
     }
 
@@ -301,7 +344,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return false;
         }
         self.sync_search_matcher();
-        let matcher = &mut self.search_session.matcher;
+        let matcher = &self.search_session.matcher;
         let Some(range) = matcher
             .matched_ranges()
             .get(matcher.current_match_index())
@@ -313,7 +356,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let direction = matcher
             .has_next_without_wrap()
             .then_some(MoveDirection::Down);
-        matcher.begin_replacement();
+        let expanded = self
+            .search_session
+            .capture_replacer(replacement)
+            .map(|expand| expand(&range));
+        let replacement = expanded.as_deref().unwrap_or(replacement);
+        let inserted = self.normalize_input(replacement).len();
+        self.search_session.matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), replacement, window, cx);
@@ -322,7 +371,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.sync_search_matcher();
         self.search_session
             .matcher
-            .move_to_match_from(range.start + replacement.len());
+            .move_to_match_from(range.start + inserted);
         true
     }
 
@@ -343,12 +392,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.search_session.matcher.begin_replacement();
         let count = ranges.len();
+        let expand = self.search_session.capture_replacer(replacement);
         if self.is_multi_line() {
-            self.replace_ranges_in_place(&ranges, replacement, window, cx);
+            let literal = self.normalize_input(replacement);
+            let edits: Vec<_> = ranges
+                .iter()
+                .map(|range| {
+                    let text = match &expand {
+                        Some(expand) => self.normalize_input(&expand(range)).into_owned(),
+                        None => literal.to_string(),
+                    };
+                    (range.clone(), text)
+                })
+                .collect();
+            self.replace_ranges_in_place(&edits, window, cx);
         } else {
             let mut text = self.text.clone();
             for range in ranges.iter().rev() {
-                text.replace(range.clone(), replacement);
+                let expanded = expand.as_ref().map(|expand| expand(range));
+                text.replace(range.clone(), expanded.as_deref().unwrap_or(replacement));
             }
             let text = text.to_string();
             self.replace_text_in_range_silent(Some(0..self.text.len()), &text, window, cx);
