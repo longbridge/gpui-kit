@@ -300,6 +300,9 @@ where
                 let tag = name.local.as_ref();
 
                 if is_self_closing(tag) {
+                    if tag == "img" && attrs.iter().any(|attr| &*attr.name.local == "src") {
+                        self.preceding_whitespace = false;
+                    }
                     return self.write_start_tag(name, &attrs);
                 }
 
