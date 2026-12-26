@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{f32::consts::FRAC_PI_2, rc::Rc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -6,8 +6,8 @@ use gpui_kit::component::{
     ActiveTheme, Icon, StyledExt,
     button::Button,
     chart::{
-        AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, SankeyChart,
-        SankeyLabel,
+        AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, RadialBarChart,
+        SankeyChart, SankeyLabel,
     },
     dock::PanelControl,
     h_flex,
@@ -429,6 +429,8 @@ enum ChartCard {
     RadarMultiple,
     RadarDots,
     RadarLinesOnly,
+    RadialBar,
+    RadialBarGauge,
     Bar,
     BarMixed,
     BarStacked,
@@ -801,6 +803,81 @@ impl ChartCard {
                 )
                 .headline("Strongest on reliability and support")
                 .note("Outline only, five grid rings"),
+            Self::RadialBar => {
+                let mut card = Card::new("Sessions by Browser", "June 2025")
+                    .centered()
+                    .chart(
+                        RadialBarChart::new(data.browsers.clone())
+                            .value(|d| d.share)
+                            .max_value(100.)
+                            .color(move |d| shade(mid, color_index(&d.browser)))
+                            .tooltip_name(|d| d.browser.clone())
+                            .tooltip_value(|_, value| format!("{value:.1}%").into())
+                            .id("radial-bar-chart"),
+                    )
+                    .headline(format!(
+                        "{} and {} carry {:.0}% of sessions",
+                        data.browsers[0].browser,
+                        data.browsers[1].browser,
+                        data.browsers[0].share + data.browsers[1].share
+                    ))
+                    .note("A full turn is every session");
+                for browser in &data.browsers {
+                    card = card.legend(
+                        shade(mid, color_index(&browser.browser)),
+                        browser.browser.clone(),
+                    );
+                }
+                card
+            }
+            Self::RadialBarGauge => {
+                let average = data.product_scores.iter().map(|d| d.alpha).sum::<f64>()
+                    / data.product_scores.len() as f64;
+                Card::new("Overall Score", "Alpha, Q2 review")
+                    .centered()
+                    .chart(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(
+                                RadialBarChart::new([average])
+                                    .value(|d| *d)
+                                    .max_value(100.)
+                                    .start_angle(-FRAC_PI_2)
+                                    .end_angle(FRAC_PI_2)
+                                    .inner_radius(72.)
+                                    .outer_radius(92.)
+                                    .tooltip_name(|_| "Alpha".into())
+                                    .tooltip_value(|_, value| format!("{value:.0} / 100").into())
+                                    .id("radial-bar-chart-gauge"),
+                            )
+                            // The score sits under the arch.
+                            .child(
+                                v_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_semibold()
+                                            .child(format!("{average:.0}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("out of 100"),
+                                    ),
+                            ),
+                    )
+                    .headline(format!(
+                        "{:.0} points short of a full score",
+                        100. - average
+                    ))
+                    .note("The mean of six review dimensions")
+            }
             Self::Bar => Card::new("Monthly Revenue", "2025")
                 .chart(
                     BarChart::new(data.metrics.clone())
@@ -1634,6 +1711,7 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ChartSection::new([AreaStacked]),
         ChartSection::new([Pie, PieDonut, PiePadAngle, PieLabel]),
         ChartSection::after_rule([Radar, RadarMultiple, RadarDots, RadarLinesOnly]),
+        ChartSection::after_rule([RadialBar, RadialBarGauge]),
         ChartSection::after_rule([
             Bar,
             BarMixed,

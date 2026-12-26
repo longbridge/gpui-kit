@@ -1,17 +1,18 @@
 ---
 title: Chart
-description: Beautiful charts and graphs for data visualization including line, bar, area, pie, radar, candlestick, and sankey charts.
+description: Beautiful charts and graphs for data visualization including line, bar, area, pie, radar, radial bar, candlestick, and sankey charts.
 ---
 
 # Chart
 
-A comprehensive charting library providing Line, Bar, Area, Pie, Radar, Candlestick, and Sankey charts for data visualization. The charts feature smooth animations, customizable styling, tooltips, legends, and automatic theming that adapts to your application's theme.
+A comprehensive charting library providing Line, Bar, Area, Pie, Radar, Radial Bar, Candlestick, and Sankey charts for data visualization. The charts feature smooth animations, customizable styling, tooltips, legends, and automatic theming that adapts to your application's theme.
 
 ## Import
 
 ```rust
 use gpui_kit::component::chart::{
-    LineChart, BarChart, AreaChart, PieChart, RadarChart, CandlestickChart, SankeyChart,
+    LineChart, BarChart, AreaChart, PieChart, RadarChart, RadialBarChart, CandlestickChart,
+    SankeyChart,
 };
 ```
 
@@ -533,6 +534,48 @@ RadarChart::new(data)
     .outer_radius(120.)
 ```
 
+### RadialBarChart
+
+A radial bar chart bends one bar per datum around a shared center, ideal for comparing a few values against the same maximum, or for showing one value as a gauge. The first datum is the innermost bar.
+
+#### Basic Radial Bar Chart
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .max_value(100.)
+    .color(|d| d.color)
+    .tooltip_name(|d| d.browser.clone())
+```
+
+A bar's length is its value's share of `max_value`, which defaults to the largest value in the data, so without one the longest bar always runs the full length. A value past the maximum stops there. Zero, a negative value and one that is not finite draw no bar, only its track.
+
+#### Gauge
+
+The bars run clockwise from `start_angle` to `end_angle`, both in radians from 12 o'clock and at most one turn apart:
+
+```rust
+use std::f32::consts::FRAC_PI_2;
+
+RadialBarChart::new([score])
+    .value(|d| *d)
+    .max_value(100.)
+    .start_angle(-FRAC_PI_2) // 9 o'clock
+    .end_angle(FRAC_PI_2) // 3 o'clock
+```
+
+#### Radial Bar Chart Customization
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .inner_radius(30.) // Where the innermost bar starts, 30% of the outer radius by default
+    .outer_radius(110.) // Where the outermost bar ends, 40% of the chart's height by default
+    .track(false) // Hide the faint full-length ring behind each bar
+```
+
+The bars share the space between the two radii evenly, so bring the radii closer together for thinner bars.
+
 ### CandlestickChart
 
 A candlestick chart displays financial data using OHLC (Open, High, Low, Close) values, perfect for visualizing stock prices and market trends.
@@ -730,12 +773,13 @@ LineChart::new(data)
 | `BarChart` | A highlight band the width of a bar slides to the hovered bar, and the other bars fade behind it. |
 | `PieChart` | The hovered slice lifts out of the ring and the others fade; the tooltip shows the value and its share, via `tooltip_value` if one is set. |
 | `RadarChart` | A dot per series glides along the polygon to the hovered spoke. |
+| `RadialBarChart` | The hovered bar keeps its color while the rest fade, anywhere along its track; the tooltip shows its value, via `tooltip_name` / `tooltip_value` if set. |
 | `CandlestickChart` | A band highlights the hovered candle. The tooltip lists open, high, low and close followed by available line values. |
 | `SankeyChart` | The links of the hovered node keep their color while the rest fade; the tooltip shows the node's name and throughput, via `tooltip_name` / `tooltip_value` if set. |
 
 The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `AreaChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
 
-A tooltip row reads as a swatch, a name and a value. `PieChart::tooltip_name` and `SankeyChart::tooltip_name` set that name from the datum under the cursor — the slice's name, the node's name — which for a chart showing one number per datum is what the row wants. Unset, a pie falls back to `name`, the single name the whole series carries, and a sankey's row carries no name at all: a swatch and a number with a gap between them.
+A tooltip row reads as a swatch, a name and a value. `PieChart::tooltip_name`, `RadialBarChart::tooltip_name` and `SankeyChart::tooltip_name` set that name from the datum under the cursor — the slice's name, the bar's name, the node's name — which for a chart showing one number per datum is what the row wants. Unset, a pie falls back to `name`, the single name the whole series carries, and the row of a radial bar chart or a sankey carries no name at all: a swatch and a number with a gap between them.
 
 `name` cannot stand in for it. It says what the numbers measure, the same for every slice, so it can never say which slice the tooltip is about. Titling the tooltip from `label` cannot either, since `label` also draws the leader lines around the ring, and a sankey's `node_label` likewise writes beside the node.
 
@@ -983,6 +1027,7 @@ let chart = LineChart::new(data)
 - [AreaChart]
 - [PieChart]
 - [RadarChart]
+- [RadialBarChart]
 - [CandlestickChart]
 - [SankeyChart]
 
@@ -1318,4 +1363,5 @@ impl LiveChart {
 [AreaChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.AreaChart.html
 [PieChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.PieChart.html
 [RadarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadarChart.html
+[RadialBarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadialBarChart.html
 [CandlestickChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.CandlestickChart.html

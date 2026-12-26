@@ -1,17 +1,18 @@
 ---
 title: Chart
-description: 支持折线图、柱状图、面积图、饼图、雷达图、K 线图和桑基图的数据可视化组件。
+description: 支持折线图、柱状图、面积图、饼图、雷达图、径向柱状图、K 线图和桑基图的数据可视化组件。
 ---
 
 # Chart
 
-Chart 是一组完整的数据可视化组件，提供 Line、Bar、Area、Pie、Radar、Candlestick 和 Sankey 图表。它们支持动画、自定义样式、主题配色和多种展示方式，适合仪表盘、统计分析和行情场景。
+Chart 是一组完整的数据可视化组件，提供 Line、Bar、Area、Pie、Radar、Radial Bar、Candlestick 和 Sankey 图表。它们支持动画、自定义样式、主题配色和多种展示方式，适合仪表盘、统计分析和行情场景。
 
 ## 导入
 
 ```rust
 use gpui_kit::component::chart::{
-    LineChart, BarChart, AreaChart, PieChart, RadarChart, CandlestickChart, SankeyChart,
+    LineChart, BarChart, AreaChart, PieChart, RadarChart, RadialBarChart, CandlestickChart,
+    SankeyChart,
 };
 ```
 
@@ -511,6 +512,48 @@ RadarChart::new(data)
     .outer_radius(120.)
 ```
 
+### RadialBarChart
+
+径向柱状图把每条数据画成一根围绕同一中心弯曲的柱，适合将少量数值与同一个最大值对比，也可以把单个数值画成仪表盘。第一条数据位于最内圈。
+
+#### 基础径向柱状图
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .max_value(100.)
+    .color(|d| d.color)
+    .tooltip_name(|d| d.browser.clone())
+```
+
+柱的长度是数值占 `max_value` 的比例。`max_value` 默认取数据中的最大值，因此不设置时最长的柱总是画满。超过最大值的数值止于终点；零、负数和非有限值不画柱，只保留轨道。
+
+#### 仪表盘
+
+柱从 `start_angle` 顺时针画到 `end_angle`，两者都是从 12 点方向起算的弧度，最多相差一圈：
+
+```rust
+use std::f32::consts::FRAC_PI_2;
+
+RadialBarChart::new([score])
+    .value(|d| *d)
+    .max_value(100.)
+    .start_angle(-FRAC_PI_2) // 9 点方向
+    .end_angle(FRAC_PI_2) // 3 点方向
+```
+
+#### 自定义
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .inner_radius(30.) // 最内圈的柱从这里开始，默认为外半径的 30%
+    .outer_radius(110.) // 最外圈的柱到这里结束，默认为图表高度的 40%
+    .track(false) // 隐藏每根柱后面浅色的完整圆环
+```
+
+所有柱平分两个半径之间的空间，想要更细的柱，就让两个半径更接近。
+
 ### CandlestickChart
 
 K 线图适合展示金融行情中的 OHLC 数据。
@@ -704,12 +747,13 @@ LineChart::new(data)
 | `BarChart` | 与柱同宽的高亮条滑到悬停的柱，其余柱淡出到它后面。 |
 | `PieChart` | 悬停的扇区从圆环中抬起，其余扇区淡出；tooltip 显示数值与占比，设了 `tooltip_value` 则用它。 |
 | `RadarChart` | 每个系列的圆点沿多边形滑到悬停的辐条。 |
+| `RadialBarChart` | 光标位于轨道任意位置时，悬停的柱保持颜色，其余淡出；tooltip 显示它的数值，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
 | `CandlestickChart` | 高亮条滑到悬停的 K 线。提示框列出开盘、最高、最低、收盘价，随后是有值的折线。 |
 | `SankeyChart` | 悬停节点的连接保持颜色，其余淡出；tooltip 显示节点的名称与流量，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
 
 tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`AreaChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。
 
-tooltip 的一行由色块、名称、数值三部分组成。`PieChart::tooltip_name` 与 `SankeyChart::tooltip_name` 用光标所在的数据项来填这个名称——扇区名、节点名——对于每个数据项只有一个数字的图表，这正是那一行想要的。不设时，饼图回落到 `name`（整个系列共用的那一个名字），桑基图的行则完全没有名称：只剩一个色块和一个数字，中间空着。
+tooltip 的一行由色块、名称、数值三部分组成。`PieChart::tooltip_name`、`RadialBarChart::tooltip_name` 与 `SankeyChart::tooltip_name` 用光标所在的数据项来填这个名称——扇区名、柱名、节点名——对于每个数据项只有一个数字的图表，这正是那一行想要的。不设时，饼图回落到 `name`（整个系列共用的那一个名字），径向柱状图和桑基图的行则完全没有名称：只剩一个色块和一个数字，中间空着。
 
 `name` 顶替不了它。它说的是这些数字在计量什么，对每个扇区都一样，因此永远说不出 tooltip 讲的是哪一块。把 `label` 拿来做标题也不行——`label` 会同时在圆环外画引线标签，桑基图的 `node_label` 同理会把名字写在节点旁边。
 
@@ -950,6 +994,7 @@ let chart = LineChart::new(data)
 - [AreaChart]
 - [PieChart]
 - [RadarChart]
+- [RadialBarChart]
 - [CandlestickChart]
 - [SankeyChart]
 
@@ -1280,4 +1325,5 @@ impl LiveChart {
 [AreaChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.AreaChart.html
 [PieChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.PieChart.html
 [RadarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadarChart.html
+[RadialBarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadialBarChart.html
 [CandlestickChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.CandlestickChart.html
