@@ -2444,10 +2444,11 @@ impl ShellRuntime {
 
         let view =
             cx.new(|cx| ScriptView::nested(self.clone(), object, policy.clone(), cx.entity_id()));
-        let handle = match self
+        // The store's borrow has to end before the rollback below takes it again.
+        let created = self
             .entities()
-            .create_view(view.clone(), application.clone(), self)
-        {
+            .create_view(view.clone(), application.clone(), self);
+        let handle = match created {
             Ok(handle) => handle,
             Err(_) => {
                 self.rollback_retained_since(entity_checkpoint, task_checkpoint, cx);
@@ -2516,6 +2517,9 @@ impl ShellRuntime {
             .unwrap_or(parent_object);
         let application =
             scope::current_application_generation().or_else(|| provenance.application_generation());
+        if self.queued_views_fill_the_store() {
+            return Err(entity_api::entity_limit_reached(ctx));
+        }
         let token = self.next_nested_view_token.get();
         let next = token.checked_add(1).ok_or_else(|| {
             js_error::range_error(ctx, "the nested Entity token space is exhausted")
@@ -2536,6 +2540,29 @@ impl ShellRuntime {
                 props,
             });
         Ok(token)
+    }
+
+    /// Whether the entity store has no room for another view once the queued
+    /// ones exist. Asked where the script can still catch the refusal: creation
+    /// itself runs after its call has returned.
+    ///
+    /// A queued release makes room that is only known once it ran, so with one
+    /// in the queue the store decides.
+    fn queued_views_fill_the_store(&self) -> bool {
+        let live = self.entities().len();
+        let pending = self.pending_nested.borrow();
+        if live + pending.len() < crate::entities::MAX_LIVE_ENTITIES {
+            return false;
+        }
+        let mut creations = 0;
+        for operation in pending.iter() {
+            match operation {
+                PendingNestedOperation::Create { .. } => creations += 1,
+                PendingNestedOperation::Release { .. } => return false,
+                _ => {}
+            }
+        }
+        live + creations >= crate::entities::MAX_LIVE_ENTITIES
     }
 
     fn queue_nested_view_update(
@@ -11401,6 +11428,84 @@ mod nested_view_lifecycle_tests {
             .expect("load child view");
         view_type.application = Some(ApplicationGeneration::new(7));
         view_type
+    }
+
+    /// A script catches the refusal of a view as it does for any other retained
+    /// handle, and a view it releases first makes room for the next.
+    #[gpui::test]
+    fn a_script_catches_the_retained_entity_limit_of_a_view(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { div, View } from "gpui-kit";
+class Child extends View { render() { return div(); } }
+export default class Parent extends View {
+  init(_props, cx) {
+    this.first = cx.new(Child, {});
+    this.handles = [];
+    // One short of the limit, with the view above still in the queue.
+    for (let i = 0; i < 9998; i++) this.handles.push(cx.focus_handle());
+    this.last = cx.new(Child, {});
+    let error;
+    try { cx.new(Child, {}); } catch (thrown) { error = thrown; }
+    if (!(error instanceof RangeError) || !error.message.includes("retained entity limit"))
+      throw Error(`not refused: ${error}`);
+    this.first.release();
+    this.next = cx.new(Child, {});
+  }
+  render() { return div(); }
+}
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let _view = context
+            .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+            .expect("the refusal is caught and the release makes room");
+        assert_eq!(
+            runtime.entities().len(),
+            crate::entities::MAX_LIVE_ENTITIES,
+            "the queue ran, and filled the store"
+        );
+    }
+
+    /// The store itself refuses a view that got into the queue, without a panic
+    /// and without keeping any of it.
+    #[gpui::test]
+    fn a_nested_view_past_the_retained_entity_limit_is_an_error(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { View } from "gpui-kit";
+export default class Child extends View { render(cx) { return "child"; } }
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        context.update(
+            |_, cx| {
+                while runtime.entities().create_focus(None, cx).is_ok() {}
+            },
+        );
+        let held = runtime.entities().len();
+        let error = context
+            .update(|window, cx| {
+                runtime.instantiate_nested_view(
+                    &view_type,
+                    Rc::new(Policy::default()),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .expect_err("a full store refuses a view");
+        assert!(
+            error.to_string().contains("retained entity limit"),
+            "{error:#}"
+        );
+        assert_eq!(runtime.entities().len(), held);
     }
 
     #[gpui::test]
