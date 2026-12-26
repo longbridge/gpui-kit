@@ -12,6 +12,14 @@ use crate::ActiveTheme as _;
 
 pub(crate) const FOCUS_RING_WIDTH: Pixels = px(3.);
 pub(crate) const FOCUS_RING_OPACITY: f32 = 0.5;
+/// Opacity of a disabled control, which looks as if the whole enabled control
+/// had been composited once at it.
+///
+/// GPUI's element opacity multiplies the alpha of each primitive instead, so it
+/// gives that look only to parts that do not overlap. A mark or text on a fill
+/// takes its color from [`disabled_on_fill`], and a border in the color of its
+/// fill is not drawn.
+pub(crate) const DISABLED_OPACITY: f32 = 0.5;
 /// Gap between a borderless element's edge and a focus line drawn off it, in rem.
 const FOCUS_LINE_GAP: f32 = 0.125;
 
@@ -34,6 +42,13 @@ const POPOVER_RING_INK: f32 = 0.1;
 /// them stays even around the corner (design guide: `max(0, outer - gap)`).
 pub(crate) fn concentric_radius(outer: Pixels, inset: Pixels) -> Pixels {
     (outer - inset).max(px(0.))
+}
+
+/// The disabled look of a mark or text drawn on a fill: opaque, so that the
+/// faded fill does not show through. It assumes the control sits on the theme
+/// background.
+pub(crate) fn disabled_on_fill(color: Hsla, cx: &App) -> Hsla {
+    cx.theme().background.blend(color.opacity(DISABLED_OPACITY))
 }
 
 /// The colour of a popup surface's hairline ring in this theme.
@@ -473,5 +488,252 @@ impl FocusRingLayer {
         )
         .absolute()
         .size_0()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::{
+        AnyElement, AppContext as _, Background, Context, Entity, Quad, Render, TestAppContext,
+        VisualTestContext,
+    };
+
+    use super::*;
+    use crate::{
+        Theme, ThemeConfig,
+        button::{Toggle, ToggleVariants as _},
+        checkbox::Checkbox,
+        radio::Radio,
+        setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+        slider::{Slider, SliderState},
+        stepper::{Stepper, StepperItem},
+        switch::Switch,
+        tab::{Tab, TabBar, TabVariant},
+    };
+
+    struct Harness {
+        slider: Entity<SliderState>,
+        disabled: bool,
+        build: fn(&Entity<SliderState>, bool) -> AnyElement,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .h(px(400.))
+                .child((self.build)(&self.slider, self.disabled))
+        }
+    }
+
+    /// The quads a control paints once it has settled.
+    fn painted(
+        cx: &mut TestAppContext,
+        disabled: bool,
+        build: fn(&Entity<SliderState>, bool) -> AnyElement,
+    ) -> Vec<Quad> {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let slider = cx.new(|_| SliderState::new().default_value(50.));
+        let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, _| Harness {
+            slider,
+            disabled,
+            build,
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.painted_quads()
+        })
+    }
+
+    fn colors(quads: &[Quad]) -> Vec<(Background, Hsla)> {
+        quads
+            .iter()
+            .map(|quad| (quad.background, quad.border_color))
+            .collect()
+    }
+
+    fn use_gradient_primary(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            let config = serde_json::from_value::<ThemeConfig>(serde_json::json!({
+                "name": "Gradient Primary",
+                "mode": "light",
+                "colors": { "primary.background": "linear-gradient(180deg, #111827, #020617)" }
+            }))
+            .unwrap();
+            Theme::update(cx, |theme| theme.apply_config(&Rc::new(config)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_disabled_control_does_not_look_enabled(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let controls: [(&str, fn(&Entity<SliderState>, bool) -> AnyElement); 3] = [
+            ("slider", |state, disabled| {
+                Slider::new(state).disabled(disabled).into_any_element()
+            }),
+            ("toggle", |_, disabled| {
+                Toggle::new("toggle")
+                    .outline()
+                    .disabled(disabled)
+                    .into_any_element()
+            }),
+            ("stepper", |_, disabled| {
+                Stepper::new("stepper")
+                    .selected_index(1)
+                    .disabled(disabled)
+                    .items([StepperItem::new(), StepperItem::new(), StepperItem::new()])
+                    .into_any_element()
+            }),
+        ];
+        for (name, build) in controls {
+            let enabled = colors(&painted(cx, false, build));
+            let disabled = colors(&painted(cx, true, build));
+            assert!(!enabled.is_empty(), "{name} paints something");
+            assert_ne!(enabled, disabled, "{name}");
+        }
+    }
+
+    /// The fill is translucent, so a translucent border over it would come out
+    /// as a darker outline.
+    #[gpui::test]
+    fn a_disabled_selected_fill_keeps_a_gradient_and_has_no_outline(cx: &mut TestAppContext) {
+        use_gradient_primary(cx);
+        let primary: Background = cx.update(|cx| cx.theme().tokens.primary.into());
+        let controls: [(&str, fn(&Entity<SliderState>, bool) -> AnyElement); 4] = [
+            ("checkbox", |_, disabled| {
+                Checkbox::new("checkbox")
+                    .checked(true)
+                    .disabled(disabled)
+                    .into_any_element()
+            }),
+            ("radio", |_, disabled| {
+                Radio::new("radio")
+                    .checked(true)
+                    .disabled(disabled)
+                    .into_any_element()
+            }),
+            ("switch", |_, disabled| {
+                Switch::new("switch")
+                    .checked(true)
+                    .disabled(disabled)
+                    .into_any_element()
+            }),
+            // Without a bar, the tab paints its own fill.
+            ("pill tab", |_, disabled| {
+                Tab::new()
+                    .pill()
+                    .label("Tab")
+                    .selected(true)
+                    .disabled(disabled)
+                    .into_any_element()
+            }),
+        ];
+        for (name, build) in controls {
+            for disabled in [false, true] {
+                let quads = painted(cx, disabled, build);
+                let fill = quads
+                    .iter()
+                    .find(|quad| quad.background.as_solid().is_none())
+                    .unwrap_or_else(|| panic!("{name} lost the gradient, disabled: {disabled}"));
+                if disabled {
+                    assert_eq!(fill.background, primary.opacity(DISABLED_OPACITY), "{name}");
+                    assert!(fill.border_color.is_transparent(), "{name}");
+                }
+            }
+        }
+    }
+
+    /// The bar's sliding indicator marks the selected tab, so it has to dim with
+    /// it and must not vanish.
+    #[gpui::test]
+    fn a_disabled_selected_tab_keeps_a_dimmed_indicator(cx: &mut TestAppContext) {
+        use_gradient_primary(cx);
+        let bars: [(&str, fn(&Entity<SliderState>, bool) -> AnyElement); 2] = [
+            ("pill", |_, disabled| {
+                bar(TabVariant::Pill, disabled).into_any_element()
+            }),
+            ("underline", |_, disabled| {
+                bar(TabVariant::Underline, disabled).into_any_element()
+            }),
+        ];
+        fn bar(variant: TabVariant, disabled: bool) -> TabBar {
+            TabBar::new("tabs")
+                .with_variant(variant)
+                .selected_index(0)
+                .child(Tab::new().label("One").disabled(disabled))
+                .child(Tab::new().label("Two"))
+        }
+        let primary: Background = cx.update(|cx| cx.theme().tokens.primary.into());
+        for (name, build) in bars {
+            let indicator = |disabled, cx: &mut TestAppContext| {
+                let mut gradients: Vec<_> = painted(cx, disabled, build)
+                    .into_iter()
+                    .map(|quad| quad.background)
+                    .filter(|background| background.as_solid().is_none())
+                    .collect();
+                // A rounded fill is painted in several quads of one color.
+                gradients.dedup();
+                assert_eq!(gradients.len(), 1, "{name}, disabled: {disabled}");
+                gradients[0]
+            };
+            assert_eq!(indicator(false, cx), primary, "{name}");
+            assert_eq!(
+                indicator(true, cx),
+                primary.opacity(DISABLED_OPACITY),
+                "{name}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_caller_style_outranks_the_disabled_look(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let quads = painted(cx, true, |_, disabled| {
+            Toggle::new("toggle")
+                .outline()
+                .disabled(disabled)
+                .border_color(gpui::red())
+                .into_any_element()
+        });
+        assert!(quads.iter().any(|quad| quad.border_color == gpui::red()));
+    }
+
+    /// A field draws its own disabled look, so its row must not fade it again.
+    #[gpui::test]
+    fn a_disabled_setting_fades_its_field_once(cx: &mut TestAppContext) {
+        use_gradient_primary(cx);
+        let track = |quads: Vec<Quad>| {
+            quads
+                .into_iter()
+                .map(|quad| quad.background)
+                .find(|background| background.as_solid().is_none())
+                .expect("the switch paints its track")
+        };
+        let alone = painted(cx, true, |_, disabled| {
+            Switch::new("switch")
+                .checked(true)
+                .disabled(disabled)
+                .into_any_element()
+        });
+        let in_a_setting = painted(cx, true, |_, disabled| {
+            Settings::new("settings")
+                .page(
+                    SettingPage::new("General").group(
+                        SettingGroup::new().item(
+                            SettingItem::new(
+                                "Auto save",
+                                SettingField::switch(|_| true, |_, _| {}),
+                            )
+                            .disabled(disabled),
+                        ),
+                    ),
+                )
+                .into_any_element()
+        });
+        assert_eq!(track(in_a_setting), track(alone));
     }
 }

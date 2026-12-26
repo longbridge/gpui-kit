@@ -25,6 +25,7 @@ use crate::{
     button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants},
     h_flex,
     input::{Input, Textarea},
+    styled::DISABLED_OPACITY,
     v_flex,
 };
 
@@ -243,7 +244,7 @@ impl RenderOnce for InputGroup {
                     })
             })
             .refine_style(&self.style)
-            .when(disabled, |this| this.bg(background).opacity(0.5))
+            .when(disabled, |this| this.bg(background))
             .when(appearance.ring.is_some(), |this| this.border_color(border))
             .when_some(appearance.ring.filter(|_| show_ring), |this, ring| {
                 crate::styled::focus_ring(this, window, ring)
@@ -313,9 +314,7 @@ struct GroupAppearance {
 
 impl GroupAppearance {
     fn new(theme: &crate::Theme, focused: bool, disabled: bool, invalid: bool) -> Self {
-        let background = if disabled {
-            theme.input.opacity(if theme.is_dark() { 0.8 } else { 0.5 })
-        } else if theme.is_dark() {
+        let background = if theme.is_dark() {
             theme.input.opacity(0.3)
         } else {
             theme.transparent
@@ -336,10 +335,12 @@ impl GroupAppearance {
         } else {
             (theme.input, None)
         };
+        // The control and the addons fade themselves.
+        let opacity = if disabled { DISABLED_OPACITY } else { 1. };
         Self {
-            background,
-            border,
-            ring,
+            background: background.opacity(opacity),
+            border: border.opacity(opacity),
+            ring: ring.map(|ring| ring.opacity(opacity)),
         }
     }
 }
@@ -422,6 +423,9 @@ impl InputGroupAddon {
             .font_medium()
             .input_text_size(presentation.size)
             .text_color(cx.theme().muted_foreground)
+            .when(presentation.disabled, |this| {
+                this.text_color(cx.theme().muted_foreground.opacity(DISABLED_OPACITY))
+            })
             .cursor_text()
             .map(|this| match self.alignment {
                 InputGroupAddonAlignment::InlineStart => this.ps(rems(0.375), cx),
@@ -440,7 +444,13 @@ impl InputGroupAddon {
                     .when(border_top, |this| this.pt_2()),
             })
             .refine_style(&self.style)
-            .children(self.children.into_iter().map(addon_child))
+            .children(self.children.into_iter().map(|child| {
+                if presentation.disabled {
+                    disabled_addon_child(child)
+                } else {
+                    addon_child(child)
+                }
+            }))
             .into_any_element()
     }
 }
@@ -604,8 +614,7 @@ impl InputGroupButton {
                         .hover(hover)
                         .active(if selected { muted } else { hover }),
                 )
-                .text_color(cx.theme().foreground)
-                .when(disabled, |this| this.opacity(0.5))
+                .when(!disabled, |this| this.text_color(cx.theme().foreground))
             })
             .when(disabled, |this| this.focus_ring(false))
             .text_sm()
@@ -729,6 +738,22 @@ impl RenderOnce for InputGroupText {
             .text_color(cx.theme().muted_foreground)
             .refine_style(&self.style)
             .children(self.children.into_iter().map(addon_child))
+    }
+}
+
+/// An icon inherits the addon's color and a button is told that it is disabled,
+/// but [`InputGroupText`] sets its own color and cannot see the group's state.
+fn disabled_addon_child(mut child: AnyElement) -> AnyElement {
+    if button_element::unwrapped_element(&mut child)
+        .downcast_mut::<ViewElement<InputGroupText>>()
+        .is_some()
+    {
+        div()
+            .opacity(DISABLED_OPACITY)
+            .child(child)
+            .into_any_element()
+    } else {
+        addon_child(child)
     }
 }
 

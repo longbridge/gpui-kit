@@ -4,11 +4,11 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Background, Bounds, ClickEvent, Context, Edges,
-    Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, ParentElement, Pixels, Position, Rems, Render, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Style, StyleRefinement, Styled, Window, canvas,
-    div, point, prelude::FluentBuilder as _, px, rems,
+    Anchor, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow, ClickEvent, Context,
+    Edges, Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Position, Rems, Render,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Style,
+    StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, spring};
 use rust_i18n::t;
@@ -23,7 +23,8 @@ use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuIt
 use crate::scroll::ScrollableMask;
 use crate::{
     ActiveTheme, ElementExt, Icon, InteractiveElementExt as _, Selectable, Sizable, Size,
-    StyledExt, h_flex, styled::raised_shadow,
+    StyledExt, h_flex,
+    styled::{DISABLED_OPACITY, raised_shadow},
 };
 
 struct TabIndicatorBounds {
@@ -520,6 +521,10 @@ impl TabBar {
             cx,
         );
 
+        let disabled = self
+            .children
+            .get(selected_ix)
+            .is_some_and(|tab| tab.disabled);
         let variant = self.variant;
         let size = self.size;
         let inner_height = variant.inner_height(size);
@@ -530,6 +535,9 @@ impl TabBar {
             .top_0()
             .bottom_0()
             .w(width)
+            .when(disabled && variant != TabVariant::Segmented, |this| {
+                this.opacity(DISABLED_OPACITY)
+            })
             .map(|el| match variant {
                 TabVariant::Segmented => el.flex().items_center().child(
                     div()
@@ -538,7 +546,21 @@ impl TabBar {
                         .bg(cx.theme().tokens.background)
                         .rounded(inner_radius)
                         .refine_style(corners)
-                        .shadow(raised_shadow()),
+                        .shadow(raised_shadow())
+                        // Composited over the bar, as a translucent fill would
+                        // let the shadow show through.
+                        .when(disabled, |this| {
+                            let fill = cx.theme().background.opacity(DISABLED_OPACITY);
+                            this.bg(cx.theme().tab_bar_segmented.blend(fill)).shadow(
+                                raised_shadow()
+                                    .into_iter()
+                                    .map(|shadow| BoxShadow {
+                                        color: shadow.color.opacity(DISABLED_OPACITY),
+                                        ..shadow
+                                    })
+                                    .collect(),
+                            )
+                        }),
                 ),
                 TabVariant::Pill => el.flex().items_center().child(
                     div()

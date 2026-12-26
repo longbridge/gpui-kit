@@ -2,13 +2,17 @@ use std::{rc::Rc, time::Duration};
 
 use crate::{
     ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, Theme,
-    icon::IconNamed, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip, v_flex,
+    icon::IconNamed,
+    styled::{DISABLED_OPACITY, disabled_on_fill, is_focus_visible},
+    text::Text,
+    tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative, rems, svg,
+    AnyElement, App, Background, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems, svg,
 };
 use gpui_base::{CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring};
 
@@ -234,7 +238,7 @@ pub(crate) fn checkbox_check_icon(
         cx,
     );
     let color = if disabled {
-        cx.theme().primary_foreground.opacity(0.5)
+        disabled_on_fill(cx.theme().primary_foreground, cx)
     } else {
         cx.theme().primary_foreground
     };
@@ -301,24 +305,18 @@ impl RenderOnce for Checkbox {
 
         let unchecked_border = unchecked_border_color(cx.theme());
         let checked_color = cx.theme().primary;
-        let disabled_indicator_color = if filled {
-            checked_color.opacity(0.5)
+        let (disabled_border, disabled_bg): (_, Background) = if filled {
+            (cx.theme().transparent, cx.theme().tokens.primary.into())
         } else {
-            unchecked_border.opacity(0.5)
+            (
+                unchecked_border.opacity(DISABLED_OPACITY),
+                cx.theme().input_background().into(),
+            )
         };
         let radius = cx.theme().radius.min(px(4.));
-        let disabled_text_color = cx.theme().muted_foreground;
-        let instance_style = self.style.clone();
         base.role(self.role)
             .state(state)
             .disabled(self.disabled)
-            .styles(|styles| {
-                styles.disabled(|style| {
-                    style
-                        .text_color(disabled_text_color)
-                        .refine_style(&instance_style)
-                })
-            })
             .tab_stop(self.tab_stop)
             .tab_index(self.tab_index)
             .track_focus(&focus_handle)
@@ -376,8 +374,8 @@ impl RenderOnce for Checkbox {
                             })
                             .disabled(|style| {
                                 style
-                                    .border_color(disabled_indicator_color)
-                                    .when(filled, |style| style.bg(disabled_indicator_color))
+                                    .border_color(disabled_border)
+                                    .bg(disabled_bg.opacity(DISABLED_OPACITY))
                             })
                     })
                     .child(checkbox_check_icon(
@@ -400,15 +398,13 @@ impl RenderOnce for Checkbox {
                         .overflow_hidden()
                         .line_height(relative(1.25))
                         .gap_1()
+                        .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                         .map(|this| {
                             if let Some(label) = self.label {
                                 this.child(
                                     div()
                                         .size_full()
                                         .text_color(cx.theme().foreground)
-                                        .when(self.disabled, |this| {
-                                            this.text_color(cx.theme().muted_foreground)
-                                        })
                                         .child(label),
                                 )
                             } else {
