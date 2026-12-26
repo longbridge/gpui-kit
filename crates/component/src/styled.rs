@@ -637,10 +637,11 @@ mod tests {
             build,
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.painted_quads()
-        })
+        // Tests have no frame loop, so deliver the frame a control asked for, as a
+        // tab bar does once it has measured its tabs.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.painted_quads())
     }
 
     fn colors(quads: &[Quad]) -> Vec<(Background, Hsla)> {
