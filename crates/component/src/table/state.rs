@@ -1136,9 +1136,11 @@ where
     /// Copies the selected cells, unless text in the window is selected or the
     /// delegate gives no text for them.
     pub(super) fn action_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        let text = (self.cell_selectable && !gpui_base::TextSelection::has_selection(window, cx))
-            .then(|| self.selected_cells_text(cx))
-            .flatten();
+        let text = (self.cell_selectable
+            && self.focus_handle.is_focused(window)
+            && !gpui_base::TextSelection::has_selection(window, cx))
+        .then(|| self.selected_cells_text(cx))
+        .flatten();
         match text {
             Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             None => cx.propagate(),
@@ -7232,6 +7234,7 @@ mod tests {
             has_fixed_cols: bool,
             has_draggable_content: bool,
             has_selectable_text: bool,
+            input: Option<Entity<crate::input::InputState>>,
         }
 
         struct DraggedContent;
@@ -7262,14 +7265,18 @@ mod tests {
             }
             fn render_td(
                 &mut self,
-                _: usize,
-                _: usize,
+                row_ix: usize,
+                col_ix: usize,
                 _: &mut Window,
                 _: &mut Context<TableState<Self>>,
             ) -> impl IntoElement {
                 div()
                     .id("content")
                     .size_full()
+                    .when_some(
+                        self.input.as_ref().filter(|_| (row_ix, col_ix) == (1, 2)),
+                        |cell, input| cell.child(crate::input::Input::new(input)),
+                    )
                     .when(self.has_draggable_content, |this| {
                         this.on_drag((), |_, _, _, cx| cx.new(|_| DraggedContent))
                     })
@@ -7338,6 +7345,7 @@ mod tests {
                         has_fixed_cols: false,
                         has_draggable_content: false,
                         has_selectable_text: false,
+                        input: None,
                     };
                     configure(TableState::new(delegate, window, cx)).cell_selectable(true)
                 });
@@ -7951,6 +7959,25 @@ mod tests {
                 table.cell_selectable = false;
                 table.set_selected_cell(2, 2, cx);
             });
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            cx.dispatch_action(Copy);
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("before"));
+        }
+
+        #[gpui::test]
+        fn copy_in_a_cell_input_leaves_the_table_selection_alone(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let input =
+                cx.update(|window, cx| cx.new(|cx| crate::input::InputState::new(window, cx)));
+            table.update(cx, |table, cx| {
+                table.delegate_mut().input = Some(input.clone());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+            cx.simulate_input("abc");
+            assert_eq!(input.read_with(cx, |input, _| input.value()), "abc");
             cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
             cx.dispatch_action(Copy);
             let text = cx.read_from_clipboard().and_then(|item| item.text());
