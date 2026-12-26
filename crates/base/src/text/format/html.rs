@@ -502,6 +502,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("br") => {
                 paragraph.push_break();
             }
+            local_name!("style") | local_name!("script") | local_name!("title") => {}
             local_name!("img") => {
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
@@ -845,7 +846,7 @@ fn parse_node(
                     span: None,
                 })
             }
-            local_name!("style") | local_name!("script") => None,
+            local_name!("style") | local_name!("script") | local_name!("title") => None,
             _ => {
                 if BLOCK_ELEMENTS.contains(&name.local.trim()) {
                     let mut children: Vec<BlockNode> = vec![];
@@ -1095,6 +1096,28 @@ mod tests {
             ),
             ("Steps<ol><li>Go</li></ol>", "Steps\n\n1. Go"),
             ("Before<blockquote>Quote</blockquote>", "Before\n\n> Quote"),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
+    }
+
+    /// The page title and the source of styles and scripts are not page text,
+    /// wherever they stand.
+    #[test]
+    fn test_title_styles_and_scripts_are_not_drawn() {
+        for (html, markdown) in [
+            (
+                "<html><head><title>Tab title</title></head><body><p>Hi</p></body></html>",
+                "Hi",
+            ),
+            ("<div><style>p { color: red }</style><p>Hi</p></div>", "Hi"),
+            ("<h1><style>h1 { margin: 0 }</style>Hi</h1>", "# Hi"),
+            ("<p>Hi<span><script>track()</script></span></p>", "Hi"),
+            (
+                "<table><tr><td><style>td { margin: 0 }</style>Hi</td></tr></table>",
+                "| Hi |\n| :-- |",
+            ),
         ] {
             let document = super::parse(html, &mut NodeContext::default()).unwrap();
             assert_eq!(document.to_markdown(), markdown, "{html}");
