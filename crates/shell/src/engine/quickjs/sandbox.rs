@@ -668,13 +668,13 @@ fn granted_env<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
 // Resource limits
 // ---------------------------------------------------------------------------
 
-// There is deliberately no heap ceiling. A GPUI application written in Rust
+// By default there is no heap ceiling. A GPUI application written in Rust
 // never budgets its memory: the operating system does, and an application that
 // needs a large data set simply has it. A ceiling here turned exactly that
 // case — a file tree of a few hundred thousand entries — into a broken
 // application that only a restart could recover, long before the machine was
 // short of anything. A host that embeds untrusted plugins and wants a bound can
-// set one on its own runtime; the report below explains it when it is hit.
+// use ShellRuntime::new_isolated_with_heap_limit for a separate runtime.
 
 /// A heap that has reached this share of its ceiling is the likely reason a
 /// value that is not an error was thrown.
@@ -1220,7 +1220,7 @@ mod tests {
 
     /// A heap that runs out is reported as running out, including when QuickJS
     /// could not even allocate the error and threw `null` in its place. The
-    /// shell sets no ceiling; this is the one an embedding host would set.
+    /// shell has no default ceiling. An embedding host can opt into one.
     #[test]
     fn running_out_of_memory_is_explained_with_the_limit() {
         let runtime = JsRuntime::new().unwrap();

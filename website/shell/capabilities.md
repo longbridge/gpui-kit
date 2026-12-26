@@ -177,7 +177,7 @@ Three of these behave in a way worth stating, each for the same reason:
 
 A **denial still throws at the call site** rather than rejecting. The capability check costs nothing and stays on the calling thread, and a rejected promise nobody awaited is a denial nobody sees.
 
-`readFile` refuses a file over 64 MiB, naming it and the limit. The alternative to a ceiling is a string that has to fit in the JavaScript heap — which is itself capped — so the failure without one is an out-of-memory inside the VM rather than a sentence you can act on.
+`readFile` refuses a file over 64 MiB, naming it and the limit. This bounds the input before the runtime allocates a JavaScript string.
 
 `writeFile` accepts at most 8 MiB per call. `readdir` stops at 10,000 entries or 1 MiB of UTF-8 name bytes, whichever comes first, so an adversarial directory cannot turn one promise into unbounded allocation.
 
@@ -387,6 +387,8 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 **No dynamic code.** `globalThis.eval` is deleted outright — a `ReferenceError` cannot be mistaken for a working `eval` by feature detection, which a throwing stub could be. All four function compilers are replaced: `Function`, and the constructors reachable through `(async function(){}).constructor`, `(function*(){}).constructor` and the async-generator equivalent. `Function` is _replaced_ rather than deleted, keeping the real `Function.prototype`, so `x instanceof Function` and `.call` / `.apply` / `.bind` keep working and only construction throws.
 
+**Runtime isolation.** Plugins in a runtime share a JavaScript context and a heap. A heap limit covers future QuickJS allocations across the whole runtime. Allow room for both application generations during reload. Use separate processes when plugins need independent memory budgets for native code or must be isolated from each other.
+
 **Frozen built-in prototypes.** `Object`, `Array`, `Function`, `String` and `Number` prototypes are frozen. One VM will host several plugins, which makes those prototypes shared mutable state: one plugin adding an enumerable property to `Object.prototype` changes `for...in` for every other plugin and for the runtime's own prelude. The cost is real — a library that patches `Array.prototype` stops working, at import time — so a host that knowingly runs one can turn the freeze off and keep every other part of the sandbox.
 
 **Module resolution is confined to the application root.** `import "./ui.js"` resolves relative to the importing file; anything that resolves outside the application directory is refused. Dynamic `import()` stays callable on purpose — it is how lazy loading will work — and is confined by the same resolver.
@@ -395,7 +397,7 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 | Limit                                                         | Value                                                                                                                                 |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Heap                                                          | 256 MiB — a leak becomes a catchable JavaScript exception, not an OOM kill                                                            |
+| Heap                                                          | No default limit. Hosts can set a shared byte limit with `ShellRuntime::new_isolated_with_heap_limit`.                                                            |
 | Interpreter stack                                             | 1 MiB — deep script recursion becomes a `RangeError`, not a native stack overflow                                                     |
 | Element nesting                                               | 64 levels — the call that would nest deeper throws, so a deep tree cannot overflow the native stack when drawn                        |
 | View nesting                                                  | 65 levels across Views mounted inside one another — a mount past it, or a View mounted inside itself, draws nothing and logs an error |

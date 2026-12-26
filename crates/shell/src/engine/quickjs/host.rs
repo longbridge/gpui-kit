@@ -579,10 +579,8 @@ impl<'js> FromJs<'js> for MakeDirectory {
 
 /// The ceiling on one `readFile`.
 ///
-/// A script that asks for a file this large has almost certainly asked for the
-/// wrong one, and the alternative to a limit is a string that has to fit in the
-/// JavaScript heap — which is itself capped, so the failure without this is an
-/// out-of-memory in the VM rather than a sentence naming the file.
+/// Reject oversized inputs before allocating a JavaScript string. This
+/// applies even when the host has set no limit on the JavaScript heap.
 const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_READDIR_ENTRIES: usize = 10_000;
