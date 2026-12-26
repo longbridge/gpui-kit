@@ -840,6 +840,84 @@ fn summed_and_shaped_paths_agree_on_tabs_after_text_that_ends_on_a_stop(cx: &mut
     });
 }
 
+/// Edits on both sides of the breaks of a long line, in the platform's own fonts. The summed path
+/// compares such a line with the shaper in pieces, and must still break it as the shaped path does.
+#[cfg(target_os = "linux")]
+#[test]
+fn edits_in_a_long_line_break_it_like_the_shaped_path() {
+    const CJK_FONT: &str = "Noto Sans Mono CJK JP";
+    let platform = gpui_platform::current_platform(true);
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        platform.text_system(),
+    );
+    let line = "{\"id\":17,\"name\":\"売上\"},中文字符混合，ＡＢＣ\tかな「括弧」é → ".repeat(24);
+    cx.update(|cx| {
+        let installed = cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|name| name == CJK_FONT);
+        for (family, font_size) in [("DejaVu Sans Mono", 14.), (CJK_FONT, 17.5)] {
+            let mut text = Rope::from(line.as_str());
+            let mut build = |fast: bool| {
+                let mut wrapper = TextWrapper::new(font(family), px(font_size), Some(px(400.37)));
+                wrapper.set_fast_non_ascii(fast);
+                wrapper.update(&text, &(0..0), &text, cx);
+                wrapper
+            };
+            let mut fast = build(true);
+            let mut shaped = build(false);
+            assert_eq!(rows(&fast), rows(&shaped), "{family}");
+            // Equal rows say little when the line took the shaped path both times. This font has
+            // every character of the line, so there the sums must have been used.
+            if family == CJK_FONT && installed {
+                let (passed, failed) = fast.char_widths.checked_pieces();
+                assert!(
+                    passed > 4 && failed == 0,
+                    "{passed} passed, {failed} failed"
+                );
+            }
+            for (ix, new) in ["x", "売", "\t", "e\u{301}", "👨‍👩‍👧", "—", ""]
+                .into_iter()
+                .enumerate()
+            {
+                let breaks = &rows(&shaped)[0].2;
+                let at = breaks[(ix + 1) * breaks.len() / 8].end;
+                let source = text.to_string();
+                let before = source[..at].char_indices().last().unwrap().0;
+                let after = at + source[at..].chars().next().unwrap().len_utf8();
+                // Insert before, at and after the break, or delete the characters around it.
+                let ranges = if new.is_empty() {
+                    [before..at, at..after, before..after]
+                } else {
+                    [before..before, at..at, after..after]
+                };
+                for range in ranges {
+                    let mut edited = text.clone();
+                    edited.replace(range.clone(), new);
+                    let back = Rope::from(&source[range.clone()]);
+                    let changed = range.start..range.start + new.len();
+                    for wrapper in [&mut fast, &mut shaped] {
+                        wrapper.update(&edited, &range, &Rope::from(new), cx);
+                    }
+                    assert_eq!(
+                        rows(&fast),
+                        rows(&shaped),
+                        "{family}: {new:?} for {range:?}"
+                    );
+                    for wrapper in [&mut fast, &mut shaped] {
+                        wrapper.update(&text, &changed, &back, cx);
+                    }
+                    assert_eq!(rows(&fast), rows(&shaped), "{family}: undo {new:?}");
+                }
+                text = Rope::from(source);
+            }
+        }
+    });
+}
+
 /// Soft wrap turned on before the first layout wraps the text the input has then. Text replaced
 /// before that layout must not keep those rows: the first layout of a shorter text used to replace
 /// only as many rows as it has lines, leaving the rest, and reading them panicked.

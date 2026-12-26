@@ -413,6 +413,200 @@ fn a_failed_comparison_keeps_every_line_of_ascii_and_tabs_on_the_shaped_path() {
     );
 }
 
+/// JSON on one line, as programs write it, with a wide character in each entry.
+fn json_line(bytes: usize) -> String {
+    let mut line = String::new();
+    for id in 0.. {
+        if line.len() >= bytes {
+            break;
+        }
+        line.push_str(&format!("{{\"id\":{id},\"name\":\"中文\"}},"));
+    }
+    line
+}
+
+/// Width of `text` with the advances of each word added in `f32`, then the words, as cosmic-text
+/// does on Linux. The rounding of each addition adds up over a long text.
+fn drifting(text: &str) -> Pixels {
+    let mut x = 0_f32;
+    for word in text.split_inclusive([' ', '\t']) {
+        x += word
+            .trim_end_matches('\t')
+            .chars()
+            .map(advance_in_f32)
+            .sum::<f32>();
+        if word.ends_with('\t') {
+            x = next_tab_stop(f64::from(x), DRIFTING_TAB_STOP) as f32;
+        }
+    }
+    px(x)
+}
+
+const DRIFTING_TAB_STOP: f64 = 4.0 * 8.4;
+
+fn advance_in_f32(c: char) -> f32 {
+    if c >= '\u{3000}' { 14.0 } else { 8.4 }
+}
+
+fn drifting_monospace() -> MonospaceWidths {
+    MonospaceWidths::detect(|text| starts_from(drifting, text), drifting).unwrap()
+}
+
+#[test]
+fn pieces_cover_a_line_and_share_one_character() {
+    let mut rng = Lcg(11);
+    let mut lines: Vec<String> = (0..60).map(|i| random_line(&mut rng, i * 50)).collect();
+    // The hash of the last characters is the same everywhere in a text that repeats one.
+    lines.extend([' ', 'a', '0', 'é', '中', 'あ'].map(|c| c.to_string().repeat(5000)));
+    for line in &lines {
+        let pieces: Vec<_> = pieces(line).collect();
+        assert_eq!(pieces.first().map_or(0, |piece| piece.start), 0);
+        assert_eq!(pieces.last().map_or(0, |piece| piece.end), line.len());
+        for (ix, piece) in pieces.iter().enumerate() {
+            let text = &line[piece.clone()];
+            assert!(text.len() <= MAX_PIECE_BYTES + 3, "{}", text.len());
+            if let Some(next) = pieces.get(ix + 1) {
+                assert_eq!(line[next.start..piece.end].chars().count(), 1);
+                assert!(text.len() >= MIN_PIECE_BYTES);
+            }
+        }
+        if line.len() <= MAX_PIECE_BYTES {
+            assert!(pieces.len() <= 1, "a line of normal length is one piece");
+        }
+    }
+}
+
+#[test]
+fn a_long_line_passes_although_the_shaper_drifts_over_its_length() {
+    let monospace = drifting_monospace();
+    let line = json_line(100_000);
+    let tab_stop = px(DRIFTING_TAB_STOP as f32);
+    let mut chars = CharWidths::default();
+    let mut starts = |text: &str| starts_from(drifting, text);
+    let widths = chars
+        .line_widths(&line, &monospace, tab_stop, &mut drifting, &mut starts)
+        .expect("a long line should not be shaped prefix by prefix");
+    let exact: f64 = line.chars().map(|c| f64::from(advance_in_f32(c))).sum();
+    assert_eq!(widths.width(0..line.len()), px(exact as f32));
+    let drift = f32::from(drifting(&line) - px(exact as f32)).abs();
+    assert!(
+        drift > 2.0 * exact as f32 * LINE_TOLERANCE_RATIO,
+        "the line drifts by only {drift}px, so it would pass as a whole"
+    );
+}
+
+#[test]
+fn a_long_first_line_of_ascii_and_tabs_keeps_later_ones_off_the_shaped_path() {
+    let monospace = drifting_monospace();
+    let tab_stop = px(DRIFTING_TAB_STOP as f32);
+    let mut chars = CharWidths::default();
+    let mut starts = |text: &str| starts_from(drifting, text);
+    let long = format!("\t{}", "0123456789".repeat(6000));
+    for line in [long.as_str(), "\tshort"] {
+        assert!(
+            chars
+                .line_widths(line, &monospace, tab_stop, &mut drifting, &mut starts)
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn an_edit_in_a_long_line_shapes_only_the_text_around_it() {
+    let monospace = monospace();
+    let mut lines = vec![json_line(200_000), "中文字符".repeat(15_000)];
+    lines.push(random_line(&mut Lcg(3), 60_000));
+    for mut line in lines {
+        let mut chars = CharWidths::default();
+        let shaped_bytes = Cell::new(0);
+        let mut counted = |text: &str| {
+            shaped_bytes.set(shaped_bytes.get() + text.len());
+            shaper(text)
+        };
+        let mut widths = |line: &str| {
+            shaped_bytes.set(0);
+            let widths =
+                chars.line_widths(line, &monospace, px(TAB_STOP), &mut counted, &mut starts);
+            assert!(widths.is_some());
+            shaped_bytes.get()
+        };
+        widths(&line);
+        assert_eq!(widths(&line), 0, "an unchanged line is not shaped again");
+        for part in [0, 1, 2, 3, 4] {
+            let mut at = line.len() * part / 4;
+            while !line.is_char_boundary(at) {
+                at -= 1;
+            }
+            line.insert(at, 'x');
+            let inserted = widths(&line);
+            assert!(inserted > 0, "the changed text is compared");
+            assert!(inserted <= 2000, "{inserted} bytes");
+            line.remove(at);
+            assert_eq!(widths(&line), 0, "the text before the edit is known");
+        }
+    }
+}
+
+#[test]
+fn a_pair_that_changes_width_is_found_anywhere_in_a_long_line() {
+    let monospace = monospace();
+    let mut kerned = |text: &str| shaper(text) - px(text.matches("中文").count() as f32 * 0.5);
+    let filler = json_line(1000).replace("中文", "名");
+    for at in (0..filler.len()).filter(|&at| filler.is_char_boundary(at)) {
+        let line = [&filler[..at], "中文", &filler[at..]].concat();
+        let mut chars = CharWidths::default();
+        let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut kerned, &mut starts);
+        assert!(widths.is_none(), "the pair at byte {at} was not noticed");
+    }
+}
+
+/// A tab ends at the next stop, so it can take up a difference in the text before it. A piece
+/// starts its tab stops anew, and then hides a difference that shows in the line as a whole.
+#[test]
+fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
+    let monospace = monospace();
+    // The pair is narrower, and the tabs after it are expanded from where the text then ends.
+    let kerned = |text: &str| {
+        let mut x = 0.0;
+        for (ix, run) in text.split('\t').enumerate() {
+            if ix > 0 {
+                x = next_tab_stop(x, f64::from(TAB_STOP));
+            }
+            x += reference(run, f64::from(TAB_STOP)) - run.matches("éü").count() as f64 * 0.5;
+        }
+        px(x as f32)
+    };
+    let rejected = |line: &str| {
+        let mut chars = CharWidths::default();
+        chars
+            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
+            .is_none()
+    };
+    let start = "a".repeat(254);
+    assert!(rejected(&format!("{start}éaéüaa\t")));
+    // Also when each piece was a line of its own before, which is only compared as a whole.
+    let line = format!("{start}éaéüaa\t");
+    let mut chars = CharWidths::default();
+    let mut passes = |line: &str| {
+        chars
+            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
+            .is_some()
+    };
+    assert!(pieces(&line).all(|piece| passes(&line[piece])));
+    assert!(!passes(&line));
+    for before in 0..8 {
+        for after in 0..8 {
+            let (before, after) = ("a".repeat(before), "a".repeat(after));
+            for tabs in ["\t", "\t\t", "\tb\té\t"] {
+                let pair = format!("{start}é{before}éü{after}{tabs}{start}");
+                assert!(rejected(&pair), "{pair:?}");
+                // The same text without the pair, as before the edit that joins it.
+                assert!(!rejected(&pair.replace("éü", "éaü")), "{pair:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn lines_for_the_shaped_path_return_none() {
     let monospace = monospace();

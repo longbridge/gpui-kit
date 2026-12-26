@@ -4,8 +4,9 @@
 //! line made only of characters that never combine with a neighbor can be measured without
 //! shaping every prefix of it. New characters are shaped once, many to a shaping call, and each
 //! distinct line is compared with the shaper once, so a wrong sum is caught before a break could
-//! move. Lines of printable ASCII and tabs share one such comparison, because their widths come
-//! from the checked monospace table.
+//! move. A long line is compared in pieces, so an edit shapes only the pieces it changes. Lines
+//! of printable ASCII and tabs share one such comparison, because their widths come from the
+//! checked monospace table.
 
 use std::{
     collections::HashMap,
@@ -24,8 +25,20 @@ mod tests;
 /// Capacity, in entries, above which a wrap pass releases the line buffers.
 const MAX_RETAINED_ENTRIES: usize = 64 * 1024;
 
-/// Checked lines remembered before the record is cleared.
-const MAX_CHECKED_LINES: usize = 1 << 20;
+/// Checked pieces remembered before the record is cleared.
+const MAX_CHECKED_PIECES: usize = 1 << 20;
+
+/// Longest piece of a line, in bytes, that is compared with the shaper at once. A line up to this
+/// long is one piece. The shaper's rounding grows with the number of characters: with the fonts
+/// tried on Linux, a piece of this length stayed within `LINE_TOLERANCE_RATIO` and a line of some
+/// ten thousand characters did not.
+const MAX_PIECE_BYTES: usize = 256;
+
+/// Shortest piece of a long line, in bytes, except the last, so that no text makes very many.
+const MIN_PIECE_BYTES: usize = 64;
+
+/// Past `MIN_PIECE_BYTES`, a piece ends after one character in about this many. A power of two.
+const PIECE_CHARS: u64 = 128;
 
 /// How far a character's eight-fold run may differ from eight times its single advance, in pixels.
 const ADVANCE_TOLERANCE: f64 = 0.01;
@@ -42,19 +55,18 @@ const LINE_TOLERANCE: f32 = 0.01;
 
 /// Share of a line's width that the check also allows, for long lines. The shaper adds glyph
 /// positions in `f32`, whose rounding grows with the width: at about 1000 px it passes
-/// `LINE_TOLERANCE`. This share keeps the allowance near a few `f32` steps at any width, so it
-/// absorbs that rounding and stays far below one column for lines of normal length. Only a
-/// line tens of thousands of columns long allows several pixels.
+/// `LINE_TOLERANCE`. This share keeps the allowance near a few `f32` steps, so it absorbs that
+/// rounding in a piece of `MAX_PIECE_BYTES` and stays far below one column.
 const LINE_TOLERANCE_RATIO: f32 = 1e-5;
 
-/// Advances of single characters in one font, and the lines already checked against the shaper.
+/// Advances of single characters in one font, and the text already checked against the shaper.
 #[derive(Default)]
 pub(super) struct CharWidths {
     /// Advance of one printable ASCII character, set from the monospace table.
     ascii: Option<f64>,
     /// Advance of each other eligible character. `None` marks a character that failed the check.
     others: HashMap<char, Option<f64>>,
-    checks: LineChecks,
+    checks: PieceChecks,
     /// Result of the one check that covers every line of printable ASCII and tabs. `None` until
     /// the first such line.
     ascii_tabs_check: Option<bool>,
@@ -272,40 +284,81 @@ impl CharWidths {
         if let Some(passed) = self.ascii_tabs_check {
             return passed;
         }
-        let passed = self.matches_shaper(line, tab_stop, shaped);
+        let passed = pieces(line).all(|piece| self.piece_matches(line, piece, tab_stop, shaped));
         self.ascii_tabs_check = Some(passed);
         passed
     }
 
-    /// Whether the summed width of `line` matches its shaped width, shaping it once per distinct
-    /// text. The result does not depend on the wrap width.
+    /// Whether the summed widths of the pieces of `line` match their shaped widths, shaping each
+    /// distinct piece once. The result does not depend on the wrap width.
     fn passes_line_check(
         &mut self,
         line: &str,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        let mut hasher = DefaultHasher::new();
-        line.hash(&mut hasher);
-        let key = hasher.finish();
-        if !self.checks.needs_check(key) {
-            return self.checks.results[&key];
-        }
-        let passed = self.matches_shaper(line, tab_stop, shaped);
-        self.checks.record(key, passed);
-        passed
+        pieces(line).all(|piece| {
+            let mut hasher = DefaultHasher::new();
+            // A whole line and a piece with the same text are not compared the same way.
+            (&line[piece.clone()], piece.len() == line.len()).hash(&mut hasher);
+            let key = hasher.finish();
+            if let Some(passed) = self.checks.result(key) {
+                return passed;
+            }
+            let passed = self.piece_matches(line, piece, tab_stop, shaped);
+            self.checks.record(key, passed);
+            passed
+        })
     }
 
-    /// Whether the summed width of `line`, whose prefix sums are filled, equals its shaped width.
-    fn matches_shaper(
+    /// Whether the summed widths in `line[piece]` match the shaper.
+    ///
+    /// A tab ends at the next stop, so it can take up a difference in the text before it, and
+    /// whether it does depends on where that text starts. In a piece of a longer line, the text
+    /// between tabs is therefore compared on its own too. Printable ASCII there needs no
+    /// comparison, because its widths come from the checked monospace table.
+    fn piece_matches(
         &self,
         line: &str,
+        piece: Range<usize>,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        let summed = f32::from(self.view(tab_stop).width(0..line.len()));
-        let actual = f32::from(shaped(line));
+        if !self.matches_shaper(line, piece.clone(), tab_stop, shaped) {
+            return false;
+        }
+        let text = &line[piece.clone()];
+        if text.len() == line.len() || !text.contains('\t') {
+            return true;
+        }
+        let mut start = piece.start;
+        text.split('\t').all(|run| {
+            let range = start..start + run.len();
+            start = range.end + 1;
+            is_printable_ascii(run) || self.matches_shaper(line, range, tab_stop, shaped)
+        })
+    }
+
+    /// Whether the summed width of `line[range]` equals its shaped width. The prefix sums of
+    /// `line` are filled.
+    fn matches_shaper(
+        &self,
+        line: &str,
+        range: Range<usize>,
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+    ) -> bool {
+        let summed = f32::from(self.view(tab_stop).width(range.clone()));
+        let actual = f32::from(shaped(&line[range]));
         (summed - actual).abs() <= LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO)
+    }
+
+    /// How many pieces matched the shaper, and how many did not.
+    #[cfg(test)]
+    pub(super) fn checked_pieces(&self) -> (usize, usize) {
+        let results = self.checks.results.values();
+        let passed = results.filter(|&&passed| passed).count();
+        (passed, self.checks.results.len() - passed)
     }
 
     fn view(&self, tab_stop: Pixels) -> LineWidths<'_> {
@@ -351,20 +404,62 @@ impl LineWidths<'_> {
     }
 }
 
-/// Lines already compared with the shaper, keyed by a hash of their text.
+/// The byte ranges of `line` to compare with the shaper, which together cover it.
+///
+/// Most pieces end where the characters just before say so, wherever that is in the line, so in
+/// typical text the pieces are soon the same again behind an edit. A piece that reaches
+/// `MAX_PIECE_BYTES` ends by its length, so in a text where all do, an edit moves every later end.
+/// Each piece also holds the first character of the next one, so every pair of
+/// neighbors is shaped together in some piece.
+fn pieces(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start >= line.len() {
+            return None;
+        }
+        let end = piece_end(line, start);
+        let overlap = line[end..].chars().next().map_or(0, char::len_utf8);
+        let piece = start..end + overlap;
+        start = end;
+        Some(piece)
+    })
+}
+
+/// End of the piece of `line` that starts at `start`.
+fn piece_end(line: &str, start: usize) -> usize {
+    let rest = &line[start..];
+    if line.len() <= MAX_PIECE_BYTES {
+        return line.len();
+    }
+    // Shifting drops a character from the hash after 16 more, so the hash is of the last 16.
+    let mut hash = 0_u64;
+    for (offset, c) in rest.char_indices() {
+        let end = offset + c.len_utf8();
+        if end > MAX_PIECE_BYTES {
+            return start + offset;
+        }
+        hash = (hash << 4).wrapping_add(u64::from(c).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        if end >= MIN_PIECE_BYTES && hash >> (64 - PIECE_CHARS.ilog2()) == 0 {
+            return start + end;
+        }
+    }
+    line.len()
+}
+
+/// Pieces of lines already compared with the shaper, keyed by a hash of their text.
 #[derive(Default)]
-struct LineChecks {
+struct PieceChecks {
     results: HashMap<u64, bool>,
 }
 
-impl LineChecks {
-    /// Whether `line` must be compared with the shaper now. Always true for a line not seen before.
-    fn needs_check(&self, key: u64) -> bool {
-        !self.results.contains_key(&key)
+impl PieceChecks {
+    /// Result for the piece hashed to `key`, or `None` when it was not compared yet.
+    fn result(&self, key: u64) -> Option<bool> {
+        self.results.get(&key).copied()
     }
 
     fn record(&mut self, key: u64, passed: bool) {
-        if self.results.len() >= MAX_CHECKED_LINES {
+        if self.results.len() >= MAX_CHECKED_PIECES {
             self.results.clear();
         }
         self.results.insert(key, passed);
