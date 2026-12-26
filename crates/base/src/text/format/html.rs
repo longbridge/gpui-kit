@@ -607,47 +607,6 @@ fn parse_node(
                     Some(heading)
                 }
             }
-            local_name!("img") => {
-                // A browser draws nothing for an image without a source, so
-                // leave the paragraph around it as it is.
-                let Some(src) = attr_value(attrs, local_name!("src")) else {
-                    if cfg!(debug_assertions) {
-                        tracing::warn!("image node missing src attribute");
-                    }
-                    return None;
-                };
-
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-
-                let alt = attr_value(&attrs, local_name!("alt"));
-                let title = attr_value(&attrs, local_name!("title"));
-                let (width, height) = attr_width_height(&attrs);
-                let vertical_align = attr_vertical_align(&attrs);
-
-                let mut paragraph = HtmlParagraph::default();
-                paragraph.push_image(ImageNode {
-                    url: src.into(),
-                    title: title.map(Into::into),
-                    alt: alt.map(Into::into),
-                    width,
-                    height,
-                    vertical_align,
-                    ..Default::default()
-                });
-
-                if children.len() > 0 {
-                    children.push(BlockNode::Paragraph(paragraph.take()));
-                    Some(BlockNode::Root {
-                        children,
-                        align: None,
-                        indent: false,
-                        span: None,
-                    })
-                } else {
-                    Some(BlockNode::Paragraph(paragraph.take()))
-                }
-            }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
                 let start = ordered
@@ -678,7 +637,7 @@ fn parse_node(
                         children.push(child_node);
                         ends_with_break = false;
                     }
-                    if child_paragraph.content.text_len() > 0 {
+                    if !child_paragraph.content.is_empty() {
                         ends_with_break = child_paragraph.ends_with_break;
                         // If last child is paragraph, merge child
                         if let Some(last_child) = children.last_mut() {
@@ -1422,6 +1381,28 @@ mod tests {
         assert_eq!(paragraph_text("one<img alt=\"x\">two"), "onetwo");
         assert_eq!(paragraph_text("<img>two"), "two");
         assert_eq!(paragraph_text("one<img>"), "one");
+        assert_eq!(paragraph_text("one <img> two"), "one two");
+    }
+
+    #[test]
+    fn test_images_stay_in_their_line() {
+        for (html, markdown) in [
+            (
+                r#"<p><a href="x"><img src="a.png"></a> <img src="b.png"> text</p>"#,
+                "![](a.png) ![](b.png) text",
+            ),
+            (
+                r#"<blockquote>One <img src="a.png"> two</blockquote>"#,
+                "> One ![](a.png) two",
+            ),
+            (
+                r#"<ul><li><a href="x"><img src="a.png"></a></li></ul>"#,
+                "- ![](a.png)",
+            ),
+        ] {
+            let document = super::parse(html, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
     }
 
     #[test]
