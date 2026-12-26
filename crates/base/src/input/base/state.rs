@@ -191,6 +191,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-h", Backspace, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-d", Delete, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
@@ -240,7 +242,11 @@ pub(crate) fn init(cx: &mut App) {
             Some(CONTEXT),
         ),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-p", MoveUp, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-n", MoveDown, Some(CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
         KeyBinding::new("alt-up", SignatureHelpPrevious, Some(CONTEXT)),
         KeyBinding::new("alt-down", SignatureHelpNext, Some(CONTEXT)),
@@ -14813,6 +14819,10 @@ mod tests {
         assert_cursors(&mut cx, &view.input, "ab|c\nde");
         cx.simulate_keystrokes("ctrl-b");
         assert_cursors(&mut cx, &view.input, "a|bc\nde");
+        cx.simulate_keystrokes("ctrl-n");
+        assert_cursors(&mut cx, &view.input, "abc\nd|e");
+        cx.simulate_keystrokes("ctrl-p");
+        assert_cursors(&mut cx, &view.input, "a|bc\nde");
         cx.simulate_keystrokes("ctrl-h");
         assert_cursors(&mut cx, &view.input, "|bc\nde");
         cx.simulate_keystrokes("ctrl-f ctrl-k");
@@ -14824,6 +14834,8 @@ mod tests {
             .update(&mut cx, |state, cx| state.set_selected_range(0..2, cx));
         cx.simulate_keystrokes("ctrl-k");
         assert_cursors(&mut cx, &view.input, "|e");
+        cx.simulate_keystrokes("ctrl-d");
+        assert_cursors(&mut cx, &view.input, "|");
     }
 
     /// `on_mac` where Up and Down go on to the document edges, `elsewhere` where the caret stays put.
