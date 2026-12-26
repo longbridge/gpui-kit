@@ -1,4 +1,4 @@
-use std::{hash::Hash, ops::RangeInclusive, rc::Rc};
+use std::{cell::OnceCell, hash::Hash, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
     AnyElement, App, Background, Bounds, Corners, ElementId, Hsla, IntoElement, LinearColorStop,
@@ -8,6 +8,7 @@ use gpui_component_macros::IntoPlot;
 
 use crate::{
     ActiveTheme,
+    badge::readable_color_on,
     plot::{
         AxisLabelPlacement, AxisLabelSide, AxisText, Grid, Plot, PlotAppear, PlotAxis, PlotLabel,
         label::{TEXT_GAP, TEXT_HEIGHT, TEXT_SIZE, Text, measure_text_width},
@@ -19,11 +20,72 @@ use crate::{
 
 use super::{
     AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP,
-    build_band_labels, caller_id, format_tick, labeled_items, value_axis_gap,
+    build_band_labels, caller_id, format_tick, labeled_items, series_color, value_axis_gap,
 };
 
 /// How much the bars away from the hovered one fade, as a share of their opacity.
 const HOVER_DIM: f32 = 0.45;
+
+/// The gap between the bars of a group, as a share of a bar's width.
+const GROUP_GAP: f32 = 0.1;
+
+type BarFill<T> = Rc<dyn Fn(&T, Bounds<f32>, Bounds<f32>, BarAlignment) -> Background>;
+type BarGradient<T> =
+    Rc<dyn Fn(&T, RangeInclusive<f32>, &dyn Fn(f32) -> f32) -> [LinearColorStop; 2]>;
+
+/// The bars of one `value`, one per datum.
+struct BarSeries<T, V> {
+    value: Option<Rc<dyn Fn(&T) -> V>>,
+    fill: Option<BarFill<T>>,
+    fill_gradient: Option<BarGradient<T>>,
+    label: Option<Rc<dyn Fn(&T) -> SharedString>>,
+    label_color: Option<Rc<dyn Fn(&T) -> Hsla>>,
+    name: Option<SharedString>,
+}
+
+impl<T, V> Default for BarSeries<T, V> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            fill: None,
+            fill_gradient: None,
+            label: None,
+            label_color: None,
+            name: None,
+        }
+    }
+}
+
+/// One bar as it is laid out, in pixels relative to the chart.
+struct BarRect<'a, T> {
+    datum: &'a T,
+    series: usize,
+    /// The values the bar runs between: zero and its own, or its part of a stack.
+    values: (f32, f32),
+    cross: f32,
+    width: f32,
+    base: f32,
+    end: f32,
+    corner_radii: Corners<Pixels>,
+}
+
+impl<T> BarRect<'_, T> {
+    /// The painted rectangle, the one `fill` receives.
+    fn frame(&self, alignment: BarAlignment) -> Bounds<f32> {
+        let (lo, length) = (self.base.min(self.end), (self.end - self.base).abs());
+        if alignment.is_horizontal() {
+            Bounds {
+                origin: Point::new(lo, self.cross),
+                size: Size::new(length, self.width),
+            }
+        } else {
+            Bounds {
+                origin: Point::new(self.cross, lo),
+                size: Size::new(self.width, length),
+            }
+        }
+    }
+}
 
 /// The hover a bar chart paints, sampled once per frame in [`Plot::hover`].
 #[derive(Clone, Copy)]
@@ -43,14 +105,10 @@ where
 {
     data: Vec<T>,
     band: Option<Rc<dyn Fn(&T) -> B>>,
-    value: Option<Rc<dyn Fn(&T) -> V>>,
-    fill: Option<Rc<dyn Fn(&T, Bounds<f32>, Bounds<f32>, BarAlignment) -> Background>>,
-    #[allow(clippy::type_complexity)]
-    fill_gradient:
-        Option<Rc<dyn Fn(&T, RangeInclusive<f32>, &dyn Fn(f32) -> f32) -> [LinearColorStop; 2]>>,
+    /// Never empty: the last one takes the settings that follow its `value`.
+    series: Vec<BarSeries<T, V>>,
+    stacked: bool,
     tick_margin: usize,
-    label: Option<Rc<dyn Fn(&T) -> SharedString>>,
-    label_color: Option<Rc<dyn Fn(&T) -> Hsla>>,
     label_axis: bool,
     value_axis: bool,
     value_axis_label_placement: AxisLabelPlacement,
@@ -70,11 +128,13 @@ where
     accessibility_label: Option<SharedString>,
     interactive: bool,
     appear: ChartAppear,
-    name: Option<SharedString>,
     tooltip_content: TooltipContent<T>,
     /// The label gaps of horizontal bars, measured in `prepaint` for the frame,
     /// so `tooltip_state` (which has no window) can keep the hover off the labels.
     horizontal_gaps: (f32, f32),
+    /// What [`Self::data_extent`] found. It walks all of the data, and a frame
+    /// asks for it several times.
+    extent: OnceCell<(f32, f32)>,
     /// The value-axis gutter of vertical bars, measured in `prepaint`; see
     /// [`value_axis_gap`].
     value_label_gap: f32,
@@ -94,12 +154,9 @@ where
         Self {
             data: data.into_iter().collect(),
             band: None,
-            value: None,
-            fill: None,
-            fill_gradient: None,
+            series: vec![BarSeries::default()],
+            stacked: false,
             tick_margin: 1,
-            label: None,
-            label_color: None,
             label_axis: true,
             value_axis: false,
             value_axis_label_placement: AxisLabelPlacement::default(),
@@ -119,9 +176,9 @@ where
             accessibility_label: None,
             interactive: true,
             appear: ChartAppear::default(),
-            name: None,
             tooltip_content: TooltipContent::default(),
             horizontal_gaps: (0., 0.),
+            extent: OnceCell::new(),
             value_label_gap: VALUE_AXIS_GAP,
             hover: None,
         }
@@ -182,9 +239,12 @@ where
         self
     }
 
-    /// Set the series name shown in the hover tooltip row (e.g. "Desktop").
+    /// Set the name of the most recently added series, shown in its tooltip row.
+    ///
+    /// Call after the matching [`value`](Self::value)
+    /// (e.g. `.value(..).fill(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
+        self.last_series().name = Some(name.into());
         self
     }
 
@@ -194,15 +254,16 @@ where
         self
     }
 
-    /// Set the text of the tooltip row's value; the raw number by default.
+    /// Set the text of a tooltip row's value; the raw number by default.
     ///
-    /// The closure receives the datum and the value the row reads.
+    /// The closure receives the datum and the value the row reads, for the row
+    /// of every series.
     pub fn tooltip_value(mut self, value: impl Fn(&T, f64) -> SharedString + 'static) -> Self {
         self.tooltip_content.set_value(move |d, _, v| value(d, v));
         self
     }
 
-    /// Color the tooltip row's value, such as green or red by its sign; the
+    /// Color a tooltip row's value, such as green or red by its sign; the
     /// tooltip's text color by default.
     ///
     /// The closure receives the same arguments as
@@ -239,13 +300,40 @@ where
         self
     }
 
-    /// Map each datum to its numeric value along the value axis.
+    /// Add a series: a bar per datum, as long as its numeric value along the
+    /// value axis.
+    ///
+    /// Call again for more series, such as `.value(..).name("Desktop")` and then
+    /// `.value(..).name("Mobile")`. Their bars stand side by side in each band,
+    /// or on top of each other with [`stacked`](Self::stacked).
     pub fn value(mut self, value: impl Fn(&T) -> V + 'static) -> Self {
-        self.value = Some(Rc::new(value));
+        if self.last_series().value.is_some() {
+            self.series.push(BarSeries::default());
+        }
+        self.last_series().value = Some(Rc::new(value));
         self
     }
 
-    /// Set a per-datum verbatim fill.
+    /// Stack the bars of several series on top of each other, instead of
+    /// standing them side by side.
+    ///
+    /// Negative values stack on the other side of zero.
+    /// [`corner_radii`](Self::corner_radii) rounds the ends of the whole stack,
+    /// and [`min_length`](Self::min_length) does not apply.
+    ///
+    /// Default is false.
+    pub fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
+        self
+    }
+
+    fn last_series(&mut self) -> &mut BarSeries<T, V> {
+        self.series.last_mut().expect("never empty")
+    }
+
+    /// Set a per-datum verbatim fill for the most recently added series.
+    ///
+    /// Defaults to the theme chart colors, cycled per series.
     ///
     /// The closure receives:
     ///
@@ -271,14 +359,16 @@ where
     where
         Bg: Into<Background> + 'static,
     {
-        self.fill = Some(Rc::new(move |t, bar_bounds, chart_bounds, alignment| {
+        let series = self.last_series();
+        series.fill = Some(Rc::new(move |t, bar_bounds, chart_bounds, alignment| {
             fill(t, bar_bounds, chart_bounds, alignment).into()
         }));
-        self.fill_gradient = None;
+        series.fill_gradient = None;
         self
     }
 
-    /// Set a per-datum auto-oriented linear gradient fill.
+    /// Set a per-datum auto-oriented linear gradient fill for the most recently
+    /// added series.
     ///
     /// The closure receives the datum, the chart's full data range
     /// (`chart_range`, derived from all data values), and a `chart_to_bar`
@@ -317,8 +407,9 @@ where
         mut self,
         fill: impl Fn(&T, RangeInclusive<f32>, &dyn Fn(f32) -> f32) -> [LinearColorStop; 2] + 'static,
     ) -> Self {
-        self.fill_gradient = Some(Rc::new(fill));
-        self.fill = None;
+        let series = self.last_series();
+        series.fill_gradient = Some(Rc::new(fill));
+        series.fill = None;
         self
     }
 
@@ -327,16 +418,20 @@ where
         self
     }
 
+    /// Write a text past the end of each bar of the most recently added series.
+    ///
+    /// With [`stacked`](Self::stacked) it goes in the middle of the bar, and is
+    /// left out where the bar is too short for it.
     pub fn label<S>(mut self, label: impl Fn(&T) -> S + 'static) -> Self
     where
         S: Into<SharedString> + 'static,
     {
-        self.label = Some(Rc::new(move |t| label(t).into()));
+        self.last_series().label = Some(Rc::new(move |t| label(t).into()));
         self
     }
 
     /// Color each bar's [`label`](Self::label) text, instead of the theme's
-    /// foreground for all of them.
+    /// foreground, or of black or white on the bars of a stack.
     ///
     /// Takes a closure per bar, as [`fill`](Self::fill) does, so a label can
     /// follow its bar's color.
@@ -344,7 +439,7 @@ where
     where
         H: Into<Hsla> + 'static,
     {
-        self.label_color = Some(Rc::new(move |t| color(t).into()));
+        self.last_series().label_color = Some(Rc::new(move |t| color(t).into()));
         self
     }
 
@@ -503,13 +598,23 @@ where
         // Value-axis labels eat into the band extent at one end; `band_offset`
         // shifts the bands away from that end when it is the leading one.
         let extent = (band_extent - self.value_axis_gap()).max(0.);
+        let max_band_width = self.max_band_width.as_f32() * self.bars_per_band();
         Some(
             ScaleBand::new(self.data.iter().map(|v| band_fn(v)), [0., extent])
                 .band_count(self.band_count.unwrap_or(0))
-                .max_band_width(self.max_band_width.as_f32())
+                .max_band_width(max_band_width)
                 .padding_inner(self.padding_inner)
                 .padding_outer(self.padding_outer),
         )
+    }
+
+    /// How many bar widths a band is wide, with the gaps between its bars.
+    fn bars_per_band(&self) -> f32 {
+        if self.stacked {
+            return 1.;
+        }
+        let gaps = self.series.len() - 1;
+        self.series.len() as f32 + gaps as f32 * GROUP_GAP
     }
 
     /// Offset added to every band-scale tick.
@@ -530,13 +635,13 @@ where
     /// pixel positions of its baseline and far edge. `paint` lays the bars out
     /// on it and the tooltip reads the hovered bar's frame from it.
     fn value_scale(&self, bounds: Bounds<Pixels>) -> Option<(ScaleLinear<V>, f32, f32)> {
-        let value_fn = self.value.as_ref()?;
+        self.has_values().then_some(())?;
         let value_dim = if self.alignment.is_horizontal() {
             bounds.size.width.as_f32()
         } else {
             bounds.size.height.as_f32()
         };
-        let axis_gap = if self.label_axis { AXIS_GAP } else { 0. };
+        let axis_gap = self.label_axis_gap();
         // For horizontal charts the band labels (category names) are rendered
         // along the value axis and can be arbitrarily wide, so we measure the
         // actual maximum label width instead of using a fixed constant.
@@ -544,7 +649,7 @@ where
         // scale range is always shrunk by exactly the right amount.
         // Vertical bars keep a line of text clear past the tallest bar when they
         // carry value labels, so the label above it stays inside the chart.
-        let far_gap = if self.label.is_some() {
+        let far_gap = if self.has_outer_labels() {
             TEXT_HEIGHT
         } else {
             10.
@@ -561,7 +666,7 @@ where
             BarAlignment::Left => (band_gap, value_dim - value_end_gap),
             BarAlignment::Right => (value_dim - band_gap, value_end_gap),
         };
-        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
+        let (lo, hi) = self.nice_value_extent();
         let scale = ScaleLinear::new(
             [
                 V::from_str_radix(&lo.to_string(), 10).ok()?,
@@ -572,80 +677,215 @@ where
         Some((scale, baseline, far))
     }
 
-    /// The frame `paint` gives datum `d`'s bar, the one `fill` receives.
-    fn bar_frame(
+    /// Whether there is a series to draw.
+    fn has_values(&self) -> bool {
+        self.series[0].value.is_some()
+    }
+
+    /// The values of datum `d` that have a bar, each with the index of its series.
+    ///
+    /// A lone series has one for every datum: the label and the tooltip of a
+    /// value that is not finite show at zero.
+    fn bar_values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
+        let is_lone = self.series.len() == 1;
+        self.all_values(d)
+            .filter_map(move |(series, value)| match is_finite(value) {
+                true => Some((series, value)),
+                false => is_lone.then(|| (series, V::zero())),
+            })
+    }
+
+    /// The finite values of datum `d`, each with the index of its series.
+    fn values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
+        self.all_values(d).filter(|(_, value)| is_finite(*value))
+    }
+
+    fn all_values<'a>(&'a self, d: &'a T) -> impl Iterator<Item = (usize, V)> + 'a {
+        self.series
+            .iter()
+            .enumerate()
+            .filter_map(move |(ix, series)| Some((ix, series.value.as_ref()?(d))))
+    }
+
+    /// Lay out the bars of datum `d`, in the order of their series.
+    fn layout_bars<'a>(
         &self,
-        d: &T,
+        d: &'a T,
         band_scale: &ScaleBand<B>,
-        bounds: Bounds<Pixels>,
-    ) -> Option<Bounds<f32>> {
-        let (band_fn, value_fn) = (self.band.as_ref()?, self.value.as_ref()?);
-        let (value_scale, baseline, _) = self.value_scale(bounds)?;
-        let zero = value_scale.tick(&V::zero()).unwrap_or(baseline);
-        let cross = band_scale.tick(&band_fn(d))? + self.band_offset();
-        let end = bar_end(
-            &value_scale,
-            value_fn(d),
-            zero,
-            self.alignment,
-            self.min_length,
-        )?;
-        let (lo, length) = (end.min(zero), (end - zero).abs());
-        let band_width = band_scale.band_width();
-        Some(if self.alignment.is_horizontal() {
-            Bounds {
-                origin: Point::new(lo, cross),
-                size: Size::new(length, band_width),
+        value_scale: &ScaleLinear<V>,
+        zero: f32,
+    ) -> Vec<BarRect<'a, T>> {
+        let Some(band) = self
+            .band
+            .as_ref()
+            .and_then(|band_fn| band_scale.tick(&band_fn(d)))
+        else {
+            return vec![];
+        };
+        let band = band + self.band_offset();
+        let width = band_scale.band_width() / self.bars_per_band();
+        // Where the next bar of a stack starts, above and below zero.
+        let (mut above, mut below) = (V::zero(), V::zero());
+
+        let mut bars: Vec<_> = self
+            .bar_values(d)
+            .filter_map(|(series, value)| {
+                let (from, to) = if self.stacked {
+                    let total = if value < V::zero() {
+                        &mut below
+                    } else {
+                        &mut above
+                    };
+                    let from = *total;
+                    *total = from + value;
+                    (from, *total)
+                } else {
+                    (V::zero(), value)
+                };
+                let (base, end) = if self.stacked {
+                    (value_scale.tick(&from)?, value_scale.tick(&to)?)
+                } else {
+                    let end = bar_end(value_scale, value, zero, self.alignment, self.min_length)?;
+                    (zero, end)
+                };
+                let cross = if self.stacked {
+                    band
+                } else {
+                    band + series as f32 * width * (1. + GROUP_GAP)
+                };
+                Some(BarRect {
+                    datum: d,
+                    series,
+                    values: (from.to_f32()?, to.to_f32()?),
+                    cross,
+                    width,
+                    base,
+                    end,
+                    corner_radii: self.corner_radii,
+                })
+            })
+            .collect();
+
+        if self.stacked {
+            self.round_stack(&mut bars);
+        }
+        bars
+    }
+
+    /// Keep the corners at the two ends of the stack `bars` make, and square
+    /// the ones where they meet.
+    fn round_stack(&self, bars: &mut [BarRect<T>]) {
+        let ends = bars.iter().flat_map(|bar| [bar.base, bar.end]);
+        let (lo, hi) = ends.fold((f32::MAX, f32::MIN), |(lo, hi), end| {
+            (lo.min(end), hi.max(end))
+        });
+        for bar in bars {
+            let radii = &mut bar.corner_radii;
+            let (start, end) = if self.alignment.is_horizontal() {
+                (
+                    [&mut radii.top_left, &mut radii.bottom_left],
+                    [&mut radii.top_right, &mut radii.bottom_right],
+                )
+            } else {
+                (
+                    [&mut radii.top_left, &mut radii.top_right],
+                    [&mut radii.bottom_left, &mut radii.bottom_right],
+                )
+            };
+            if bar.base.min(bar.end) > lo {
+                start.into_iter().for_each(|radius| *radius = px(0.));
             }
-        } else {
-            Bounds {
-                origin: Point::new(cross, lo),
-                size: Size::new(band_width, length),
+            if bar.base.max(bar.end) < hi {
+                end.into_iter().for_each(|radius| *radius = px(0.));
             }
+        }
+    }
+
+    /// Whether bands have bars on both sides of zero, which leave no side free
+    /// for a band label. All of them then line up at the low end of the axis.
+    ///
+    /// A single series flips each label to the side its bar leaves empty.
+    fn has_bars_on_both_sides(&self) -> bool {
+        if self.series.len() == 1 {
+            return false;
+        }
+        let (lo, hi) = self.data_extent();
+        lo < 0. && hi > 0.
+    }
+
+    /// Whether value labels stand past the ends of the bars. In a stack they
+    /// are inside them.
+    fn has_outer_labels(&self) -> bool {
+        !self.stacked && self.series.iter().any(|series| series.label.is_some())
+    }
+
+    /// The room for the band labels of vertical bars, and for the value labels
+    /// of the bars that hang down to them.
+    fn label_axis_gap(&self) -> f32 {
+        match (
+            self.label_axis,
+            self.has_bars_on_both_sides() && self.has_outer_labels(),
+        ) {
+            (false, _) => 0.,
+            (true, false) => AXIS_GAP,
+            (true, true) => AXIS_GAP + TEXT_HEIGHT,
+        }
+    }
+
+    /// The lowest and the highest value a bar reaches, or zero.
+    fn data_extent(&self) -> (f32, f32) {
+        *self.extent.get_or_init(|| {
+            self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), d| {
+                let (mut below, mut above) = (0.0_f32, 0.0_f32);
+                for (_, value) in self.values(d) {
+                    let value = value.to_f32().unwrap_or(0.);
+                    let (value_below, value_above) = (value.min(0.), value.max(0.));
+                    if self.stacked {
+                        below += value_below;
+                        above += value_above;
+                    } else {
+                        below = below.min(value_below);
+                        above = above.max(value_above);
+                    }
+                }
+                (lo.min(below), hi.max(above))
+            })
         })
     }
 
-    /// The data range `fill_gradient` reads, the same for every bar.
-    fn gradient_range(&self) -> RangeInclusive<f32> {
-        let Some(value_fn) = self.value.as_ref() else {
-            return 0.0..=0.0;
-        };
-        let mut lo = 0.0_f32;
-        let mut hi = 0.0_f32;
-        for v in &self.data {
-            if let Some(f) = value_fn(v).to_f32() {
-                lo = lo.min(f);
-                hi = hi.max(f);
-            }
-        }
-        lo..=hi
-    }
-
-    /// The color a tooltip row shows for datum `d`: its bar's, the first stop
-    /// of a gradient, or the default fill when `fill` returns a gradient,
-    /// whose stops can't be read back. `frame` is the bar's, as `paint` lays it
-    /// out.
-    fn bar_color(&self, d: &T, frame: Bounds<f32>, bounds: Bounds<Pixels>, cx: &App) -> Hsla {
-        let default = cx.theme().chart_2;
-        if let Some(fill) = self.fill_gradient.as_ref() {
-            let value = self
-                .value
-                .as_ref()
-                .and_then(|value_fn| value_fn(d).to_f32())
-                .unwrap_or(0.);
-            let [first, _] = bar_gradient(fill.as_ref(), d, value, self.gradient_range());
+    /// The color a tooltip row shows for `bar`: the bar's, the first stop of a
+    /// gradient, or the default fill when `fill` returns a gradient, whose
+    /// stops can't be read back.
+    fn bar_color(&self, bar: &BarRect<T>, bounds: Bounds<Pixels>, cx: &App) -> Hsla {
+        let default = series_color(bar.series, cx);
+        let series = &self.series[bar.series];
+        if let Some(fill) = series.fill_gradient.as_ref() {
+            let (lo, hi) = self.data_extent();
+            let [first, _] = bar_gradient(fill.as_ref(), bar.datum, bar.values, lo..=hi);
             return first.color;
         }
-        let Some(fill) = self.fill.as_ref() else {
+        let Some(fill) = series.fill.as_ref() else {
             return default;
         };
         let chart_bounds = Bounds {
             origin: Point::new(0., 0.),
             size: Size::new(bounds.size.width.as_f32(), bounds.size.height.as_f32()),
         };
-        fill(d, frame, chart_bounds, self.alignment)
-            .as_solid()
-            .unwrap_or(default)
+        fill(
+            bar.datum,
+            bar.frame(self.alignment),
+            chart_bounds,
+            self.alignment,
+        )
+        .as_solid()
+        .unwrap_or(default)
+    }
+
+    /// The default color of a label inside `bar`, readable on what its fill,
+    /// which may be translucent, looks like over the background.
+    fn inner_label_color(&self, bar: &BarRect<T>, bounds: Bounds<Pixels>, cx: &App) -> Hsla {
+        let fill = self.bar_color(bar, bounds, cx);
+        readable_color_on(cx.theme().background.blend(fill))
     }
 
     /// The gutter the value-axis labels take along the band axis: none unless
@@ -667,22 +907,20 @@ where
         self.band_count.unwrap_or(0).max(self.data.len())
     }
 
-    /// The data plus zero, widened outward to round tick steps (d3 `nice`).
-    fn nice_value_extent(&self, value_fn: &dyn Fn(&T) -> V) -> (f32, f32) {
-        let (lo, hi) = self.data.iter().fold((0.0_f32, 0.0_f32), |(lo, hi), v| {
-            let f = value_fn(v).to_f32().unwrap_or(0.);
-            (lo.min(f), hi.max(f))
-        });
+    /// The values the bars reach plus zero, widened outward to round tick steps
+    /// (d3 `nice`).
+    fn nice_value_extent(&self) -> (f32, f32) {
+        let (lo, hi) = self.data_extent();
         nice_extent(lo, hi, self.value_tick_count)
     }
 
     /// The value-axis tick label text, from the domain maximum at the far end
     /// down to the minimum at the baseline, matching the value scale.
     fn value_tick_labels(&self) -> Vec<SharedString> {
-        let Some(value_fn) = self.value.as_ref() else {
+        if !self.has_values() {
             return vec![];
-        };
-        let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
+        }
+        let (lo, hi) = self.nice_value_extent();
         let steps = (self.value_tick_count - 1) as f32;
         (0..self.value_tick_count)
             .map(|i| {
@@ -695,35 +933,40 @@ where
             .collect()
     }
 
+    /// The room the band labels of horizontal bars take, with the gaps around them.
+    fn band_labels_width(&self, window: &mut Window) -> f32 {
+        let Some(band_fn) = self.band.as_ref().filter(|_| self.label_axis) else {
+            return 0.;
+        };
+        self.data
+            .iter()
+            .map(|v| measure_text_width(&band_fn(v).into(), px(TEXT_SIZE), window))
+            .fold(0f32, f32::max)
+            + TEXT_GAP * 2.
+    }
+
     /// Label gaps `(band_side, value_end_side)` reserved along the value axis for
     /// horizontal bars, measured from the actual label text. Measured once per frame
     /// in `prepaint` and kept in `horizontal_gaps`, so `paint` and the tooltip share
     /// one measurement and the crosshair lines up with the bar region.
     fn measure_horizontal_gaps(&self, window: &mut Window) -> (f32, f32) {
-        let Some(band_fn) = self.band.as_ref() else {
-            return (0., 0.);
-        };
         let font_size = px(TEXT_SIZE);
-        let band_gap = if self.label_axis {
-            self.data
-                .iter()
-                .map(|v| {
-                    let s: SharedString = band_fn(v).into();
-                    measure_text_width(&s, font_size, window)
-                })
-                .fold(0f32, f32::max)
-                + TEXT_GAP * 2.
-        } else {
-            0.
+        let band_gap = self.band_labels_width(window);
+        let label_width = self
+            .series
+            .iter()
+            .filter_map(|series| series.label.as_ref())
+            .flat_map(|label_fn| self.data.iter().map(|v| label_fn(v)))
+            .map(|label| measure_text_width(&label, font_size, window))
+            .reduce(f32::max);
+        let value_end_gap = match label_width {
+            Some(width) if !self.stacked => width + TEXT_GAP * 2.,
+            _ => TEXT_GAP * 4.,
         };
-        let value_end_gap = if let Some(label_fn) = self.label.as_ref() {
-            self.data
-                .iter()
-                .map(|v| measure_text_width(&label_fn(v), font_size, window))
-                .fold(0f32, f32::max)
-                + TEXT_GAP * 2.
+        let band_gap = if self.has_bars_on_both_sides() && self.has_outer_labels() {
+            band_gap + label_width.unwrap_or(0.) + TEXT_GAP
         } else {
-            TEXT_GAP * 4.
+            band_gap
         };
         // The value-axis tick labels are centred on their ticks, so the ones at
         // either end of the axis hang half a label past it: keep that half clear
@@ -756,7 +999,7 @@ where
             };
             (start, length)
         } else {
-            let axis_gap = if self.label_axis { AXIS_GAP } else { 0. };
+            let axis_gap = self.label_axis_gap();
             let length = bounds.size.height.as_f32() - axis_gap;
             let start = if matches!(self.alignment, BarAlignment::Top) {
                 axis_gap
@@ -804,7 +1047,7 @@ where
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let (Some(band_fn), Some(value_fn)) = (self.band.as_ref(), self.value.as_ref()) else {
+        let Some(band_fn) = self.band.as_ref() else {
             return;
         };
 
@@ -829,6 +1072,11 @@ where
         // no negative data zero is the domain minimum and this is the baseline.
         let zero_pixel = value_scale.tick(&V::zero()).unwrap_or(baseline);
         let band_offset = self.band_offset();
+        let bars: Vec<_> = self
+            .data
+            .iter()
+            .map(|d| self.layout_bars(d, &band_scale, &value_scale, zero_pixel))
+            .collect();
 
         // Grid lines and the zero line span their bounds edge to edge, so they are
         // painted into bounds inset by the value-axis gap. Without this they run
@@ -848,6 +1096,13 @@ where
 
         // Draw band axis (with categorical labels).
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
+        // The line the band labels stand at when they don't stand at zero.
+        let low_end = self.has_bars_on_both_sides().then(|| match alignment {
+            BarAlignment::Bottom => total_height - AXIS_GAP,
+            BarAlignment::Top => AXIS_GAP,
+            BarAlignment::Left => self.band_labels_width(window),
+            BarAlignment::Right => total_width - self.band_labels_width(window),
+        });
         if self.label_axis {
             match alignment {
                 BarAlignment::Bottom | BarAlignment::Top => {
@@ -866,11 +1121,19 @@ where
                         .filter(|(i, _)| labeled[*i])
                         .filter_map(|(_, d)| {
                             let band_x = band_scale.tick(&band_fn(d))?;
-                            let value = value_fn(d).to_f32().unwrap_or(0.);
-                            let label_y = if label_below_zero_line(value, alignment) {
-                                zero_pixel + TEXT_GAP
+                            let value = self
+                                .values(d)
+                                .map(|(_, value)| value.to_f32().unwrap_or(0.))
+                                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                                .unwrap_or(0.);
+                            let (axis_y, below) = match low_end {
+                                Some(low_end) => (low_end, alignment == BarAlignment::Bottom),
+                                None => (zero_pixel, label_below_zero_line(value, alignment)),
+                            };
+                            let label_y = if below {
+                                axis_y + TEXT_GAP
                             } else {
-                                zero_pixel - TEXT_GAP - TEXT_SIZE
+                                axis_y - TEXT_GAP - TEXT_SIZE
                             };
 
                             Some(
@@ -900,7 +1163,7 @@ where
                         (AxisLabelSide::End, TextAlign::Left)
                     };
                     axis = axis
-                        .y(zero_pixel)
+                        .y(low_end.unwrap_or(zero_pixel))
                         .y_label_side(side)
                         .y_label(labels.into_iter().map(|t| t.align(align)));
                 }
@@ -983,14 +1246,15 @@ where
         }
 
         // Draw bars.
-        let band_fn_cloned = band_fn.clone();
-        let value_fn_cloned = value_fn.clone();
-        let default_fill: Background = cx.theme().chart_2.into();
-        let fill = self.fill.clone();
-        let fill_gradient = self.fill_gradient.clone();
-        let label_color = cx.theme().foreground;
-        let label_color_fn = self.label_color.clone();
-        let min_length = self.min_length;
+        let fills: Vec<_> = self
+            .series
+            .iter()
+            .enumerate()
+            .map(|(ix, series)| {
+                let default: Background = series_color(ix, cx).into();
+                (series.fill.clone(), series.fill_gradient.clone(), default)
+            })
+            .collect();
 
         // Chart bounds in pixel space, with origin (0, 0) and size equal to
         // the full chart extent. Passed to user `fill` closures so they can
@@ -1002,22 +1266,23 @@ where
 
         // Chart data range in f32 — passed to `fill_gradient` callers and used
         // by the `chart_to_bar` remap helper.
-        let chart_range = self.gradient_range();
+        let (lo, hi) = self.data_extent();
+        let chart_range = lo..=hi;
 
-        // The hovered bar keeps its color while the others fade behind it. The
-        // highlight band springs between bars, so each bar's emphasis follows the
-        // band's distance from it and the focus hands over as the band slides.
+        // The bars of the hovered band keep their color while the others fade
+        // behind them. The highlight springs between bands, so each band's emphasis
+        // follows its distance from it and the focus hands over as it slides.
         let hover = self.hover;
         let step = band_scale.step().max(f32::EPSILON);
-        let emphasis = move |frame: Bounds<f32>| -> f32 {
+        let bars_per_band = self.bars_per_band();
+        let stacked = self.stacked;
+        let emphasis = move |bar: &BarRect<T>| -> f32 {
             let Some(hover) = hover else {
                 return 1.;
             };
-            let center = if is_horizontal {
-                frame.origin.y + frame.size.height / 2.
-            } else {
-                frame.origin.x + frame.size.width / 2.
-            };
+            let offset = if stacked { 0. } else { bar.series as f32 };
+            let band = bar.cross - offset * bar.width * (1. + GROUP_GAP);
+            let center = band + bar.width * bars_per_band / 2.;
             let distance = ((center - hover.center).abs() / step).min(1.);
             1. - HOVER_DIM * hover.focus * distance
         };
@@ -1025,59 +1290,112 @@ where
         // Every bar grows out of the zero line together as the chart appears,
         // the way Chart.js draws bars in.
         let appear = self.appear.get().progress();
+        let grow = move |tick: f32| zero_pixel + (tick - zero_pixel) * appear;
 
-        let mut bar = Bar::new()
-            .data(&self.data)
-            .alignment(alignment)
-            .band_width(band_width)
-            .cross(move |d| band_scale.tick(&band_fn_cloned(d)).map(|t| t + band_offset))
-            .base(move |_| zero_pixel)
-            .value(move |d| {
-                let end = bar_end(
-                    &value_scale,
-                    value_fn_cloned(d),
-                    zero_pixel,
-                    alignment,
-                    min_length,
-                )?;
-                Some(zero_pixel + (end - zero_pixel) * appear)
-            })
-            .corner_radii(self.corner_radii);
-
-        bar = match (fill, fill_gradient) {
-            (_, Some(fg)) => {
-                let value_fn_for_grad = value_fn.clone();
-                bar.fill(move |d, frame, alignment| {
-                    let v = value_fn_for_grad(d).to_f32().unwrap_or(0.);
-                    let [s0, s1] = bar_gradient(fg.as_ref(), d, v, chart_range.clone());
-                    let bg: Background = linear_gradient(alignment.gradient_angle(), s0, s1);
-                    bg.opacity(emphasis(frame))
-                })
+        // `Bar` rounds all of its bars alike, so the ends of a stack and the bars
+        // between them are painted apart.
+        let mut groups: Vec<(Corners<Pixels>, Vec<BarRect<T>>)> = vec![];
+        for bar in bars.into_iter().flatten() {
+            match groups
+                .iter_mut()
+                .find(|(radii, _)| *radii == bar.corner_radii)
+            {
+                Some((_, group)) => group.push(bar),
+                None => groups.push((bar.corner_radii, vec![bar])),
             }
-            (Some(f), _) => bar.fill(move |d, frame, alignment| {
-                f(d, frame, chart_bounds, alignment).opacity(emphasis(frame))
-            }),
-            _ => bar.fill(move |_, frame, _| default_fill.opacity(emphasis(frame))),
+        }
+        let bar_width = band_scale.band_width() / bars_per_band;
+        let fills = Rc::new(fills);
+        let bar = |bars: Vec<_>| {
+            Bar::new()
+                .data(bars)
+                .alignment(alignment)
+                .band_width(bar_width)
+                .cross(|bar: &&BarRect<T>| Some(bar.cross))
+                .base(move |bar| grow(bar.base))
+                .value(move |bar| Some(grow(bar.end)))
         };
-
-        if let Some(label) = self.label.as_ref() {
-            let label = label.clone();
-            let text_align = match alignment {
-                BarAlignment::Bottom | BarAlignment::Top => TextAlign::Center,
-                BarAlignment::Left => TextAlign::Left,
-                BarAlignment::Right => TextAlign::Right,
+        for (corner_radii, group) in &groups {
+            let (fills, chart_range) = (fills.clone(), chart_range.clone());
+            bar(group.iter().collect())
+                .corner_radii(*corner_radii)
+                .fill(move |bar, frame, alignment| {
+                    let bg = match &fills[bar.series] {
+                        (_, Some(gradient), _) => {
+                            let [s0, s1] = bar_gradient(
+                                gradient.as_ref(),
+                                bar.datum,
+                                bar.values,
+                                chart_range.clone(),
+                            );
+                            linear_gradient(alignment.gradient_angle(), s0, s1)
+                        }
+                        (Some(fill), _, _) => fill(bar.datum, frame, chart_bounds, alignment),
+                        (_, _, default) => *default,
+                    };
+                    bg.opacity(emphasis(bar))
+                })
+                .paint(&bounds, window, cx);
+        }
+        // Value labels go over every bar and fade in with them.
+        let labels: Vec<_> = self
+            .series
+            .iter()
+            .map(|series| (series.label.clone(), series.label_color.clone()))
+            .collect();
+        let label = move |bar: &BarRect<T>, p: Point<Pixels>, default: Hsla| {
+            let (Some(label), color) = &labels[bar.series] else {
+                return None;
             };
-            bar = bar.label(move |d, p| {
-                // A value label rides the end of its bar and fades in with it.
-                let color = label_color_fn
-                    .as_ref()
-                    .map_or(label_color, |f| f(d))
-                    .opacity(appear);
-                vec![Text::new(label(d), p, color).align(text_align)]
-            });
+            let color = color.as_ref().map_or(default, |color| color(bar.datum));
+            Some(Text::new(label(bar.datum), p, color.opacity(appear)))
+        };
+        let labeled = groups
+            .iter()
+            .flat_map(|(_, group)| group)
+            .filter(|bar| self.series[bar.series].label.is_some());
+        if self.stacked {
+            // In the middle of its part of the stack, where that has room for it.
+            let texts = labeled
+                .filter_map(|bar| {
+                    let along = (grow(bar.base) + grow(bar.end)) / 2.;
+                    let cross = bar.cross + bar.width / 2.;
+                    let (center, middle) = if is_horizontal {
+                        (along, cross)
+                    } else {
+                        (cross, along)
+                    };
+                    let color = self.inner_label_color(bar, bounds, cx);
+                    let text = label(bar, point(px(center), px(middle - TEXT_SIZE / 2.)), color)?;
+                    let length = if is_horizontal {
+                        measure_text_width(&text.text, px(TEXT_SIZE), window)
+                    } else {
+                        TEXT_SIZE
+                    };
+                    let has_room = length + TEXT_GAP * 2. <= (bar.end - bar.base).abs();
+                    has_room.then(|| text.align(TextAlign::Center))
+                })
+                .collect();
+            PlotLabel::new(texts).paint(&bounds, window, cx);
+        } else if self.has_outer_labels() {
+            // Past the end of its bar, which a negative one has on the other side.
+            let label_color = cx.theme().foreground;
+            bar(labeled.collect())
+                .fill(|_, _, _| gpui::transparent_black())
+                .label(move |bar, p| {
+                    let align = match alignment {
+                        BarAlignment::Bottom | BarAlignment::Top => TextAlign::Center,
+                        _ if bar.end < bar.base => TextAlign::Right,
+                        _ if bar.end > bar.base => TextAlign::Left,
+                        BarAlignment::Left => TextAlign::Left,
+                        BarAlignment::Right => TextAlign::Right,
+                    };
+                    let text = label(bar, p, label_color);
+                    text.into_iter().map(|text| text.align(align)).collect()
+                })
+                .paint(&bounds, window, cx);
         }
 
-        bar.paint(&bounds, window, cx);
         if let Some(labels) = inside_labels {
             labels.paint(&bounds, window, cx);
         }
@@ -1110,7 +1428,7 @@ where
         _cx: &App,
     ) -> Option<TooltipState> {
         let band_fn = self.band.as_ref()?;
-        self.value.as_ref()?;
+        self.has_values().then_some(())?;
 
         // Skip the tooltip when the cursor is over the axis labels, not a bar.
         if !self.is_over_bars(position, bounds) {
@@ -1169,11 +1487,10 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (band_fn, value_fn) = (self.band.as_ref()?, self.value.as_ref()?);
+        let band_fn = self.band.as_ref()?;
         let d = self.data.get(state.index)?;
-        let name = self.name.clone().unwrap_or_default();
 
-        // Highlight the hovered bar with a translucent band the width of the bar, instead
+        // Highlight the hovered bars with a translucent band their width, instead
         // of a hairline. Confined to the plot area so it doesn't cover the axis labels,
         // and centered where the band has glided to, which the other bars also fade by.
         let band_scale = self.band_scale(bounds)?;
@@ -1197,8 +1514,22 @@ where
                 .band(px(band_width))
         };
 
-        let frame = self.bar_frame(d, &band_scale, bounds).unwrap_or_default();
-        let swatch = self.bar_color(d, frame, bounds, cx);
+        // One row per series with a value: swatch + label + value.
+        let (value_scale, baseline, _) = self.value_scale(bounds)?;
+        let zero = value_scale.tick(&V::zero()).unwrap_or(baseline);
+        let rows: Vec<_> = self
+            .layout_bars(d, &band_scale, &value_scale, zero)
+            .iter()
+            .filter_map(|bar| {
+                let series = &self.series[bar.series];
+                let value = series.value.as_ref()?(d).to_f64()?;
+                let name = series.name.clone().unwrap_or_default();
+                Some((self.bar_color(bar, bounds, cx), name, value))
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
 
         // Follow the cursor; `hover` already glides the band.
         let tooltip = Tooltip::new(cursor, bounds.size)
@@ -1210,13 +1541,17 @@ where
             tooltip,
             d,
             || Some(band_fn(d).into()),
-            || Some([(swatch, name, value_fn(d).to_f64()?)]),
+            || Some(rows),
             window,
             cx,
         )?;
 
         Some(tooltip.into_any_element())
     }
+}
+
+fn is_finite<V: PlotValue>(value: V) -> bool {
+    value.to_f64().is_some_and(f64::is_finite)
 }
 
 /// The end a bar showing `value` reaches along the value axis, at least
@@ -1261,16 +1596,16 @@ fn extend_to_min_length(
     }
 }
 
-/// The two stops `fill` gives datum `d` with bar value `value`, mapped from the
-/// chart's `range` onto the bar and clipped to it.
+/// The two stops `fill` gives datum `d` with a bar between the two `values`,
+/// mapped from the chart's `range` onto the bar and clipped to it.
 fn bar_gradient<T>(
     fill: &dyn Fn(&T, RangeInclusive<f32>, &dyn Fn(f32) -> f32) -> [LinearColorStop; 2],
     d: &T,
-    value: f32,
+    (from, to): (f32, f32),
     range: RangeInclusive<f32>,
 ) -> [LinearColorStop; 2] {
-    let bar_lo = value.min(0.);
-    let bar_span = (value.max(0.) - bar_lo).max(f32::EPSILON);
+    let bar_lo = from.min(to);
+    let bar_span = (from.max(to) - bar_lo).max(f32::EPSILON);
     let chart_to_bar = |chart_value: f32| (chart_value - bar_lo) / bar_span;
     clip_stops_to_bar(fill(d, range, &chart_to_bar))
 }
@@ -1392,6 +1727,44 @@ mod tests {
     }
 
     use super::*;
+    use crate::{Theme, ThemeMode};
+    use gpui::{ParentElement as _, Styled as _, div};
+    use std::cell::Cell;
+
+    fn bounds() -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)))
+    }
+
+    /// The bars of each datum, as `paint` lays them out.
+    fn layout<T, B, V>(chart: &BarChart<T, B, V>) -> Vec<Vec<BarRect<'_, T>>>
+    where
+        B: Eq + Hash + Into<SharedString> + 'static,
+        V: PlotValue,
+    {
+        let band_scale = chart.band_scale(bounds()).expect("a band scale");
+        let (value_scale, baseline, _) = chart.value_scale(bounds()).expect("a value scale");
+        let zero = value_scale.tick(&V::zero()).unwrap_or(baseline);
+        chart
+            .data
+            .iter()
+            .map(|d| chart.layout_bars(d, &band_scale, &value_scale, zero))
+            .collect()
+    }
+
+    fn frames<T, B, V>(chart: &BarChart<T, B, V>) -> Vec<Vec<Bounds<f32>>>
+    where
+        B: Eq + Hash + Into<SharedString> + 'static,
+        V: PlotValue,
+    {
+        layout(chart)
+            .iter()
+            .map(|bars| bars.iter().map(|bar| bar.frame(chart.alignment)).collect())
+            .collect()
+    }
+
+    fn bottom(frame: Bounds<f32>) -> f32 {
+        frame.origin.y + frame.size.height
+    }
 
     #[test]
     fn test_label_below_zero_line() {
@@ -1515,33 +1888,31 @@ mod tests {
                 .band(|d: &f64| SharedString::from(format!("{d}")))
                 .value(|d: &f64| *d)
         };
-        let frame = Bounds::default();
-        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
+        let bounds = bounds();
+        let color = |chart: BarChart<f64, SharedString, f64>, ix: usize, cx: &App| {
+            chart.bar_color(&layout(&chart)[ix][0], bounds, cx)
+        };
         let (default, solid, gradient, stops) = cx.update(|cx| {
             let gain = gpui::green();
             let loss = gpui::red();
-            let default = bars().bar_color(&1., frame, bounds, cx);
-            let solid = bars()
-                .fill(move |d: &f64, _, _, _| if *d >= 0. { gain } else { loss })
-                .bar_color(&-2., frame, bounds, cx);
-            let gradient = bars()
-                .fill(move |_: &f64, _, _, _| {
-                    linear_gradient(
-                        0.,
-                        gpui::linear_color_stop(gain, 0.),
-                        gpui::linear_color_stop(loss, 1.),
-                    )
-                })
-                .bar_color(&1., frame, bounds, cx);
-            let stops = bars()
-                .fill_gradient(move |_: &f64, _, _| {
-                    [
-                        gpui::linear_color_stop(gain, 0.),
-                        gpui::linear_color_stop(loss, 1.),
-                    ]
-                })
-                .bar_color(&1., frame, bounds, cx);
-            (default, solid, gradient, stops)
+            let default = color(bars(), 0, cx);
+            let solid = bars().fill(move |d: &f64, _, _, _| if *d >= 0. { gain } else { loss });
+            let solid = color(solid, 1, cx);
+            let gradient = bars().fill(move |_: &f64, _, _, _| {
+                linear_gradient(
+                    0.,
+                    gpui::linear_color_stop(gain, 0.),
+                    gpui::linear_color_stop(loss, 1.),
+                )
+            });
+            let gradient = color(gradient, 0, cx);
+            let stops = bars().fill_gradient(move |_: &f64, _, _| {
+                [
+                    gpui::linear_color_stop(gain, 0.),
+                    gpui::linear_color_stop(loss, 1.),
+                ]
+            });
+            (default, solid, gradient, color(stops, 0, cx))
         });
         let chart_2 = cx.update(|cx| cx.theme().chart_2);
 
@@ -1558,10 +1929,8 @@ mod tests {
         let bars = BarChart::new([1., -2.])
             .band(|d: &f64| SharedString::from(format!("{d}")))
             .value(|d: &f64| *d);
-        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
-        let band_scale = bars.band_scale(bounds).expect("bars have a band scale");
-        let up = bars.bar_frame(&1., &band_scale, bounds).expect("a frame");
-        let down = bars.bar_frame(&-2., &band_scale, bounds).expect("a frame");
+        let band_scale = bars.band_scale(bounds()).expect("bars have a band scale");
+        let [up, down] = [0, 1].map(|ix| frames(&bars)[ix][0]);
 
         // Both grow from zero: one up, one down twice as far.
         assert_eq!(up.origin.y + up.size.height, down.origin.y);
@@ -1576,13 +1945,211 @@ mod tests {
             .band(|d: &f64| SharedString::from(format!("{d}")))
             .value(|d: &f64| *d)
             .min_length(2.);
-        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
-        let band_scale = bars.band_scale(bounds).expect("bars have a band scale");
-        let frame = bars
-            .bar_frame(&0., &band_scale, bounds)
-            .expect("a zero bar still has a frame");
 
-        assert_eq!(frame.size.height, 2.);
+        assert_eq!(frames(&bars)[0][0].size.height, 2.);
+    }
+
+    /// Its label and its tooltip can say why there is no bar, such as "N/A".
+    #[gpui::test]
+    fn a_lone_series_keeps_a_datum_without_a_finite_value(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for missing in [f64::NAN, f64::INFINITY] {
+            let chart = BarChart::new([missing, 2.])
+                .band(|d: &f64| SharedString::from(format!("{d}")))
+                .value(|d: &f64| *d);
+            assert_eq!(chart.data_extent(), (0., 2.));
+            let frames = frames(&chart);
+            assert_eq!(frames[0][0].size.height, 0.);
+            assert_eq!(bottom(frames[0][0]), bottom(frames[1][0]));
+
+            let state = TooltipState::new(0, point(px(10.), px(10.)), vec![]);
+            let cx = cx.add_empty_window();
+            let tooltip = cx.update(|window, cx| {
+                chart.tooltip(&state, point(px(10.), px(10.)), bounds(), window, cx)
+            });
+            assert!(tooltip.is_some());
+        }
+    }
+
+    /// A frame reads each value a few times, however many labels and gradients
+    /// it paints.
+    #[gpui::test]
+    fn a_frame_reads_each_value_a_few_times(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let reads = Rc::new(Cell::new(0));
+        let value = |scale: f64| {
+            let reads = reads.clone();
+            move |d: &usize| {
+                reads.set(reads.get() + 1);
+                *d as f64 * scale
+            }
+        };
+        let stops = |_: &usize, _: RangeInclusive<f32>, _: &dyn Fn(f32) -> f32| {
+            [0., 1.].map(|at| gpui::linear_color_stop(gpui::red(), at))
+        };
+        let bars = || BarChart::new(0..100).band(|d: &usize| SharedString::from(d.to_string()));
+        let single = bars().value(value(1.));
+        let stack = [1., 2., 3.]
+            .into_iter()
+            .fold(bars().stacked(true), |chart, scale| {
+                chart
+                    .value(value(scale))
+                    .fill_gradient(stops)
+                    .label(|d| d.to_string())
+            });
+
+        struct OneFrame(Option<BarChart<usize, SharedString, f64>>);
+        impl gpui::Render for OneFrame {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                div().size_full().children(self.0.take())
+            }
+        }
+        for (chart, values) in [(single, 100), (stack, 300)] {
+            reads.set(0);
+            cx.add_window_view(|_, _| OneFrame(Some(chart)));
+            let reads = reads.get();
+            assert!(
+                (values..=values * 5).contains(&reads),
+                "{reads} for {values}"
+            );
+        }
+    }
+
+    /// A translucent fill is as light or dark as the background behind it.
+    #[gpui::test]
+    fn a_label_in_a_stack_is_readable_on_a_translucent_fill(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let color = cx.theme().chart_1.opacity(0.1);
+                let chart = two_series().stacked(true).fill(move |_, _, _, _| color);
+                let label = chart.inner_label_color(&layout(&chart)[0][1], bounds(), cx);
+                let on_background = readable_color_on(cx.theme().background);
+                assert_eq!(label, on_background, "{mode:?}");
+            }
+        });
+    }
+
+    /// Two series: 1 and 3, 2 and -1, 4 and a missing value.
+    fn two_series() -> BarChart<(f64, f64), SharedString, f64> {
+        BarChart::new([(1., 3.), (2., -1.), (4., f64::NAN)])
+            .band(|d: &(f64, f64)| SharedString::from(format!("{}", d.0)))
+            .value(|d| d.0)
+            .value(|d| d.1)
+    }
+
+    #[test]
+    fn the_bars_of_a_group_share_its_band() {
+        let chart = two_series().max_band_width(px(10.));
+        let band_scale = chart.band_scale(bounds()).unwrap();
+        // The cap is for each bar, so a group of two may be wider than one bar.
+        assert!(band_scale.band_width() > 10.);
+
+        let frames = frames(&chart);
+        let [first, second] = [frames[0][0], frames[0][1]];
+        let band = band_scale.tick(&"1".into()).unwrap();
+        assert_eq!(first.origin.x, band);
+        assert!(second.origin.x > first.origin.x + first.size.width);
+        assert_eq!(first.size.width, second.size.width);
+        let end = second.origin.x + second.size.width;
+        assert!((end - band - band_scale.band_width()).abs() < 0.01);
+        // Both grow from zero, and a missing value leaves its place empty.
+        assert_eq!(bottom(first), bottom(second));
+        assert_eq!(frames[2].len(), 1);
+    }
+
+    #[test]
+    fn stacked_bars_start_where_the_last_one_ends() {
+        let chart = two_series().stacked(true).corner_radii(px(4.));
+        assert_eq!(chart.data_extent(), (-1., 4.));
+
+        let frames = frames(&chart);
+        let [first, second] = [frames[0][0], frames[0][1]];
+        assert_eq!(first.origin.x, second.origin.x);
+        assert_eq!(bottom(second), first.origin.y);
+        assert!((second.size.height - 3. * first.size.height).abs() < 0.01);
+        // A negative value hangs below zero, where the positive ones start.
+        let [up, down] = [frames[1][0], frames[1][1]];
+        assert_eq!(bottom(first), bottom(up));
+        assert_eq!(down.origin.y, bottom(up));
+
+        // Only the two ends of a stack are round.
+        let radii: Vec<_> = layout(&chart)
+            .iter()
+            .map(|bars| bars.iter().map(|bar| bar.corner_radii).collect::<Vec<_>>())
+            .collect();
+        let top = Corners {
+            top_left: px(4.),
+            top_right: px(4.),
+            ..Default::default()
+        };
+        let bottom = Corners {
+            bottom_left: px(4.),
+            bottom_right: px(4.),
+            ..Default::default()
+        };
+        assert_eq!(radii[0], [bottom, top]);
+        assert_eq!(radii[1], [top, bottom]);
+        assert_eq!(radii[2], [Corners::all(px(4.))]);
+    }
+
+    /// Bars on both sides of zero leave no side free for a band label, so a
+    /// group keeps room for the labels at the low end.
+    #[test]
+    fn a_group_with_negative_values_keeps_its_band_labels_apart() {
+        let gap = |chart: BarChart<(f64, f64), SharedString, f64>| chart.label_axis_gap();
+        let labeled = || two_series().label(|d| format!("{}", d.1));
+
+        assert_eq!(gap(two_series()), super::AXIS_GAP);
+        assert!(two_series().has_bars_on_both_sides());
+        assert_eq!(gap(labeled()), super::AXIS_GAP + super::TEXT_HEIGHT);
+        // The labels of a stack are inside it, so none reaches down there.
+        assert_eq!(gap(labeled().stacked(true)), super::AXIS_GAP);
+        assert_eq!(gap(labeled().label_axis(false)), 0.);
+
+        let single = BarChart::new([1., -2.])
+            .band(|d: &f64| format!("{d}"))
+            .value(|d: &f64| *d)
+            .label(|d| format!("{d}"));
+        assert!(!single.has_bars_on_both_sides());
+        assert_eq!(single.label_axis_gap(), super::AXIS_GAP);
+    }
+
+    #[test]
+    fn a_stack_lies_along_a_horizontal_value_axis() {
+        let chart = two_series()
+            .stacked(true)
+            .corner_radii(px(4.))
+            .alignment(BarAlignment::Left);
+        let frames = frames(&chart);
+        let [first, second] = [frames[0][0], frames[0][1]];
+        assert_eq!(first.origin.y, second.origin.y);
+        assert_eq!(first.origin.x + first.size.width, second.origin.x);
+        let radii = layout(&chart)[0][1].corner_radii;
+        assert_eq!((radii.top_left, radii.bottom_left), (px(0.), px(0.)));
+        assert_eq!((radii.top_right, radii.bottom_right), (px(4.), px(4.)));
+    }
+
+    #[gpui::test]
+    fn settings_belong_to_the_series_before_them(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let chart = two_series()
+            .value(|d| d.0)
+            .fill(|_, _, _, _| gpui::red())
+            .name("c");
+        let names: Vec<_> = chart.series.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, [None, None, Some("c".into())]);
+        cx.update(|cx| {
+            let bars = &layout(&chart)[0];
+            let colors = [0, 1, 2].map(|ix| chart.bar_color(&bars[ix], bounds(), cx));
+            let theme = cx.theme();
+            assert_eq!(colors, [theme.chart_2, theme.chart_4, gpui::red()]);
+        });
     }
 
     /// The value-axis tick labels are centred on their ticks, so the one at

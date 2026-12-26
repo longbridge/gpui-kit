@@ -163,6 +163,27 @@ BarChart::new(data)
     .label_axis(false)
 ```
 
+#### Grouped and Stacked Bars
+
+Each `value` adds a series, and the `fill`, `label` and `name` after it belong to that series. The bars of a band stand side by side, or on top of each other with `stacked(true)`. The value axis fits them, and the tooltip lists one row per series. Without a `fill`, the series take the theme's chart colors in turn: `chart_2`, `chart_4`, `chart_1`, `chart_5` and `chart_3`.
+
+```rust
+let desktop = cx.theme().chart_1;
+let mobile = cx.theme().chart_2;
+
+BarChart::new(data)
+    .band(|d| d.date.clone())
+    .value(|d| d.desktop)  // First series
+    .fill(move |_, _, _, _| desktop)
+    .name("Desktop")
+    .value(|d| d.mobile)   // Second series
+    .fill(move |_, _, _, _| mobile)
+    .name("Mobile")
+    .stacked(true)         // Side by side without it
+```
+
+In a stack, negative values go on the other side of zero, `corner_radii` rounds the two ends of the whole stack, and `min_length` does not apply. A `label` goes in the middle of its part of the stack, and is left out where the part is too short. When a band has bars on both sides of zero, the band labels line up at the low end of the axis. `max_band_width` limits each bar of a group, not the group.
+
 #### Bar Chart Gradient Fills
 
 For gradient fills aligned to the bar's orientation, use `fill_gradient`. The closure receives the datum, the chart's full data range, and a `chart_to_bar` helper that maps a chart-value coordinate to a bar-local gradient position (`0.0` is the bar's base, `1.0` is its tip). The gradient angle is derived from the bar's `BarAlignment` so stop-0 sits at the base and stop-1 at the tip.

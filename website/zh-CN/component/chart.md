@@ -154,6 +154,27 @@ BarChart::new(data)
     .label_axis(false)
 ```
 
+#### 分组与堆叠柱状图
+
+每调用一次 `value` 就多一个系列，其后的 `fill`、`label` 和 `name` 属于这个系列。同一类目下的各根柱子并排放置，设置 `stacked(true)` 则上下堆叠。数值轴的范围容纳所有柱子，提示框里每个系列占一行。没有设置 `fill` 时，各系列依次使用主题的图表颜色：`chart_2`、`chart_4`、`chart_1`、`chart_5`、`chart_3`。
+
+```rust
+let desktop = cx.theme().chart_1;
+let mobile = cx.theme().chart_2;
+
+BarChart::new(data)
+    .band(|d| d.date.clone())
+    .value(|d| d.desktop)  // 第一个系列
+    .fill(move |_, _, _, _| desktop)
+    .name("Desktop")
+    .value(|d| d.mobile)   // 第二个系列
+    .fill(move |_, _, _, _| mobile)
+    .name("Mobile")
+    .stacked(true)         // 不设置则并排
+```
+
+堆叠时，负值堆在零线的另一侧，`corner_radii` 只把整叠柱子的两端变圆，`min_length` 不起作用。`label` 写在所属柱段的中间，柱段太短放不下时不显示。同一类目在零线两侧都有柱子时，类目标签统一排在数值轴的低端。`max_band_width` 限制的是一组里的每根柱子，不是整组的宽度。
+
 #### 柱状图渐变填充
 
 如需让渐变方向跟随柱子方向，请使用 `fill_gradient`。闭包接收三个参数：数据项、图表的完整数据范围（`chart_range`），以及一个 `chart_to_bar` 辅助函数（将图表数值坐标映射为柱子局部的渐变位置，其中 `0.0` 表示柱子的基线端，`1.0` 表示尖端）。渐变方向由柱子的 `BarAlignment` 推导，使 stop-0 始终位于基线端、stop-1 位于尖端。
