@@ -868,6 +868,62 @@ fn a_long_menu_bar_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+struct FocusedMenuBar {
+    menu_bar: Entity<AppMenuBar>,
+    focus: FocusHandle,
+}
+
+impl Render for FocusedMenuBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.menu_bar.clone()).child(
+            div()
+                .track_focus(&self.focus)
+                .on_action(|_: &Save, _, _| {}),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_menu_bar_disables_what_nothing_handles(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        cx.on_action(|_: &Copy, _| {});
+        let menu = Menu::new("File").items([
+            MenuItem::action("Focused", Save),
+            MenuItem::action("Global", Copy),
+            MenuItem::action("Unhandled", Unavailable),
+        ]);
+        GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+    });
+    for focused in [true, false] {
+        let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |window, cx| {
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                if focused {
+                    focus.focus(window, cx);
+                }
+                FocusedMenuBar {
+                    menu_bar: AppMenuBar::new(cx),
+                    focus,
+                }
+            })
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("menu", cx);
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            assert_eq!(menu.find_by_label("Focused").disabled(), None);
+            assert_eq!(menu.find_by_label("Global").disabled(), None);
+            assert_eq!(
+                menu.find_by_label("Unhandled").disabled(),
+                focused.then_some(true)
+            );
+        })
+        .unwrap();
+    }
+}
+
 struct ContextMenuInputs {
     source: Entity<TextareaState>,
     other: Entity<InputState>,
