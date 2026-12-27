@@ -141,6 +141,37 @@ impl ListDelegate for MyListDelegate {
 }
 ```
 
+### Items of Different Heights
+
+By default the list measures one item and gives every item its height. Return
+`true` from `variable_item_height` when some items are taller than others, for
+example because their text or buttons wrap at a narrow width:
+
+```rust
+impl ListDelegate for MyListDelegate {
+    fn variable_item_height(&self, _cx: &App) -> bool {
+        true
+    }
+    // ...
+}
+```
+
+Each item is then as tall as its own content at the list's width. Selection, the
+keyboard, sections and `scroll_to_item` work the same way. Section headers and
+footers still share one height each.
+
+Items in view are measured on every render, so call `cx.notify()` when the
+content of one changes. The others are measured over the next frames, both when
+the list opens and when an item in view changes its height, so a long list does
+not pause; its scrollbar may adjust briefly until every item is measured. An item
+that changed out of view is measured when it scrolls in, and the items already in
+view keep their place. Keep `render_item` cheap: it is also called to measure
+items that are not drawn.
+
+A list only knows the width it was last drawn at. Its first frame measures items
+at the width of the window, and the first frame after a resize at the previous
+width, so content that wraps can overlap the next item for that one frame.
+
 ### List Items with Icons and Actions
 
 ```rust
