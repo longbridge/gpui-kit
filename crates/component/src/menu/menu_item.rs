@@ -1,4 +1,4 @@
-use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
+use crate::{ActiveTheme, Disableable, StyledExt, h_flex, text::markdown, tooltip::Tooltip};
 use gpui::{
     AnyElement, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -20,6 +20,7 @@ pub(crate) struct MenuItemElement {
     danger: bool,
     selected: bool,
     checked: Option<bool>,
+    tooltip: Option<&'static str>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     children: SmallVec<[AnyElement; 2]>,
@@ -39,10 +40,16 @@ impl MenuItemElement {
             danger: false,
             selected: false,
             checked: None,
+            tooltip: None,
             on_click: None,
             on_hover: None,
             children: SmallVec::new(),
         }
+    }
+
+    pub(crate) fn tooltip(mut self, text: Option<&'static str>) -> Self {
+        self.tooltip = text;
+        self
     }
 
     /// Set ListItem as the selected item style.
@@ -157,6 +164,11 @@ impl RenderOnce for MenuItemElement {
             .items_center()
             .justify_between()
             .refine_style(&self.style)
+            .when_some(self.tooltip, |this, text| {
+                this.tooltip(move |window, cx| {
+                    Tooltip::element(move |_, _| markdown(text)).build(window, cx)
+                })
+            })
             .when_some(self.on_hover, |this, on_hover| {
                 this.on_hover(move |hovered, window, cx| (on_hover)(hovered, window, cx))
             })

@@ -1603,7 +1603,17 @@ impl PopupMenu {
             _ => rems(1.625),
         };
 
+        let action = match item {
+            PopupMenuItem::Item { action, .. } | PopupMenuItem::ElementItem { action, .. } => {
+                action.as_deref()
+            }
+            _ => None,
+        };
+        let documentation =
+            action.and_then(|action| cx.action_documentation().get(action.name()).copied());
+
         let this = MenuItemElement::new(ix)
+            .tooltip(documentation)
             .relative()
             .text_sm()
             .py_0()
