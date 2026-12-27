@@ -22,9 +22,11 @@ use gpui_base::input::{
 };
 use ropey::Rope;
 use syntect::{
-    parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
+    parsing::{Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
+
+use super::syntect_parser::LineParser;
 
 /// Deserializing the syntax set takes tens of milliseconds, so it happens once,
 /// on the first highlight, and is shared by every highlighter after that.
@@ -92,9 +94,10 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
 }
 
 /// Runs syntect over `text` and keeps the spans that map to a highlight name.
-fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
-    let syntaxes = &*SYNTAXES;
-    let mut parser = ParseState::new(syntax);
+fn parse(syntax: &'static SyntaxReference, text: &str) -> Highlights {
+    let Some(mut parser) = LineParser::new(&SYNTAXES, syntax) else {
+        return Highlights::new();
+    };
     let mut scopes = ScopeStack::new();
     let mut names = HashMap::<Scope, Option<&'static str>>::new();
     let mut highlights = Highlights::new();
@@ -123,9 +126,9 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
     };
 
     for line in LinesWithEndings::from(text) {
-        // A line syntect cannot parse keeps the scopes it started with; the
+        // A line that cannot be parsed keeps the scopes it started with; the
         // next line starts over from them rather than losing the document.
-        if let Ok(operations) = parser.parse_line(line, syntaxes) {
+        if let Some(operations) = parser.parse_line(line) {
             let mut cursor = 0;
             for (index, operation) in operations {
                 push(offset + cursor..offset + index, &scopes, &mut highlights);
@@ -540,6 +543,41 @@ mod tests {
         assert!(rust.contains(&("keyword", "fn".to_owned())), "{rust:?}");
         assert!(rust.contains(&("function", "main".to_owned())), "{rust:?}");
         assert!(rust.contains(&("number", "42".to_owned())), "{rust:?}");
+    }
+
+    #[test]
+    fn a_line_whose_contexts_replace_each_other_ends() {
+        // Syntect's own parser never returns from one of the lines of each.
+        for (language, code, highlight) in [
+            ("js", "i++ /* next */\nlet\n", ("comment", "/* next */")),
+            ("js", "return x /* a\nb */\n", ("comment", "/* a\nb */")),
+            ("html", "<script>\na /* d\n", ("comment", "/* d\n")),
+            ("markdown", "<script>\na /* d\n", ("comment", "/* d\n")),
+            ("scala", "class a@&\nval b = 1\n", ("number", "1")),
+        ] {
+            let names = names(language, code);
+            let expected = (highlight.0, highlight.1.to_owned());
+            assert!(names.contains(&expected), "{language}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_loops_again_and_again_ends() {
+        let blanks = format!("a{}/* b */\nlet c = 1;\n", " ".repeat(2_000));
+        let blanks = names("js", &blanks);
+        assert!(
+            blanks.contains(&("comment", "/* b */".to_owned())),
+            "{blanks:?}"
+        );
+
+        // More loops than one line may leave: its end stays plain, the next
+        // line does not.
+        let comments = format!("a{}\nlet c = 1;\n", " /* b */".repeat(100));
+        let comments = names("js", &comments);
+        assert!(
+            comments.contains(&("number", "1".to_owned())),
+            "{comments:?}"
+        );
     }
 
     #[test]
