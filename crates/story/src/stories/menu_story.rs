@@ -2,7 +2,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Side, Sizable as _, Size, StyledExt,
     button::Button,
     h_flex,
-    menu::{ContextMenuExt, DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::*;
@@ -28,6 +28,24 @@ const FRUITS: [&str; 8] = [
     "Grape",
     "Mango",
 ];
+
+#[derive(Clone)]
+struct DraggedBookmark(SharedString);
+
+impl Render for DraggedBookmark {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(self.0.clone())
+    }
+}
 
 actions!(menu_story, [Copy, Paste, Cut, SearchAll, ToggleCheck]);
 
@@ -57,6 +75,7 @@ pub fn init(cx: &mut App) {
 pub struct MenuStory {
     check_side: Option<Side>,
     picked_fruit: usize,
+    dropped_bookmark: Option<SharedString>,
     message: String,
 }
 
@@ -83,6 +102,7 @@ impl MenuStory {
         Self {
             check_side: None,
             picked_fruit: 5,
+            dropped_bookmark: None,
             message: "".to_string(),
         }
     }
@@ -336,6 +356,61 @@ impl Render for MenuStory {
                                     );
                                 }
                                 this
+                            }),
+                    ),
+            )
+            .child(
+                section("Draggable Items")
+                    .description("Drag a bookmark or the folder out of the menu and drop it.")
+                    .max_w(px(640.))
+                    .child(
+                        Button::new("popup-menu-drag")
+                            .outline()
+                            .label("Bookmarks")
+                            .dropdown_menu(|menu, window, cx| {
+                                let folder = PopupMenu::build(window, cx, |menu, _, _| {
+                                    menu.item_with_drag(
+                                        PopupMenuItem::new("Zed"),
+                                        DraggedBookmark("Zed".into()),
+                                        |bookmark, _, _, cx| cx.new(|_| bookmark.clone()),
+                                    )
+                                });
+                                [
+                                    PopupMenuItem::new("GPUI"),
+                                    PopupMenuItem::new("GPUI Kit"),
+                                    PopupMenuItem::submenu("Editors", folder),
+                                ]
+                                .into_iter()
+                                .zip(["GPUI", "GPUI Kit", "Editors"])
+                                .fold(menu, |menu, (item, name)| {
+                                    menu.item_with_drag(
+                                        item,
+                                        DraggedBookmark(name.into()),
+                                        |bookmark, _, _, cx| cx.new(|_| bookmark.clone()),
+                                    )
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("bookmark-drop-target")
+                            .w(px(180.))
+                            .text_center()
+                            .p_4()
+                            .rounded(cx.theme().radius_lg)
+                            .border_2()
+                            .border_dashed()
+                            .border_color(cx.theme().border)
+                            .drag_over::<DraggedBookmark>(|this, _, _, cx| {
+                                this.border_color(cx.theme().primary)
+                            })
+                            .on_drop(cx.listener(|this, bookmark: &DraggedBookmark, _, cx| {
+                                this.dropped_bookmark = Some(bookmark.0.clone());
+                                cx.notify();
+                            }))
+                            .child(match &self.dropped_bookmark {
+                                Some(bookmark) => format!("Dropped {bookmark}"),
+                                None => "Drop here".to_string(),
                             }),
                     ),
             )
