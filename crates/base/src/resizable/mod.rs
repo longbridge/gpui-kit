@@ -518,6 +518,65 @@ impl ResizableState {
         }
     }
 
+    /// Move the handle after the panel at `ix` by `delta`, by the rules of a
+    /// drag, and report the resize if it moved anything.
+    ///
+    /// This is a whole gesture, as a key press is. While a drag is on it does
+    /// nothing, so it cannot end the drag.
+    pub(crate) fn move_handle(
+        &mut self,
+        ix: usize,
+        delta: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_resizing() {
+            return false;
+        }
+        let Some(panel) = self.panels.get(ix) else {
+            return false;
+        };
+        let size = panel.bounds.size.along(self.axis) + delta;
+        self.resize_panel_at_handle(ix, size, window, cx);
+
+        let moved = self
+            .panels
+            .iter()
+            .zip(&self.sizes)
+            .any(|(panel, size)| !panel.hidden && *size != panel.bounds.size.along(self.axis));
+        if moved {
+            self.done_resizing(cx);
+        }
+        moved
+    }
+
+    /// Where the handle after the panel at `ix` is, measured from the start of
+    /// the group, and the range the panels' limits let it move in.
+    pub(crate) fn handle_position(&self, ix: usize) -> (Pixels, Range<Pixels>) {
+        let position = |sizes: &[Pixels]| {
+            sizes
+                .iter()
+                .take(ix + 1)
+                .fold(px(0.), |position, size| position + *size)
+        };
+        let sizes: Vec<_> = self
+            .panels
+            .iter()
+            .zip(&self.sizes)
+            .map(|(panel, size)| if panel.hidden { px(0.) } else { *size })
+            .collect();
+        let current = position(&sizes);
+        let Some(next) = self.next_visible_panel(ix) else {
+            return (current, current..current);
+        };
+
+        let mut start = sizes.clone();
+        self.transfer_size(&mut start, next, (0..=ix).rev(), Pixels::MAX);
+        let mut end = sizes;
+        self.transfer_size(&mut end, ix, next..self.panels.len(), Pixels::MAX);
+        (current, position(&start)..position(&end))
+    }
+
     fn transfer_size(
         &self,
         sizes: &mut [Pixels],
@@ -1574,6 +1633,217 @@ mod tests {
             assert!(!state.is_resizing());
         });
         assert_eq!(resizes.get(), 1);
+    }
+
+    /// Press `key` and give the sizes after it, and how often `on_resize` ran.
+    fn press(
+        cx: &mut VisualTestContext,
+        state: &gpui::Entity<ResizableState>,
+        resizes: &Cell<usize>,
+        key: &str,
+    ) -> (Vec<Pixels>, usize) {
+        resizes.set(0);
+        cx.simulate_keystrokes(key);
+        redraw(cx);
+        let sizes = state.read_with(cx, |state, _| state.sizes().clone());
+        (sizes, resizes.get())
+    }
+
+    #[gpui::test]
+    fn keys_move_a_focused_handle_and_report_each_move(cx: &mut TestAppContext) {
+        let (cx, state, resizes) = harness(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+
+        for (key, first, reported) in [
+            ("right", 160., 1),
+            ("left", 150., 1),
+            ("left", 140., 1),
+            // Not this handle's axis, and shortcuts of the application.
+            ("up", 140., 0),
+            ("down", 140., 0),
+            ("ctrl-right", 140., 0),
+            // Both panels keep their minimum of 100px, and a key that cannot
+            // move the handle reports nothing.
+            ("home", 100., 1),
+            ("home", 100., 0),
+            ("left", 100., 0),
+            ("end", 300., 1),
+            ("right", 300., 0),
+        ] {
+            assert_eq!(
+                press(cx, &state, &resizes, key),
+                (vec![px(first), px(400. - first)], reported),
+                "{key}"
+            );
+        }
+        assert!(!state.read_with(cx, |state, _| state.is_resizing()));
+    }
+
+    #[gpui::test]
+    fn a_key_during_a_drag_leaves_the_drag_alone(cx: &mut TestAppContext) {
+        let (cx, state, resizes) = harness(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        let boundary = cx.debug_bounds("second-panel").unwrap().left();
+        cx.simulate_mouse_down(
+            point(boundary - px(2.), px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(220.), px(50.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+
+        assert_eq!(
+            press(cx, &state, &resizes, "right"),
+            (vec![px(220.), px(180.)], 0)
+        );
+        assert!(state.read_with(cx, |state, _| state.is_resizing()));
+    }
+
+    #[gpui::test]
+    fn up_and_down_move_the_handle_of_a_vertical_group(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| VerticalDragHarness { state }
+        });
+        redraw(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+
+        for (key, first) in [("down", 160.), ("up", 150.), ("right", 150.)] {
+            let (sizes, _) = press(cx, &state, &Cell::new(0), key);
+            assert_eq!(sizes, vec![px(first), px(400. - first)], "{key}");
+        }
+    }
+
+    /// Panels of 100px each, of which each takes the given range.
+    struct RangesHarness {
+        state: gpui::Entity<ResizableState>,
+        ranges: Vec<std::ops::Range<Pixels>>,
+    }
+
+    impl Render for RangesHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(100.) * self.ranges.len() as f32)
+                .h(px(100.))
+                .child(h_resizable("ranges").with_state(&self.state).children(
+                    self.ranges.iter().map(|range| {
+                        resizable_panel()
+                            .size(px(100.))
+                            .size_range(range.clone())
+                            .child(div().size_full())
+                    }),
+                ))
+        }
+    }
+
+    fn ranges(
+        cx: &mut TestAppContext,
+        ranges: Vec<std::ops::Range<Pixels>>,
+    ) -> (&mut VisualTestContext, gpui::Entity<ResizableState>) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| RangesHarness { state, ranges }
+        });
+        redraw(cx);
+        (cx, state)
+    }
+
+    /// Home and End go as far as a drag does: past a panel at its minimum to
+    /// the one behind it, and no further than a maximum.
+    #[gpui::test]
+    fn keys_stop_where_a_drag_stops(cx: &mut TestAppContext) {
+        let (cx, state) = ranges(
+            cx,
+            vec![
+                px(40.)..Pixels::MAX,
+                px(60.)..px(130.),
+                px(50.)..Pixels::MAX,
+            ],
+        );
+        // Each handle is a Tab stop, in the order of the panels.
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+
+        let none = Cell::new(0);
+        let (sizes, _) = press(cx, &state, &none, "end");
+        assert_eq!(sizes, vec![px(100.), px(130.), px(70.)]);
+        let (sizes, _) = press(cx, &state, &none, "home");
+        assert_eq!(sizes, vec![px(40.), px(60.), px(200.)]);
+    }
+
+    #[gpui::test]
+    fn a_handle_that_cannot_move_is_no_tab_stop(cx: &mut TestAppContext) {
+        let (cx, _) = ranges(
+            cx,
+            vec![
+                px(100.)..px(100.),
+                px(50.)..Pixels::MAX,
+                px(50.)..Pixels::MAX,
+            ],
+        );
+        let focused = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                window.focused(cx)
+            })
+        };
+        let first = focused(cx);
+        assert!(first.is_some(), "the handle that moves is a Tab stop");
+        assert_eq!(focused(cx), first, "and it is the only one");
+    }
+
+    #[gpui::test]
+    fn pressing_a_handle_leaves_the_focus_where_it_is(cx: &mut TestAppContext) {
+        let (cx, _, _) = harness(cx);
+        let boundary = cx.debug_bounds("second-panel").unwrap().left();
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let position = point(boundary - px(2.), px(50.));
+            cx.simulate_mouse_down(position, button, Modifiers::default());
+            cx.simulate_mouse_up(position, button, Modifiers::default());
+            assert!(cx.update(|window, cx| window.focused(cx)).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_handle_is_a_splitter_with_its_position_as_value(cx: &mut TestAppContext) {
+        let (cx, _, _) = harness(cx);
+        let value = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                crate::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|node| node.role() == Some(gpui::Role::Splitter))
+                    .and_then(|node| node.numeric_value())
+            })
+        };
+        assert_eq!(value(cx), Some(150.));
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
+        redraw(cx);
+        assert_eq!(value(cx), Some(160.));
+    }
+
+    #[gpui::test]
+    fn a_handle_position_ranges_over_what_the_panels_allow(cx: &mut TestAppContext) {
+        let (cx, state) = ranges(
+            cx,
+            vec![
+                px(40.)..Pixels::MAX,
+                px(60.)..px(130.),
+                px(50.)..Pixels::MAX,
+            ],
+        );
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.handle_position(0), (px(100.), px(70.)..px(190.)));
+            assert_eq!(state.handle_position(1), (px(200.), px(100.)..px(230.)));
+        });
     }
 
     #[gpui::test]

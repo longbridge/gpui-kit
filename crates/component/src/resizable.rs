@@ -20,7 +20,10 @@ pub use gpui_base::{
     ResizeHandle, resizable_panel,
 };
 
-use crate::theme::ActiveTheme as _;
+use crate::{
+    styled::{FocusLine, focus_style},
+    theme::ActiveTheme as _,
+};
 
 /// How thick the indicator is across the divider it sits on.
 const INDICATOR_THICKNESS: Pixels = px(3.);
@@ -117,6 +120,9 @@ pub(crate) fn render_resize_handle_with(
         .flex_none()
         .flex()
         .when(line, |this| this.bg(cx.theme().border))
+        .when(handle.is_focus_visible(), |this| {
+            focus_style(this.bg(cx.theme().ring), FocusLine::Edge, window, cx)
+        })
         // Along the hairline the pill is far shorter than the line, so centring
         // it there is safe. Across the hairline it is thicker than the line and
         // has to overhang, and neither flex alignment can be trusted to centre
@@ -159,4 +165,45 @@ pub(crate) fn render_resize_handle_with(
             })
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, TestAppContext};
+
+    use super::*;
+
+    struct Split;
+
+    impl Render for Split {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).h(px(100.)).child(
+                h_resizable("split")
+                    .child(resizable_panel().size(px(200.)).child(div().size_full()))
+                    .child(resizable_panel().size(px(200.)).child(div().size_full())),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_keyboard_focused_handle_shows_a_focus_ring(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init);
+        let (_, cx) = cx.add_window_view(|_, _| Split);
+        for _ in 0..2 {
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+        }
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "programmatic focus must not draw a ring"
+        );
+
+        cx.simulate_keystrokes("right");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_some(),
+            "keyboard focus must be visible"
+        );
+    }
 }

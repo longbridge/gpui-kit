@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Axis, Div, Element, ElementId, Entity, GlobalElementId, Hitbox,
+    AnyElement, App, Axis, Div, Element, ElementId, Entity, FocusHandle, GlobalElementId, Hitbox,
     HitboxBehavior, InteractiveElement, Interactivity, IntoElement, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
     StatefulInteractiveElement, Styled as _, Window, div, prelude::FluentBuilder as _, px,
@@ -62,6 +62,7 @@ pub struct ResizeHandleContext {
     axis: Axis,
     edge: Option<HandleEdge>,
     state: ResizeHandleState,
+    focus_visible: bool,
 }
 
 impl ResizeHandleContext {
@@ -89,6 +90,11 @@ impl ResizeHandleContext {
     /// How far the pointer has gone with this handle.
     pub fn state(&self) -> ResizeHandleState {
         self.state
+    }
+
+    /// Whether the handle has keyboard focus that has to be shown.
+    pub fn is_focus_visible(&self) -> bool {
+        self.focus_visible
     }
 }
 
@@ -158,6 +164,7 @@ pub struct ResizeHandle<T: 'static, E: 'static + Render> {
     edge: Option<HandleEdge>,
     drag: Option<(T, DragConstructor<T, E>)>,
     appearance: Option<ResizeHandleRenderer>,
+    focus: Option<FocusHandle>,
     /// The band itself. Listeners a caller attaches through the interactive
     /// element traits land here, on the element the pointer actually hits;
     /// base places and sizes it when it is laid out.
@@ -172,6 +179,7 @@ impl<T: 'static, E: 'static + Render> ResizeHandle<T, E> {
             edge: None,
             drag: None,
             appearance: None,
+            focus: None,
             axis,
             base: div(),
         }
@@ -197,6 +205,13 @@ impl<T: 'static, E: 'static + Render> ResizeHandle<T, E> {
         f: impl Fn(&T, &Point<Pixels>, &mut Window, &mut App) -> Entity<E> + 'static,
     ) -> Self {
         self.drag = Some((value, Box::new(f)));
+        self
+    }
+
+    /// Let the band take keyboard focus with `focus`. A pointer press on the
+    /// band still leaves the focus where it is.
+    pub(super) fn with_focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
         self
     }
 
@@ -277,11 +292,15 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         // band goes and what it holds.
         let base = std::mem::replace(&mut self.base, div());
         let drag = self.drag.take();
+        let focus = self.focus.clone();
+        let focus_visible = focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window) && window.last_input_was_keyboard());
 
         window.with_element_state(id.unwrap(), |state, window| {
             let state: SharedHandleState = state.unwrap_or_default();
 
-            let bg_color = handle_color(&cx.theme(), state.get().is_active());
+            let bg_color = handle_color(&cx.theme(), state.get().is_active() || focus_visible);
 
             let mut el = base
                 .id(self.id.clone())
@@ -290,6 +309,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                 .absolute()
                 .flex_shrink_0()
                 .group("handle")
+                .when_some(focus, |this, focus| this.track_focus(&focus))
                 .when_some(drag, |this, (value, on_drag)| {
                     this.on_drag(value, move |value, position, window, cx| {
                         on_drag(value, &position, window, cx)
@@ -359,6 +379,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                                     axis,
                                     edge,
                                     state: state.get(),
+                                    focus_visible,
                                 },
                                 window,
                                 cx,
@@ -429,11 +450,13 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
 
             // Capture prevents a divider press from focusing a tracked ancestor; check the
             // live top hitbox so overlays and neighbouring controls keep normal focus behavior.
+            // A band that takes keyboard focus would take it from any button.
+            let focusable = self.focus.is_some();
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 move |ev: &MouseDownEvent, phase, window, _| {
                     if phase.capture()
-                        && ev.button == MouseButton::Left
+                        && (focusable || ev.button == MouseButton::Left)
                         && hitbox.is_hovered_at(ev.position, window)
                     {
                         window.prevent_default();

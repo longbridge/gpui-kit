@@ -1,15 +1,40 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    Along, AnyElement, App, AppContext, Axis, Bounds, Context, Element, ElementId, Empty, Entity,
-    EventEmitter, InteractiveElement as _, IntoElement, IsZero as _, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, RenderOnce, Style, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AccessibleAction, Along, AnyElement, App, AppContext, Axis, Bounds, Context, Element,
+    ElementId, Empty, Entity, EventEmitter, InteractiveElement as _, IntoElement, IsZero as _,
+    KeyDownEvent, Keystroke, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
+    Render, RenderOnce, Role, StatefulInteractiveElement as _, Style, StyleRefinement, Styled,
+    Window, accesskit::ActionData, div, prelude::FluentBuilder, px,
 };
 
 use crate::{AxisExt, ElementExt, StyledExt as _, h_flex, resizable::PANEL_MIN_SIZE, v_flex};
 
 use super::{ResizableState, ResizeHandleRenderer, resizable_panel, resize_handle};
+
+/// How far an arrow key moves a handle.
+const KEY_STEP: Pixels = px(10.);
+
+/// How far a key moves a handle: an arrow along its axis one [`KEY_STEP`],
+/// Home and End as far as the panels let it. `None` for any other key and for
+/// a key held with a modifier.
+///
+/// The arrows are physical, as a drag is: a group lays its panels out from the
+/// left in a right-to-left interface too.
+fn key_delta(keystroke: &Keystroke, axis: Axis) -> Option<Pixels> {
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    match (keystroke.key.as_str(), axis) {
+        ("left", Axis::Horizontal) | ("up", Axis::Vertical) => Some(-KEY_STEP),
+        ("right", Axis::Horizontal) | ("down", Axis::Vertical) => Some(KEY_STEP),
+        ("home", _) => Some(-Pixels::MAX),
+        ("end", _) => Some(Pixels::MAX),
+        _ => None,
+    }
+}
+
+type OnResize = Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>;
 
 pub enum ResizablePanelEvent {
     Resized,
@@ -31,7 +56,7 @@ pub struct ResizablePanelGroup {
     axis: Axis,
     size: Option<Pixels>,
     children: Vec<ResizablePanel>,
-    on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    on_resize: OnResize,
     handle_appearance: Option<ResizeHandleRenderer>,
 }
 
@@ -169,6 +194,7 @@ impl RenderOnce for ResizablePanelGroup {
                         panel.axis = self.axis;
                         panel.state = Some(state.clone());
                         panel.handle_appearance = self.handle_appearance.clone();
+                        panel.on_resize = Some(self.on_resize.clone());
                         panel
                     }),
             )
@@ -255,6 +281,7 @@ pub struct ResizablePanel {
     pub(super) visible: bool,
     style: StyleRefinement,
     handle_appearance: Option<ResizeHandleRenderer>,
+    on_resize: Option<OnResize>,
     fixed: bool,
 }
 
@@ -271,6 +298,7 @@ impl ResizablePanel {
             visible: true,
             style: StyleRefinement::default(),
             handle_appearance: None,
+            on_resize: None,
             fixed: false,
         }
     }
@@ -321,7 +349,7 @@ impl ParentElement for ResizablePanel {
 }
 
 impl RenderOnce for ResizablePanel {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if !self.visible {
             return div().id(("resizable-panel", self.panel_ix));
         }
@@ -399,8 +427,63 @@ impl RenderOnce for ResizablePanel {
             .children(self.children)
             .when_some(previous_panel, |this, ix| {
                 let axis = self.axis;
+                let (position, range) = state.read(cx).handle_position(ix);
+                let focus = window
+                    .use_keyed_state(("resizable-handle-focus", ix), cx, |_, cx| {
+                        cx.focus_handle()
+                    })
+                    .read(cx)
+                    .clone()
+                    // There is nothing to do on a handle that cannot move.
+                    .tab_stop(range.start < range.end);
+                let move_by = Rc::new({
+                    let state = state.clone();
+                    let on_resize = self.on_resize.clone();
+                    move |delta: Pixels, window: &mut Window, cx: &mut App| {
+                        let moved =
+                            state.update(cx, |state, cx| state.move_handle(ix, delta, window, cx));
+                        if moved && let Some(on_resize) = &on_resize {
+                            on_resize(&state, window, cx);
+                        }
+                    }
+                });
                 this.child(
                     resize_handle(("resizable-handle", ix), self.axis)
+                        .with_focus(focus)
+                        .role(Role::Splitter)
+                        // The orientation of the line, not of its movement.
+                        .aria_orientation(match axis {
+                            Axis::Horizontal => Orientation::Vertical,
+                            Axis::Vertical => Orientation::Horizontal,
+                        })
+                        .aria_numeric_value(position.as_f32() as f64)
+                        .aria_min_numeric_value(range.start.as_f32() as f64)
+                        .aria_max_numeric_value(range.end.as_f32() as f64)
+                        .aria_numeric_value_step(KEY_STEP.as_f32() as f64)
+                        .on_a11y_action(AccessibleAction::Increment, {
+                            let move_by = move_by.clone();
+                            move |_, window, cx| move_by(KEY_STEP, window, cx)
+                        })
+                        .on_a11y_action(AccessibleAction::Decrement, {
+                            let move_by = move_by.clone();
+                            move |_, window, cx| move_by(-KEY_STEP, window, cx)
+                        })
+                        .on_a11y_action(AccessibleAction::SetValue, {
+                            let move_by = move_by.clone();
+                            move |data, window, cx| {
+                                if let Some(ActionData::NumericValue(target)) = data
+                                    && target.is_finite()
+                                {
+                                    move_by(px(*target as f32) - position, window, cx);
+                                }
+                            }
+                        })
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if let Some(delta) = key_delta(&event.keystroke, axis) {
+                                move_by(delta, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
                         .when_some(self.handle_appearance.clone(), |handle, appearance| {
                             handle.with_appearance(appearance)
                         })
@@ -427,7 +510,7 @@ impl RenderOnce for ResizablePanel {
 
 struct ResizePanelGroupElement {
     state: Entity<ResizableState>,
-    on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    on_resize: OnResize,
     axis: Axis,
 }
 

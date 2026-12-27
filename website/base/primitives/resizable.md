@@ -40,6 +40,8 @@ Keep controlled state on the parent render type or in a GPUI entity. Update it i
 
 Base owns a handle's hit band, its cursor and the drag; what is painted inside it is the consumer's. `ResizeHandleRenderer` is handed a `ResizeHandleContext` carrying the axis and a `ResizeHandleState` — `Idle`, `Hovered`, `Pressed` or `Dragging`. The last two are tracked by base because a drag takes the pointer out of the nine-pixel band almost at once, so GPUI's hover reads false for most of a drag.
 
+`is_focus_visible()` says whether the handle has keyboard focus to show.
+
 Returning `None` keeps base's own one-pixel line, so a renderer can override some handles and leave the rest alone.
 
 ## Standalone handle
@@ -56,7 +58,17 @@ The command above supplies application initialization, window creation, and shar
 
 ## Accessibility
 
-Provide keyboard alternatives for handles and preserve usable minimum panel sizes.
+Each handle of a panel group that can move is a Tab stop. Clicking or dragging a handle does not move the focus.
+
+| Key | Action |
+| --- | --- |
+| <kbd>←</kbd> <kbd>→</kbd> | Move the handle of a horizontal group by 10px |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Move the handle of a vertical group by 10px |
+| <kbd>Home</kbd> <kbd>End</kbd> | Move the handle as far as the panels' size ranges allow |
+
+A key resizes by the same rules as a drag, and calls `on_resize` once if it moved the handle. Assistive technology sees a splitter whose value is the handle's position in pixels from the start of the group, with the range it can move in.
+
+A standalone handle does not know what it resizes, so its caller provides the keyboard alternative. Preserve usable minimum panel sizes.
 
 ## Notes
 
