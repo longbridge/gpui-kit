@@ -1,13 +1,13 @@
 use crate::TestSupportExt as _;
 use gpui::StatefulInteractiveElement as _;
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers,
-    MouseButton, ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
-    UniformList, UniformListScrollHandle, View, ViewElement, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, Modifiers, MouseButton, ParentElement, Render, RenderOnce, SharedString,
+    StyleRefinement, Styled, Task, UniformList, UniformListScrollHandle, View, ViewElement,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
@@ -22,14 +22,8 @@ use crate::{
 };
 
 const CONTEXT: &str = "Tree";
-
-/// Select the first or the last entry.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = tree, no_json)]
-enum SelectEdge {
-    First,
-    Last,
-}
+/// How long the letters typed to find an entry are kept after the last one.
+const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[doc(hidden)]
 pub fn init(cx: &mut App) {
@@ -38,8 +32,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
-        KeyBinding::new("home", SelectEdge::First, Some(CONTEXT)),
-        KeyBinding::new("end", SelectEdge::Last, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
         KeyBinding::new(
@@ -270,6 +262,10 @@ pub struct TreeState {
     selection: SelectionModel,
     selection_events: Entity<SelectionEvents>,
     right_clicked_ix: Option<usize>,
+    /// The lowercase letters typed to find an entry by its label.
+    typed_prefix: String,
+    /// Clears `typed_prefix` after a pause.
+    _type_select_timeout: Option<Task<()>>,
     list_style: StyleRefinement,
 }
 
@@ -291,6 +287,8 @@ impl TreeState {
             selection: SelectionModel::new().keyed(true),
             selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_ix: None,
+            typed_prefix: String::new(),
+            _type_select_timeout: None,
             list_style: StyleRefinement::default(),
         }
     }
@@ -691,14 +689,88 @@ impl TreeState {
         self.select_adjacent_entry(true, cx);
     }
 
-    fn on_action_select_edge(&mut self, edge: &SelectEdge, _: &mut Window, cx: &mut Context<Self>) {
+    /// Select the first or the last enabled entry.
+    fn select_edge(&mut self, last: bool, cx: &mut Context<Self>) {
         let mut entries = self.entries.iter();
-        let ix = match edge {
-            SelectEdge::First => entries.position(|entry| !entry.is_disabled()),
-            SelectEdge::Last => entries.rposition(|entry| !entry.is_disabled()),
+        let ix = if last {
+            entries.rposition(|entry| !entry.is_disabled())
+        } else {
+            entries.position(|entry| !entry.is_disabled())
         };
         if let Some(ix) = ix {
-            self.select_entry(ix, *edge == SelectEdge::Last, cx);
+            self.select_entry(ix, last, cx);
+        }
+    }
+
+    /// Home and End select the first and the last entry, letters find an entry.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "home" | "end" if !event.keystroke.modifiers.modified() => {
+                self.select_edge(event.keystroke.key == "end", cx);
+                cx.stop_propagation();
+            }
+            _ => self.select_by_typing(event, window, cx),
+        }
+    }
+
+    /// Select the next enabled entry whose label starts with the letters
+    /// typed since the last pause.
+    /// One letter, or the same letter again, moves on from the selected
+    /// entry; a longer prefix keeps the selection while its entry matches.
+    fn select_by_typing(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Keys typed in a control inside an entry, such as a rename input,
+        // bubble up here too and belong to that control.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+
+        let Some(text) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+
+        // A space after letters is part of the label, i.e. "New York".
+        if text.chars().any(char::is_control)
+            || (self.typed_prefix.is_empty() && text.trim().is_empty())
+        {
+            return;
+        }
+
+        self.typed_prefix.push_str(&text.to_lowercase());
+        self._type_select_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPE_SELECT_TIMEOUT).await;
+            _ = this.update(cx, |this, _| this.typed_prefix.clear());
+        }));
+
+        let mut letters = self.typed_prefix.chars();
+        let first = letters.next();
+        let (prefix, after_selected) = if letters.all(|c| Some(c) == first) {
+            (first.map(String::from).unwrap_or_default(), true)
+        } else {
+            (self.typed_prefix.clone(), false)
+        };
+
+        let len = self.entries.len();
+        let selected = self.selected_ix.filter(|ix| *ix < len);
+        let start = selected.map_or(0, |ix| ix + usize::from(after_selected));
+        let found = (start..len).chain(0..start).find(|&ix| {
+            let entry = &self.entries[ix];
+            let label = entry.item.label.trim_start().to_lowercase();
+            !entry.is_disabled() && label.starts_with(&prefix)
+        });
+
+        if let Some(ix) = found {
+            self.select_entry(ix, selected.is_none_or(|selected| ix >= selected), cx);
+            cx.stop_propagation();
         }
     }
 
@@ -1001,14 +1073,18 @@ impl RenderOnce for Tree {
         let render_item = self
             .render_item
             .unwrap_or_else(|| Rc::new(|_, _, _, _, _| div().into_any_element()));
-        let (right_clicked, multiple) = self.state.update(cx, |state, _| {
+        let (root, right_clicked, multiple, empty) = self.state.update(cx, |state, _| {
             state.list_style = self.list_style;
-            (state.right_clicked_ix.is_some(), state.is_multiple())
+            (
+                div().track_focus(&state.focus_handle),
+                state.right_clicked_ix.is_some(),
+                state.is_multiple(),
+                state.entries.is_empty(),
+            )
         });
         let state = Rc::new(self.state.downgrade());
 
-        div()
-            .id(self.id)
+        root.id(self.id)
             .when(right_clicked, |this| {
                 let state = self.state.clone();
                 this.on_mouse_down_out(move |_, _, cx| {
@@ -1021,13 +1097,14 @@ impl RenderOnce for Tree {
             .test_support()
             .role(gpui::Role::Tree)
             .key_context(CONTEXT)
-            .track_focus(&self.state.read(cx).focus_handle)
+            .when(!empty, |this| {
+                this.on_key_down(listener(&state, TreeState::on_key_down))
+            })
             .on_action(listener(&state, TreeState::on_action_confirm))
             .on_action(listener(&state, TreeState::on_action_left))
             .on_action(listener(&state, TreeState::on_action_right))
             .on_action(listener(&state, TreeState::on_action_up))
             .on_action(listener(&state, TreeState::on_action_down))
-            .on_action(listener(&state, TreeState::on_action_select_edge))
             .when(multiple, |this| {
                 this.on_action(listener(&state, TreeState::on_action_extend_up))
                     .on_action(listener(&state, TreeState::on_action_extend_down))
@@ -2029,6 +2106,126 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn typing_selects_the_next_entry_whose_label_starts_with_the_letters(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut items = vec![
+            TreeItem::new("src", "src").child(TreeItem::new("src/notes", "notes")),
+            TreeItem::new("new-york", "New York"),
+            TreeItem::new("new-delhi", "New Delhi"),
+            TreeItem::new("nested", "nested").disabled(true),
+        ];
+        items.extend(leaves(6));
+        items.push(TreeItem::new("nice", "Nice"));
+        let state = cx.new(|cx| TreeState::new(cx).items(items));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| CompactTreeHarness { state }
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let selected = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                state.selected_item().map(|item| item.id.to_string())
+            })
+        };
+        // The note in the closed folder and the disabled entry are passed
+        // over, and the last entry is followed by the first again.
+        for expected in ["new-york", "new-delhi", "nice", "new-york"] {
+            cx.simulate_keystrokes("n");
+            assert_eq!(selected(cx).as_deref(), Some(expected));
+        }
+
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("s");
+        assert_eq!(selected(cx).as_deref(), Some("src"), "a pause starts over");
+
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("n e w");
+        assert_eq!(
+            selected(cx).as_deref(),
+            Some("new-york"),
+            "it still matches"
+        );
+        cx.simulate_keystrokes("space d");
+        assert_eq!(selected(cx).as_deref(), Some("new-delhi"));
+        cx.simulate_keystrokes("x");
+        assert_eq!(selected(cx).as_deref(), Some("new-delhi"), "no match");
+
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("ctrl-s space");
+        assert_eq!(selected(cx).as_deref(), Some("new-delhi"), "not letters");
+
+        cx.simulate_keystrokes("n i");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected(cx).as_deref(), Some("nice"));
+        assert!(cx.debug_bounds("tree-entry-10").is_some(), "scrolled to");
+    }
+
+    /// Letters typed in a control inside an entry stay with that control.
+    #[gpui::test]
+    fn typing_inside_an_entry_does_not_move_the_selection(cx: &mut TestAppContext) {
+        struct RenameHarness {
+            state: Entity<TreeState>,
+            rename: FocusHandle,
+            typed: Rc<RefCell<usize>>,
+        }
+
+        impl Render for RenameHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let rename = self.rename.clone();
+                let typed = self.typed.clone();
+                div()
+                    .size_full()
+                    .on_key_down(move |_, _, _| *typed.borrow_mut() += 1)
+                    .child(
+                        Tree::new(&self.state)
+                            .size_full()
+                            .list_style(StyleRefinement::default().size_full())
+                            .item(move |ix, _, _, _, _| {
+                                div()
+                                    .h(px(20.))
+                                    .when(ix == 0, |this| this.track_focus(&rename))
+                                    .into_any_element()
+                            }),
+                    )
+            }
+        }
+
+        let state = cx.new(|cx| TreeState::new(cx).items(leaves(2)));
+        let rename = cx.update(|cx| cx.focus_handle());
+        let typed = Rc::new(RefCell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let (state, rename, typed) = (state.clone(), rename.clone(), typed.clone());
+            move |_, _| RenameHarness {
+                state,
+                rename,
+                typed,
+            }
+        });
+        cx.update(|window, cx| {
+            rename.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("l");
+        assert_eq!(state.read_with(cx, |state, _| state.selected_index()), None);
+        assert_eq!(*typed.borrow(), 1, "the key goes on");
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("l");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.selected_index()),
+            Some(0)
+        );
+        assert_eq!(*typed.borrow(), 1, "the tree took the key");
     }
 
     #[gpui::test]
