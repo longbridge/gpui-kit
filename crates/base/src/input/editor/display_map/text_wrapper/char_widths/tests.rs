@@ -587,15 +587,58 @@ fn a_long_line_with_tabs_is_shaped_about_once() {
         .map(|id| format!("中文字符{id}\tab\t符混中文{id}\t"))
         .collect();
     let shaped_bytes = Cell::new(0);
-    let mut counted = |text: &str| {
+    let calls = Cell::new(0);
+    let count = |text: &str| {
         shaped_bytes.set(shaped_bytes.get() + text.len());
+        calls.set(calls.get() + 1);
+    };
+    let mut counted = |text: &str| {
+        count(text);
         shaper(text)
     };
+    let mut counted_starts = |text: &str| {
+        count(text);
+        starts(text)
+    };
     let mut chars = CharWidths::default();
-    let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut counted, &mut starts);
+    let widths = chars.line_widths(
+        &line,
+        &monospace,
+        px(TAB_STOP),
+        &mut counted,
+        &mut counted_starts,
+    );
     assert!(widths.is_some());
     let bytes = shaped_bytes.get();
     assert!(bytes <= line.len() + 2 * MAX_PIECE_BYTES, "{bytes} bytes");
+    // Not one for the text between each two tabs. The other calls are for the new characters and
+    // the tab stops.
+    let calls = calls.get();
+    assert!(calls <= pieces(&line).count() + 2, "{calls} calls");
+}
+
+#[test]
+fn a_word_repeated_between_tabs_is_shaped_once() {
+    let monospace = monospace();
+    let line: String = (0..2000)
+        .map(|id| ["東京", "大阪府", "é", "合計"][id * id % 7 % 4].to_string() + "\t")
+        .collect();
+    let shaped_bytes = Cell::new(0);
+    let count = |text: &str| shaped_bytes.set(shaped_bytes.get() + text.len());
+    let mut counted = |text: &str| {
+        count(text);
+        shaper(text)
+    };
+    let mut counted_starts = |text: &str| {
+        count(text);
+        starts(text)
+    };
+    let mut chars = CharWidths::default();
+    let stop = px(TAB_STOP);
+    let widths = chars.line_widths(&line, &monospace, stop, &mut counted, &mut counted_starts);
+    assert!(widths.is_some());
+    let bytes = shaped_bytes.get();
+    assert!(bytes < 3 * MAX_PIECE_BYTES, "{bytes} bytes");
 }
 
 /// The text between tabs says nothing about where a tab ends.
@@ -639,10 +682,19 @@ fn an_edit_in_a_long_line_shapes_only_the_text_around_it() {
             shaped_bytes.set(shaped_bytes.get() + text.len());
             shaper(text)
         };
+        let mut counted_starts = |text: &str| {
+            shaped_bytes.set(shaped_bytes.get() + text.len());
+            starts(text)
+        };
         let mut widths = |line: &str| {
             shaped_bytes.set(0);
-            let widths =
-                chars.line_widths(line, &monospace, px(TAB_STOP), &mut counted, &mut starts);
+            let widths = chars.line_widths(
+                line,
+                &monospace,
+                px(TAB_STOP),
+                &mut counted,
+                &mut counted_starts,
+            );
             assert!(widths.is_some());
             shaped_bytes.get()
         };
@@ -692,10 +744,13 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
         }
         px(x as f32)
     };
+    let starts = |text: &str| starts_from(kerned, text);
     let rejected = |line: &str| {
         let mut chars = CharWidths::default();
         chars
-            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
+            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut {
+                starts
+            })
             .is_none()
     };
     // The pair is at the end of a piece, after pieces that only hold `a`.
@@ -706,7 +761,9 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
     let mut chars = CharWidths::default();
     let mut passes = |line: &str| {
         chars
-            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
+            .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut {
+                starts
+            })
             .is_some()
     };
     let mut texts = pieces(&line).map(|piece| &line[piece]);
@@ -724,6 +781,40 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
             }
         }
     }
+}
+
+/// Between tabs, a wider text does not make up for a narrower one: the first tab ends elsewhere.
+#[test]
+fn a_pair_does_not_make_up_for_another_one_behind_a_tab() {
+    const STOP: f64 = 28.0;
+    let shaped = |text: &str| {
+        let mut x = 0.0;
+        for (ix, run) in text.split('\t').enumerate() {
+            if ix > 0 {
+                x = next_tab_stop(x, STOP);
+            }
+            x += run.chars().count() as f64 * 7.0;
+            x += run.matches("üé").count() as f64 - run.matches("éü").count() as f64;
+        }
+        px(x as f32)
+    };
+    let mut starts = |text: &str| starts_from(shaped, text);
+    let monospace = MonospaceWidths::detect(&mut starts, shaped).unwrap();
+    let mut chars = CharWidths::default();
+    let mut passes = |line: &str| {
+        let stop = px(STOP as f32);
+        chars
+            .line_widths(line, &monospace, stop, &mut { shaped }, &mut starts)
+            .is_some()
+    };
+    let (before, after) = ("a".repeat(40), "a".repeat(1500));
+    // Shows that the tab stops match, so that later lines are not compared for that.
+    assert!(passes(&format!("é\t{after}")));
+    // The pairs cancel out over the line, and the sums still give 336 px for its first tab.
+    let line = format!("{before}éüaa\tüéaa\t{after}");
+    assert_eq!(shaped(&line[..line.find('\t').unwrap() + 1]), px(308.0));
+    assert!(!passes(&line));
+    assert!(passes(&line.replace("éü", "éaü").replace("üé", "üaé")));
 }
 
 /// Width of `text` where `é` is a little narrower, and narrower still before `ü`. Both differences
@@ -777,6 +868,24 @@ fn starts_of_rows_left_to_the_shaper(
     // Shows that the tab stops match, so that later lines are not compared for that.
     line_widths(&format!("中\t{}", "a".repeat(1500)));
     line_widths(line)
+}
+
+/// Its result is kept for other lines too, in which the text may not be known.
+#[test]
+fn a_piece_counts_the_difference_of_a_text_known_from_another_piece() {
+    let line = "aéü\t中\té";
+    let monospace = monospace();
+    let mut starts = |text: &str| starts_from(slightly_kerned, text);
+    let mut shaped = slightly_kerned;
+    let mut chars = CharWidths::default();
+    let widths = chars.line_widths(line, &monospace, px(TAB_STOP), &mut shaped, &mut starts);
+    assert!(widths.is_some());
+    let mut known = FxHashMap::default();
+    let differences = [(); 2].map(|_| {
+        let (piece, stop) = (0..line.len(), px(TAB_STOP));
+        chars.piece_difference(line, piece, &mut known, stop, &mut shaped, &mut starts)
+    });
+    assert_eq!(differences, [Some(1.0 / 128.0); 2]);
 }
 
 /// A difference within the tolerance decides here whether the text before the tab counts as on a

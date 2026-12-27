@@ -1379,7 +1379,8 @@ impl TextWrapper {
         let glyph_starts = |text: &str| {
             let layout = layout(text);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
-            let mut starts: Vec<Pixels> = glyphs.map(|glyph| glyph.position.x).collect();
+            let mut starts = Vec::with_capacity(text.len() + 1);
+            starts.extend(glyphs.map(|glyph| glyph.position.x));
             starts.push(layout.width);
             starts
         };

@@ -132,7 +132,7 @@ impl CharWidths {
             self.passes_ascii_tabs_check(line, tab_stop, shaped)
                 .then_some(0.0)
         } else {
-            self.line_difference(line, tab_stop, shaped)
+            self.line_difference(line, tab_stop, shaped, glyph_starts)
         }?;
         Some(LineWidths {
             difference: f64::from(difference),
@@ -165,7 +165,7 @@ impl CharWidths {
     /// Fill `prefix` and `tabs` from the advances already known.
     ///
     /// When the line has characters with no advance yet, they are left in `unmeasured` and the
-    /// buffers are not complete.
+    /// buffers are not usable.
     fn sum_known(&mut self, line: &str) -> Summed {
         let Some(ascii) = self.ascii else {
             return Summed::Ineligible;
@@ -177,10 +177,13 @@ impl CharWidths {
         let mut sum = 0.0;
         let mut ascii_and_tabs = true;
         for (offset, c) in line.char_indices() {
+            if matches!(c, ' '..='~') {
+                sum += ascii;
+                self.prefix.push(sum);
+                continue;
+            }
             if c == '\t' {
                 self.tabs.push(offset);
-            } else if matches!(c, ' '..='~') {
-                sum += ascii;
             } else if is_fast_char(c) {
                 ascii_and_tabs = false;
                 match self.others.get(&c) {
@@ -312,6 +315,7 @@ impl CharWidths {
         line: &str,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
+        glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
     ) -> Option<f32> {
         let key = TextChecks::key(line, true);
         if let Some(difference) = self.checks.result(key) {
@@ -325,12 +329,14 @@ impl CharWidths {
             difference = self.difference(line, 0..line.len(), tab_stop, shaped);
         }
         if difference.is_none() && compare_pieces {
+            let mut known = FxHashMap::default();
             difference = largest(pieces(line).map(|piece| {
                 let key = TextChecks::key(&line[piece.clone()], false);
                 if let Some(difference) = self.checks.result(key) {
                     return difference;
                 }
-                let difference = self.piece_difference(line, piece, tab_stop, shaped);
+                let difference =
+                    self.piece_difference(line, piece, &mut known, tab_stop, shaped, glyph_starts);
                 self.checks.record(key, difference);
                 difference
             }));
@@ -347,12 +353,17 @@ impl CharWidths {
     /// compared on its own. Printable ASCII there needs no comparison, because its widths come
     /// from the checked monospace table. The stops are the same arithmetic for every text, so
     /// they are compared, with a piece as a whole, only until one has matched.
-    fn piece_difference(
+    ///
+    /// `known` has the difference of each text between tabs that was compared in this line
+    /// before. A table often repeats a word.
+    fn piece_difference<'a>(
         &mut self,
-        line: &str,
+        line: &'a str,
         piece: Range<usize>,
+        known: &mut FxHashMap<&'a str, f32>,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
+        glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
     ) -> Option<f32> {
         let text = &line[piece.clone()];
         if !text.contains('\t') {
@@ -365,14 +376,61 @@ impl CharWidths {
             }
         }
         let mut start = piece.start;
-        largest(text.split('\t').map(|run| {
+        let mut known_difference = 0.0_f32;
+        let mut new = Vec::new();
+        for run in text.split('\t') {
             let range = start..start + run.len();
             start = range.end + 1;
             if is_printable_ascii(run) {
-                return Some(0.0);
+                continue;
             }
-            self.difference(line, range, tab_stop, shaped)
-        }))
+            match known.get(run) {
+                Some(&difference) => known_difference = known_difference.max(difference),
+                None => new.push(range),
+            }
+        }
+        let differences = self.differences(line, &new, tab_stop, shaped, glyph_starts);
+        let mut new = new.into_iter().zip(differences);
+        new.try_fold(known_difference, |largest, (run, difference)| {
+            known.insert(&line[run], difference?);
+            Some(largest.max(difference?))
+        })
+    }
+
+    /// The difference between the summed and the shaped width of each of `runs`, ranges of `line`
+    /// without a tab, or `None` for one that does not match.
+    ///
+    /// One shaping call has them all, with a space between two. Each is still compared on its own,
+    /// by where its glyphs start and end: a wider one could make up for a narrower one in the sum
+    /// of all, but not in the row, where a tab is between them.
+    fn differences(
+        &self,
+        line: &str,
+        runs: &[Range<usize>],
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+        glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
+    ) -> Vec<Option<f32>> {
+        if runs.len() > 1 {
+            let texts: Vec<&str> = runs.iter().map(|run| &line[run.clone()]).collect();
+            let text = texts.join(" ");
+            let starts = glyph_starts(&text);
+            let in_order = starts.windows(2).all(|pair| pair[0] <= pair[1]);
+            // Otherwise the glyphs cannot be matched to characters.
+            if starts.len() == text.chars().count() + 1 && in_order {
+                let mut first = 0;
+                let compared = runs.iter().zip(texts).map(|(run, text)| {
+                    let end = first + text.chars().count();
+                    let actual = starts[end] - starts[first];
+                    first = end + 1;
+                    let summed = self.prefix[run.end] - self.prefix[run.start];
+                    matching_difference(summed as f32, f32::from(actual))
+                });
+                return compared.collect();
+            }
+        }
+        let alone = |run: &Range<usize>| self.difference(line, run.clone(), tab_stop, shaped);
+        runs.iter().map(alone).collect()
     }
 
     /// Whether the summed width of `line[range]` equals its shaped width. The prefix sums of
@@ -397,9 +455,7 @@ impl CharWidths {
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> Option<f32> {
         let summed = f32::from(self.view(tab_stop).width(range.clone()));
-        let actual = f32::from(shaped(&line[range]));
-        let difference = (summed - actual).abs();
-        (difference <= LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO)).then_some(difference)
+        matching_difference(summed, f32::from(shaped(&line[range])))
     }
 
     /// How many lines and pieces matched the shaper, and how many did not.
@@ -428,6 +484,12 @@ enum Summed {
     Ineligible,
     /// The line holds eligible characters that are not measured yet.
     Unmeasured,
+}
+
+/// The difference between a summed and a shaped width, or `None` when it is more than the tolerance.
+fn matching_difference(summed: f32, actual: f32) -> Option<f32> {
+    let difference = (summed - actual).abs();
+    (difference <= LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO)).then_some(difference)
 }
 
 /// The largest of `differences`, or `None` when one of them is `None`.
