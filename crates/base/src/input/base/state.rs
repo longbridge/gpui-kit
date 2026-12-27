@@ -900,7 +900,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// cache after width or font changes; consume that count on a subsequent
     /// render, or use [`Self::prewrap`] to prepare it before the first layout.
     ///
-    /// After a wrap width change, layout wraps the lines on screen at once and
+    /// After a wrap width or font change, layout wraps the lines on screen at once and
     /// the others over the next frames. Until a line is wrapped, its rows are
     /// an estimate, so the counts can change on the frames that follow, each
     /// time with a new [`DisplayMap::version`]. An auto-grow input wraps every
