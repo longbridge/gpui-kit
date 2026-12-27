@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     ops::Range,
     sync::Arc,
@@ -122,7 +123,8 @@ fn scan_shallow_block(block: &Node) -> Option<bool> {
         }
         Some(has_math)
     }
-    scan(std::slice::from_ref(block), 1)
+    // A block without children, such as code, nests nothing.
+    block.children().map_or(Some(false), |nodes| scan(nodes, 2))
 }
 
 /// Whether `block`, at the top of a document, nests deeper than
@@ -214,15 +216,17 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     prose.constructs.math_flow = false;
     // Every block first: the math goes to plugins, and one that panics drops
     // them all.
-    let mut has_math = false;
-    for block in root.children_mut().into_iter().flatten() {
-        has_math |= flatten_too_deep_block(block, source);
-    }
-    if has_math {
-        for block in root.children_mut().into_iter().flatten() {
-            if flatten_unclaimed_math(block, source, &prose, cx) {
+    if let Some(blocks) = root.children_mut() {
+        let mut with_math = Vec::new();
+        for (ix, block) in blocks.iter_mut().enumerate() {
+            if flatten_too_deep_block(block, source) {
+                with_math.push(ix);
+            }
+        }
+        for ix in with_math {
+            if flatten_unclaimed_math(&mut blocks[ix], source, &prose, cx) {
                 // The markup inside the math now nests in what is around it.
-                flatten_too_deep_block(block, source);
+                flatten_too_deep_block(&mut blocks[ix], source);
             }
         }
     }
@@ -287,19 +291,24 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
     let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
         return None;
     };
-    for block in &mut root.children {
-        flatten_too_deep_block(block, literal);
+    // Most math holds no markup, and has no nesting to check.
+    if let [Node::Paragraph(paragraph)] = root.children.as_slice()
+        && paragraph
+            .children
+            .iter()
+            .all(|child| matches!(child, Node::Text(_)))
+    {
+        return None;
+    }
+    // Every level but one takes a byte, so shorter math can't nest too deep.
+    if literal.len() >= MAX_NESTING_DEPTH {
+        for block in &mut root.children {
+            flatten_too_deep_block(block, literal);
+        }
     }
     let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
         return None;
     };
-    if paragraph
-        .children
-        .iter()
-        .all(|child| matches!(child, Node::Text(_)))
-    {
-        return None;
-    }
     let mut children = std::mem::take(&mut paragraph.children);
     for child in &mut children {
         shift_positions(child, &position.start);
@@ -311,13 +320,15 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
 /// these bytes (tags, emphasis, code, links, images, escapes, entities,
 /// strikethrough) or is a GFM autolink literal.
 fn may_hold_inline_markup(literal: &str) -> bool {
-    literal.bytes().any(|byte| {
-        matches!(
-            byte,
-            b'<' | b'*' | b'_' | b'[' | b'`' | b'~' | b'\\' | b'!' | b'&'
-        )
-    }) || literal.contains("://")
-        || literal.contains("www.")
+    let mut may_be_link = false;
+    for byte in literal.bytes() {
+        match byte {
+            b'<' | b'*' | b'_' | b'[' | b'`' | b'~' | b'\\' | b'!' | b'&' => return true,
+            b':' | b'w' => may_be_link = true,
+            _ => {}
+        }
+    }
+    may_be_link && (literal.contains("://") || literal.contains("www."))
 }
 
 fn shift_positions(node: &mut Node, origin: &Point) {
@@ -351,34 +362,31 @@ enum InlineGroup<'a> {
 /// text. Pair the formatting tags this renderer knows with their closing tag
 /// among the siblings and treat what lies between as a marked run, the same
 /// way `**x**` is handled.
-fn inline_groups(children: &[Node]) -> Vec<InlineGroup<'_>> {
-    let mut groups = Vec::with_capacity(children.len());
+fn inline_groups(children: &[Node]) -> impl Iterator<Item = InlineGroup<'_>> {
     let mut ix = 0;
-    while ix < children.len() {
-        if let Some((false, name, _)) = inline_html_tag(&children[ix])
-            && name == "q"
-            && let Some(close) = matching_close_tag(children, ix, &name)
-        {
-            groups.push(InlineGroup::Quoted(
-                &children[ix],
-                &children[ix + 1..close],
-                &children[close],
-            ));
-            ix = close + 1;
-            continue;
-        }
-        if let Some((false, name, attrs)) = inline_html_tag(&children[ix])
-            && let Some(mark) = inline_html_mark(&name, attrs)
-            && let Some(close) = matching_close_tag(children, ix, &name)
-        {
-            groups.push(InlineGroup::Marked(mark, &children[ix + 1..close]));
-            ix = close + 1;
-            continue;
-        }
-        groups.push(InlineGroup::Node(&children[ix]));
+    std::iter::from_fn(move || {
+        let node = children.get(ix)?;
+        let open = ix;
         ix += 1;
-    }
-    groups
+        if let Some((false, name, attrs)) = inline_html_tag(node) {
+            if name == "q" {
+                if let Some(close) = matching_close_tag(children, open, &name) {
+                    ix = close + 1;
+                    return Some(InlineGroup::Quoted(
+                        node,
+                        &children[open + 1..close],
+                        &children[close],
+                    ));
+                }
+            } else if let Some(mark) = inline_html_mark(&name, attrs)
+                && let Some(close) = matching_close_tag(children, open, &name)
+            {
+                ix = close + 1;
+                return Some(InlineGroup::Marked(mark, &children[open + 1..close]));
+            }
+        }
+        Some(InlineGroup::Node(node))
+    })
 }
 
 thread_local! {
@@ -418,7 +426,7 @@ fn parse_quoted(
     text
 }
 
-fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
+fn inline_html_tag(node: &Node) -> Option<(bool, Cow<'_, str>, &str)> {
     let Node::Html(html) = node else {
         return None;
     };
@@ -431,7 +439,10 @@ fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
         None => (false, inner),
     };
     let name_len = rest.chars().take_while(char::is_ascii_alphanumeric).count();
-    let name = rest[..name_len].to_ascii_lowercase();
+    let mut name = Cow::Borrowed(&rest[..name_len]);
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        name.to_mut().make_ascii_lowercase();
+    }
     let attrs = rest[name_len..].trim();
     (!name.is_empty()).then_some((closing, name, attrs))
 }
