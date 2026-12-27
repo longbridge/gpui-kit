@@ -10,6 +10,17 @@ use serde::Deserialize;
 
 use crate::section;
 
+/// Open the **example document**.
+///
+/// The menu renders action documentation as Markdown, including
+/// *emphasis* and inline code such as `document.open()`.
+///
+/// - Open a document from the gallery.
+/// - See the [GPUI Kit repository](https://github.com/longbridge/gpui-kit).
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = menu_story, no_json)]
+struct OpenExampleDocument;
+
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = menu_story, no_json)]
 struct Info(usize);
@@ -92,6 +103,16 @@ impl MenuStory {
         cx.notify()
     }
 
+    fn on_open_example_document(
+        &mut self,
+        _: &OpenExampleDocument,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.message = "You opened the example document".to_string();
+        cx.notify();
+    }
+
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         self.message = "You have clicked cut".to_string();
         cx.notify()
@@ -141,6 +162,7 @@ impl Render for MenuStory {
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_open_example_document))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_search_all))
@@ -177,6 +199,7 @@ impl Render for MenuStory {
                                     .menu("Copy", Box::new(Copy))
                                     .menu("Cut", Box::new(Cut))
                                     .menu("Paste", Box::new(Paste))
+                                    .menu("Open Example Document", Box::new(OpenExampleDocument))
                                     .separator()
                                     .menu_with_check(
                                         format!("Check Side {:?}", check_side),
