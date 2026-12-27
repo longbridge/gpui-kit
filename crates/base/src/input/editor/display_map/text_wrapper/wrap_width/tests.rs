@@ -8,6 +8,7 @@ use super::super::{
 };
 use super::*;
 use crate::input::RopeExt as _;
+use crate::input::tab_stops::next_tab_stop;
 use gpui::{App, TestAppContext, font};
 use ropey::Rope;
 use std::ops::Range;
@@ -578,7 +579,11 @@ fn exact_fast_wrap(
         &mut shaped,
         &mut glyph_starts,
     )?;
-    Some(fast_wrap(line, width, indent, scratch, &widths))
+    let shaped = |text: &str| {
+        shaping_calls.set(shaping_calls.get() + 1);
+        exact_measure(text)
+    };
+    Some(fast_wrap(line, width, indent, scratch, &widths, shaped))
 }
 
 #[test]
@@ -605,6 +610,51 @@ fn fast_wrap_matches_the_original_algorithm_for_tabs_and_wide_text() {
                 .expect("an eligible line takes the summed-width path");
                 let original = measured_wrap_boundaries(&line, width, indent, exact_measure);
                 assert_eq!(fast.boundaries, original, "{line:?} at {width:?}");
+            }
+        }
+    }
+}
+
+/// The second tab starts within the shaper's rounding of the distance at which it counts as on a
+/// stop, so the sums alone end it a whole stop too early.
+#[test]
+fn fast_wrap_matches_the_original_algorithm_where_rounding_moves_a_tab() {
+    const ASCII: f32 = 7.0;
+    const TAB_STOP: f64 = 28.0;
+    let shaped = |text: &str| {
+        let (mut x, mut shift) = (0_f32, 0_f64);
+        for word in text.split_inclusive('\t') {
+            let chars = word.trim_end_matches('\t').chars();
+            x += chars
+                .map(|c| if c == '中' { 13.89921 } else { ASCII })
+                .sum::<f32>();
+            if word.ends_with('\t') {
+                shift = next_tab_stop(f64::from(x) + shift, TAB_STOP) - f64::from(x);
+            }
+        }
+        px(x + shift as f32)
+    };
+    let mut starts = |text: &str| -> Vec<Pixels> {
+        let ends = text.char_indices().map(|(i, c)| i + c.len_utf8());
+        std::iter::once(px(0.))
+            .chain(ends.map(|end| shaped(&text[..end])))
+            .collect()
+    };
+    let monospace = MonospaceWidths::detect(&mut starts, shaped).unwrap();
+    let mut chars = CharWidths::default();
+    let mut scratch = WrapScratch::default();
+    let line = format!("{}\t中aa\t{}", "a".repeat(137), "中a ".repeat(400));
+    // The first line shows that the tab stops match.
+    for line in [format!("中\t{}", "a".repeat(1500)), line] {
+        let widths = chars
+            .line_widths(&line, &monospace, px(28.), &mut { shaped }, &mut starts)
+            .expect("the line should be measured by its sums");
+        for width in (980..1060).chain([300, 640, 1920]) {
+            let width = px(width as f32);
+            for indent in [WrappingIndent::None, WrappingIndent::Same] {
+                let fast = fast_wrap(&line, width, indent, &mut scratch, &widths, shaped);
+                let original = measured_wrap_boundaries(&line, width, indent, shaped);
+                assert_eq!(fast.boundaries, original, "at {width:?}");
             }
         }
     }

@@ -552,7 +552,7 @@ fn a_long_line_at_another_width_is_looked_up_as_a_whole() {
         };
         assert!(widths(&mut chars, &shaper));
         // Only the line's own result is left, so the pieces would have to be shaped again.
-        let key = TextChecks::key(&line, Compared::Line);
+        let key = TextChecks::key(&line, true);
         chars.checks.results.retain(|&other, _| other == key);
         assert_eq!(chars.checks.results.len(), 1);
         assert!(widths(&mut chars, &|_| panic!(
@@ -722,37 +722,58 @@ fn slightly_kerned(text: &str) -> Pixels {
     px(x as f32)
 }
 
-/// Whether `line` is measured by its sums, after another line has shown that tabs match.
-fn slightly_kerned_line_passes(line: &str) -> bool {
-    let monospace = monospace();
+/// Compares the start of each row that a tab of `line` can end, as `width_in_row` measures it,
+/// with its shaped width. Returns how many of them it leaves to the shaper.
+fn starts_of_rows_left_to_the_shaper(
+    line: &str,
+    monospace: &MonospaceWidths,
+    tab_stop: f32,
+    shaped: impl Fn(&str) -> Pixels + Copy,
+) -> usize {
     let mut chars = CharWidths::default();
-    let mut passes = |line: &str| {
-        let mut starts = |text: &str| starts_from(slightly_kerned, text);
-        let mut shaped = slightly_kerned;
+    let mut starts = |text: &str| starts_from(shaped, text);
+    let mut line_widths = |line: &str| {
         chars
-            .line_widths(line, &monospace, px(TAB_STOP), &mut shaped, &mut starts)
-            .is_some()
+            .line_widths(line, monospace, px(tab_stop), &mut { shaped }, &mut starts)
+            .map(|widths| {
+                let tab_ends = || line.match_indices('\t').map(|(tab, _)| tab + 1);
+                let mut left = 0;
+                for start in std::iter::once(0).chain(tab_ends()).take(4) {
+                    for end in tab_ends().filter(|&end| end > start).take(8) {
+                        let actual = shaped(&line[start..end]);
+                        // Fits, and does not fit by less than a tab stop.
+                        for available in [actual, actual - px(tab_stop / 2.0)] {
+                            let Some(width) = widths.width_in_row(start..end, available) else {
+                                left += 1;
+                                continue;
+                            };
+                            let fits = width <= available + px(0.25);
+                            assert_eq!(fits, actual <= available, "{start}..{end}");
+                        }
+                    }
+                }
+                left
+            })
+            .expect("the line should be measured by its sums")
     };
-    assert!(passes(&format!("é\t{}", "a".repeat(1500))));
-    passes(line)
+    // Shows that the tab stops match, so that later lines are not compared for that.
+    line_widths(&format!("中\t{}", "a".repeat(1500)));
+    line_widths(line)
 }
 
 /// A difference within the tolerance decides here whether the text before the tab counts as on a
 /// stop, and so moves the end of the tab by a whole stop.
 #[test]
-fn a_small_difference_that_moves_a_tab_by_a_stop_is_found() {
-    for after in [300, 1600] {
-        let after = "a".repeat(after);
-        assert!(!slightly_kerned_line_passes(&format!("aéüa\t{after}")));
-        assert!(!slightly_kerned_line_passes(&format!("é\taéüa\t{after}")));
-        assert!(slightly_kerned_line_passes(&format!("aéaa\t{after}")));
-    }
-}
-
-#[test]
-fn a_small_difference_that_moves_a_tab_is_found_across_pieces() {
+fn a_small_difference_that_moves_a_tab_by_a_stop_is_shaped() {
+    let left = |line: &str| {
+        starts_of_rows_left_to_the_shaper(line, &monospace(), TAB_STOP, slightly_kerned)
+    };
+    let after = "a".repeat(1600);
+    assert!(left(&format!("aéüa\t{after}")) > 0);
+    assert!(left(&format!("中\taéüa\t{after}")) > 0);
+    assert_eq!(left(&format!("中a\taaa\t中中\t{after}")), 0);
+    // The text before the tab can also be in several pieces.
     let stop = f64::from(TAB_STOP);
-    let mut tried = 0;
     for columns in (100..800).step_by(4) {
         // As many `é` as still count as on the stop, so that the pair is one step too many.
         let on_stop = |narrower: usize| {
@@ -761,49 +782,42 @@ fn a_small_difference_that_moves_a_tab_is_found_across_pieces() {
         };
         let narrower = (0..).take_while(|&count| on_stop(count)).count() - 1;
         let start = "é".repeat(narrower - 1) + &"a".repeat(columns - narrower - 1);
-        let after = "a".repeat(1600);
-        assert!(!slightly_kerned_line_passes(&format!("{start}éü\t{after}")));
-        assert!(slightly_kerned_line_passes(&format!("{start}éa\t{after}")));
-        tried += 1;
+        assert!(left(&format!("{start}éü\t{after}")) > 0, "{columns}");
     }
-    assert_eq!(tried, 175);
 }
 
-/// The rounding of the whole text before a tab decides here which stop the tab ends on. Its pieces
-/// are too short to show that.
+/// The shaper's rounding decides here which stop a tab ends on: over a long text before the tab,
+/// or by the position of a short one in the row.
 #[test]
-fn rounding_that_moves_a_tab_by_a_stop_is_found() {
-    for (ascii, wide_chars, ascii_chars) in [(8.43_f32, 6, 346), (8.4, 3, 4907), (8.4, 1, 8511)] {
+fn rounding_that_moves_a_tab_by_a_stop_is_shaped() {
+    let after = "a".repeat(1050);
+    for (ascii, wide, line) in [
+        (8.43_f32, 14.0_f32, "中".repeat(6) + &"a".repeat(346)),
+        (8.4, 14.0, "中".repeat(3) + &"a".repeat(4907)),
+        (8.4, 14.0, "中".to_string() + &"a".repeat(8511)),
+        (7.0, 13.89921, "a".repeat(137) + "\t中aa"),
+    ] {
         let tab_stop = 4.0 * ascii;
+        // As the shaped path does: positions in `f32`, then each tab widened to the next stop.
         let shaped = |text: &str| {
-            let mut x = 0_f32;
+            let (mut x, mut shift) = (0_f32, 0_f64);
             for word in text.split_inclusive('\t') {
                 let chars = word.trim_end_matches('\t').chars();
                 x += chars
-                    .map(|c| if c == '中' { 14.0 } else { ascii })
+                    .map(|c| if c == '中' { wide } else { ascii })
                     .sum::<f32>();
                 if word.ends_with('\t') {
-                    x = next_tab_stop(f64::from(x), f64::from(tab_stop)) as f32;
+                    shift = next_tab_stop(f64::from(x) + shift, f64::from(tab_stop)) - f64::from(x);
                 }
             }
-            px(x)
+            px(x + shift as f32)
         };
         // The table holds exact multiples, so the sums do not share the rounding.
         let exact = |text: &str| px((text.len() as f64 * f64::from(ascii)) as f32);
         let monospace = MonospaceWidths::detect(|text| starts_from(exact, text), exact).unwrap();
-        let mut starts = |text: &str| starts_from(shaped, text);
-        let run = format!("{}{}", "中".repeat(wide_chars), "a".repeat(ascii_chars));
-        let mut chars = CharWidths::default();
-        let mut passes = |line: &str| {
-            let mut shaped = shaped;
-            chars
-                .line_widths(line, &monospace, px(tab_stop), &mut shaped, &mut starts)
-                .is_some()
-        };
-        for after in ["", "a", &"中a\t".repeat(400)] {
-            assert!(!passes(&format!("{run}\t{after}")), "{ascii} px");
-            assert!(passes(&format!("{run}a\t{after}")), "{ascii} px");
-        }
+        let line = format!("{line}\t{after}");
+        let left = starts_of_rows_left_to_the_shaper(&line, &monospace, tab_stop, shaped);
+        assert!(left > 0, "{ascii} px and {wide} px");
     }
 }
 

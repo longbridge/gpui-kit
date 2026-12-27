@@ -162,23 +162,30 @@ fn monospace_wrap(
 
 /// [`measured_wrap`] for a line whose widths come from `widths`.
 ///
-/// Widths grow with every character, so a line that fits whole needs no search.
+/// Widths grow with every character, so a line that fits whole needs no search. `shaped` measures
+/// the few ranges whose tabs the sums cannot place for certain.
 fn fast_wrap(
     text: &str,
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
     widths: &LineWidths<'_>,
+    mut shaped: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
-    let line_width = widths.width(0..text.len());
-    if line_width <= width {
-        let mut valid_widths = WidthRange::all();
-        valid_widths.fits(line_width, width, px(0.));
-        return MeasuredWrap::unbroken(valid_widths);
+    let mut measure = |range: Range<usize>| {
+        widths
+            .width_in_row(range.clone(), width)
+            .unwrap_or_else(|| shaped(&text[range]))
+    };
+    if widths.width_without_tabs() <= width {
+        let line_width = measure(0..text.len());
+        if line_width <= width {
+            let mut valid_widths = WidthRange::all();
+            valid_widths.fits(line_width, width, px(0.));
+            return MeasuredWrap::unbroken(valid_widths);
+        }
     }
-    measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
-        widths.width(range)
-    })
+    measured_wrap_ranges(text, width, wrapping_indent, scratch, measure)
 }
 
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
@@ -1465,7 +1472,14 @@ impl TextWrapper {
                         &mut |text: &str| glyph_starts(text),
                     )
                 {
-                    return fast_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, &widths);
+                    return fast_wrap(
+                        line_str,
+                        wrap_width,
+                        wrapping_indent,
+                        &mut scratch,
+                        &widths,
+                        cached,
+                    );
                 }
                 return measured_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, cached);
             }
