@@ -38,39 +38,91 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 32;
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
 /// text being parsed often comes from outside the app, so the panic must not
 /// take the app down. Nothing the parser holds outlives the call. Returns
-/// `None` when the parser panicked. The tree is within [`MAX_NESTING_DEPTH`].
+/// `None` when the parser panicked. The tree may nest without bound: pass each
+/// of its blocks to [`flatten_too_deep_block`] before anything recurses into it.
 fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         markdown::to_mdast(source, options)
     }))
     .ok()
-    .map(|result| {
-        let mut root = result.map_err(|e| SharedString::from(e.to_string()))?;
-        flatten_too_deep_blocks(&mut root, source);
-        Ok(root)
-    })
+    .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
 }
 
-/// Replaces each block of `root` that nests deeper than [`MAX_NESTING_DEPTH`]
-/// with its source as plain text.
-fn flatten_too_deep_blocks(root: &mut Node, source: &str) {
-    for block in root.children_mut().into_iter().flatten() {
-        if !nests_too_deep(block) {
-            continue;
-        }
-        if cfg!(debug_assertions) {
-            tracing::warn!("a block nests more than {MAX_NESTING_DEPTH} levels, shown as text");
-        }
-        let mut text = plain_text("");
-        // The parser gives every block its position.
-        if let Some(position) = block.position()
-            && let Some(literal) = source.get(position.start.offset..position.end.offset)
-        {
-            text = plain_text(literal);
-            shift_positions(&mut text, &position.start);
-        }
-        drop_tree(std::mem::replace(block, text));
+/// Replaces `block`, at the top of a document, with its source as plain text
+/// when it nests deeper than [`MAX_NESTING_DEPTH`]. Returns whether it may hold
+/// inline math.
+fn flatten_too_deep_block(block: &mut Node, source: &str) -> bool {
+    if let Some(has_math) = scan_shallow_block(block) {
+        return has_math;
     }
+    if !nests_too_deep(block) {
+        return true;
+    }
+    if cfg!(debug_assertions) {
+        tracing::warn!("a block nests more than {MAX_NESTING_DEPTH} levels, shown as text");
+    }
+    let mut text = plain_text("");
+    // The parser gives every block its position.
+    if let Some(position) = block.position()
+        && let Some(literal) = source.get(position.start.offset..position.end.offset)
+    {
+        text = plain_text(literal);
+        shift_positions(&mut text, &position.start);
+    }
+    drop_tree(std::mem::replace(block, text));
+    false
+}
+
+/// Whether `block` holds inline math, or `None` when it may nest deeper than
+/// [`MAX_NESTING_DEPTH`]. Every parse walks all its blocks here, so this only
+/// counts closing HTML tags, each of which ends at most one pair around the
+/// siblings before it, and leaves pairing them to [`nests_too_deep`]. Only a
+/// pair with no tag inside, as in `<kbd>A</kbd> <kbd>B</kbd>`, is taken back:
+/// its closing tag can't end a pair that opened earlier.
+///
+/// Recurses at most [`MAX_NESTING_DEPTH`] times.
+fn scan_shallow_block(block: &Node) -> Option<bool> {
+    fn scan(nodes: &[Node], mut depth: usize) -> Option<bool> {
+        if depth > MAX_NESTING_DEPTH {
+            return None;
+        }
+        let mut has_math = false;
+        // The closing tag after this node, when no other tag is in between.
+        let mut next_close = None;
+        for node in nodes.iter().rev() {
+            match node {
+                Node::Text(_) => {}
+                Node::InlineMath(_) => has_math = true,
+                Node::Html(html) => {
+                    let tag = html.value.trim();
+                    if let Some(close) = tag.strip_prefix("</") {
+                        next_close = close.strip_suffix('>');
+                        depth += 1;
+                        if depth > MAX_NESTING_DEPTH {
+                            return None;
+                        }
+                    } else if let Some(name) = next_close.take()
+                        && let Some(open) = tag.strip_prefix('<')
+                        && let Some(rest) = open.strip_prefix(name)
+                        && rest.starts_with(['>', ' '])
+                        && rest.ends_with('>')
+                        && !rest.ends_with("/>")
+                    {
+                        depth -= 1;
+                    }
+                }
+                _ => {
+                    if let Some(children) = node.children()
+                        && !children.is_empty()
+                    {
+                        has_math |= scan(children, depth + 1)?;
+                    }
+                }
+            }
+        }
+        Some(has_math)
+    }
+    scan(std::slice::from_ref(block), 1)
 }
 
 /// Whether `block`, at the top of a document, nests deeper than
@@ -160,9 +212,20 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
-    flatten_unclaimed_math(&mut root, source, &prose, cx);
-    // The markup inside the math now nests in what is around it.
-    flatten_too_deep_blocks(&mut root, source);
+    // Every block first: the math goes to plugins, and one that panics drops
+    // them all.
+    let mut has_math = false;
+    for block in root.children_mut().into_iter().flatten() {
+        has_math |= flatten_too_deep_block(block, source);
+    }
+    if has_math {
+        for block in root.children_mut().into_iter().flatten() {
+            if flatten_unclaimed_math(block, source, &prose, cx) {
+                // The markup inside the math now nests in what is around it.
+                flatten_too_deep_block(block, source);
+            }
+        }
+    }
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -174,11 +237,17 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 /// the node's source without the math constructs and, when it holds any
 /// markup, splice the result into its parent with positions shifted back into
 /// the document. Plain prose keeps the literal node, whose atomic source
-/// mapping the selection tests rely on.
-fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions, cx: &NodeContext) {
+/// mapping the selection tests rely on. Returns whether it spliced anything.
+fn flatten_unclaimed_math(
+    node: &mut Node,
+    source: &str,
+    options: &ParseOptions,
+    cx: &NodeContext,
+) -> bool {
     let Some(children) = node.children_mut() else {
-        return;
+        return false;
     };
+    let mut spliced = false;
     let mut ix = 0;
     while ix < children.len() {
         let prose = match &children[ix] {
@@ -200,11 +269,13 @@ fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions,
             let count = prose.len();
             children.splice(ix..=ix, prose);
             ix += count;
+            spliced = true;
             continue;
         }
-        flatten_unclaimed_math(&mut children[ix], source, options, cx);
+        spliced |= flatten_unclaimed_math(&mut children[ix], source, options, cx);
         ix += 1;
     }
+    spliced
 }
 
 fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option<Vec<Node>> {
@@ -216,6 +287,9 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
     let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
         return None;
     };
+    for block in &mut root.children {
+        flatten_too_deep_block(block, literal);
+    }
     let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
         return None;
     };

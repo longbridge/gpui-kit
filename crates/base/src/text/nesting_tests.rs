@@ -42,13 +42,25 @@ fn markdown_nested_past_the_bound_is_plain_text() {
     // The most levels that fit next to the paragraph and the text, which take
     // a level each.
     let fitting = MAX_NESTING_DEPTH - 2;
-    let shapes: [(&str, fn(usize) -> String, usize); 5] = [
+    let shapes: [(&str, fn(usize) -> String, usize); 6] = [
         ("quotes", quotes, fitting),
         ("lists", lists, fitting / 2),
         ("emphasis", emphasis, fitting),
         (
             "inline HTML",
             |levels| format!("a {}leaf{}", "<b>".repeat(levels), "</b>".repeat(levels)),
+            fitting,
+        ),
+        // A tag right before a closing one that it doesn't open.
+        (
+            "inline HTML around line breaks",
+            |levels| {
+                format!(
+                    "a {}leaf{}",
+                    "<b>".repeat(levels),
+                    "<br></b>".repeat(levels)
+                )
+            },
             fitting,
         ),
         (
