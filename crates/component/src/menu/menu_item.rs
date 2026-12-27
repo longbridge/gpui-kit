@@ -165,7 +165,7 @@ impl RenderOnce for MenuItemElement {
             .justify_between()
             .refine_style(&self.style)
             .when_some(self.tooltip, |this, text| {
-                this.tooltip(move |window, cx| {
+                this.hoverable_tooltip(move |window, cx| {
                     Tooltip::element(move |_, _| markdown(text)).build(window, cx)
                 })
             })
