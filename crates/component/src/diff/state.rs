@@ -253,9 +253,9 @@ pub struct DiffState {
     /// Where the pinned header overlay last placed, to re-render on a wheel
     /// scroll only when the pin moves.
     last_pin: (Option<usize>, Pixels),
-    /// The next frame lowers the row at the viewport top to clear the pinned
-    /// header bar: [`scroll_to_line`](Self::scroll_to_line) put a line there,
-    /// and nothing has scrolled to another place since.
+    /// The next frame that has a width lowers the row at the viewport top to
+    /// clear the pinned header bar: [`scroll_to_line`](Self::scroll_to_line)
+    /// put a line there, and nothing has scrolled to another place since.
     lower_top: bool,
     /// The list width the row-height hint was last applied at.
     hinted_width: Option<Pixels>,
@@ -1045,12 +1045,20 @@ impl DiffState {
     /// row that is there. Call this while rendering, right before the list
     /// lays out: anything else that scrolls from a negative offset, or
     /// remeasures under one, goes wrong.
-    pub(crate) fn lower_revealed_top(&mut self, pinned: bool) {
-        // The first frame lays out without a width, so its row heights are
-        // not the ones to settle on.
-        if !std::mem::take(&mut self.lower_top) || self.viewport.width <= px(0.) {
-            return;
+    ///
+    /// The first frame lays out without a width, so its row heights are not the
+    /// ones to settle on, and the line waits for the next frame. Its place is
+    /// returned to give to `settle_lowered_top`: the list moves a line near the
+    /// end of the patch into the last screen, which leaves another row at the
+    /// viewport top.
+    pub(crate) fn lower_revealed_top(&mut self, pinned: bool) -> Option<ListOffset> {
+        if !self.lower_top {
+            return None;
         }
+        if self.viewport.width <= px(0.) {
+            return Some(self.list.logical_scroll_top());
+        }
+        self.lower_top = false;
         let bar = self
             .pinned_bar
             .or_else(|| self.row_height.map(|height| height * 2.));
@@ -1063,13 +1071,18 @@ impl DiffState {
             top.offset_in_item -= bar;
             self.list.scroll_to(top);
         }
+        None
     }
 
     /// Fills the space [`lower_revealed_top`](Self::lower_revealed_top) left
     /// above the line with the rows that belong there, now that the list's
     /// layout has measured them. Returns whether it did, which needs another
-    /// frame.
-    pub(crate) fn settle_lowered_top(&self) -> bool {
+    /// frame. A line still `waiting` for a width goes back to its place.
+    pub(crate) fn settle_lowered_top(&self, waiting: Option<ListOffset>) -> bool {
+        if let Some(top) = waiting {
+            self.list.scroll_to(top);
+            return false;
+        }
         let ListOffset {
             item_ix,
             offset_in_item,
