@@ -68,7 +68,7 @@ fn flatten_too_deep_block(block: &mut Node, source: &str) -> bool {
         && let Some(literal) = source.get(position.start.offset..position.end.offset)
     {
         text = plain_text(literal);
-        shift_positions(&mut text, &position.start);
+        shift_positions(std::slice::from_mut(&mut text), &position.start);
     }
     drop_tree(std::mem::replace(block, text));
     false
@@ -112,13 +112,12 @@ fn scan_shallow_block(block: &Node) -> Option<bool> {
                         depth -= 1;
                     }
                 }
-                _ => {
-                    if let Some(children) = node.children()
-                        && !children.is_empty()
-                    {
-                        has_math |= scan(children, depth + 1)?;
-                    }
-                }
+                _ => match node.children().map(Vec::as_slice) {
+                    None | Some([]) => {}
+                    // Only text, as in most paragraphs: not worth a call.
+                    Some([Node::Text(_)]) if depth < MAX_NESTING_DEPTH => {}
+                    Some(children) => has_math |= scan(children, depth + 1)?,
+                },
             }
         }
         Some(has_math)
@@ -224,7 +223,9 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
             }
         }
         for ix in with_math {
-            if flatten_unclaimed_math(&mut blocks[ix], source, &prose, cx) {
+            if let Some(children) = blocks[ix].children_mut()
+                && flatten_unclaimed_math(children, source, &prose, cx)
+            {
                 // The markup inside the math now nests in what is around it.
                 flatten_too_deep_block(&mut blocks[ix], source);
             }
@@ -243,14 +244,11 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 /// the document. Plain prose keeps the literal node, whose atomic source
 /// mapping the selection tests rely on. Returns whether it spliced anything.
 fn flatten_unclaimed_math(
-    node: &mut Node,
+    children: &mut Vec<Node>,
     source: &str,
     options: &ParseOptions,
     cx: &NodeContext,
 ) -> bool {
-    let Some(children) = node.children_mut() else {
-        return false;
-    };
     let mut spliced = false;
     let mut ix = 0;
     while ix < children.len() {
@@ -276,7 +274,11 @@ fn flatten_unclaimed_math(
             spliced = true;
             continue;
         }
-        spliced |= flatten_unclaimed_math(&mut children[ix], source, options, cx);
+        if let Some(children) = children[ix].children_mut()
+            && !children.is_empty()
+        {
+            spliced |= flatten_unclaimed_math(children, source, options, cx);
+        }
         ix += 1;
     }
     spliced
@@ -310,9 +312,7 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
         return None;
     };
     let mut children = std::mem::take(&mut paragraph.children);
-    for child in &mut children {
-        shift_positions(child, &position.start);
-    }
+    shift_positions(&mut children, &position.start);
     Some(children)
 }
 
@@ -331,20 +331,22 @@ fn may_hold_inline_markup(literal: &str) -> bool {
     may_be_link && (literal.contains("://") || literal.contains("www."))
 }
 
-fn shift_positions(node: &mut Node, origin: &Point) {
-    if let Some(position) = node.position_mut() {
-        for point in [&mut position.start, &mut position.end] {
-            let first_line = point.line == 1;
-            point.offset += origin.offset;
-            point.line += origin.line - 1;
-            if first_line {
-                point.column += origin.column - 1;
+fn shift_positions(nodes: &mut [Node], origin: &Point) {
+    for node in nodes {
+        if let Some(position) = node.position_mut() {
+            for point in [&mut position.start, &mut position.end] {
+                let first_line = point.line == 1;
+                point.offset += origin.offset;
+                point.line += origin.line - 1;
+                if first_line {
+                    point.column += origin.column - 1;
+                }
             }
         }
-    }
-    if let Some(children) = node.children_mut() {
-        for child in children {
-            shift_positions(child, origin);
+        if let Some(children) = node.children_mut()
+            && !children.is_empty()
+        {
+            shift_positions(children, origin);
         }
     }
 }
@@ -569,7 +571,8 @@ fn parse_inline_children(
 fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
     let mut at_line_start = true;
     let mut previous_white_space = false;
-    let mut text = String::new();
+    let mut text =
+        String::with_capacity(paragraph.children.iter().map(|node| node.text.len()).sum());
 
     for node in &mut paragraph.children {
         if node.custom.is_some() || node.image.is_some() {
