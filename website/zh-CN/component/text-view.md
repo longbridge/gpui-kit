@@ -40,6 +40,8 @@ TextView::markdown("preview", markdown_source)
     .selectable(true)
 ```
 
+Markdown 最多嵌套 32 层，相当于 30 层引用或 15 层列表。嵌套更深的顶层块会显示为纯文本，因为对它布局可能撑爆栈并结束进程。
+
 ### HTML
 
 ```rust

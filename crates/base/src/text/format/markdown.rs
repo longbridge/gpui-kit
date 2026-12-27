@@ -20,23 +20,95 @@ use crate::text::{
     },
 };
 
+/// The most levels Markdown may nest, counting every node of the syntax tree,
+/// the text included, and every pair of inline HTML tags. A quote is one level
+/// and a list two, itself and its item, so 30 quotes or 15 lists fit.
+///
+/// Converting the tree, laying the blocks out and dropping either recurses
+/// once per level, and overflowing the stack aborts the process, so the bound
+/// has to hold before the first of those walks.
+///
+/// Sized so an unoptimized build parses and draws every kind of nesting
+/// measured on a 1 MiB stack, the main thread's on Windows. The costliest,
+/// emphasis, takes about 790 KiB in a window with nothing else in it.
+pub(crate) const MAX_NESTING_DEPTH: usize = 32;
+
 /// Run the `markdown` parser, catching a panic inside it.
 ///
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
 /// text being parsed often comes from outside the app, so the panic must not
 /// take the app down. Nothing the parser holds outlives the call. Returns
-/// `None` when the parser panicked.
+/// `None` when the parser panicked. The tree is within [`MAX_NESTING_DEPTH`].
 fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         markdown::to_mdast(source, options)
     }))
     .ok()
-    .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
+    .map(|result| {
+        let mut root = result.map_err(|e| SharedString::from(e.to_string()))?;
+        flatten_too_deep_blocks(&mut root, source);
+        Ok(root)
+    })
 }
 
-/// A tree that shows `source` as plain text, one paragraph keeping its line
-/// breaks, for a source the parser can't handle.
-fn plain_text_root(source: &str) -> Node {
+/// Replaces each block of `root` that nests deeper than [`MAX_NESTING_DEPTH`]
+/// with its source as plain text.
+fn flatten_too_deep_blocks(root: &mut Node, source: &str) {
+    for block in root.children_mut().into_iter().flatten() {
+        if !nests_too_deep(block) {
+            continue;
+        }
+        if cfg!(debug_assertions) {
+            tracing::warn!("a block nests more than {MAX_NESTING_DEPTH} levels, shown as text");
+        }
+        let mut text = plain_text("");
+        // The parser gives every block its position.
+        if let Some(position) = block.position()
+            && let Some(literal) = source.get(position.start.offset..position.end.offset)
+        {
+            text = plain_text(literal);
+            shift_positions(&mut text, &position.start);
+        }
+        drop_tree(std::mem::replace(block, text));
+    }
+}
+
+/// Whether `block`, at the top of a document, nests deeper than
+/// [`MAX_NESTING_DEPTH`], found without recursing. Groups inline HTML tags as
+/// the conversion does, which recurses into each pair although its tags are
+/// siblings in the tree.
+fn nests_too_deep(block: &Node) -> bool {
+    let mut pending = vec![(std::slice::from_ref(block), 1)];
+    while let Some((nodes, depth)) = pending.pop() {
+        if depth > MAX_NESTING_DEPTH {
+            return true;
+        }
+        for group in inline_groups(nodes) {
+            let children = match group {
+                InlineGroup::Node(node) => node.children().map(Vec::as_slice),
+                InlineGroup::Marked(_, nodes) | InlineGroup::Quoted(_, nodes, _) => Some(nodes),
+            };
+            if let Some(children) = children.filter(|children| !children.is_empty()) {
+                pending.push((children, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+/// Drops `root` without recursing, unlike its own drop.
+fn drop_tree(root: Node) {
+    let mut pending = vec![root];
+    while let Some(mut node) = pending.pop() {
+        if let Some(children) = node.children_mut() {
+            pending.append(children);
+        }
+    }
+}
+
+/// A paragraph that shows `source` as plain text, keeping its line breaks, for
+/// a source the parser can't handle or a block nested too deep.
+fn plain_text(source: &str) -> Node {
     let mut children = Vec::new();
     let mut offset = 0;
     for (index, line) in source.split('\n').enumerate() {
@@ -69,13 +141,9 @@ fn plain_text_root(source: &str) -> Node {
         }
         offset = end + 1;
     }
-    let position = markdown::unist::Position::new(1, 1, 0, 1, 1, source.len());
-    Node::Root(mdast::Root {
-        children: vec![Node::Paragraph(mdast::Paragraph {
-            children,
-            position: Some(position.clone()),
-        })],
-        position: Some(position),
+    Node::Paragraph(mdast::Paragraph {
+        children,
+        position: Some(markdown::unist::Position::new(1, 1, 0, 1, 1, source.len())),
     })
 }
 
@@ -84,12 +152,17 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     let options = cx.markdown_extensions.parse_options();
     let mut root = match to_mdast(source, &options) {
         Some(result) => result?,
-        None => return Ok(ast_to_document(source, plain_text_root(source), cx)),
+        None => Node::Root(mdast::Root {
+            children: vec![plain_text(source)],
+            position: None,
+        }),
     };
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
     flatten_unclaimed_math(&mut root, source, &prose, cx);
+    // The markup inside the math now nests in what is around it.
+    flatten_too_deep_blocks(&mut root, source);
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -1346,8 +1419,8 @@ fn parse_paragraph(
                     );
                 }
                 // The parser only makes a reference of `[^label]` when a
-                // footnote is defined as `label`, so this keeps what was
-                // written should that ever not hold.
+                // footnote is defined as `label`, but one that nests too deep
+                // became plain text, so this keeps what was written.
                 None => {
                     text = parse_cx
                         .node_source(node)
