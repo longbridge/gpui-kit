@@ -1685,7 +1685,8 @@ const ELEMENT_METHODS: &str = r#"    /**
      * of it runs — the script is the only thing that can move the value, and it
      * moves it with `state.set_value(...)`.
      *
-     * Both the step buttons and the Up and Down keys report through it.
+     * The step buttons and the Up and Down keys report through it. Page Up and
+     * Page Down call it ten times, so read the current value on each call.
      */
     on_step<Self extends Element>(this: Self, handler: (action: "increment" | "decrement", cx: Context) => void): Self;
     /**

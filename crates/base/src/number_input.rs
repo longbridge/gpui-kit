@@ -1,18 +1,21 @@
-use crate::input::InputState;
-use std::rc::Rc;
+use crate::input::{InputState, MaskPattern};
+use std::{borrow::Cow, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, actions, div, prelude::FluentBuilder as _,
+    Action, AnyElement, App, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, ParentElement, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, actions, div,
+    prelude::FluentBuilder as _,
 };
 
 use crate::{Button, InputBase, StyledExt as _};
 
-actions!(
-    number_input,
-    [Increment, Decrement, IncrementPage, DecrementPage]
-);
+actions!(number_input, [Increment, Decrement]);
+
+/// Take [`PAGE_STEPS`] steps at once.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = number_input, no_json)]
+struct StepPage(StepAction);
 
 const CONTEXT: &str = "NumberInput";
 
@@ -23,8 +26,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", Increment, Some(CONTEXT)),
         KeyBinding::new("down", Decrement, Some(CONTEXT)),
-        KeyBinding::new("pageup", IncrementPage, Some(CONTEXT)),
-        KeyBinding::new("pagedown", DecrementPage, Some(CONTEXT)),
+        KeyBinding::new("pageup", StepPage(StepAction::Increment), Some(CONTEXT)),
+        KeyBinding::new("pagedown", StepPage(StepAction::Decrement), Some(CONTEXT)),
     ]);
 }
 
@@ -113,14 +116,21 @@ impl InputState {
         }
     }
 
-    /// Whether the value already sits at or past the bound in `action`'s
-    /// direction, so a step that way cannot move it.
-    fn is_number_step_at_bound(&self, action: StepAction) -> bool {
-        let bound = match action {
-            StepAction::Increment => self.number_max,
-            StepAction::Decrement => self.number_min,
+    /// The value as a number, read past a thousands-separator mask, as stepping does.
+    fn number(&self) -> Option<f64> {
+        let mut chunks = self.text().chunks();
+        // A number is short, so its text is in one piece and needs no copy.
+        let text = match (chunks.next(), chunks.next()) {
+            (Some(text), None) => Cow::Borrowed(text),
+            _ => Cow::Owned(self.text().to_string()),
         };
-        bound.is_some_and(|bound| is_at_bound(&self.unmask_value(), action, bound))
+        match &self.mask_pattern {
+            // This mask adds nothing to the text.
+            MaskPattern::Number {
+                separator: None, ..
+            } => text.trim().parse().ok(),
+            mask => mask.unmask(&text).trim().parse().ok(),
+        }
     }
 }
 
@@ -129,8 +139,8 @@ impl InputState {
 /// An empty or unparsable value has nothing to decrement, so it is at the
 /// `min`; incrementing it starts the value inside the range (see
 /// [`step_value`]).
-fn is_at_bound(value: &str, action: StepAction, bound: f64) -> bool {
-    let Ok(value) = value.trim().parse::<f64>() else {
+fn is_at_bound(value: Option<f64>, action: StepAction, bound: f64) -> bool {
+    let Some(value) = value else {
         return action == StepAction::Decrement;
     };
     match action {
@@ -140,8 +150,30 @@ fn is_at_bound(value: &str, action: StepAction, bound: f64) -> bool {
 }
 
 type StepHandler = Rc<dyn Fn(StepAction, &mut Window, &mut App)>;
-type StepsHandler = Rc<dyn Fn(StepAction, usize, &mut Window, &mut App)>;
 type ButtonDecorator = Box<dyn FnOnce(Button) -> Button>;
+
+/// Who takes the steps: the caller's handler or the input state.
+#[derive(Clone)]
+enum Stepper {
+    Handler(StepHandler),
+    State(Rc<Entity<InputState>>),
+}
+
+impl Stepper {
+    fn step(&self, action: StepAction, steps: usize, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Handler(on_step) => {
+                for _ in 0..steps {
+                    on_step(action, window, cx);
+                }
+            }
+            Self::State(state) => state.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.apply_number_steps(action, steps, window, cx);
+            }),
+        }
+    }
+}
 
 /// An unstyled spinbutton root composed from the foundational [`InputBase`] frame.
 #[derive(IntoElement)]
@@ -231,7 +263,8 @@ impl NumberInput {
     }
 
     /// Handle the steps instead of the input state. Page Up and Page Down call
-    /// `handler` once for each of the ten steps they take.
+    /// `handler` once for each of the ten steps they take, so it must read the
+    /// current value on each call.
     pub fn on_step(
         mut self,
         handler: impl Fn(StepAction, &mut Window, &mut App) + 'static,
@@ -305,48 +338,37 @@ impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.disabled;
         let controls_right = self.controls_right;
-        let on_steps: StepsHandler = match self.on_step {
-            Some(on_step) => Rc::new(move |action, steps, window, cx| {
-                for _ in 0..steps {
-                    on_step(action, window, cx);
-                }
-            }),
-            None => {
-                let state = self.state.clone();
-                Rc::new(move |action, steps, window, cx| {
-                    state.update(cx, |state, cx| {
-                        state.focus(window, cx);
-                        state.apply_number_steps(action, steps, window, cx);
-                    });
-                })
-            }
+        let state = Rc::new(self.state);
+        let stepper = match self.on_step {
+            Some(on_step) => Stepper::Handler(on_step),
+            None => Stepper::State(state.clone()),
         };
-        self.state.update(cx, |state, _| state.ensure_number_mask());
         // A step computed from the value has no single size to report, and a
         // step that cannot move the value is not reported either.
-        let (value, min, max, step) = {
-            let state = self.state.read(cx);
+        let (value, min, max, step, unmasked) = {
+            let state = state.read(cx);
             let step = match &state.number_step {
                 Some(NumberStep::Fixed(step)) if step.is_finite() && *step > 0. => Some(*step),
                 _ => None,
             };
             (
-                // Read past a thousands-separator mask, as stepping does.
-                state.unmask_value().trim().parse::<f64>().ok(),
+                state.number(),
                 state.number_min,
                 state.number_max,
                 step,
+                matches!(state.mask_pattern, MaskPattern::None),
             )
         };
+        if unmasked {
+            state.update(cx, |state, _| state.ensure_number_mask());
+        }
         // A step button that cannot move the value is disabled, so it does not
         // look pressable at the `min`/`max` bound.
-        let (decrement_disabled, increment_disabled) = {
-            let state = self.state.read(cx);
-            (
-                disabled || state.is_number_step_at_bound(StepAction::Decrement),
-                disabled || state.is_number_step_at_bound(StepAction::Increment),
-            )
+        let at_bound = |action, bound: Option<f64>| {
+            disabled || bound.is_some_and(|bound| is_at_bound(value, action, bound))
         };
+        let decrement_disabled = at_bound(StepAction::Decrement, min);
+        let increment_disabled = at_bound(StepAction::Increment, max);
         let decrement_button = self.stepper.then(|| {
             self.decrement_button.map_or_else(
                 || Button::new("decrement"),
@@ -371,9 +393,9 @@ impl RenderOnce for NumberInput {
                 .focusable(false)
                 .disabled(decrement_disabled)
                 .on_click({
-                    let on_steps = on_steps.clone();
+                    let stepper = stepper.clone();
                     move |_, window, cx| {
-                        on_steps(StepAction::Decrement, 1, window, cx);
+                        stepper.step(StepAction::Decrement, 1, window, cx);
                     }
                 })
         });
@@ -384,9 +406,9 @@ impl RenderOnce for NumberInput {
                 .focusable(false)
                 .disabled(increment_disabled)
                 .on_click({
-                    let on_steps = on_steps.clone();
+                    let stepper = stepper.clone();
                     move |_, window, cx| {
-                        on_steps(StepAction::Increment, 1, window, cx);
+                        stepper.step(StepAction::Increment, 1, window, cx);
                     }
                 })
         });
@@ -420,13 +442,13 @@ impl RenderOnce for NumberInput {
                 .into_any_element()
         };
 
-        InputBase::new(("number-input", self.state.entity_id()))
+        InputBase::new(("number-input", state.entity_id()))
             // The editor rendered below owns the state's focus handle. Tracking it
             // here as well would make two painted elements claim accessibility
             // focus in one frame (#3873); the key context above still receives
             // the editor's step keys, so clicks on the frame hand focus over.
             .on_mouse_down(MouseButton::Left, {
-                let state = self.state.clone();
+                let state = state.clone();
                 move |_, window, cx| {
                     if !window.default_prevented() {
                         state.update(cx, |state, cx| state.focus(window, cx));
@@ -447,42 +469,23 @@ impl RenderOnce for NumberInput {
             .when_some(max, |this, max| this.aria_max_numeric_value(max))
             .when_some(step, |this, step| this.aria_numeric_value_step(step))
             .key_context(CONTEXT)
-            .on_action({
-                let on_steps = on_steps.clone();
-                move |_: &Increment, window, cx| {
-                    if disabled {
-                        cx.propagate();
-                    } else {
-                        on_steps(StepAction::Increment, 1, window, cx);
+            // Without the listeners the keys of a disabled input go on to the page.
+            .when(!disabled, |this| {
+                this.on_action({
+                    let stepper = stepper.clone();
+                    move |_: &Increment, window, cx| {
+                        stepper.step(StepAction::Increment, 1, window, cx);
                     }
-                }
-            })
-            .on_action({
-                let on_steps = on_steps.clone();
-                move |_: &Decrement, window, cx| {
-                    if disabled {
-                        cx.propagate();
-                    } else {
-                        on_steps(StepAction::Decrement, 1, window, cx);
+                })
+                .on_action({
+                    let stepper = stepper.clone();
+                    move |_: &Decrement, window, cx| {
+                        stepper.step(StepAction::Decrement, 1, window, cx);
                     }
-                }
-            })
-            .on_action({
-                let on_steps = on_steps.clone();
-                move |_: &IncrementPage, window, cx| {
-                    if disabled {
-                        cx.propagate();
-                    } else {
-                        on_steps(StepAction::Increment, PAGE_STEPS, window, cx);
-                    }
-                }
-            })
-            .on_action(move |_: &DecrementPage, window, cx| {
-                if disabled {
-                    cx.propagate();
-                } else {
-                    on_steps(StepAction::Decrement, PAGE_STEPS, window, cx);
-                }
+                })
+                .on_action(move |page: &StepPage, window, cx| {
+                    stepper.step(page.0, PAGE_STEPS, window, cx);
+                })
             })
             .child(content)
             .refine_style(&self.style)
@@ -879,23 +882,25 @@ mod tests {
 
     #[test]
     fn step_is_at_bound_when_it_cannot_move_the_value() {
+        let at_bound = |value: &str, action, bound| is_at_bound(value.parse().ok(), action, bound);
+
         // At or past the bound on the pressed side.
-        assert!(is_at_bound("10", StepAction::Increment, 10.));
-        assert!(is_at_bound("10.0", StepAction::Increment, 10.));
-        assert!(is_at_bound("1000", StepAction::Increment, 10.));
-        assert!(is_at_bound("0", StepAction::Decrement, 0.));
-        assert!(is_at_bound("-5", StepAction::Decrement, 0.));
+        assert!(at_bound("10", StepAction::Increment, 10.));
+        assert!(at_bound("10.0", StepAction::Increment, 10.));
+        assert!(at_bound("1000", StepAction::Increment, 10.));
+        assert!(at_bound("0", StepAction::Decrement, 0.));
+        assert!(at_bound("-5", StepAction::Decrement, 0.));
 
         // Inside the range, or out of range on the other side.
-        assert!(!is_at_bound("9.5", StepAction::Increment, 10.));
-        assert!(!is_at_bound("0.1", StepAction::Decrement, 0.));
-        assert!(!is_at_bound("1000", StepAction::Decrement, 10.));
+        assert!(!at_bound("9.5", StepAction::Increment, 10.));
+        assert!(!at_bound("0.1", StepAction::Decrement, 0.));
+        assert!(!at_bound("1000", StepAction::Decrement, 10.));
 
         // Incrementing an empty or intermediate value moves into the range,
         // but with a `min` there is nothing to decrement.
-        assert!(!is_at_bound("", StepAction::Increment, 0.));
-        assert!(!is_at_bound("-", StepAction::Increment, 0.));
-        assert!(is_at_bound("", StepAction::Decrement, 0.));
-        assert!(is_at_bound("-", StepAction::Decrement, -10.));
+        assert!(!at_bound("", StepAction::Increment, 0.));
+        assert!(!at_bound("-", StepAction::Increment, 0.));
+        assert!(at_bound("", StepAction::Decrement, 0.));
+        assert!(at_bound("-", StepAction::Decrement, -10.));
     }
 }
