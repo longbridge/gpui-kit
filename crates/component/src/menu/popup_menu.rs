@@ -2,7 +2,7 @@ use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::{ExtendBeyondWindow as _, extends_beyond_window, popup_room_height};
-use crate::menu::menu_item::MenuItemElement;
+use crate::menu::menu_item::{MenuItemElement, RowDrag};
 use crate::scroll::ScrollableElement;
 use crate::styled::concentric_radius;
 use crate::window_border::{popup_must_avoid_shadow, window_frame_bounds};
@@ -20,7 +20,7 @@ use gpui_base::{
     Align, LayoutDirection, LogicalStyledExt as _, Placement, Positioner, TestSupportExt as _,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -383,6 +383,8 @@ pub struct PopupMenu {
     /// Indexes of the items added as options that can be checked, so an
     /// unchecked one reports its state rather than reading as a command.
     checkable: HashSet<usize>,
+    /// What dragging a row does, by the index of its item.
+    drags: HashMap<usize, RowDrag>,
 
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
@@ -454,6 +456,7 @@ impl PopupMenu {
             max_height: None,
             check_side: Side::Left,
             checkable: HashSet::new(),
+            drags: HashMap::new(),
             bounds: Bounds::default(),
             scrollable: false,
             opens_on_checked_item: true,
@@ -875,6 +878,44 @@ impl PopupMenu {
         self
     }
 
+    /// Add a menu item that can be dragged, with the value and the view to drag
+    /// as [`StatefulInteractiveElement::on_drag`] takes them.
+    ///
+    /// The menu stays open during the drag, and releasing the item does not
+    /// click it. To close the menu, dismiss it from `constructor`.
+    ///
+    /// ```ignore
+    /// menu.item_with_drag(
+    ///     PopupMenuItem::new("README.md").on_click(open),
+    ///     DraggedFile(path),
+    ///     |file, _, _, cx| cx.new(|_| file.clone()),
+    /// )
+    /// ```
+    ///
+    /// [`StatefulInteractiveElement::on_drag`]: gpui::StatefulInteractiveElement::on_drag
+    pub fn item_with_drag<T, W>(
+        mut self,
+        item: impl Into<PopupMenuItem>,
+        value: T,
+        constructor: impl Fn(&T, Point<Pixels>, &mut Window, &mut App) -> Entity<W> + 'static,
+    ) -> Self
+    where
+        T: Clone + 'static,
+        W: Render,
+    {
+        let constructor = Rc::new(constructor);
+        self.drags.insert(
+            self.menu_items.len(),
+            Rc::new(move |row| {
+                let constructor = constructor.clone();
+                row.on_drag(value.clone(), move |value, offset, window, cx| {
+                    constructor(value, offset, window, cx)
+                })
+            }),
+        );
+        self.item(item)
+    }
+
     /// Replace all menu items by re-running a builder on this menu, keeping its
     /// identity (focus, parent menu, layer priority).
     ///
@@ -904,6 +945,7 @@ impl PopupMenu {
         menu.menu_items.clear();
         menu.selected_index = None;
         menu.checkable.clear();
+        menu.drags.clear();
         // The measurements went with the items: let a checked item in the new
         // content be scrolled to, even if the old content spent the frames.
         menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
@@ -1604,6 +1646,7 @@ impl PopupMenu {
         };
 
         let this = MenuItemElement::new(ix)
+            .drag(self.drags.get(&ix).cloned())
             .relative()
             .text_sm()
             .py_0()
@@ -2921,6 +2964,179 @@ mod tests {
                 menu.scroll_handle.offset()
             );
         });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[derive(Clone, Debug, PartialEq)]
+    struct DraggedItem(&'static str);
+
+    #[cfg(feature = "test-support")]
+    impl Render for DraggedItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.0)
+        }
+    }
+
+    /// Drags each row of a menu onto a target beside the menu.
+    /// Returns the dropped values, the clicked items, and whether the menu stayed open.
+    #[cfg(feature = "test-support")]
+    fn drag_rows_out(
+        cx: &mut gpui::TestAppContext,
+        rows: usize,
+        build: impl Fn(
+            PopupMenu,
+            &mut Window,
+            &mut Context<PopupMenu>,
+            Rc<std::cell::Cell<usize>>,
+        ) -> PopupMenu
+        + 'static,
+    ) -> (Vec<DraggedItem>, usize, bool) {
+        use gpui::{ElementId, Modifiers, MouseButton, point};
+        use gpui_base::test_support::find;
+        use std::cell::{Cell, RefCell};
+
+        struct Host {
+            menu: Entity<PopupMenu>,
+            dropped: Rc<RefCell<Vec<DraggedItem>>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let dropped = self.dropped.clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .items_start()
+                    .child(self.menu.clone())
+                    .child(
+                        div()
+                            .id("target")
+                            .debug_selector(|| "target".into())
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .size(px(80.))
+                            .on_drop(move |item: &DraggedItem, _, _| {
+                                dropped.borrow_mut().push(item.clone())
+                            }),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let clicks = Rc::new(Cell::new(0));
+        let dismissed = Rc::new(Cell::new(false));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let clicks = clicks.clone();
+            let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                build(menu, window, cx, clicks.clone())
+            });
+            Host {
+                menu,
+                dropped: dropped.clone(),
+            }
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        let _subscription = cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&menu, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let target = cx.debug_bounds("target").unwrap().center();
+
+        for ix in 0..rows {
+            let row = cx.update(|window, _| {
+                find(window, &[], &ElementId::from(ix))
+                    .expect("the row is drawn")
+                    .bounds()
+                    .center()
+            });
+            // Release once on the row itself, then once on the target.
+            for release in [row, target] {
+                cx.simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_move(
+                    row + point(px(8.), px(0.)),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                );
+                cx.simulate_mouse_move(release, MouseButton::Left, Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
+        let dropped = dropped.borrow().clone();
+        (dropped, clicks.get(), !dismissed.get())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn dragging_an_item_drops_its_value_without_a_click(cx: &mut gpui::TestAppContext) {
+        let (dropped, clicks, open) = drag_rows_out(cx, 3, |menu, window, cx, clicks| {
+            let submenu = PopupMenu::build(window, cx, |menu, _, _| {
+                menu.item(PopupMenuItem::new("Child"))
+            });
+            let count =
+                move |_: &ClickEvent, _: &mut Window, _: &mut App| clicks.set(clicks.get() + 1);
+            menu.item_with_drag(
+                PopupMenuItem::new("File").on_click(count.clone()),
+                DraggedItem("file"),
+                |item, _, _, cx| cx.new(|_| item.clone()),
+            )
+            .item_with_drag(
+                PopupMenuItem::element(|_, _| div().child("Custom")).on_click(count),
+                DraggedItem("custom"),
+                |item, _, _, cx| cx.new(|_| item.clone()),
+            )
+            .item_with_drag(
+                PopupMenuItem::submenu("Folder", submenu),
+                DraggedItem("folder"),
+                |item, _, _, cx| cx.new(|_| item.clone()),
+            )
+        });
+        assert_eq!(
+            dropped,
+            [
+                DraggedItem("file"),
+                DraggedItem("custom"),
+                DraggedItem("folder")
+            ]
+        );
+        assert_eq!(clicks, 0, "a drag is not a click");
+        assert!(open, "the menu stays open");
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_disabled_item_does_not_drag(cx: &mut gpui::TestAppContext) {
+        let (dropped, ..) = drag_rows_out(cx, 1, |menu, _, _, _| {
+            menu.item_with_drag(
+                PopupMenuItem::new("File").disabled(true),
+                DraggedItem("file"),
+                |item, _, _, cx| cx.new(|_| item.clone()),
+            )
+        });
+        assert_eq!(dropped, []);
+    }
+
+    /// The drags are kept by index, as the options are, so an item that takes
+    /// the place of a draggable one must not drag the old value.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn rebuilding_a_menu_forgets_which_items_dragged(cx: &mut gpui::TestAppContext) {
+        let (dropped, ..) = drag_rows_out(cx, 1, |menu, window, cx, _| {
+            let mut menu = menu.item_with_drag(
+                PopupMenuItem::new("File"),
+                DraggedItem("file"),
+                |item, _, _, cx| cx.new(|_| item.clone()),
+            );
+            menu.rebuild(window, cx, |menu, _, _| {
+                menu.item(PopupMenuItem::new("Plain"))
+            });
+            menu
+        });
+        assert_eq!(dropped, []);
     }
 
     fn fruit_menu(cx: &mut Context<PopupMenu>) -> PopupMenu {
