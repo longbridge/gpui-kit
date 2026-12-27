@@ -45,6 +45,9 @@ const MIN_PIECE_BYTES: usize = 128;
 /// Past `MIN_PIECE_BYTES`, a piece ends after one character in about this many. A power of two.
 const PIECE_CHARS: u64 = 128;
 
+/// Text to each side of a tab, in bytes, that is shaped to see that tabs end where the sums say.
+const TAB_CHECK_BYTES: usize = 16;
+
 /// How far a character's eight-fold run may differ from eight times its single advance, in pixels.
 const ADVANCE_TOLERANCE: f64 = 0.01;
 
@@ -352,7 +355,7 @@ impl CharWidths {
     /// whether it does depends on where that text starts. The text between tabs is therefore
     /// compared on its own. Printable ASCII there needs no comparison, because its widths come
     /// from the checked monospace table. The stops are the same arithmetic for every text, so
-    /// they are compared, with a piece as a whole, only until one has matched.
+    /// they are compared, near the first tab of a piece, only until one has matched.
     ///
     /// `known` has the difference of each text between tabs that was compared in this line
     /// before. A table often repeats a word.
@@ -366,11 +369,15 @@ impl CharWidths {
         glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
     ) -> Option<f32> {
         let text = &line[piece.clone()];
-        if !text.contains('\t') {
+        let Some(tab) = text.find('\t') else {
             return self.difference(line, piece, tab_stop, shaped);
-        }
+        };
         if !self.tabs_match {
-            self.tabs_match = self.matches_shaper(line, piece.clone(), tab_stop, shaped);
+            let start = text.floor_char_boundary(tab.saturating_sub(TAB_CHECK_BYTES));
+            let end = text.floor_char_boundary(tab + TAB_CHECK_BYTES);
+            let end = text[..end].rfind('\t').map_or(end, |last| last + 1);
+            let range = piece.start + start..piece.start + end;
+            self.tabs_match = self.matches_shaper(line, range, tab_stop, shaped);
             if !self.tabs_match {
                 return None;
             }
@@ -575,7 +582,8 @@ impl LineWidths<'_> {
 /// typical text the pieces are soon the same again behind an edit. A piece that reaches
 /// `MAX_PIECE_BYTES` ends by its length, so in a text where all do, an edit moves every later end.
 /// Each piece also holds the first character of the next one, so every pair of
-/// neighbors is shaped together in some piece.
+/// neighbors is shaped together in some piece. A piece ends behind a tab instead when one is near,
+/// where nothing has to be shared and no text between tabs is shaped in two parts.
 fn pieces(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -583,7 +591,11 @@ fn pieces(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
             return None;
         }
         let end = piece_end(line, start);
-        let overlap = line[end..].chars().next().map_or(0, char::len_utf8);
+        let overlap = if line[..end].ends_with('\t') {
+            0
+        } else {
+            line[end..].chars().next().map_or(0, char::len_utf8)
+        };
         let piece = start..end + overlap;
         start = end;
         Some(piece)
@@ -606,11 +618,16 @@ fn piece_end(line: &str, start: usize) -> usize {
     for (offset, c) in rest[skip..].char_indices() {
         let end = skip + offset + c.len_utf8();
         if end > MAX_PIECE_BYTES {
-            return start + skip + offset;
+            let end = skip + offset;
+            let tab = rest[..end]
+                .rfind('\t')
+                .filter(|&tab| tab >= MIN_PIECE_BYTES);
+            return start + tab.map_or(end, |tab| tab + 1);
         }
         hash = (hash << 4).wrapping_add(u64::from(c).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         if end >= MIN_PIECE_BYTES && hash >> (64 - PIECE_CHARS.ilog2()) == 0 {
-            return start + end;
+            let mut left = rest.bytes().take(MAX_PIECE_BYTES).skip(end - 1);
+            return start + end + left.position(|byte| byte == b'\t').unwrap_or(0);
         }
     }
     line.len()

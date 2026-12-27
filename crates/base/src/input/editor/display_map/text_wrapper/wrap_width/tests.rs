@@ -921,11 +921,12 @@ fn edits_in_a_long_line_break_it_like_the_shaped_path() {
             let mut shaped = build(false);
             assert_eq!(rows(&fast), rows(&shaped), "{family}");
             // Equal rows say little when the line took the shaped path both times. This font has
-            // every character of the line, so there the sums must have been used.
+            // every character of the line, so there the sums must have been used. The line itself
+            // and at least two pieces passed: the text repeats, so most of its pieces are the same.
             if family == CJK_FONT && installed {
                 let (passed, failed) = fast.char_widths.checked_texts();
                 assert!(
-                    passed > 4 && failed == 0,
+                    passed > 2 && failed == 0,
                     "{passed} passed, {failed} failed"
                 );
             }

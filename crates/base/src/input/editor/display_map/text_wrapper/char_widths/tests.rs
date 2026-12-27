@@ -484,7 +484,9 @@ fn pieces_cover_a_line_and_share_one_character() {
             let text = &line[piece.clone()];
             assert!(text.len() <= MAX_PIECE_BYTES + 3, "{}", text.len());
             if let Some(next) = pieces.get(ix + 1) {
-                assert_eq!(line[next.start..piece.end].chars().count(), 1);
+                // The text behind a tab is compared on its own.
+                let shared = usize::from(!line[..next.start].ends_with('\t'));
+                assert_eq!(line[next.start..piece.end].chars().count(), shared);
                 assert!(text.len() >= MIN_PIECE_BYTES);
             }
         }
