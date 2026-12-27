@@ -533,7 +533,7 @@ impl Button {
     }
 
     /// Mark the button as its focused container's highlighted child, so a screen reader reads it.
-    pub fn active_descendant(mut self, active: bool) -> Self {
+    pub(crate) fn active_descendant(mut self, active: bool) -> Self {
         self.active_descendant = active;
         self
     }

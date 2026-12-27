@@ -13,13 +13,19 @@ use crate::{
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
     Global, InteractiveElement as _, IntoElement, KeyBinding, KeystrokeEvent, MouseButton,
-    OwnedMenu, ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, WindowId, anchored, deferred, div,
-    prelude::FluentBuilder, px,
+    MouseDownEvent, MouseMoveEvent, OwnedMenu, ParentElement, PinchEvent, Render, Role,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, WindowId, anchored, canvas, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_base::TestSupportExt as _;
 
 const CONTEXT: &str = "AppMenuBar";
+/// Not on macOS, where Option and F10 mean nothing to a menu, nor on the web, where they are the browser's.
+const TAKES_KEYS: bool = cfg!(any(
+    test,
+    not(any(target_os = "macos", target_family = "wasm"))
+));
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
@@ -31,8 +37,10 @@ pub fn init(cx: &mut App) {
     ]);
     if !cx.has_global::<MenuBars>() {
         cx.set_global(MenuBars::default());
-        // Before any key binding, so Alt and F10 reach the bar wherever the focus is in the window.
-        cx.intercept_keystrokes(on_keystroke).detach();
+        if TAKES_KEYS {
+            // Observed, not intercepted: an app that uses Alt or F10 itself keeps them.
+            cx.observe_keystrokes(on_keystroke).detach();
+        }
     }
 }
 
@@ -63,23 +71,57 @@ fn has_modal(window: &Window, cx: &App) -> bool {
 
 /// A lone Alt tap or F10 gives the bar the keyboard, as Windows menus do.
 fn on_keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
-    if has_modal(window, cx) {
-        return;
-    }
     let Some(bar) = bar_of(window, cx) else {
         return;
     };
+    let alt_used = bar.update(cx, |bar, _| std::mem::take(&mut bar.alt_used));
+    if event.action.is_some() || has_modal(window, cx) {
+        return;
+    }
+    // Another open menu keeps the keyboard, such as a context menu.
+    let in_menu = event.context_stack.iter().any(|c| c.contains("PopupMenu"));
+    if in_menu && !bar.read(cx).is_active() {
+        return;
+    }
     let keystroke = &event.keystroke;
     let modifiers = &keystroke.modifiers;
     let key = keystroke.key.as_str();
     let bare = !(modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform);
-    // GPUI sends a lone Alt, released with no other input, as the keystroke "alt".
-    if bare && (key == "alt" || key == "f10") {
+    // GPUI sends an Alt released with no other key pressed as the keystroke "alt".
+    if bare && ((key == "alt" && !alt_used) || key == "f10") {
         let acted = bar.update(cx, |bar, cx| bar.toggle_keyboard(window, cx));
         if acted && key == "f10" {
+            // Left alone, F10 goes on to Windows, which can open the window's own menu.
             cx.stop_propagation();
         }
     }
+}
+
+/// Notes an Alt held for the mouse, whose release GPUI 0.3.0 still reports as a lone Alt.
+/// Must go, with the activation observer, once GPUI has zed-industries/gpui#541: no keystroke would clear the note.
+fn watch_alt(bar: WeakEntity<AppMenuBar>, window: &mut Window) {
+    let note = move |alt: bool, used: bool, window: &Window, cx: &mut App| {
+        // The mouse over a window left with Alt+Tab says nothing about that Alt.
+        if window.is_window_active() {
+            _ = bar.update(cx, |bar, _| bar.alt_used = alt && (used || bar.alt_used));
+        }
+    };
+    window.on_mouse_event({
+        let note = note.clone();
+        move |event: &MouseDownEvent, _, window, cx| note(event.modifiers.alt, true, window, cx)
+    });
+    window.on_mouse_event({
+        let note = note.clone();
+        move |event: &ScrollEvent, _, window, cx| note(event.modifiers.alt, true, window, cx)
+    });
+    window.on_mouse_event({
+        let note = note.clone();
+        move |event: &PinchEvent, _, window, cx| note(event.modifiers.alt, true, window, cx)
+    });
+    window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+        let dragged = event.pressed_button.is_some();
+        note(event.modifiers.alt, dragged, window, cx)
+    });
 }
 
 /// The application menu bar, for Windows and Linux.
@@ -94,13 +136,15 @@ pub struct AppMenuBar {
     keyboard: bool,
     cursor: Option<usize>,
     reload_pending: bool,
-    focus_out: Option<Subscription>,
+    /// The held Alt was for something else, so its release is not a tap.
+    alt_used: bool,
+    subscriptions: Vec<Subscription>,
 }
 
 impl AppMenuBar {
     /// Create a new app menu bar.
     ///
-    /// Once drawn, a lone Alt tap or F10 gives the bar the keyboard; again, or Escape, gives it back.
+    /// Once drawn, on Windows and Linux, a lone Alt or F10 the app doesn't use gives the bar the keyboard.
     pub fn new(cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             let mut this = Self {
@@ -112,7 +156,8 @@ impl AppMenuBar {
                 keyboard: false,
                 cursor: None,
                 reload_pending: false,
-                focus_out: None,
+                alt_used: false,
+                subscriptions: Vec::new(),
             };
             this.reload(cx);
             this
@@ -141,7 +186,7 @@ impl AppMenuBar {
     }
 
     fn on_move_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.selected_index.or(self.cursor) else {
+        let Some(at) = self.selected_index.or(self.cursor(window)) else {
             return;
         };
 
@@ -154,7 +199,7 @@ impl AppMenuBar {
     }
 
     fn on_move_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.selected_index.or(self.cursor) else {
+        let Some(at) = self.selected_index.or(self.cursor(window)) else {
             return;
         };
 
@@ -180,9 +225,16 @@ impl AppMenuBar {
     }
 
     fn on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (None, Some(ix)) = (self.selected_index, self.cursor) {
-            self.set_selected_index(Some(ix), window, cx);
+        match self.cursor(window) {
+            Some(ix) => self.set_selected_index(Some(ix), window, cx),
+            // The key belongs to a title reached with Tab, which opens its own menu.
+            None => cx.propagate(),
         }
+    }
+
+    /// The title the keys act on; once Tab has moved the focus to a title, that title takes them.
+    fn cursor(&self, window: &Window) -> Option<usize> {
+        self.cursor.filter(|_| self.focus_handle.is_focused(window))
     }
 
     /// Whether it acted: a bar with no menus leaves the key to the app.
@@ -240,7 +292,7 @@ impl AppMenuBar {
         } else {
             if let Some(action_context) = self.action_context.take() {
                 action_context.focus(window, cx);
-            } else if self.focus_handle.contains_focused(window, cx) {
+            } else if self.is_active() && self.focus_handle.contains_focused(window, cx) {
                 // Nothing to give the focus back to; kept, the bar's bindings would swallow keys.
                 window.blur(cx);
             }
@@ -268,19 +320,28 @@ impl AppMenuBar {
 
 impl Render for AppMenuBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_out.is_none() {
+        if self.subscriptions.is_empty() {
             let bars = &mut cx.default_global::<MenuBars>().0;
             bars.retain(|_, bar| bar.upgrade().is_some());
             let this = cx.entity().downgrade();
-            self.focus_out =
-                Some(
-                    window.on_focus_out(&self.focus_handle, cx, move |_, window, cx| {
-                        _ = this.update(cx, |bar, cx| bar.focus_left(window, cx));
-                    }),
-                );
+            self.subscriptions = vec![
+                window.on_focus_out(&self.focus_handle, cx, move |_, window, cx| {
+                    _ = this.update(cx, |bar, cx| bar.focus_left(window, cx));
+                }),
+                // An Alt held while the window is left or entered is for switching windows.
+                cx.observe_window_activation(window, |bar, window, _| {
+                    bar.alt_used |= window.modifiers().alt;
+                }),
+                // An X11 window manager moves a window with Alt+drag and keeps the mouse press to itself.
+                cx.observe_window_bounds(window, |bar, window, _| {
+                    bar.alt_used |= window.modifiers().alt;
+                }),
+            ];
         }
         let (window_id, entity) = (window.window_handle().window_id(), cx.entity().downgrade());
-        cx.default_global::<MenuBars>().0.insert(window_id, entity);
+        cx.default_global::<MenuBars>()
+            .0
+            .insert(window_id, entity.clone());
 
         div()
             .relative()
@@ -308,6 +369,13 @@ impl Render for AppMenuBar {
                     .children(self.menus.clone()),
             )
             .child(ScrollableMask::vertical_wheel(&self.scroll_handle))
+            .when(TAKES_KEYS, |this| {
+                let watch = canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| watch_alt(entity, window),
+                );
+                this.child(watch.absolute().size_0())
+            })
     }
 }
 
@@ -447,7 +515,7 @@ impl Render for AppMenu {
             self._subscription = None;
         }
         let bar = self.menu_bar.read(cx);
-        let on_cursor = bar.keyboard && bar.cursor == Some(self.ix);
+        let on_cursor = bar.keyboard && bar.cursor(window) == Some(self.ix);
 
         div()
             .id(self.ix)
@@ -534,7 +602,8 @@ mod tests {
                     keyboard: false,
                     cursor: None,
                     reload_pending: false,
-                    focus_out: None,
+                    alt_used: false,
+                    subscriptions: Vec::new(),
                 }),
                 first_focus,
                 second_focus,
@@ -623,7 +692,7 @@ mod tests {
             bar.read_with(cx, |bar, _| (bar.keyboard, bar.cursor))
         };
 
-        // GPUI makes a keystroke of a lone modifier only in an active window.
+        // The last part leaves the window, and a newer GPUI reports a lone Alt only in an active one.
         cx.update(|window, _| window.activate_window());
         redraw(cx);
         cx.simulate_modifiers_change(gpui::Modifiers::alt());
@@ -667,5 +736,116 @@ mod tests {
         redraw(cx);
         assert_eq!(keys(cx), (false, None));
         assert_eq!(cx.update(|window, cx| window.focused(cx)), app_focus);
+    }
+
+    /// A button acts when the key comes up, so both halves are sent.
+    fn press(key: &'static str, cx: &mut gpui::VisualTestContext) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        redraw(cx);
+    }
+
+    #[gpui::test]
+    fn an_alt_used_for_something_else_leaves_the_bar_alone(cx: &mut TestAppContext) {
+        let (bar, cx) = open_bar(&["File", "Edit"], cx);
+        cx.update(|window, _| window.activate_window());
+        redraw(cx);
+        let (alt, none) = (gpui::Modifiers::alt(), gpui::Modifiers::none());
+        let at = gpui::point(px(300.), px(300.));
+        let release = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_modifiers_change(none);
+            redraw(cx);
+            bar.read_with(cx, |bar, _| bar.keyboard)
+        };
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_click(at, alt);
+        assert!(!release(cx), "Alt+click");
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            modifiers: alt,
+            ..Default::default()
+        });
+        assert!(!release(cx), "Alt+scroll");
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_event(PinchEvent {
+            position: at,
+            modifiers: alt,
+            ..Default::default()
+        });
+        assert!(!release(cx), "Alt+pinch");
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_resize(gpui::size(px(700.), px(500.)));
+        assert!(!release(cx), "the window moved with Alt+drag");
+
+        cx.simulate_modifiers_change(alt);
+        cx.deactivate_window();
+        redraw(cx);
+        // By hand: a test window says no key is held when it is left.
+        bar.update(cx, |bar, _| bar.alt_used = true);
+        cx.simulate_mouse_move(at, None, none);
+        assert!(!release(cx), "Alt+Tab with the mouse over the window");
+
+        cx.update(|window, _| window.activate_window());
+        redraw(cx);
+        cx.simulate_mouse_move(at, None, none);
+        cx.simulate_modifiers_change(alt);
+        assert!(release(cx), "the next lone Alt still takes the bar");
+    }
+
+    #[gpui::test]
+    fn an_app_that_uses_f10_keeps_it(cx: &mut TestAppContext) {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        cx.update(|cx| {
+            let ran = ran.clone();
+            cx.bind_keys([KeyBinding::new("f10", TestItem, None)]);
+            cx.on_action(move |_: &TestItem, _| ran.set(true));
+        });
+        let (bar, cx) = open_bar(&["File", "Edit"], cx);
+        cx.simulate_keystrokes("f10");
+        redraw(cx);
+        assert!(ran.get());
+        assert!(!bar.read_with(cx, |bar, _| bar.keyboard));
+    }
+
+    #[gpui::test]
+    fn a_title_reached_with_tab_keeps_its_keys(cx: &mut TestAppContext) {
+        let (bar, cx) = open_bar(&["File", "Edit"], cx);
+        let opened =
+            |cx: &mut gpui::VisualTestContext| bar.read_with(cx, |bar, _| bar.selected_index);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        redraw(cx);
+        let title = cx.update(|window, cx| window.focused(cx));
+        press("escape", cx);
+        assert!(title.is_some());
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), title);
+        press("enter", cx);
+        assert_eq!(opened(cx), Some(0));
+        press("escape", cx);
+
+        press("f10", cx);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        redraw(cx);
+        let cursor = bar.update_in(cx, |bar, window, _| bar.cursor(window));
+        assert_eq!(cursor, None, "one highlighted title, the focused one");
+        press("enter", cx);
+        assert_eq!(
+            opened(cx),
+            Some(1),
+            "the focused title, not the bar's first"
+        );
     }
 }
