@@ -496,6 +496,99 @@ fn a_long_line_passes_although_the_shaper_drifts_over_its_length() {
 }
 
 #[test]
+fn a_line_of_any_length_passes_although_the_shaper_drifts() {
+    let monospace = drifting_monospace();
+    let tab_stop = px(DRIFTING_TAB_STOP as f32);
+    let ascii = "0123456789".repeat(MAX_WHOLE_LINE_BYTES);
+    let lines = [
+        json_line(2 * MAX_WHOLE_LINE_BYTES),
+        "中文字符".repeat(MAX_WHOLE_LINE_BYTES),
+        format!("é{ascii}"),
+        "中文\tab\t".repeat(MAX_WHOLE_LINE_BYTES),
+    ];
+    for line in &lines {
+        let mut chars = CharWidths::default();
+        for end in (1..2 * MAX_WHOLE_LINE_BYTES).filter(|&end| line.is_char_boundary(end)) {
+            let line = &line[..end];
+            let mut starts = |text: &str| starts_from(drifting, text);
+            let widths = chars.line_widths(line, &monospace, tab_stop, &mut drifting, &mut starts);
+            assert!(widths.is_some() || is_printable_ascii(line), "{end} bytes");
+        }
+    }
+}
+
+/// Below `MAX_WHOLE_LINE_BYTES` too, the shaper's rounding can be more than the tolerance.
+#[test]
+fn a_line_that_differs_as_a_whole_by_rounding_passes_by_its_pieces() {
+    let monospace = monospace();
+    let rounding = |text: &str| (text.chars().count() as f32).powi(2) * 1.5e-7;
+    let mut rounded = |text: &str| shaper(text) + px(rounding(text));
+    let line = format!("é{}", "0123456789".repeat(100));
+    assert!(line.len() <= MAX_WHOLE_LINE_BYTES);
+    let tolerance = f32::from(shaper(&line)) * LINE_TOLERANCE_RATIO;
+    assert!(
+        rounding(&line) > 1.5 * tolerance,
+        "the line would pass as a whole"
+    );
+    let mut chars = CharWidths::default();
+    let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut rounded, &mut starts);
+    assert!(widths.is_some());
+}
+
+#[test]
+fn a_long_line_at_another_width_is_looked_up_as_a_whole() {
+    let monospace = monospace();
+    for line in [json_line(20_000), "中文\tab\t".repeat(2000)] {
+        let mut chars = CharWidths::default();
+        let widths = |chars: &mut CharWidths, mut shaped: &dyn Fn(&str) -> Pixels| {
+            chars
+                .line_widths(&line, &monospace, px(TAB_STOP), &mut shaped, &mut starts)
+                .is_some()
+        };
+        assert!(widths(&mut chars, &shaper));
+        // Only the line's own result is left, so the pieces would have to be shaped again.
+        let key = TextChecks::key(&line, true);
+        chars.checks.results.retain(|&other, _| other == key);
+        assert_eq!(chars.checks.results.len(), 1);
+        assert!(widths(&mut chars, &|_| panic!(
+            "the line was compared already"
+        )));
+    }
+}
+
+#[test]
+fn a_long_line_with_tabs_is_shaped_about_once() {
+    let monospace = monospace();
+    // No two pieces are the same, so none is known from before.
+    let line: String = (0..2000)
+        .map(|id| format!("中文字符{id}\tab\t符混中文{id}\t"))
+        .collect();
+    let shaped_bytes = Cell::new(0);
+    let mut counted = |text: &str| {
+        shaped_bytes.set(shaped_bytes.get() + text.len());
+        shaper(text)
+    };
+    let mut chars = CharWidths::default();
+    let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut counted, &mut starts);
+    assert!(widths.is_some());
+    let bytes = shaped_bytes.get();
+    assert!(bytes <= line.len() + 2 * MAX_PIECE_BYTES, "{bytes} bytes");
+}
+
+/// The text between tabs says nothing about where a tab ends.
+#[test]
+fn a_long_line_is_rejected_when_the_shaper_ends_tabs_elsewhere() {
+    let monospace = monospace();
+    let mut shaped = |text: &str| px(reference(text, f64::from(TAB_STOP) + 1.0) as f32);
+    let line = "中文字\tab\t符混\t".repeat(2000);
+    let mut chars = CharWidths::default();
+    for line in [line.as_str(), &line[3..]] {
+        let widths = chars.line_widths(line, &monospace, px(TAB_STOP), &mut shaped, &mut starts);
+        assert!(widths.is_none());
+    }
+}
+
+#[test]
 fn a_long_first_line_of_ascii_and_tabs_keeps_later_ones_off_the_shaped_path() {
     let monospace = drifting_monospace();
     let tab_stop = px(DRIFTING_TAB_STOP as f32);
@@ -551,7 +644,7 @@ fn an_edit_in_a_long_line_shapes_only_the_text_around_it() {
 fn a_pair_that_changes_width_is_found_anywhere_in_a_long_line() {
     let monospace = monospace();
     let mut kerned = |text: &str| shaper(text) - px(text.matches("中文").count() as f32 * 0.5);
-    let filler = json_line(1000).replace("中文", "名");
+    let filler = json_line(MAX_WHOLE_LINE_BYTES + 500).replace("中文", "名");
     for at in (0..filler.len()).filter(|&at| filler.is_char_boundary(at)) {
         let line = [&filler[..at], "中文", &filler[at..]].concat();
         let mut chars = CharWidths::default();
@@ -582,7 +675,8 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
             .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
             .is_none()
     };
-    let start = "a".repeat(254);
+    // The pair is at the end of a piece, after pieces that only hold `a`.
+    let start = "a".repeat(MAX_WHOLE_LINE_BYTES + MAX_PIECE_BYTES - 2);
     assert!(rejected(&format!("{start}éaéüaa\t")));
     // Also when each piece was a line of its own before, which is only compared as a whole.
     let line = format!("{start}éaéüaa\t");
@@ -592,7 +686,9 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
             .line_widths(line, &monospace, px(TAB_STOP), &mut { kerned }, &mut starts)
             .is_some()
     };
-    assert!(pieces(&line).all(|piece| passes(&line[piece])));
+    let mut texts = pieces(&line).map(|piece| &line[piece]);
+    // Printable ASCII alone does not come here.
+    assert!(texts.all(|text| is_printable_ascii(text) || passes(text)));
     assert!(!passes(&line));
     for before in 0..8 {
         for after in 0..8 {

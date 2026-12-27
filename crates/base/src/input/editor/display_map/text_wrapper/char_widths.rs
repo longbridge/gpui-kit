@@ -25,13 +25,17 @@ mod tests;
 /// Capacity, in entries, above which a wrap pass releases the line buffers.
 const MAX_RETAINED_ENTRIES: usize = 64 * 1024;
 
-/// Checked pieces remembered before the record is cleared.
-const MAX_CHECKED_PIECES: usize = 1 << 20;
+/// Checked lines and pieces remembered before the record is cleared.
+const MAX_CHECKED_TEXTS: usize = 1 << 20;
 
-/// Longest piece of a line, in bytes, that is compared with the shaper at once. A line up to this
-/// long is one piece. The shaper's rounding grows with the number of characters: with the fonts
-/// tried on Linux, a piece of this length stayed within `LINE_TOLERANCE_RATIO` and a line of some
-/// ten thousand characters did not.
+/// Longest line, in bytes, that is compared with the shaper as a whole first. One shaping call is
+/// the cheapest way to check a new line, but an edit in a longer line would shape much of it for
+/// nothing, and the shaper's rounding grows with the number of characters.
+const MAX_WHOLE_LINE_BYTES: usize = 1024;
+
+/// Longest piece of a line, in bytes, that is compared with the shaper at once otherwise. A line
+/// up to this long is one piece. With the fonts tried on Linux, a piece of this length stayed
+/// within `LINE_TOLERANCE_RATIO`; a line of 1,000 digits did not.
 const MAX_PIECE_BYTES: usize = 256;
 
 /// Shortest piece of a long line, in bytes, except the last, so that no text makes very many.
@@ -66,7 +70,10 @@ pub(super) struct CharWidths {
     ascii: Option<f64>,
     /// Advance of each other eligible character. `None` marks a character that failed the check.
     others: HashMap<char, Option<f64>>,
-    checks: PieceChecks,
+    checks: TextChecks,
+    /// Whether a text with a tab has matched the shaper, so that the two end a tab on the same
+    /// stop.
+    tabs_match: bool,
     /// Result of the one check that covers every line of printable ASCII and tabs. `None` until
     /// the first such line.
     ascii_tabs_check: Option<bool>,
@@ -284,52 +291,74 @@ impl CharWidths {
         if let Some(passed) = self.ascii_tabs_check {
             return passed;
         }
-        let passed = pieces(line).all(|piece| self.piece_matches(line, piece, tab_stop, shaped));
+        let passed = pieces(line).all(|piece| self.matches_shaper(line, piece, tab_stop, shaped));
         self.ascii_tabs_check = Some(passed);
         passed
     }
 
-    /// Whether the summed widths of the pieces of `line` match their shaped widths, shaping each
-    /// distinct piece once. The result does not depend on the wrap width.
+    /// Whether the summed widths of `line` match its shaped widths, shaping each distinct line, or
+    /// each distinct piece of a long line, once. The result does not depend on the wrap width.
+    ///
+    /// A line that differs as a whole may do so by the shaper's rounding alone. Its pieces tell.
     fn passes_line_check(
         &mut self,
         line: &str,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        pieces(line).all(|piece| {
-            let mut hasher = DefaultHasher::new();
-            // A whole line and a piece with the same text are not compared the same way.
-            (&line[piece.clone()], piece.len() == line.len()).hash(&mut hasher);
-            let key = hasher.finish();
-            if let Some(passed) = self.checks.result(key) {
-                return passed;
-            }
-            let passed = self.piece_matches(line, piece, tab_stop, shaped);
-            self.checks.record(key, passed);
-            passed
-        })
+        let key = TextChecks::key(line, true);
+        if let Some(passed) = self.checks.result(key) {
+            return passed;
+        }
+        let whole_matches = line.len() <= MAX_WHOLE_LINE_BYTES
+            && self.matches_shaper(line, 0..line.len(), tab_stop, shaped);
+        let has_pieces = line.len() > MAX_PIECE_BYTES;
+        let passed = whole_matches
+            || has_pieces
+                && pieces(line).all(|piece| self.passes_piece_check(line, piece, tab_stop, shaped));
+        self.checks.record(key, passed);
+        passed
     }
 
-    /// Whether the summed widths in `line[piece]` match the shaper.
-    ///
-    /// A tab ends at the next stop, so it can take up a difference in the text before it, and
-    /// whether it does depends on where that text starts. In a piece of a longer line, the text
-    /// between tabs is therefore compared on its own too. Printable ASCII there needs no
-    /// comparison, because its widths come from the checked monospace table.
-    fn piece_matches(
-        &self,
+    fn passes_piece_check(
+        &mut self,
         line: &str,
         piece: Range<usize>,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        if !self.matches_shaper(line, piece.clone(), tab_stop, shaped) {
-            return false;
+        let key = TextChecks::key(&line[piece.clone()], false);
+        if let Some(passed) = self.checks.result(key) {
+            return passed;
         }
+        let passed = self.piece_matches(line, piece, tab_stop, shaped);
+        self.checks.record(key, passed);
+        passed
+    }
+
+    /// Whether the summed widths in `line[piece]`, a piece of a longer line, match the shaper.
+    ///
+    /// A tab ends at the next stop, so it can take up a difference in the text before it, and
+    /// whether it does depends on where that text starts. The text between tabs is therefore
+    /// compared on its own. Printable ASCII there needs no comparison, because its widths come
+    /// from the checked monospace table. The stops are the same arithmetic for every text, so
+    /// they are compared, with a piece as a whole, only until one has matched.
+    fn piece_matches(
+        &mut self,
+        line: &str,
+        piece: Range<usize>,
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+    ) -> bool {
         let text = &line[piece.clone()];
-        if text.len() == line.len() || !text.contains('\t') {
-            return true;
+        if !text.contains('\t') {
+            return self.matches_shaper(line, piece, tab_stop, shaped);
+        }
+        if !self.tabs_match {
+            self.tabs_match = self.matches_shaper(line, piece.clone(), tab_stop, shaped);
+            if !self.tabs_match {
+                return false;
+            }
         }
         let mut start = piece.start;
         text.split('\t').all(|run| {
@@ -353,9 +382,9 @@ impl CharWidths {
         (summed - actual).abs() <= LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO)
     }
 
-    /// How many pieces matched the shaper, and how many did not.
+    /// How many lines and pieces matched the shaper, and how many did not.
     #[cfg(test)]
-    pub(super) fn checked_pieces(&self) -> (usize, usize) {
+    pub(super) fn checked_texts(&self) -> (usize, usize) {
         let results = self.checks.results.values();
         let passed = results.filter(|&&passed| passed).count();
         (passed, self.checks.results.len() - passed)
@@ -446,20 +475,28 @@ fn piece_end(line: &str, start: usize) -> usize {
     line.len()
 }
 
-/// Pieces of lines already compared with the shaper, keyed by a hash of their text.
+/// Lines, and pieces of long lines, already compared with the shaper, keyed by a hash of their
+/// text.
 #[derive(Default)]
-struct PieceChecks {
+struct TextChecks {
     results: HashMap<u64, bool>,
 }
 
-impl PieceChecks {
-    /// Result for the piece hashed to `key`, or `None` when it was not compared yet.
+impl TextChecks {
+    /// Key of a line, or of a piece of one. The same text is not compared the same way as each.
+    fn key(text: &str, whole_line: bool) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (text, whole_line).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Result for the text hashed to `key`, or `None` when it was not compared yet.
     fn result(&self, key: u64) -> Option<bool> {
         self.results.get(&key).copied()
     }
 
     fn record(&mut self, key: u64, passed: bool) {
-        if self.results.len() >= MAX_CHECKED_PIECES {
+        if self.results.len() >= MAX_CHECKED_TEXTS {
             self.results.clear();
         }
         self.results.insert(key, passed);

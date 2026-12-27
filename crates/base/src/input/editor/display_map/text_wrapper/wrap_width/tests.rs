@@ -873,7 +873,7 @@ fn edits_in_a_long_line_break_it_like_the_shaped_path() {
             // Equal rows say little when the line took the shaped path both times. This font has
             // every character of the line, so there the sums must have been used.
             if family == CJK_FONT && installed {
-                let (passed, failed) = fast.char_widths.checked_pieces();
+                let (passed, failed) = fast.char_widths.checked_texts();
                 assert!(
                     passed > 4 && failed == 0,
                     "{passed} passed, {failed} failed"
