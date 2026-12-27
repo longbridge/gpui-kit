@@ -45,9 +45,9 @@ const SHARED_STATE_BLOCKS: usize = 128;
 /// a line, so they are not parsed either: the scopes before one go on after it.
 const MAX_LINE_BYTES: usize = 10_000;
 
-/// How long an edit may parse the blocks it touched, and the first highlight of
-/// a document its top. What is left goes to the background, and with an edit so
-/// does everything below it.
+/// How long an edit may parse the blocks it touched, see [`edit_budget`], and the
+/// first highlight of a document its top. What is left goes to the background,
+/// and with an edit so does everything below it.
 const EDIT_PARSE_BUDGET: Duration = Duration::from_millis(4);
 const FIRST_PARSE_BUDGET: Duration = Duration::from_millis(24);
 /// How long the rest is parsed at a time. A browser page does it on its own
@@ -56,9 +56,10 @@ const PARSE_SLICE: Duration = Duration::from_millis(16);
 /// For a parse that goes on wherever there is something to parse.
 const WHOLE_TEXT: Range<usize> = 0..usize::MAX;
 
-/// Fold candidates of documents up to this size are found on the keystroke; a
-/// larger document keeps its old ones until typing pauses.
-const SYNC_FOLD_MAX_BYTES: usize = 64 * 1024;
+/// Documents up to this size parse the blocks an edit touched and find their fold
+/// candidates on the keystroke. A larger one leaves the blocks to the background,
+/// if there are threads, and keeps its old candidates until typing pauses.
+const SYNC_PARSE_MAX_BYTES: usize = 64 * 1024;
 const FOLD_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Highlight names, ordered and non-overlapping.
@@ -635,6 +636,14 @@ fn resolve_styles<'a>(
     runs
 }
 
+/// How long an edit may parse on the keystroke, or `None` for not at all: with
+/// threads a large document only moves its highlights there, so that a letter
+/// costs next to nothing however slow the grammar is.
+fn edit_budget(text: &Rope) -> Option<Duration> {
+    let later = cfg!(not(target_family = "wasm")) && text.len() > SYNC_PARSE_MAX_BYTES;
+    (!later).then_some(EDIT_PARSE_BUDGET)
+}
+
 struct SyntectInputHighlighter {
     language: SharedString,
     document: Rc<RefCell<Document>>,
@@ -658,11 +667,11 @@ impl SyntectInputHighlighter {
     }
 
     /// Highlights the document after a change: `now` at once, as far as the
-    /// budget goes, the rest in the background.
+    /// budget goes if there is one, the rest in the background.
     fn parse(
         &mut self,
         now: Range<usize>,
-        budget: Duration,
+        budget: Option<Duration>,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
@@ -672,10 +681,11 @@ impl SyntectInputHighlighter {
         self.parse_task = None;
         // The editor draws the change by itself, and that sets this again.
         self.awaited.set(false);
-        if self
-            .document
-            .borrow_mut()
-            .parse(now, || started.elapsed() >= budget)
+        if let Some(budget) = budget
+            && self
+                .document
+                .borrow_mut()
+                .parse(now, || started.elapsed() >= budget)
         {
             return;
         }
@@ -731,7 +741,7 @@ impl SyntectInputHighlighter {
         cx: &mut gpui::Context<EditorState>,
     ) {
         self.fold_task = None;
-        if !folding || text.len() <= SYNC_FOLD_MAX_BYTES {
+        if !folding || text.len() <= SYNC_PARSE_MAX_BYTES {
             *self.folds.borrow_mut() = if folding {
                 brace_fold_ranges(&text.to_string())
             } else {
@@ -788,11 +798,11 @@ impl InputHighlighter for SyntectInputHighlighter {
             match edit {
                 // A new text in place of the old one is drawn for the first time.
                 Some(edit) if edit.start_byte > 0 || edit.old_end_byte < document.text.len() => {
-                    (document.edit([&edit], text), EDIT_PARSE_BUDGET)
+                    (document.edit([&edit], text), edit_budget(text))
                 }
                 _ => {
                     *document = Document::new(document.syntax, text.clone());
-                    (WHOLE_TEXT, FIRST_PARSE_BUDGET)
+                    (WHOLE_TEXT, Some(FIRST_PARSE_BUDGET))
                 }
             }
         };
@@ -814,7 +824,7 @@ impl InputHighlighter for SyntectInputHighlighter {
             .document
             .borrow_mut()
             .edit(edits.iter().map(|(edit, _)| edit), text);
-        self.parse(now, EDIT_PARSE_BUDGET, window, cx);
+        self.parse(now, edit_budget(text), window, cx);
         self.update_folds(text, folding, window, cx);
     }
 
@@ -1372,10 +1382,12 @@ mod tests {
         /// The clock never moves here, so nothing may wait out a pause in
         /// typing either.
         #[gpui::test]
-        fn a_large_text_is_highlighted_to_its_end_and_an_edit_at_once(cx: &mut TestAppContext) {
+        fn a_large_text_is_highlighted_to_its_end_and_leaves_an_edit_for_later(
+            cx: &mut TestAppContext,
+        ) {
             let (state, mut highlighter, cx) = highlighter(cx);
             let mut edited = Edited::new("typescript", &items(2_000));
-            assert!(edited.text.len() > SYNC_FOLD_MAX_BYTES);
+            assert!(edited.text.len() > SYNC_PARSE_MAX_BYTES);
 
             cx.update(|window, cx| {
                 state.update(cx, |_, cx| {
@@ -1390,17 +1402,39 @@ mod tests {
             let last = edited.text.line_start_offset(1_999);
             assert!(is_keyword(&highlighter, last..last + 5));
 
+            let redraws = Rc::new(Cell::new(0));
+            let _subscription = cx.update(|_, cx| {
+                let redraws = redraws.clone();
+                cx.observe(&state, move |_, _| redraws.set(redraws.get() + 1))
+            });
             let parsed = highlighter.document.borrow().parsed_lines;
             let line = edited.text.line_start_offset(1_000);
-            let edit = edited.change(line..line, "let a; ");
-            cx.update(|window, cx| {
-                state.update(cx, |_, cx| {
-                    highlighter.update(Some(edit), &edited.text, false, window, cx)
+            // The second edit comes before the background is back from the first.
+            for (new_text, moved) in [("let a; ", 7), ("let b; ", 14)] {
+                let edit = edited.change(line..line, new_text);
+                cx.update(|window, cx| {
+                    state.update(cx, |_, cx| {
+                        highlighter.update(Some(edit), &edited.text, false, window, cx)
+                    });
                 });
-            });
+                assert_eq!(highlighter.document.borrow().parsed_lines, parsed);
+                assert!(!is_keyword(&highlighter, line..line + 3));
+                assert!(
+                    is_keyword(&highlighter, line + moved..line + moved + 5),
+                    "the rest of the line keeps its highlights"
+                );
+            }
+            assert_eq!(redraws.get(), 0);
+
             cx.cx.run_until_parked();
             assert!(is_keyword(&highlighter, line..line + 3));
+            assert!(is_keyword(&highlighter, line + 7..line + 10));
+            assert_eq!(redraws.get(), 1);
             assert!(highlighter.document.borrow().parsed_lines - parsed <= 2 * BLOCK_LINES);
+            assert_eq!(
+                joined(&highlighter.document.borrow(), 0..edited.text.len()),
+                parse(edited.syntax, &edited.text.to_string())
+            );
         }
 
         /// An edit above the lines on screen: they are not stale yet when they
@@ -1454,43 +1488,46 @@ mod tests {
         #[gpui::test]
         fn a_change_of_many_lines_is_parsed_once(cx: &mut TestAppContext) {
             let (state, mut highlighter, cx) = highlighter(cx);
-            let count = 500;
-            let mut edited = Edited::new("typescript", &items(count));
-            cx.update(|window, cx| {
-                state.update(cx, |_, cx| {
-                    highlighter.update(None, &edited.text, false, window, cx)
+            for count in [500, 2_000] {
+                let mut edited = Edited::new("typescript", &items(count));
+                cx.update(|window, cx| {
+                    state.update(cx, |_, cx| {
+                        highlighter.update(None, &edited.text, false, window, cx)
+                    });
                 });
-            });
-            cx.cx.run_until_parked();
+                cx.cx.run_until_parked();
 
-            let parsed = highlighter.document.borrow().parsed_lines;
-            let edits: Vec<(InputEdit, Rope)> = (0..count)
-                .map(|line| {
-                    let offset = edited.text.line_start_offset(line);
-                    (edited.change(offset..offset, "  "), edited.text.clone())
-                })
-                .collect();
-            cx.update(|window, cx| {
-                state.update(cx, |_, cx| {
-                    highlighter.update_batch(&edits, false, window, cx)
+                let parsed = highlighter.document.borrow().parsed_lines;
+                let edits: Vec<(InputEdit, Rope)> = (0..count)
+                    .map(|line| {
+                        let offset = edited.text.line_start_offset(line);
+                        (edited.change(offset..offset, "  "), edited.text.clone())
+                    })
+                    .collect();
+                cx.update(|window, cx| {
+                    state.update(cx, |_, cx| {
+                        highlighter.update_batch(&edits, false, window, cx)
+                    });
                 });
-            });
-            cx.cx.run_until_parked();
-            assert_eq!(highlighter.document.borrow().parsed_lines - parsed, count);
-            assert_eq!(
-                joined(&highlighter.document.borrow(), 0..edited.text.len()),
-                parse(edited.syntax, &edited.text.to_string())
-            );
+                cx.cx.run_until_parked();
+                assert_eq!(highlighter.document.borrow().parsed_lines - parsed, count);
+                assert_eq!(
+                    joined(&highlighter.document.borrow(), 0..edited.text.len()),
+                    parse(edited.syntax, &edited.text.to_string())
+                );
+            }
         }
 
         /// The lines below keep their highlights until the background has the
-        /// new ones, and are drawn again then.
+        /// new ones, and are drawn again then. In a large text so does the line
+        /// itself.
         #[gpui::test]
-        fn opening_a_comment_parses_its_block_at_once_and_the_rest_later(cx: &mut TestAppContext) {
+        fn opening_a_comment_parses_its_block_at_most_and_the_rest_later(cx: &mut TestAppContext) {
             let (state, mut highlighter, cx) = highlighter(cx);
             for count in [200, 2_000] {
                 let mut edited = Edited::new("typescript", &items(count));
-                assert_eq!(edited.text.len() > SYNC_FOLD_MAX_BYTES, count == 2_000);
+                let large = edited.text.len() > SYNC_PARSE_MAX_BYTES;
+                assert_eq!(large, count == 2_000);
                 cx.update(|window, cx| {
                     state.update(cx, |_, cx| {
                         highlighter.update(None, &edited.text, false, window, cx)
@@ -1512,13 +1549,16 @@ mod tests {
                     });
                 });
                 let limit = BLOCK_LINES + BLOCK_LINES / 2;
-                assert!(highlighter.document.borrow().parsed_lines - parsed <= limit);
+                let parsed = highlighter.document.borrow().parsed_lines - parsed;
+                assert!(parsed <= limit);
+                assert_eq!(parsed == 0, large);
                 assert!(!is_keyword(&highlighter, line..line + 5));
                 let below = edited.text.line_start_offset(count / 2 + limit);
                 assert!(is_keyword(&highlighter, below..below + 5));
                 assert_eq!(redraws.get(), 0);
 
                 cx.cx.run_until_parked();
+                assert!(!is_keyword(&highlighter, line + 2..line + 7));
                 assert!(!is_keyword(&highlighter, below..below + 5));
                 assert_eq!(redraws.get(), 1);
                 assert_eq!(
