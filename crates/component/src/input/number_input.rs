@@ -95,8 +95,8 @@ impl NumberInput {
 
     /// Set whether the increment and decrement buttons are rendered.
     ///
-    /// The buttons are rendered by default. Up and Down keys continue to step the
-    /// value when the buttons are omitted.
+    /// The buttons are rendered by default. Up, Down, Page Up and Page Down keys
+    /// continue to step the value when the buttons are omitted.
     pub fn stepper(mut self, stepper: bool) -> Self {
         self.stepper = stepper;
         self
