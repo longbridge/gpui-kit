@@ -42,7 +42,7 @@ const SUBMENU_WINDOW_MARGIN: Pixels = px(4.);
 
 /// The longest pause between two typed letters that keeps them in one prefix.
 /// After a longer pause, the next letter starts a new prefix.
-const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -933,6 +933,7 @@ impl PopupMenu {
     pub(super) fn with_menu_items<I>(
         mut self,
         items: impl IntoIterator<Item = I>,
+        context: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self
@@ -948,12 +949,17 @@ impl PopupMenu {
                     disabled,
                     ..
                 } => {
+                    // Without a context the action runs from this menu, which isn't drawn yet to ask.
+                    let handled = context.as_ref().is_none_or(|context| {
+                        window.is_action_available_in(action.as_ref(), context, cx)
+                            || window.is_action_available(action.as_ref(), cx)
+                    });
                     // Every application menu action has a check state, so an
                     // unchecked one is not known to be an option.
                     self = self.item(
                         PopupMenuItem::new(name)
                             .action(action.boxed_clone())
-                            .disabled(disabled)
+                            .disabled(disabled || !handled)
                             .checked(checked),
                     )
                 }
@@ -962,8 +968,9 @@ impl PopupMenu {
                 }
                 OwnedMenuItem::Submenu(submenu) => {
                     let disabled = submenu.disabled;
+                    let context = context.clone();
                     self = self.submenu(submenu.name, window, cx, move |menu, window, cx| {
-                        menu.with_menu_items(submenu.items.clone(), window, cx)
+                        menu.with_menu_items(submenu.items.clone(), context.clone(), window, cx)
                     });
                     if let Some(item) = self.menu_items.pop() {
                         self.menu_items.push(item.disabled(disabled));
@@ -2739,7 +2746,7 @@ mod tests {
                 let items = [true, false].map(|disabled| {
                     MenuItem::submenu(Menu::new("Recent").disabled(disabled)).owned()
                 });
-                menu.with_menu_items(items, window, cx)
+                menu.with_menu_items(items, None, window, cx)
             })
         });
         let disabled = menu.read_with(cx, |menu, _| {

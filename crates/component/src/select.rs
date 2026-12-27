@@ -1,8 +1,8 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Edges, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, Length, ParentElement, Render,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    deferred, div, prelude::FluentBuilder, px, rems,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Length,
+    ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Task, Window, deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::TestSupportExt as _;
@@ -17,7 +17,8 @@ use crate::{
     actions::Cancel,
     h_flex,
     input::{clear_button, input_style},
-    list::List,
+    list::{List, ListDelegate as _},
+    menu::TYPE_SELECT_TIMEOUT,
     searchable_list::{
         SearchableListChange, SearchableListDelegate, SearchableListItem, SearchableListState,
         keyboard::{LeaveMenu, LeaveMenuPrev, focus_to_leave},
@@ -144,6 +145,10 @@ where
     focus_ring_enabled: bool,
     /// The menu just opened: reveal the committed item on its first frame.
     reveal_selected: bool,
+    /// Letters that the user typed in the open menu since the last pause.
+    typed_prefix: String,
+    /// Clears `typed_prefix` after a pause.
+    _type_select_timeout: Option<Task<()>>,
 }
 
 /// A Select element.
@@ -312,6 +317,8 @@ where
             title_prefix: None,
             focus_ring_enabled: true,
             reveal_selected: false,
+            typed_prefix: String::new(),
+            _type_select_timeout: None,
         }
     }
 
@@ -458,6 +465,70 @@ where
         cx.propagate();
     }
 
+    /// Highlight the next enabled option whose title starts with the letters
+    /// typed since the last pause.
+    /// One letter, or the same letter again, moves on from the highlighted
+    /// option; a longer prefix keeps the highlight while its option matches.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+
+        let Some(text) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+
+        // Space chooses the highlighted option instead of joining the prefix.
+        if text.trim().is_empty() || text.chars().any(char::is_control) {
+            return;
+        }
+
+        self.typed_prefix.push_str(&text.to_lowercase());
+        self._type_select_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPE_SELECT_TIMEOUT).await;
+            _ = this.update(cx, |this, _| this.typed_prefix.clear());
+        }));
+
+        let mut letters = self.typed_prefix.chars();
+        let first = letters.next();
+        let (prefix, after_highlighted) = if letters.all(|c| Some(c) == first) {
+            (first.map(String::from).unwrap_or_default(), true)
+        } else {
+            (self.typed_prefix.clone(), false)
+        };
+
+        let list = self.state.list.read(cx);
+        let adapter = list.delegate();
+        let highlighted = list.selected_index().map(|ix| (ix.section, ix.row));
+
+        let found = (0..adapter.sections_count(cx))
+            .flat_map(|section| {
+                (0..adapter.items_count(section, cx))
+                    .map(move |row| IndexPath::new(row).section(section))
+            })
+            .filter(|ix| {
+                !adapter.is_item_disabled(*ix, cx)
+                    && adapter.delegate.item(*ix).is_some_and(|item| {
+                        let title = item.title().trim_start().to_lowercase();
+                        title.starts_with(&prefix)
+                    })
+            })
+            // The first match from the highlighted option on, or else the
+            // first of all: `false` sorts before `true`.
+            .min_by_key(|ix| {
+                let ix = Some((ix.section, ix.row));
+                ix < highlighted || (after_highlighted && ix == highlighted)
+            });
+
+        if let Some(ix) = found {
+            self.state.list.update(cx, |list, cx| {
+                list._set_selected_index(Some(ix), window, cx);
+            });
+            cx.stop_propagation();
+        }
+    }
+
     /// Drop the search query and move the cursor back to the committed
     /// selection, so the next open shows every item. Call on every menu
     /// close that does not go through the confirm/cancel callbacks.
@@ -478,6 +549,7 @@ where
             self.reveal_selected = true;
         }
         if self.state.open && !open {
+            self.typed_prefix.clear();
             self.state.menu_side.reset();
             // Deferred: `set_open` may run inside a list update.
             let list = self.state.list.downgrade();
@@ -678,6 +750,10 @@ where
                                 self.state.list.read(cx).items_height(),
                                 v_flex()
                                     .occlude()
+                                    // A search input takes the letters instead.
+                                    .when(!searchable, |this| {
+                                        this.on_key_down(cx.listener(Self::on_key_down))
+                                    })
                                     .map(|this| match self.state.menu_width {
                                         Length::Auto => this.w(bounds.size.width),
                                         Length::Definite(w) => this.w(w),
@@ -981,6 +1057,7 @@ mod tests {
 
     use crate::{
         IndexPath,
+        menu::TYPE_SELECT_TIMEOUT,
         searchable_list::{SearchableListDelegate as _, SearchableVec},
         select::{Select, SelectGroup, SelectState},
     };
@@ -2210,6 +2287,195 @@ mod tests {
                 assert_eq!(list.selected_index(), Some(IndexPath::new(2)));
             })
         });
+    }
+
+    /// Open a select from the keyboard, so its list has the focus.
+    fn open_from_keyboard<D: crate::searchable_list::SearchableListDelegate>(
+        items: D,
+        selected: Option<IndexPath>,
+        searchable: bool,
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<SelectState<D>>, &mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| TallProbe {
+            state: cx
+                .new(|cx| SelectState::new(items, selected, window, cx).searchable(searchable)),
+            variable: false,
+            nowrap: false,
+            top: gpui::px(0.),
+            width: gpui::px(200.),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        draw(cx);
+        cx.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
+        cx.simulate_keystrokes("enter");
+        assert!(state.read_with(cx, |state, _| state.state.open));
+        (state, cx)
+    }
+
+    /// The title of the option that Enter would choose.
+    fn highlighted<D: crate::searchable_list::SearchableListDelegate>(
+        state: &gpui::Entity<SelectState<D>>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<gpui::SharedString> {
+        use crate::searchable_list::SearchableListItem as _;
+
+        state.read_with(cx, |state, cx| {
+            let list = state.state.list.read(cx);
+            let item = list.delegate().delegate.item(list.selected_index()?)?;
+            Some(item.title())
+        })
+    }
+
+    #[gpui::test]
+    fn typing_a_letter_highlights_the_next_option_that_starts_with_it(cx: &mut TestAppContext) {
+        let choice = |title, unavailable| RemoteChoice {
+            value: title,
+            title,
+            unavailable,
+        };
+        let groups = SearchableVec::new(vec![
+            SelectGroup::new("Basket").items([choice("Apple", false), choice("Banana", false)]),
+            SelectGroup::new("Berries").items([
+                choice("Blackberry", true),
+                choice("blueberry", false),
+                choice("Cherry", false),
+            ]),
+        ]);
+        let banana = IndexPath::new(1);
+        let (state, cx) = open_from_keyboard(groups, Some(banana), false, cx);
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Banana"));
+
+        // Passes over the group's header and the disabled Blackberry, then
+        // continues from the first option after the last one.
+        cx.simulate_keystrokes("b");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("blueberry"));
+        cx.simulate_keystrokes("b");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Banana"));
+
+        // The same after a pause, and whatever the case of the letter.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("shift-b");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("blueberry"));
+
+        // Nothing starts with it.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("x");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("blueberry"));
+
+        // Typing only moves the highlight; Enter chooses.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("c");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Cherry"));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_value(), Some(&"Banana"));
+        });
+        cx.simulate_keystrokes("enter");
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_value(), Some(&"Cherry"));
+            assert!(!state.state.open);
+        });
+    }
+
+    #[gpui::test]
+    fn letters_typed_without_a_pause_form_a_prefix(cx: &mut TestAppContext) {
+        let items = vec!["Lemon", "Banana", "Blackberry", "Blueberry", "Cherry"];
+        let (state, cx) = open_from_keyboard(items, None, false, cx);
+
+        cx.simulate_keystrokes("b l u");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Blueberry"));
+
+        // The highlight stays while its option starts with the longer prefix,
+        // even with another such option before it.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("up b l");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Blueberry"));
+
+        // After a pause, the letters start a new prefix.
+        cx.executor().advance_clock(TYPE_SELECT_TIMEOUT);
+        cx.simulate_keystrokes("c");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Cherry"));
+
+        // Closing the menu ends the prefix.
+        cx.simulate_keystrokes("escape enter l");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Lemon"));
+    }
+
+    #[gpui::test]
+    fn typing_leaves_shortcuts_and_whitespace_alone(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+
+        let items = vec!["Banana", "Blackberry"];
+        let (state, cx) = open_from_keyboard(items, None, false, cx);
+        cx.simulate_keystrokes("b");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Banana"));
+
+        // A modifier makes a shortcut of a key, even of one that types a
+        // letter, as Option does on macOS.
+        for (modifiers, text) in [
+            (Modifiers::control(), "b"),
+            (Modifiers::alt(), "b"),
+            (Modifiers::command(), "b"),
+            (Modifiers::function(), "b"),
+            (Modifiers::none(), "\u{3000}"),
+        ] {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers,
+                    key: text.into(),
+                    key_char: Some(text.into()),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            });
+            assert_eq!(highlighted(&state, cx).as_deref(), Some("Banana"));
+        }
+
+        // None of them became part of the prefix.
+        cx.simulate_keystrokes("l");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Blackberry"));
+
+        // Space still chooses the highlighted option.
+        cx.simulate_keystrokes("space");
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_value(), Some(&"Blackberry"));
+            assert!(!state.state.open);
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn typing_scrolls_the_highlighted_option_into_view(cx: &mut TestAppContext) {
+        let mut items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+        items.push("Zebra".into());
+        let (_, cx) = open_from_keyboard(items, None, false, cx);
+        let zebra_visible = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                gpui_base::test_support::snapshots(window)
+                    .into_iter()
+                    .any(|row| row.label() == Some("Zebra") && row.visible())
+            })
+        };
+
+        assert!(!zebra_visible(cx));
+        cx.simulate_keystrokes("z");
+        settle(3, cx);
+        assert!(zebra_visible(cx));
+    }
+
+    /// A search box takes the letters, as it did before.
+    #[gpui::test]
+    fn typing_in_a_searchable_select_searches(cx: &mut TestAppContext) {
+        let items = SearchableVec::new(vec!["Apple", "Cranberry", "Banana"]);
+        let (state, cx) = open_from_keyboard(items, None, true, cx);
+
+        cx.simulate_keystrokes("b");
+        let query = state.read_with(cx, |state, cx| {
+            let list = state.state.list.read(cx);
+            list.query_input.read(cx).value()
+        });
+        assert_eq!(query, "b");
+        assert_eq!(highlighted(&state, cx).as_deref(), Some("Cranberry"));
     }
 
     /// A page holding a select under retained views.

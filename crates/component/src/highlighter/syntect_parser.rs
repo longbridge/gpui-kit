@@ -24,7 +24,7 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
     ptr,
     rc::Rc,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
 use serde_json::json;
@@ -65,9 +65,20 @@ const LONG_RUN: usize = MAX_RUN + RUN_STEP;
 const USUAL_MATCHES: usize = 128;
 
 /// Where each pattern matches next in the current line, if it does.
-type Matches = HashMap<*const MatchPattern, Option<Rc<Region>>, BuildHasherDefault<PointerHasher>>;
+///
+/// A parse has one for all of its lines, so that they share the room. Nothing in
+/// it goes from one line to the next.
+pub(super) type Matches =
+    HashMap<*const MatchPattern, Option<Rc<Region>>, BuildHasherDefault<PointerHasher>>;
+
+pub(super) fn usual_matches() -> Matches {
+    HashMap::with_capacity_and_hasher(USUAL_MATCHES, BuildHasherDefault::default())
+}
 
 /// Parses a document line by line, keeping the open contexts between lines.
+///
+/// Two that are equal parse the same text the same way from here on.
+#[derive(Clone)]
 pub(super) struct LineParser {
     syntaxes: &'static SyntaxSet,
     stack: Vec<Frame>,
@@ -75,16 +86,43 @@ pub(super) struct LineParser {
     /// the `with_prototype`s below the last of them do not apply.
     prototype_starts: Vec<usize>,
     first_line: bool,
-    matches: Matches,
 }
 
+impl PartialEq for LineParser {
+    fn eq(&self, other: &Self) -> bool {
+        ptr::eq(self.syntaxes, other.syntaxes)
+            && self.first_line == other.first_line
+            && self.prototype_starts == other.prototype_starts
+            && self.stack == other.stack
+    }
+}
+
+impl Eq for LineParser {}
+
+#[derive(Clone)]
 struct Frame {
     context: &'static Context,
     prototype: Option<&'static Context>,
     with_prototypes: Vec<&'static Context>,
     /// What the pattern that opened this context captured, and in which line,
     /// for patterns that refer back to it.
-    captures: Option<(Rc<Region>, Rc<str>)>,
+    captures: Option<Arc<(Region, String)>>,
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        // Contexts stay where the syntax set has them. The prototype is that of
+        // the context.
+        let same = |(a, b): (&&'static Context, &&'static Context)| ptr::eq(*a, *b);
+        ptr::eq(self.context, other.context)
+            && self.with_prototypes.len() == other.with_prototypes.len()
+            && self
+                .with_prototypes
+                .iter()
+                .zip(&other.with_prototypes)
+                .all(same)
+            && self.captures == other.captures
+    }
 }
 
 /// The pattern that applies next.
@@ -127,19 +165,19 @@ impl LineParser {
             }],
             prototype_starts: Vec::new(),
             first_line: true,
-            matches: HashMap::with_capacity_and_hasher(
-                USUAL_MATCHES,
-                BuildHasherDefault::default(),
-            ),
         })
     }
 
     /// The scope changes in `line`, ordered by position, or `None` if the
     /// syntax refers to a context that does not exist.
-    pub(super) fn parse_line(&mut self, line: &str) -> Option<Vec<(usize, ScopeStackOp)>> {
+    pub(super) fn parse_line(
+        &mut self,
+        line: &str,
+        matches: &mut Matches,
+    ) -> Option<Vec<(usize, ScopeStackOp)>> {
         let (line, cuts) = shorten_runs(line);
-        self.matches.clear();
-        self.matches.shrink_to(USUAL_MATCHES);
+        matches.clear();
+        matches.shrink_to(USUAL_MATCHES);
         let mut state = Line::new();
         if self.first_line {
             if let Some(scope) = self.stack.last()?.context.meta_content_scope.first() {
@@ -147,7 +185,7 @@ impl LineParser {
             }
             self.first_line = false;
         }
-        while self.parse_token(&line, &mut state)? {}
+        while self.parse_token(&line, &mut state, matches)? {}
         if !cuts.is_empty() {
             for (position, _) in &mut state.operations {
                 let passed = cuts.partition_point(|(at, _)| at < position);
@@ -160,7 +198,7 @@ impl LineParser {
     }
 
     /// Applies the next match; `false` at the end of the line.
-    fn parse_token(&mut self, line: &str, state: &mut Line) -> Option<bool> {
+    fn parse_token(&mut self, line: &str, state: &mut Line, matches: &mut Matches) -> Option<bool> {
         let depth = self.stack.len();
         while self
             .prototype_starts
@@ -171,7 +209,7 @@ impl LineParser {
         }
 
         let after_idle_push = state.idle_push == (state.position, depth);
-        let Some(found) = self.next_match(line, state, after_idle_push)? else {
+        let Some(found) = self.next_match(line, state, matches, after_idle_push)? else {
             return Some(false);
         };
         if found.would_loop {
@@ -201,9 +239,10 @@ impl LineParser {
 
     /// The first match from the position of `state` on; the earlier pattern wins a tie.
     fn next_match(
-        &mut self,
+        &self,
         line: &str,
         state: &mut Line,
+        matches: &mut Matches,
         after_idle_push: bool,
     ) -> Option<Option<Match>> {
         let (position, region) = (state.position, &mut state.captured);
@@ -211,14 +250,13 @@ impl LineParser {
             syntaxes,
             stack,
             prototype_starts,
-            matches,
             ..
         } = self;
         let depth = stack.len();
         let current = stack.last()?;
         let first = prototype_starts.last().copied().unwrap_or(0);
         let with_prototypes = stack[first..].iter().flat_map(|frame| {
-            let captures = frame.captures.as_ref();
+            let captures = frame.captures.as_deref();
             frame
                 .with_prototypes
                 .iter()
@@ -226,7 +264,7 @@ impl LineParser {
         });
         let contexts = with_prototypes
             .chain(current.prototype.map(|context| (false, context, None)))
-            .chain([(false, current.context, current.captures.as_ref())]);
+            .chain([(false, current.context, current.captures.as_deref())]);
 
         let mut best: Option<(usize, Match)> = None;
         for (from_with_prototype, context, captures) in contexts {
@@ -436,7 +474,7 @@ impl LineParser {
                 with_prototypes,
                 captures: refers_back.then(|| {
                     captures
-                        .get_or_insert_with(|| (region.clone(), Rc::from(line)))
+                        .get_or_insert_with(|| Arc::new((Region::clone(region), line.to_owned())))
                         .clone()
                 }),
             });
@@ -598,7 +636,7 @@ fn search(
     line: &str,
     position: usize,
     pattern: &'static MatchPattern,
-    captures: Option<&(Rc<Region>, Rc<str>)>,
+    captures: Option<&(Region, String)>,
     depth: usize,
     matches: &mut Matches,
     region: &mut Region,
@@ -737,7 +775,7 @@ fn context_by_id(syntaxes: &'static SyntaxSet, id: ContextId) -> Option<&'static
 
 /// Hashes a pointer by its address, which is unique already.
 #[derive(Default)]
-struct PointerHasher(u64);
+pub(super) struct PointerHasher(u64);
 
 impl Hasher for PointerHasher {
     fn finish(&self) -> u64 {
@@ -804,14 +842,36 @@ mod tests {
             let syntax = SYNTAXES.find_syntax_by_token(language).unwrap();
             let mut expected = ParseState::new(syntax);
             let mut parser = LineParser::new(&SYNTAXES, syntax).unwrap();
+            let mut matches = usual_matches();
             for line in LinesWithEndings::from(code) {
                 assert_eq!(
-                    parser.parse_line(line),
+                    parser.parse_line(line, &mut matches),
                     expected.parse_line(line, &SYNTAXES).ok(),
                     "{language}: {line:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn equal_parsers_have_the_same_open_contexts_and_captures() {
+        static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+        let syntax = SYNTAXES.find_syntax_by_token("sh").unwrap();
+        let after = |text: &str| {
+            let mut parser = LineParser::new(&SYNTAXES, syntax).unwrap();
+            for line in LinesWithEndings::from(text) {
+                parser.parse_line(line, &mut usual_matches()).unwrap();
+            }
+            parser
+        };
+        let open = after("cat <<A\n");
+        assert!(open == after("cat <<A\nb\n"));
+        assert!(open == open.clone());
+        assert!(open != after("cat <<B\n"), "another word ends it");
+        assert!(open != after("cat <<A\nA\n"), "it is closed");
+        assert!(after("a\n") == after("cat <<A\nA\n"));
+        assert!(after("") != after("a\n"), "the first line opens the syntax");
     }
 
     #[test]
@@ -828,7 +888,7 @@ mod tests {
             assert_eq!(
                 LineParser::new(&SYNTAXES, syntax)
                     .unwrap()
-                    .parse_line(&line),
+                    .parse_line(&line, &mut usual_matches()),
                 ParseState::new(syntax).parse_line(&line, &SYNTAXES).ok(),
             );
         }
@@ -889,7 +949,7 @@ mod tests {
             };
             let parsed = LineParser::new(&SYNTAXES, syntax)
                 .unwrap()
-                .parse_line(&line);
+                .parse_line(&line, &mut usual_matches());
             let expected = ParseState::new(syntax).parse_line(&line, &SYNTAXES);
             assert_eq!(after(parsed.unwrap()), after(expected.unwrap()));
         }

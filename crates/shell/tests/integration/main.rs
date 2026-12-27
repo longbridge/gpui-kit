@@ -34,6 +34,7 @@ mod disabled_host;
 mod empty_host;
 mod inline_tokens_host;
 mod input_group_host;
+mod input_host;
 mod inventory;
 mod layout_host;
 mod lazy_overlay_host;

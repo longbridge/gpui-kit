@@ -80,7 +80,7 @@
           "default": 0
         },
         "shadow": {
-          "description": "Set shadows in the theme, for example the Input and Button, default is true.",
+          "description": "Draw the shadow of custom buttons that ask for one, default is true. Menus, notifications and other popups keep their own shadow.",
           "type": ["boolean", "null"],
           "default": true
         },
