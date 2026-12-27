@@ -4009,9 +4009,15 @@ declare module "crypto" {
 }
 declare module "zlib" {
   export function deflateSync(data: string | Uint8Array): import("buffer").Buffer;
-  export function inflateSync(data: Uint8Array): import("buffer").Buffer;
+  /**
+   * Throws a `RangeError` once the output is longer than `maxOutputLength`
+   * bytes. There is no limit by default, so pass one for data that comes from
+   * outside: a few MiB of input can expand to several GiB.
+   */
+  export function inflateSync(data: Uint8Array, options?: { maxOutputLength?: number }): import("buffer").Buffer;
   export function gzipSync(data: string | Uint8Array): import("buffer").Buffer;
-  export function gunzipSync(data: Uint8Array): import("buffer").Buffer;
+  /** Takes the same `maxOutputLength` as `inflateSync`. */
+  export function gunzipSync(data: Uint8Array, options?: { maxOutputLength?: number }): import("buffer").Buffer;
 }
 interface Console {
   debug(...values: unknown[]): void;
