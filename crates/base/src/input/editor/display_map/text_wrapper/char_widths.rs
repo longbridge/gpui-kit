@@ -307,53 +307,103 @@ impl CharWidths {
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
         let key = TextChecks::key(line, true);
-        if let Some(passed) = self.checks.result(key) {
-            return passed;
+        if let Some(difference) = self.checks.result(key) {
+            return difference.is_some();
         }
         let whole_matches = line.len() <= MAX_WHOLE_LINE_BYTES
             && self.matches_shaper(line, 0..line.len(), tab_stop, shaped);
         let has_pieces = line.len() > MAX_PIECE_BYTES;
         let passed = whole_matches
             || has_pieces
-                && pieces(line).all(|piece| self.passes_piece_check(line, piece, tab_stop, shaped));
-        self.checks.record(key, passed);
+                && pieces(line).all(|piece| {
+                    self.piece_difference(line, piece, tab_stop, shaped)
+                        .is_some()
+                })
+                && self.tabs_end_as_shaped(line, tab_stop, shaped);
+        self.checks.record(key, passed.then_some(0.0));
         passed
     }
 
-    fn passes_piece_check(
+    /// How much wider `line[piece]`, a piece of a longer line, is shaped than summed, or `None`
+    /// when the two do not match. 0 for a piece with tabs that matches.
+    fn piece_difference(
         &mut self,
         line: &str,
         piece: Range<usize>,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
-    ) -> bool {
-        let key = TextChecks::key(&line[piece.clone()], false);
-        if let Some(passed) = self.checks.result(key) {
-            return passed;
+    ) -> Option<f32> {
+        let text = &line[piece.clone()];
+        let key = TextChecks::key(text, false);
+        if let Some(difference) = self.checks.result(key) {
+            return difference;
         }
-        let passed = self.piece_matches(line, piece, tab_stop, shaped);
-        self.checks.record(key, passed);
-        passed
+        let difference = if text.contains('\t') {
+            self.tabbed_piece_matches(line, piece, tab_stop, shaped)
+                .then_some(0.0)
+        } else {
+            self.difference(line, piece, tab_stop, shaped)
+        };
+        self.checks.record(key, difference);
+        difference
     }
 
-    /// Whether the summed widths in `line[piece]`, a piece of a longer line, match the shaper.
+    /// Whether every tab of `line`, whose pieces match, ends on the same stop in the shaped line.
+    ///
+    /// A difference within the tolerance can still put the text before a tab on the other side of
+    /// the distance at which [`next_tab_stop`] counts it as on a stop. The tab then ends a whole
+    /// stop away. That distance depends on where in the line the tab is, so no piece shows it.
+    /// The difference is only looked at where it could matter.
+    fn tabs_end_as_shaped(
+        &mut self,
+        line: &str,
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+    ) -> bool {
+        let stop = f64::from(f32::from(tab_stop));
+        let mut x = 0.0;
+        let mut start = 0;
+        for ix in 0..self.tabs.len() {
+            let run = start..self.tabs[ix];
+            let width = self.prefix[run.end] - self.prefix[run.start];
+            let summed_end = next_tab_stop(x + width, stop);
+            let ends_there =
+                |difference: f64| next_tab_stop(x + width + difference, stop) == summed_end;
+            let largest = largest_difference(run.len(), width);
+            let text = &line[run.clone()];
+            if !(ends_there(-largest) && ends_there(largest)) && !is_printable_ascii(text) {
+                let mut difference = 0.0;
+                for piece in pieces(text) {
+                    let piece = run.start + piece.start..run.start + piece.end;
+                    match self.piece_difference(line, piece, tab_stop, shaped) {
+                        Some(of_piece) => difference += f64::from(of_piece),
+                        None => return false,
+                    }
+                }
+                if !ends_there(difference) {
+                    return false;
+                }
+            }
+            x = summed_end;
+            start = run.end + 1;
+        }
+        true
+    }
+
+    /// Whether the summed widths in `line[piece]`, a piece with tabs, match the shaper.
     ///
     /// A tab ends at the next stop, so it can take up a difference in the text before it, and
     /// whether it does depends on where that text starts. The text between tabs is therefore
     /// compared on its own. Printable ASCII there needs no comparison, because its widths come
     /// from the checked monospace table. The stops are the same arithmetic for every text, so
     /// they are compared, with a piece as a whole, only until one has matched.
-    fn piece_matches(
+    fn tabbed_piece_matches(
         &mut self,
         line: &str,
         piece: Range<usize>,
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        let text = &line[piece.clone()];
-        if !text.contains('\t') {
-            return self.matches_shaper(line, piece, tab_stop, shaped);
-        }
         if !self.tabs_match {
             self.tabs_match = self.matches_shaper(line, piece.clone(), tab_stop, shaped);
             if !self.tabs_match {
@@ -361,7 +411,7 @@ impl CharWidths {
             }
         }
         let mut start = piece.start;
-        text.split('\t').all(|run| {
+        line[piece].split('\t').all(|run| {
             let range = start..start + run.len();
             start = range.end + 1;
             is_printable_ascii(run) || self.matches_shaper(line, range, tab_stop, shaped)
@@ -377,16 +427,30 @@ impl CharWidths {
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
+        self.difference(line, range, tab_stop, shaped).is_some()
+    }
+
+    /// How much wider `line[range]` is shaped than summed, or `None` when that is more than the
+    /// tolerance. The prefix sums of `line` are filled.
+    fn difference(
+        &self,
+        line: &str,
+        range: Range<usize>,
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+    ) -> Option<f32> {
         let summed = f32::from(self.view(tab_stop).width(range.clone()));
         let actual = f32::from(shaped(&line[range]));
-        (summed - actual).abs() <= LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO)
+        let difference = actual - summed;
+        let tolerance = LINE_TOLERANCE.max(actual * LINE_TOLERANCE_RATIO);
+        (difference.abs() <= tolerance).then_some(difference)
     }
 
     /// How many lines and pieces matched the shaper, and how many did not.
     #[cfg(test)]
     pub(super) fn checked_texts(&self) -> (usize, usize) {
         let results = self.checks.results.values();
-        let passed = results.filter(|&&passed| passed).count();
+        let passed = results.filter(|difference| difference.is_some()).count();
         (passed, self.checks.results.len() - passed)
     }
 
@@ -431,6 +495,14 @@ impl LineWidths<'_> {
         x += self.prefix[range.end] - self.prefix[pos];
         px(x as f32)
     }
+}
+
+/// The most by which the shaped width of a text of `bytes` in a line can differ from its summed
+/// `width` while each of the line's pieces is within the tolerance.
+fn largest_difference(bytes: usize, width: f64) -> f64 {
+    // The first and the last piece can hold any part of the text.
+    let pieces = bytes / MIN_PIECE_BYTES + 2;
+    pieces as f64 * f64::from(LINE_TOLERANCE) + width * f64::from(LINE_TOLERANCE_RATIO)
 }
 
 /// The byte ranges of `line` to compare with the shaper, which together cover it.
@@ -479,7 +551,8 @@ fn piece_end(line: &str, start: usize) -> usize {
 /// text.
 #[derive(Default)]
 struct TextChecks {
-    results: HashMap<u64, bool>,
+    /// How much wider the text is shaped than summed, or `None` when the two do not match.
+    results: HashMap<u64, Option<f32>>,
 }
 
 impl TextChecks {
@@ -491,15 +564,15 @@ impl TextChecks {
     }
 
     /// Result for the text hashed to `key`, or `None` when it was not compared yet.
-    fn result(&self, key: u64) -> Option<bool> {
+    fn result(&self, key: u64) -> Option<Option<f32>> {
         self.results.get(&key).copied()
     }
 
-    fn record(&mut self, key: u64, passed: bool) {
+    fn record(&mut self, key: u64, difference: Option<f32>) {
         if self.results.len() >= MAX_CHECKED_TEXTS {
             self.results.clear();
         }
-        self.results.insert(key, passed);
+        self.results.insert(key, difference);
     }
 }
 

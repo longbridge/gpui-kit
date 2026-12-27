@@ -703,6 +703,67 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
     }
 }
 
+/// Width of `text` where `é` is a little narrower, and narrower still before `ü`. Both differences
+/// are within `LINE_TOLERANCE`.
+fn slightly_kerned(text: &str) -> Pixels {
+    let mut x = 0.0;
+    for (ix, run) in text.split('\t').enumerate() {
+        if ix > 0 {
+            x = next_tab_stop(x, f64::from(TAB_STOP));
+        }
+        let narrower = run.matches('é').count() + run.matches("éü").count();
+        x += reference(run, f64::from(TAB_STOP)) - narrower as f64 / 128.0;
+    }
+    px(x as f32)
+}
+
+/// Whether `line` is measured by its sums, after another line has shown that tabs match.
+fn slightly_kerned_line_passes(line: &str) -> bool {
+    let monospace = monospace();
+    let mut chars = CharWidths::default();
+    let mut passes = |line: &str| {
+        let mut starts = |text: &str| starts_from(slightly_kerned, text);
+        let mut shaped = slightly_kerned;
+        chars
+            .line_widths(line, &monospace, px(TAB_STOP), &mut shaped, &mut starts)
+            .is_some()
+    };
+    assert!(passes(&format!("é\t{}", "a".repeat(1500))));
+    passes(line)
+}
+
+/// A difference within the tolerance decides here whether the text before the tab counts as on a
+/// stop, and so moves the end of the tab by a whole stop.
+#[test]
+fn a_small_difference_that_moves_a_tab_by_a_stop_is_found() {
+    for after in [300, 1600] {
+        let after = "a".repeat(after);
+        assert!(!slightly_kerned_line_passes(&format!("aéüa\t{after}")));
+        assert!(!slightly_kerned_line_passes(&format!("é\taéüa\t{after}")));
+        assert!(slightly_kerned_line_passes(&format!("aéaa\t{after}")));
+    }
+}
+
+#[test]
+fn a_small_difference_that_moves_a_tab_is_found_across_pieces() {
+    let stop = f64::from(TAB_STOP);
+    let mut tried = 0;
+    for columns in (100..800).step_by(4) {
+        // As many `é` as still count as on the stop, so that the pair is one step too many.
+        let on_stop = |narrower: usize| {
+            let x = columns as f64 * ASCII - narrower as f64 / 128.0;
+            next_tab_stop(x, stop) > columns as f64 * ASCII + 1.0
+        };
+        let narrower = (0..).take_while(|&count| on_stop(count)).count() - 1;
+        let start = "é".repeat(narrower - 1) + &"a".repeat(columns - narrower - 1);
+        let after = "a".repeat(1600);
+        assert!(!slightly_kerned_line_passes(&format!("{start}éü\t{after}")));
+        assert!(slightly_kerned_line_passes(&format!("{start}éa\t{after}")));
+        tried += 1;
+    }
+    assert_eq!(tried, 175);
+}
+
 #[test]
 fn lines_for_the_shaped_path_return_none() {
     let monospace = monospace();
