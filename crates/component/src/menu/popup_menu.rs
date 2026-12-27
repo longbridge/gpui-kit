@@ -42,7 +42,7 @@ const SUBMENU_WINDOW_MARGIN: Pixels = px(4.);
 
 /// The longest pause between two typed letters that keeps them in one prefix.
 /// After a longer pause, the next letter starts a new prefix.
-const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
