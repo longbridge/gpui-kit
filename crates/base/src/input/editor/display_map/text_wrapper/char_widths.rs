@@ -15,6 +15,7 @@ use std::{
 };
 
 use gpui::{Pixels, px};
+use rustc_hash::FxHashMap;
 
 use super::monospace::{MonospaceWidths, TABLE_CHARS, is_printable_ascii};
 use crate::input::tab_stops::{certain_tab_stop, next_tab_stop};
@@ -36,10 +37,10 @@ const MAX_WHOLE_LINE_BYTES: usize = 1024;
 /// Longest piece of a line, in bytes, that is compared with the shaper at once otherwise. A line
 /// up to this long is one piece. With the fonts tried on Linux, a piece of this length stayed
 /// within `LINE_TOLERANCE_RATIO`; a line of 1,000 digits did not.
-const MAX_PIECE_BYTES: usize = 256;
+const MAX_PIECE_BYTES: usize = 384;
 
 /// Shortest piece of a long line, in bytes, except the last, so that no text makes very many.
-const MIN_PIECE_BYTES: usize = 64;
+const MIN_PIECE_BYTES: usize = 128;
 
 /// Past `MIN_PIECE_BYTES`, a piece ends after one character in about this many. A power of two.
 const PIECE_CHARS: u64 = 128;
@@ -69,7 +70,7 @@ pub(super) struct CharWidths {
     /// Advance of one printable ASCII character, set from the monospace table.
     ascii: Option<f64>,
     /// Advance of each other eligible character. `None` marks a character that failed the check.
-    others: HashMap<char, Option<f64>>,
+    others: FxHashMap<char, Option<f64>>,
     checks: TextChecks,
     /// Whether a text with a tab has matched the shaper, so that the two end a tab on the same
     /// stop.
@@ -534,11 +535,16 @@ fn piece_end(line: &str, start: usize) -> usize {
         return line.len();
     }
     // Shifting drops a character from the hash after 16 more, so the hash is of the last 16.
+    // They are at most 64 bytes, so the text before those in the shortest piece does not count.
+    let mut skip = (MIN_PIECE_BYTES - 64).min(rest.len());
+    while !rest.is_char_boundary(skip) {
+        skip -= 1;
+    }
     let mut hash = 0_u64;
-    for (offset, c) in rest.char_indices() {
-        let end = offset + c.len_utf8();
+    for (offset, c) in rest[skip..].char_indices() {
+        let end = skip + offset + c.len_utf8();
         if end > MAX_PIECE_BYTES {
-            return start + offset;
+            return start + skip + offset;
         }
         hash = (hash << 4).wrapping_add(u64::from(c).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         if end >= MIN_PIECE_BYTES && hash >> (64 - PIECE_CHARS.ilog2()) == 0 {

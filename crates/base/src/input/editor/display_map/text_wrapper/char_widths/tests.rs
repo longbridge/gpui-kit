@@ -3,6 +3,8 @@
 
 use std::cell::Cell;
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use super::*;
 
 const ASCII: f64 = 7.125;
@@ -107,6 +109,22 @@ fn characters_that_combine_or_join_are_not_fast() {
         '\u{0000}', '\u{007F}', '\u{FE0F}', '⌚', '⌛', '⏩', '⏳', '⏸', '⏺', '◽', '◾', '✕', '☁',
     ] {
         assert!(!is_fast_char(c), "{c:?} should not be fast");
+    }
+}
+
+/// `fast_wrap` takes the ends of the characters for the ends of the graphemes.
+#[test]
+fn every_fast_character_is_a_grapheme_next_to_any_other() {
+    // One of each kind that the rules for graphemes tell apart, among the fast characters: a
+    // control character, Hangul syllables with and without a final consonant, a pictograph, and
+    // the rest.
+    let kinds = ['\t', '가', '각', '↔', 'a', '中'];
+    for c in ('\0'..=char::MAX).filter(|&c| is_fast_char(c)) {
+        let text: String = kinds.iter().flat_map(|&kind| [c, kind, c, c]).collect();
+        assert!(
+            text.graphemes(true).eq(text.split_inclusive(|_| true)),
+            "{c:?}"
+        );
     }
 }
 
@@ -681,7 +699,7 @@ fn a_tab_does_not_hide_a_pair_that_changes_width_in_a_long_line() {
             .is_none()
     };
     // The pair is at the end of a piece, after pieces that only hold `a`.
-    let start = "a".repeat(MAX_WHOLE_LINE_BYTES + MAX_PIECE_BYTES - 2);
+    let start = "a".repeat(4 * MAX_PIECE_BYTES - 2);
     assert!(rejected(&format!("{start}éaéüaa\t")));
     // Also when each piece was a line of its own before, which is only compared as a whole.
     let line = format!("{start}éaéüaa\t");

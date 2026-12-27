@@ -185,7 +185,16 @@ fn fast_wrap(
             return MeasuredWrap::unbroken(valid_widths);
         }
     }
-    measured_wrap_ranges(text, width, wrapping_indent, scratch, measure)
+    // Every character these widths cover is a grapheme of its own, see `is_fast_char`.
+    let ends = GraphemeEnds::of_chars(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
 }
 
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
@@ -207,6 +216,26 @@ fn measured_wrap_ranges(
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
+    measure: impl FnMut(Range<usize>) -> Pixels,
+) -> MeasuredWrap {
+    let ends = GraphemeEnds::new(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
+}
+
+/// [`measured_wrap_ranges`] for a text whose graphemes end at `ends`.
+fn measured_wrap_ends(
+    text: &str,
+    width: Pixels,
+    wrapping_indent: WrappingIndent,
+    ends: GraphemeEnds<'_>,
+    opportunities: &mut Vec<usize>,
     mut measure: impl FnMut(Range<usize>) -> Pixels,
 ) -> MeasuredWrap {
     #[cfg(test)]
@@ -221,11 +250,6 @@ fn measured_wrap_ranges(
         0
     };
     let indent_width = measure(0..indent);
-    let WrapScratch {
-        ends,
-        opportunities,
-    } = scratch;
-    let ends = GraphemeEnds::new(text, ends);
     opportunities.clear();
     opportunities.extend(
         unicode_linebreak::linebreaks(text)
@@ -346,7 +370,7 @@ impl WrapScratch {
 /// End offsets of a line's grapheme clusters.
 #[derive(Clone, Copy)]
 enum GraphemeEnds<'a> {
-    /// Printable ASCII of this byte length, where every byte is its own grapheme.
+    /// ASCII of this byte length, where every byte is its own grapheme.
     Bytes(usize),
     Segmented(&'a [usize]),
 }
@@ -361,6 +385,16 @@ impl<'a> GraphemeEnds<'a> {
             text.grapheme_indices(true)
                 .map(|(ix, grapheme)| ix + grapheme.len()),
         );
+        Self::Segmented(buffer.as_slice())
+    }
+
+    /// Ends for a text in which every character is a grapheme of its own.
+    fn of_chars(text: &str, buffer: &'a mut Vec<usize>) -> Self {
+        if text.is_ascii() {
+            return Self::Bytes(text.len());
+        }
+        buffer.clear();
+        buffer.extend(text.char_indices().map(|(ix, c)| ix + c.len_utf8()));
         Self::Segmented(buffer.as_slice())
     }
 
