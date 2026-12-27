@@ -60,19 +60,19 @@ gpui-webview = { path = "crates/webview", version = "1.1.0", default-features = 
 
 # Pin the official family together so Kit and direct GPUI users share one
 # runtime.
-gpui = { version = "=0.3.0" }
-gpui_platform = { package = "gpui_platform", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0" }
-gpui_web = { package = "gpui_platform_web", version = "=0.3.0", default-features = false }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", version = "=0.3.0" }
+gpui_platform = { package = "gpui_platform", git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui_apple = { package = "gpui_platform_apple", git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", version = "=0.3.0" }
+gpui_web = { package = "gpui_platform_web", git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", version = "=0.3.0", default-features = false }
 # Fast is optional; existing crates select it through their gpui-fast feature.
 # Explicit package fields make Cargo use these dependency keys as Rust crate names;
 # the packages declare the same library names as the pre backend.
 # No `windows-manifest-provided-by-host` on gpui-fast-platform here: an app built on Fast alone needs
 # Fast to embed the Windows manifest (Common Controls v6, DPI awareness).
 # Crates turn it on from their `gpui-pre` feature, where official GPUI embeds it.
-gpui-fast = { package = "gpui-fast", version = "0.1.24" }
-gpui-fast-platform = { package = "gpui-fast-platform", version = "0.1.24", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
-gpui-fast-web = { package = "gpui-fast-web", version = "0.1.24", default-features = false }
+gpui-fast = { package = "gpui", git = "https://github.com/TrogonStack/gpui-fast", rev = "edc130f1398e9894f3ef31dd498b70c66a1c35ab", version = "=0.3.0" }
+gpui-fast-platform = { package = "gpui_platform", git = "https://github.com/TrogonStack/gpui-fast", rev = "edc130f1398e9894f3ef31dd498b70c66a1c35ab", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
+gpui-fast-web = { package = "gpui_platform_web", git = "https://github.com/TrogonStack/gpui-fast", rev = "edc130f1398e9894f3ef31dd498b70c66a1c35ab", version = "=0.3.0", default-features = false }
 # The Kit re-exports GPUI's macros from this snapshot instead of official
 # `gpui-macros`: its output names GPUI through the Kit (`::gpui_kit::`) when the
 # caller depends on gpui-kit, so `#[derive(Action)]`, `#[gpui_kit::test]` and the
@@ -83,7 +83,7 @@ gpui-fast-web = { package = "gpui-fast-web", version = "0.1.24", default-feature
 # relative (`gpui::`) in crates without gpui-kit and `#[bench]` names the
 # caller's own `criterion` crate.
 gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
-sum-tree = { package = "gpui_sum_tree", version = "=0.3.0" }
+sum-tree = { package = "gpui_sum_tree", git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", version = "=0.3.0" }
 reqwest = { version = "0.12.15", default-features = false, features = [
     "charset",
     "http2",
@@ -163,14 +163,10 @@ taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 smol = { opt-level = 3 }
 gpui = { opt-level = 3 }
-gpui-fast = { opt-level = 3 }
-gpui-fast-platform = { opt-level = 3 }
 gpui_platform = { opt-level = 3 }
 # Screenshots and driver recordings swap every read-back pixel from BGRA.
 gpui_platform_apple = { opt-level = 3 }
-gpui-fast-apple = { opt-level = 3 }
 gpui_renderer_wgpu = { opt-level = 3 }
-gpui-fast-wgpu = { opt-level = 3 }
 # PNG encoding of screenshots filters and compresses every pixel.
 png = { opt-level = 3 }
 fdeflate = { opt-level = 3 }

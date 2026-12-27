@@ -4601,14 +4601,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         // stretched past its end swallows the whole stream, the lift
         // included, and the menu would never come back.
         if phase.capture() {
-            let moves = match event.delta {
-                ScrollDelta::Pixels(delta) => delta != Point::default(),
-                ScrollDelta::Lines(delta) => delta != Point::default(),
-                // GPUI Fast adds other units.
-                #[allow(unreachable_patterns)]
-                _ => true,
-            };
-            if moves {
+            if crate::event::wheel_moves(event.delta) {
                 let now = cx.background_executor().now();
                 state.read(cx).scrolled_at.set(Some(now));
             }

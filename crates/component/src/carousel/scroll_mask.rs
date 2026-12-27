@@ -180,7 +180,7 @@ impl Element for CarouselScrollMask {
                     .delta
                     .pixel_delta_for_viewport(line_height, bounds.size);
                 #[cfg(not(feature = "gpui-fast"))]
-                let mut delta = event.delta.pixel_delta(line_height);
+                let mut delta = event.delta.pixel_delta(line_height, bounds.size);
                 let precise = event.delta.precise();
                 if precise {
                     ongoing_scroll

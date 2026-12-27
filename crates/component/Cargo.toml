@@ -287,12 +287,9 @@ indoc = "2"
 # The theme font-probe tests borrow the platform's real text system. macOS
 # constructs AppleTextSystem directly, because creating the Mac platform
 # requires the main thread (gpui-base's text_wrapper documents the
-# constraint); runtime_shaders keeps that crate's build script from needing a
-# full Xcode toolchain (the workspace's gpui_platform enables it everywhere
-# else). The other desktops borrow theirs through the platform selector, as
-# the wrap-width and shaping tests in gpui-base do.
+# constraint). The other desktops use the platform selector.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_apple = { workspace = true, features = ["font-kit"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dev-dependencies]
 # x11 keeps the Linux platform crate in the configuration gpui-kit itself
