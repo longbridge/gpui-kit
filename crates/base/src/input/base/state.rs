@@ -6592,7 +6592,25 @@ impl<M: InputModeKind> InputBaseState<M> {
                     })
                     .when_some(exposed_text, |this, text| this.aria_value(text))
                     .when_some(text_runs, |this, runs| {
-                        this.a11y_synthetic_children(move |builder| runs.push(builder))
+                        let runs = Rc::new(runs);
+                        this.a11y_synthetic_children({
+                            let runs = runs.clone();
+                            move |builder| runs.push(builder)
+                        })
+                        .on_a11y_action(
+                            gpui::AccessibleAction::SetTextSelection,
+                            {
+                                let entity = entity.clone();
+                                let revision = self.document_revision;
+                                move |data, _, cx| {
+                                    entity.update(cx, |state, cx| {
+                                        state.handle_accessibility_set_text_selection(
+                                            data, &runs, revision, cx,
+                                        )
+                                    });
+                                }
+                            },
+                        )
                     })
                     .on_a11y_action(gpui::AccessibleAction::Focus, {
                         let entity = entity.clone();

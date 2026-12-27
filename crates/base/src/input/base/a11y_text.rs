@@ -13,10 +13,14 @@
 //! never described with another text's geometry; the next frame brings them. A multi-line
 //! editor gets one run per line (a line keeps its line break), without character positions:
 //! its layout covers only the visible, possibly wrapped, lines.
-use super::{InputBaseState, kind::InputModeKind};
+use super::{
+    InputBaseState,
+    kind::InputModeKind,
+    rope_ext::{next_grapheme_boundary, previous_grapheme_boundary},
+};
 use crate::input::{Rope, RopeExt as _};
-use gpui::{Bounds, Pixels, Window, accesskit};
-use std::rc::Rc;
+use gpui::{Bounds, Context, Pixels, Window, accesskit};
+use std::{cell::RefCell, rc::Rc};
 use sum_tree::Bias;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -81,6 +85,42 @@ impl<M: InputModeKind> InputBaseState<M> {
             has_layout.then(|| self.range_to_bounds(&bytes)).flatten()
         })
     }
+
+    /// Select what an assistive client asks for, given in positions of the `runs` that
+    /// described the text at `revision`.
+    pub(super) fn handle_accessibility_set_text_selection(
+        &mut self,
+        data: Option<&accesskit::ActionData>,
+        runs: &A11yTextRuns,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(accesskit::ActionData::SetTextSelection(selection)) = data else {
+            return;
+        };
+        // The positions mean nothing in a text that changed after its runs were given, and
+        // a composition has a caret of its own.
+        if self.document_revision != revision || self.masked || self.is_composing() {
+            return;
+        }
+        let offset_of = |position| {
+            let offset = runs.byte_offset(position)?;
+            // An excerpt can start or end inside a character.
+            let previous = previous_grapheme_boundary(&self.text, offset);
+            if next_grapheme_boundary(&self.text, previous) == offset {
+                Some(offset)
+            } else {
+                Some(previous)
+            }
+        };
+        let (Some(anchor), Some(focus)) = (offset_of(selection.anchor), offset_of(selection.focus))
+        else {
+            return;
+        };
+        let range = anchor.min(focus)..anchor.max(focus);
+        self.set_selected_range_with_direction(range, focus < anchor, cx);
+        self.scroll_to(self.cursor(), None, cx);
+    }
 }
 
 fn capture_excerpt(
@@ -96,7 +136,9 @@ fn capture_excerpt(
     let end = text.clip_offset(focus.saturating_add(budget - before), Bias::Left);
     let selection = (anchor.clamp(start, end) - start, focus - start);
     let excerpt = text.slice(start..end).to_string();
-    A11yTextRuns::capture(&excerpt, Some(selection), scale, |_| None)
+    let mut runs = A11yTextRuns::capture(&excerpt, Some(selection), scale, |_| None)?;
+    runs.base = start;
+    Some(runs)
 }
 
 /// AccessKit's per-run lists hold `u8`s, so a run holds at most this many characters.
@@ -129,6 +171,10 @@ pub(crate) struct A11yTextRuns {
     /// The (anchor, focus) character indices, or None where nothing is selected and there
     /// is no caret, as in read-only text.
     selection: Option<(usize, usize)>,
+    /// The byte offset of the first run in the field's text, past 0 for an excerpt.
+    base: usize,
+    /// Each run's node, as last pushed.
+    ids: RefCell<Vec<accesskit::NodeId>>,
 }
 
 /// One grapheme of the field: its bytes in the text and, when known, its laid-out bounds.
@@ -323,7 +369,25 @@ impl A11yTextRuns {
                     character_index(lines, text, focus),
                 )
             }),
+            base: 0,
+            ids: RefCell::default(),
         }
+    }
+
+    /// The byte offset of `position` in the field's text, or None where these runs have no
+    /// such position.
+    fn byte_offset(&self, position: accesskit::TextPosition) -> Option<usize> {
+        let index = self
+            .ids
+            .borrow()
+            .iter()
+            .position(|id| *id == position.node)?;
+        let characters = self.runs[index]
+            .character_lengths
+            .get(..position.character_index)?;
+        let before: usize = self.runs[..index].iter().map(|run| run.text.len()).sum();
+        let within: usize = characters.iter().map(|&length| usize::from(length)).sum();
+        Some(self.base + before + within)
     }
 
     /// The whole text, as the runs hold it.
@@ -340,7 +404,8 @@ impl A11yTextRuns {
 
     pub(crate) fn push(&self, builder: &mut gpui::A11ySubtreeBuilder) {
         let ids: Vec<_> = (0..self.runs.len())
-            .map(|index| builder.synthetic_node_id(("text-run", index)))
+            // An excerpt follows the caret: in another excerpt the same index is another place.
+            .map(|index| builder.synthetic_node_id(("text-run", self.base, index)))
             .collect();
         let selection = self
             .selection
@@ -375,6 +440,7 @@ impl A11yTextRuns {
         if let Some(selection) = selection {
             builder.parent_node().set_text_selection(selection);
         }
+        self.ids.replace(ids);
     }
 }
 
@@ -490,6 +556,9 @@ fn union(all: &[Bounds<Pixels>], scale: f32) -> Option<accesskit::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{InputAccessibility, InputState, TextareaState};
+    use gpui::{EntityInputHandler as _, TestAppContext};
+    use std::ops::Range;
 
     fn capture(text: &str, selection: (usize, usize)) -> A11yTextRuns {
         A11yTextRuns::capture(text, Some(selection), 1.0, |_| None).unwrap()
@@ -676,5 +745,240 @@ mod tests {
         assert!(Rc::ptr_eq(&before.runs[0], &after.runs[0]));
         assert!(!Rc::ptr_eq(&before.runs[1], &after.runs[1]));
         assert!(Rc::ptr_eq(&before.runs[2], &after.runs[2]));
+    }
+
+    fn number_nodes(runs: &A11yTextRuns) {
+        let ids = (0..runs.runs.len() as u64).map(accesskit::NodeId).collect();
+        runs.ids.replace(ids);
+    }
+
+    fn at_character(run: u64, character_index: usize) -> accesskit::TextPosition {
+        accesskit::TextPosition {
+            node: accesskit::NodeId(run),
+            character_index,
+        }
+    }
+
+    /// Ask for a selection from `anchor` to `focus`, each a run and a character in it, in
+    /// the runs of the current text.
+    fn select<M: InputModeKind>(
+        state: &mut InputBaseState<M>,
+        anchor: (u64, usize),
+        focus: (u64, usize),
+        window: &Window,
+        cx: &mut Context<InputBaseState<M>>,
+    ) {
+        let full_text = state
+            .exposes_full_accessibility_text()
+            .then(|| state.text.to_string());
+        let runs = state
+            .accessibility_text_runs(full_text.as_deref(), window)
+            .unwrap();
+        number_nodes(&runs);
+        let data = request(anchor, focus);
+        let revision = state.document_revision;
+        state.handle_accessibility_set_text_selection(Some(&data), &runs, revision, cx);
+    }
+
+    fn request(anchor: (u64, usize), focus: (u64, usize)) -> accesskit::ActionData {
+        accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: at_character(anchor.0, anchor.1),
+            focus: at_character(focus.0, focus.1),
+        })
+    }
+
+    #[test]
+    fn a_position_maps_back_to_its_byte_offset() {
+        let long = "é".repeat(RUN_CHARACTERS + 3);
+        let text = format!("a👨‍👩‍👧b\nمَرحبا\r\n{long}\n");
+        let runs = capture(&text, (0, 0));
+        number_nodes(&runs);
+        let starts = text.grapheme_indices(true).map(|(start, _)| start);
+        for (index, offset) in starts.chain([text.len()]).enumerate() {
+            let position = position(&runs, &runs.ids.borrow(), index);
+            assert_eq!(runs.byte_offset(position), Some(offset), "{position:?}");
+        }
+        // The end of a full run is the start of the run that continues its line.
+        assert_eq!(
+            runs.byte_offset(at_character(2, RUN_CHARACTERS)),
+            runs.byte_offset(at_character(3, 0))
+        );
+        assert_eq!(runs.byte_offset(at_character(0, 5)), None);
+        assert_eq!(runs.byte_offset(at_character(99, 0)), None);
+    }
+
+    #[gpui::test]
+    fn an_assistive_client_sets_the_caret_and_the_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            let lines = "\n".repeat(200);
+            let mut state =
+                TextareaState::new(window, cx).default_value(format!("one\na👨‍👩‍👧b{lines}end"));
+            state.set_accessibility(InputAccessibility::new(Some(
+                gpui::Role::MultilineTextInput,
+            )));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = state.read_with(cx, |state, _| state.text.len());
+        let family = "👨‍👩‍👧".len();
+        let mut check = |anchor, focus, expected: Range<usize>, reversed, is_scrolled| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.add_selection(2..2, cx);
+                    select(state, anchor, focus, window, cx);
+                    assert_eq!(state.selections(), [(expected, reversed)]);
+                });
+                window.draw(cx).clear(cx);
+                assert!(!state.read(cx).focus_handle.is_focused(window));
+            });
+            let scrolled = state.read_with(cx, |state, _| state.scroll_offset().y < gpui::px(0.));
+            assert_eq!(scrolled, is_scrolled, "the caret end is in view");
+        };
+        check((1, 2), (1, 2), 5 + family..5 + family, false, false);
+        check((0, 1), (1, 2), 1..5 + family, false, false);
+        check((1, 2), (0, 1), 1..5 + family, true, false);
+        check((0, 0), (201, 3), 0..end, false, true);
+        check((201, 3), (0, 0), 0..end, true, false);
+    }
+
+    #[gpui::test]
+    fn a_selection_request_is_checked_against_the_live_state(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            let mut state = InputState::new(window, cx).default_value("one two");
+            state.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput)));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            state.update(cx, |state, cx| {
+                // Selecting needs no editing, as with the mouse.
+                state.set_readonly(true, cx);
+                select(state, (0, 0), (0, 3), window, cx);
+                assert_eq!(state.selected_range(), 0..3);
+                state.set_disabled(true, cx);
+                select(state, (0, 4), (0, 7), window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+                select(state, (0, 0), (0, 8), window, cx);
+                select(state, (7, 0), (0, 1), window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+
+                let runs = capture("one two", (0, 0));
+                number_nodes(&runs);
+                let data = request((0, 1), (0, 6));
+                let revision = state.document_revision;
+                state.set_masked(true, window, cx);
+                let before = state.selected_range();
+                state.handle_accessibility_set_text_selection(Some(&data), &runs, revision, cx);
+                assert_eq!(state.selected_range(), before);
+                state.set_masked(false, window, cx);
+
+                state.set_value("two one", window, cx);
+                let before = state.selected_range();
+                state.handle_accessibility_set_text_selection(Some(&data), &runs, revision, cx);
+                assert_eq!(state.selected_range(), before);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_composition_keeps_its_caret(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            let mut state = InputState::new(window, cx).default_value("one ");
+            state.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput)));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            state.update(cx, |state, cx| {
+                state.set_selected_range(4..4, cx);
+                state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                select(state, (0, 0), (0, 3), window, cx);
+                assert_eq!(state.selected_range(), 6..6);
+
+                state.replace_text_in_range(None, "你", window, cx);
+                assert_eq!(state.value(), "one 你");
+                select(state, (0, 0), (0, 3), window, cx);
+                assert_eq!(state.selected_range(), 0..3);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_selection_in_an_excerpt_counts_from_its_start(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let line = "👨‍👩‍👧\n";
+        let middle = FULL_ACCESSIBILITY_TEXT_LIMIT / line.len() * line.len();
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            let text = line.repeat(FULL_ACCESSIBILITY_TEXT_LIMIT / line.len() * 2);
+            let mut state = TextareaState::new(window, cx).default_value(text);
+            state.set_accessibility(InputAccessibility::new(Some(
+                gpui::Role::MultilineTextInput,
+            )));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            state.update(cx, |state, cx| {
+                state.set_selected_range(middle..middle, cx);
+                let runs = state.accessibility_text_runs(None, window).unwrap();
+                let (run, _) = at(&runs, focus(&runs));
+                select(state, (run as u64, 1), (run as u64 + 1, 1), window, cx);
+                let expected = middle + line.len() - 1..middle + line.len() * 2 - 1;
+                assert_eq!(state.selected_range(), expected);
+
+                // The excerpt starts inside a family: the caret goes before all of it.
+                state.set_selected_range(middle..middle, cx);
+                let start = state.accessibility_text_runs(None, window).unwrap().base;
+                assert_ne!(start % line.len(), 0);
+                select(state, (0, 0), (0, 0), window, cx);
+                let before = start / line.len() * line.len();
+                assert_eq!(state.selected_range(), before..before);
+            });
+        });
+
+        // A position kept from an excerpt is unknown once the caret has moved it.
+        let mut run_ids_at = |caret: usize| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
+                window.draw(cx).clear(cx);
+                let json = window.debug_a11y_tree_json().expect("accessibility tree");
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap().values();
+                nodes
+                    .filter(|node| node["aria"]["role"] == "TextRun")
+                    .map(|node| node["accesskit_id"].to_string())
+                    .collect::<std::collections::HashSet<_>>()
+            })
+        };
+        let kept = run_ids_at(middle);
+        assert!(!kept.is_empty());
+        assert!(kept.is_disjoint(&run_ids_at(middle + line.len())));
+    }
+
+    #[gpui::test]
+    fn only_a_field_with_runs_offers_text_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            let mut state = InputState::new(window, cx).default_value("secret");
+            state.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput)));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        for masked in [false, true] {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| state.set_masked(masked, window, cx));
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json().expect("accessibility tree");
+                assert!(tree.contains("SetValue"), "{tree}");
+                assert_eq!(tree.contains("SetTextSelection"), !masked, "{tree}");
+            });
+        }
     }
 }
