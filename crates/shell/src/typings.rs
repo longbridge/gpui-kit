@@ -1971,8 +1971,9 @@ const ELEMENT_METHODS: &str = r#"    /**
      * Semantic only: it does **not** lay the group out. A group is a plain
      * block until the script says `.flex().flex_row()` or `.flex_col()`, so set
      * both — the axis for what a screen reader says, the layout for what is
-     * drawn. Omitted, each container keeps its own default: `RadioGroup` is
-     * vertical, `ToggleGroup` horizontal.
+     * drawn. A `ToggleGroup` also moves focus along it: Left and Right when
+     * horizontal, Up and Down when vertical. Omitted, each container keeps its
+     * own default: `RadioGroup` is vertical, `ToggleGroup` horizontal.
      */
     axis<Self extends Element>(this: Self, value: Axis): Self;
     /**

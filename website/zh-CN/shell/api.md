@@ -677,7 +677,7 @@ render(_cx) {
 | `row_count(count)`             | `Table` 的总行数，包含未渲染的行                               |
 | `column_count(count)`          | `Table` 的总列数                                               |
 | `aria_level(level)`            | `AccordionHeader` 报读的标题层级，默认 3；只报读，不改字号     |
-| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向；只有语义，不做任何布局   |
+| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向，也决定 `ToggleGroup` 用哪组方向键移动焦点；不做任何布局 |
 | `tooltip(text)`                | 只对指针有效的悬停说明，不能替代 `accessibility_label`         |
 
 ### 焦点与键盘
