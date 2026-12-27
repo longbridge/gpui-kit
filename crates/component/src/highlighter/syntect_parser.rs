@@ -1,10 +1,15 @@
 //! Runs syntect's syntax definitions over a line of text.
 //!
 //! This is the line parser of syntect 5.3.0 (`ParseState::parse_line`) over
-//! syntect's own contexts and patterns, with one rule added: a line always
-//! ends. A syntax can switch between contexts on matches that take no text, and
-//! syntect notices only the simplest way that repeats. In the others, such as
-//! `i++ /* next */` in JavaScript, its parser never returns.
+//! syntect's own contexts and patterns, with two rules added.
+//!
+//! A line always ends. A syntax can switch between contexts on matches that
+//! take no text, and syntect notices only the simplest way that repeats. In the
+//! others, such as `i++ /* next */` in JavaScript, its parser never returns.
+//!
+//! The patterns see about [`MAX_RUN`] blanks or letters in a row at most. Many try
+//! every length of such a run from every place in it, so the time for a line grew
+//! much faster than the line.
 //!
 //! Syntect has the same kind of limit on its main branch. Once a release with
 //! it is out, `ParseState` can take this module's place again.
@@ -14,6 +19,7 @@
 //! <https://github.com/trishume/syntect/blob/v5.3.0/LICENSE.txt>
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, hash_map::Entry},
     hash::{BuildHasherDefault, Hasher},
     ptr,
@@ -22,6 +28,7 @@ use std::{
 };
 
 use serde_json::json;
+use smallvec::{SmallVec, smallvec};
 use syntect::parsing::{
     Region, ScopeStackOp, SyntaxReference, SyntaxSet,
     syntax_definition::{
@@ -40,6 +47,23 @@ const MAX_LOOP_STEPS: usize = 16;
 /// The deepest stack a line may push to, as in syntect.
 const MAX_DEPTH: usize = 100;
 
+/// About the longest word, gap, or row of `~` or `$` that patterns see in full.
+/// Of a longer one they see both ends, and what they find is put back in place.
+/// No syntax counts further than 70 characters.
+const MAX_RUN: usize = 128;
+
+/// Only whole steps of this many characters are left out, so that whatever
+/// takes turns within a run, such as the columns of a table between tabs, goes
+/// on where it would have.
+const RUN_STEP: usize = 16;
+
+/// The fewest characters, and so also bytes, of a run that is shortened.
+const LONG_RUN: usize = MAX_RUN + RUN_STEP;
+
+/// Room for the patterns that most lines try. What one line needs beyond that
+/// does not stay for the next.
+const USUAL_MATCHES: usize = 128;
+
 /// Where each pattern matches next in the current line, if it does.
 type Matches = HashMap<*const MatchPattern, Option<Rc<Region>>, BuildHasherDefault<PointerHasher>>;
 
@@ -52,7 +76,6 @@ pub(super) struct LineParser {
     prototype_starts: Vec<usize>,
     first_line: bool,
     matches: Matches,
-    region: Region,
 }
 
 struct Frame {
@@ -74,7 +97,6 @@ struct Match {
 }
 
 /// The progress within one line.
-#[derive(Default)]
 struct Line {
     position: usize,
     /// The position and the stack depth after the last push that read no text.
@@ -83,6 +105,8 @@ struct Line {
     idle_changes: usize,
     loop_steps: usize,
     operations: Vec<(usize, ScopeStackOp)>,
+    /// Takes what each search captures. It grows to the most captures of any.
+    captured: Region,
 }
 
 impl LineParser {
@@ -103,23 +127,35 @@ impl LineParser {
             }],
             prototype_starts: Vec::new(),
             first_line: true,
-            matches: HashMap::with_capacity_and_hasher(128, BuildHasherDefault::default()),
-            region: Region::new(),
+            matches: HashMap::with_capacity_and_hasher(
+                USUAL_MATCHES,
+                BuildHasherDefault::default(),
+            ),
         })
     }
 
     /// The scope changes in `line`, ordered by position, or `None` if the
     /// syntax refers to a context that does not exist.
     pub(super) fn parse_line(&mut self, line: &str) -> Option<Vec<(usize, ScopeStackOp)>> {
+        let (line, cuts) = shorten_runs(line);
         self.matches.clear();
-        let mut state = Line::default();
+        self.matches.shrink_to(USUAL_MATCHES);
+        let mut state = Line::new();
         if self.first_line {
             if let Some(scope) = self.stack.last()?.context.meta_content_scope.first() {
                 state.operations.push((0, ScopeStackOp::Push(*scope)));
             }
             self.first_line = false;
         }
-        while self.parse_token(line, &mut state)? {}
+        while self.parse_token(&line, &mut state)? {}
+        if !cuts.is_empty() {
+            for (position, _) in &mut state.operations {
+                let passed = cuts.partition_point(|(at, _)| at < position);
+                if passed > 0 {
+                    *position += cuts[passed - 1].1;
+                }
+            }
+        }
         Some(state.operations)
     }
 
@@ -135,7 +171,7 @@ impl LineParser {
         }
 
         let after_idle_push = state.idle_push == (state.position, depth);
-        let Some(found) = self.next_match(line, state.position, after_idle_push)? else {
+        let Some(found) = self.next_match(line, state, after_idle_push)? else {
             return Some(false);
         };
         if found.would_loop {
@@ -163,19 +199,19 @@ impl LineParser {
         Some(true)
     }
 
-    /// The first match at or after `position`; the earlier pattern wins a tie.
+    /// The first match from the position of `state` on; the earlier pattern wins a tie.
     fn next_match(
         &mut self,
         line: &str,
-        position: usize,
+        state: &mut Line,
         after_idle_push: bool,
     ) -> Option<Option<Match>> {
+        let (position, region) = (state.position, &mut state.captured);
         let Self {
             syntaxes,
             stack,
             prototype_starts,
             matches,
-            region,
             ..
         } = self;
         let depth = stack.len();
@@ -410,6 +446,17 @@ impl LineParser {
 }
 
 impl Line {
+    fn new() -> Self {
+        Self {
+            position: 0,
+            idle_push: (0, 0),
+            idle_changes: 0,
+            loop_steps: 0,
+            operations: Vec::new(),
+            captured: Region::new(),
+        }
+    }
+
     /// Moves on one character; `false` at the end of the line.
     fn step(&mut self, line: &str) -> bool {
         let Some((offset, _)) = line[self.position..].char_indices().nth(1) else {
@@ -437,6 +484,115 @@ impl Line {
     }
 }
 
+/// What a character can be part of a run of.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Blank,
+    Word,
+    /// Apart from the others, as many patterns know only ASCII words.
+    OtherWord,
+    /// Characters that some patterns read as part of a word or a fence. Only
+    /// with themselves, as `$` also starts the next name in `$a$b`.
+    Tilde,
+    Dollar,
+    Other,
+}
+
+impl Kind {
+    /// The kinds of the ASCII characters.
+    const ASCII: [Kind; 128] = {
+        let mut kinds = [Kind::Other; 128];
+        let mut byte = 0;
+        while byte < 128 {
+            kinds[byte] = match byte as u8 {
+                b'~' => Kind::Tilde,
+                b'$' => Kind::Dollar,
+                b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => Kind::Word,
+                b'\t'..=b'\r' | b' ' => Kind::Blank,
+                _ => Kind::Other,
+            };
+            byte += 1;
+        }
+        kinds
+    };
+
+    fn of(character: char) -> Self {
+        match character {
+            '\0'..='\x7f' => Self::ASCII[character as usize],
+            // The common ideographs and their punctuation, which are slower to look up.
+            '\u{4e00}'..='\u{9fff}' => Self::OtherWord,
+            '\u{3001}' | '\u{3002}' | '\u{ff0c}' => Self::Other,
+            _ if character.is_whitespace() => Self::Blank,
+            _ if character.is_alphanumeric() => Self::OtherWord,
+            _ => Self::Other,
+        }
+    }
+
+    /// The kind of the last character of `line` before `end`.
+    fn before(line: &str, end: usize) -> Self {
+        line[..end]
+            .chars()
+            .next_back()
+            .map_or(Self::Other, Self::of)
+    }
+}
+
+/// Takes the middle out of the runs in `line` that are too long for [`MAX_RUN`].
+///
+/// Also returns where that was, as positions in the shorter line, each with the
+/// number of bytes taken out up to there.
+fn shorten_runs(line: &str) -> (Cow<'_, str>, Vec<(usize, usize)>) {
+    let mut cuts = Vec::new();
+    let mut shorter = String::new();
+    let mut copied = 0;
+    // Where the next run may begin. One that is too long takes all of the
+    // window after it, so most of a line is never looked at.
+    let mut start = 0;
+    while line.len() - start >= LONG_RUN {
+        let end = line.floor_char_boundary(start + LONG_RUN);
+        let kind = Kind::before(line, end);
+        // Other words take two bytes a character or more, so a run of them also
+        // reaches this far. What is in between is too short for a run.
+        let reach = line.floor_char_boundary(end + LONG_RUN);
+        if kind == Kind::Other || (kind == Kind::OtherWord && Kind::before(line, reach) != kind) {
+            start = end;
+            continue;
+        }
+        let end = if kind == Kind::OtherWord { reach } else { end };
+        let mut from = end;
+        for character in line[start..end].chars().rev() {
+            if Kind::of(character) != kind {
+                break;
+            }
+            from -= character.len_utf8();
+        }
+        if from > start {
+            start = from;
+            continue;
+        }
+
+        let rest = line[end..].trim_start_matches(|character| Kind::of(character) == kind);
+        let run = &line[start..line.len() - rest.len()];
+        let extra = run.chars().count().saturating_sub(MAX_RUN);
+        let left_out = extra - extra % RUN_STEP;
+        let mut characters = run.char_indices().skip(MAX_RUN / 2);
+        if left_out > 0
+            && let Some((from, _)) = characters.next()
+            && let Some((to, _)) = characters.nth(left_out - 1)
+        {
+            shorter.push_str(&line[copied..start + from]);
+            copied = start + to;
+            cuts.push((shorter.len(), copied - shorter.len()));
+        }
+        start += run.len();
+    }
+    if cuts.is_empty() {
+        return (Cow::Borrowed(line), cuts);
+    }
+    shorter.push_str(&line[copied..]);
+    (Cow::Owned(shorter), cuts)
+}
+
 /// Where `pattern` matches at or after `position`.
 fn search(
     line: &str,
@@ -447,28 +603,28 @@ fn search(
     matches: &mut Matches,
     region: &mut Region,
 ) -> Option<Rc<Region>> {
-    let useful = |region: &Region| match pattern.operation {
-        MatchOperation::None => region.pos(0).is_some_and(|(start, end)| start != end),
-        MatchOperation::Push(_) => depth < MAX_DEPTH,
-        _ => true,
-    };
+    let names_nothing =
+        |(start, end)| start == end && matches!(pattern.operation, MatchOperation::None);
+    let too_deep = depth >= MAX_DEPTH && matches!(pattern.operation, MatchOperation::Push(_));
 
     // What such a pattern matches depends on the frame, not on the line alone.
     if pattern.has_captures
         && let Some((captured, text)) = captures
     {
         let regex = pattern.regex_with_refs(captured, text);
-        return (regex.search(line, position, line.len(), Some(region)) && useful(region))
-            .then(|| Rc::new(region.clone()));
+        let found = regex.search(line, position, line.len(), Some(region))
+            && !too_deep
+            && !names_nothing(region.pos(0)?);
+        return found.then(|| Rc::new(region.clone()));
     }
 
     let entry = matches.entry(ptr::from_ref(pattern));
     if let Entry::Occupied(known) = &entry {
-        match known.get() {
-            Some(found) if found.pos(0)?.0 >= position => return Some(found.clone()),
-            Some(_) => {}
-            // It did not match from an earlier position either.
-            None => return None,
+        // It did not match from an earlier position either.
+        let found = known.get().as_ref()?;
+        let range = found.pos(0)?;
+        if range.0 >= position {
+            return (!names_nothing(range)).then(|| found.clone());
         }
     }
     if !pattern
@@ -478,24 +634,28 @@ fn search(
         entry.insert_entry(None);
         return None;
     }
-    useful(region).then(|| {
-        let found = Rc::new(region.clone());
-        entry.insert_entry(Some(found.clone()));
-        found
-    })
+    let range = region.pos(0)?;
+    // A far match is kept even if it names nothing, or every position on the way
+    // would search up to it again.
+    if too_deep || (names_nothing(range) && range.0 - position <= MAX_RUN) {
+        return None;
+    }
+    let found = Rc::new(region.clone());
+    entry.insert_entry(Some(found.clone()));
+    (!names_nothing(range)).then_some(found)
 }
 
 /// The patterns of a context in order, with the contexts it includes.
 struct Patterns {
     syntaxes: &'static SyntaxSet,
-    open: Vec<(&'static Context, usize)>,
+    open: SmallVec<[(&'static Context, usize); 4]>,
 }
 
 impl Patterns {
     fn new(syntaxes: &'static SyntaxSet, context: &'static Context) -> Self {
         Self {
             syntaxes,
-            open: vec![(context, 0)],
+            open: smallvec![(context, 0)],
         }
     }
 }
@@ -535,8 +695,9 @@ fn start_context(
     syntax: &'static SyntaxReference,
 ) -> Option<&'static Context> {
     // By the address of the syntax, which stays where it is.
-    static STARTS: LazyLock<Mutex<HashMap<usize, &'static Context>>> =
-        LazyLock::new(Mutex::default);
+    static STARTS: LazyLock<
+        Mutex<HashMap<usize, &'static Context, BuildHasherDefault<PointerHasher>>>,
+    > = LazyLock::new(Mutex::default);
 
     let key = ptr::from_ref(syntax).addr();
     let mut starts = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -599,7 +760,10 @@ impl Hasher for PointerHasher {
 
 #[cfg(test)]
 mod tests {
-    use syntect::{parsing::ParseState, util::LinesWithEndings};
+    use syntect::{
+        parsing::{ParseState, ScopeStack},
+        util::LinesWithEndings,
+    };
 
     use super::*;
 
@@ -629,6 +793,13 @@ mod tests {
             ("pl", &format!("format STDOUT =\n\t{}\n.\n", "@".repeat(64))),
             // Deeper than the stack may grow.
             ("js", &format!("{}\n1\n", "(".repeat(200))),
+            // As deep as it may grow, and back, over and over.
+            (
+                "js",
+                &format!("{}{}\n1\n", "(".repeat(97), "(a)".repeat(12)),
+            ),
+            // Many short words, not a long one.
+            ("sh", &format!("PS1=\"{}\"\n", "$LONG_NAME".repeat(40))),
         ] {
             let syntax = SYNTAXES.find_syntax_by_token(language).unwrap();
             let mut expected = ParseState::new(syntax);
@@ -641,6 +812,110 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn long_runs_keep_the_positions_around_them() {
+        static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+        let word = "é".repeat(300);
+        let blanks = " ".repeat(300);
+        let syntax = SYNTAXES.find_syntax_by_token("js").unwrap();
+        for line in [
+            format!("let {word} = \"{word} b\"; // {word}\n"),
+            format!("let a ={blanks}1;{blanks}// b\n"),
+        ] {
+            assert_eq!(
+                LineParser::new(&SYNTAXES, syntax)
+                    .unwrap()
+                    .parse_line(&line),
+                ParseState::new(syntax).parse_line(&line, &SYNTAXES).ok(),
+            );
+        }
+    }
+
+    #[test]
+    fn only_long_runs_are_shortened() {
+        let word = "a".repeat(LONG_RUN - 1);
+        let whole = format!("{word} {} é{word}\n", "(".repeat(MAX_RUN * 2));
+        let (line, cuts) = shorten_runs(&whole);
+        assert!(matches!(line, Cow::Borrowed(_)));
+        assert!(cuts.is_empty());
+
+        let half = MAX_RUN / 2;
+        let long = format!(
+            "({}{})中{}a\n",
+            " ".repeat(half),
+            "\t".repeat(half + RUN_STEP),
+            "é".repeat(MAX_RUN + RUN_STEP * 2)
+        );
+        let (line, cuts) = shorten_runs(&long);
+        assert_eq!(
+            line,
+            format!(
+                "({}{})中{}a\n",
+                " ".repeat(half),
+                "\t".repeat(half),
+                "é".repeat(MAX_RUN)
+            )
+        );
+        assert_eq!(
+            cuts,
+            [
+                (1 + half, RUN_STEP),
+                (
+                    2 + MAX_RUN + "中".len() + (half - 1) * "é".len(),
+                    RUN_STEP + RUN_STEP * 2 * "é".len()
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn columns_after_many_empty_ones_keep_their_scopes() {
+        static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+        let syntax = SYNTAXES.find_syntax_by_token("csv").unwrap();
+        for tabs in 300..304 {
+            let line = format!("a{}b,c\n", "\t".repeat(tabs));
+            let after = |operations: Vec<(usize, ScopeStackOp)>| {
+                let mut scopes = ScopeStack::new();
+                for (position, operation) in operations {
+                    if position <= tabs + 1 {
+                        scopes.apply(&operation).unwrap();
+                    }
+                }
+                scopes
+            };
+            let parsed = LineParser::new(&SYNTAXES, syntax)
+                .unwrap()
+                .parse_line(&line);
+            let expected = ParseState::new(syntax).parse_line(&line, &SYNTAXES);
+            assert_eq!(after(parsed.unwrap()), after(expected.unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_far_match_that_names_nothing_is_searched_once() {
+        let pattern: &'static MatchPattern = Box::leak(Box::new(MatchPattern::new(
+            false,
+            "$|=".to_owned(),
+            Vec::new(),
+            None,
+            MatchOperation::None,
+            None,
+        )));
+        let mut matches = Matches::default();
+        let mut region = Region::new();
+        let line = "a".repeat(MAX_RUN * 2);
+        let mut find = |position| {
+            let found = search(&line, position, pattern, None, 1, &mut matches, &mut region);
+            assert!(found.is_none(), "an empty match changes nothing");
+            let kept = matches[&ptr::from_ref(pattern)].as_ref().unwrap();
+            assert_eq!(kept.pos(0), Some((line.len(), line.len())));
+            Rc::as_ptr(kept)
+        };
+        assert_eq!(find(0), find(1));
     }
 
     #[test]
