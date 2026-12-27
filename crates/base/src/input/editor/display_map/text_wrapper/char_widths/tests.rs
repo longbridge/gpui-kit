@@ -533,6 +533,11 @@ fn a_line_that_differs_as_a_whole_by_rounding_passes_by_its_pieces() {
     let mut chars = CharWidths::default();
     let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut rounded, &mut starts);
     assert!(widths.is_some());
+    // With a tab, the rounding could also move the tab, so the line is shaped.
+    let line = line.replacen('é', "é\t", 1);
+    assert!(line.len() <= MAX_WHOLE_LINE_BYTES);
+    let widths = chars.line_widths(&line, &monospace, px(TAB_STOP), &mut rounded, &mut starts);
+    assert!(widths.is_none());
 }
 
 #[test]
@@ -547,7 +552,7 @@ fn a_long_line_at_another_width_is_looked_up_as_a_whole() {
         };
         assert!(widths(&mut chars, &shaper));
         // Only the line's own result is left, so the pieces would have to be shaped again.
-        let key = TextChecks::key(&line, true);
+        let key = TextChecks::key(&line, Compared::Line);
         chars.checks.results.retain(|&other, _| other == key);
         assert_eq!(chars.checks.results.len(), 1);
         assert!(widths(&mut chars, &|_| panic!(
@@ -762,6 +767,44 @@ fn a_small_difference_that_moves_a_tab_is_found_across_pieces() {
         tried += 1;
     }
     assert_eq!(tried, 175);
+}
+
+/// The rounding of the whole text before a tab decides here which stop the tab ends on. Its pieces
+/// are too short to show that.
+#[test]
+fn rounding_that_moves_a_tab_by_a_stop_is_found() {
+    for (ascii, wide_chars, ascii_chars) in [(8.43_f32, 6, 346), (8.4, 3, 4907), (8.4, 1, 8511)] {
+        let tab_stop = 4.0 * ascii;
+        let shaped = |text: &str| {
+            let mut x = 0_f32;
+            for word in text.split_inclusive('\t') {
+                let chars = word.trim_end_matches('\t').chars();
+                x += chars
+                    .map(|c| if c == '中' { 14.0 } else { ascii })
+                    .sum::<f32>();
+                if word.ends_with('\t') {
+                    x = next_tab_stop(f64::from(x), f64::from(tab_stop)) as f32;
+                }
+            }
+            px(x)
+        };
+        // The table holds exact multiples, so the sums do not share the rounding.
+        let exact = |text: &str| px((text.len() as f64 * f64::from(ascii)) as f32);
+        let monospace = MonospaceWidths::detect(|text| starts_from(exact, text), exact).unwrap();
+        let mut starts = |text: &str| starts_from(shaped, text);
+        let run = format!("{}{}", "中".repeat(wide_chars), "a".repeat(ascii_chars));
+        let mut chars = CharWidths::default();
+        let mut passes = |line: &str| {
+            let mut shaped = shaped;
+            chars
+                .line_widths(line, &monospace, px(tab_stop), &mut shaped, &mut starts)
+                .is_some()
+        };
+        for after in ["", "a", &"中a\t".repeat(400)] {
+            assert!(!passes(&format!("{run}\t{after}")), "{ascii} px");
+            assert!(passes(&format!("{run}a\t{after}")), "{ascii} px");
+        }
+    }
 }
 
 #[test]
