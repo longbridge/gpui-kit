@@ -3310,6 +3310,8 @@ const BASE: &str = r#"  /** A row. */
     selected_range(): InputRange;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
+    /** Moves the keyboard into the field. */
+    focus(): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
@@ -3380,6 +3382,8 @@ const BASE: &str = r#"  /** A row. */
     selected_range(): InputRange;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
+    /** Moves the keyboard into the field. */
+    focus(): void;
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
