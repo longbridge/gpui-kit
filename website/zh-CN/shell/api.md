@@ -338,6 +338,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | -------------------------------------- | ---------------------------------------------------------------------------------- |
 | `value(): string`                      | 当前文本                                                                           |
 | `set_value(next: string): void`        | 替换它                                                                             |
+| `focus(): void`                        | 把键盘移进去                                                                       |
 | `on(event, handler): boolean`          | `event` 为 `"change"`、`"submit"`、`"focus"` 或 `"blur"`；handler 收 `(event, cx)` |
 | `set_step(step: number \| null): void` | `NumberInput` 的步长，`null` 表示没有                                              |
 | `set_min(min: number \| null): void`   | 数值下界，或 `null`                                                                |
@@ -353,6 +354,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | --------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `value(): string`                                         | 当前文本                                                                |
 | `set_value(next: string): void`                           | 替换它                                                                  |
+| `focus(): void`                                           | 把键盘移进去                                                            |
 | `on(event, handler): boolean`                             | `"change"`、`"submit"`、`"focus"` 或 `"blur"`，handler 收 `(event, cx)` |
 | `set_rows(rows: number): void`                            | 可见行数                                                                |
 | `set_auto_grow(min_rows: number, max_rows: number): void` | 在这两者之间随内容增高                                                  |

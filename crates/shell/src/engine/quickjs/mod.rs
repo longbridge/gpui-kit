@@ -6456,6 +6456,7 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __input_value(handle),
     set_value: setValue(handle, __input_set_value, __input_token_call),
+    focus: () => __input_token_call(handle, "focus", []),
     on: (event, handler) => __input_on(handle, String(event), handler),
     // What makes a text state a number state. There is no `NumberInputState`:
     // the step, the bounds and the mask are fields on this one, so a plain
@@ -6476,6 +6477,7 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __textarea_value(handle),
     set_value: setValue(handle, __textarea_set_value, __textarea_token_call),
+    focus: () => __textarea_token_call(handle, "focus", []),
     on: (event, handler) => __textarea_on(handle, String(event), handler),
     set_rows: (rows) => __textarea_set_rows(handle, oneBased(rows, "set_rows(rows)")),
     set_auto_grow: (min_rows, max_rows) =>
