@@ -950,10 +950,8 @@ impl PopupMenu {
                     ..
                 } => {
                     // Without a context the action runs from this menu, which isn't drawn yet to ask.
-                    let handled = context.as_ref().is_none_or(|context| {
-                        window.is_action_available_in(action.as_ref(), context, cx)
-                            || window.is_action_available(action.as_ref(), cx)
-                    });
+                    let handled =
+                        context.is_none() || window.is_action_available(action.as_ref(), cx);
                     // Every application menu action has a check state, so an
                     // unchecked one is not known to be an option.
                     self = self.item(
