@@ -3106,6 +3106,23 @@ pub(super) mod test_fonts {
         }
     }
 
+    thread_local! {
+        static CAP_HEIGHT_UNITS: Cell<f32> = const { Cell::new(700.) };
+    }
+
+    /// Runs `f` while the fonts state a capital height of `units` (in em
+    /// units), 0 as for a font that has none.
+    pub(crate) fn with_cap_height<R>(units: f32, f: impl FnOnce() -> R) -> R {
+        struct Reset(f32);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CAP_HEIGHT_UNITS.with(|cap_height| cap_height.set(self.0));
+            }
+        }
+        let _reset = Reset(CAP_HEIGHT_UNITS.with(|cap_height| cap_height.replace(units)));
+        f()
+    }
+
     /// Runs `f` while recording text submitted to [`PlatformTextSystem::layout_line`].
     pub(crate) fn record_shaped_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
         SHAPED_LINE_RECORDER.with(|recorder| *recorder.borrow_mut() = Some(Vec::new()));
@@ -3147,7 +3164,7 @@ pub(super) mod test_fonts {
                 line_gap: 0.,
                 underline_position: -100.,
                 underline_thickness: 50.,
-                cap_height: 700.,
+                cap_height: CAP_HEIGHT_UNITS.with(Cell::get),
                 x_height: 500.,
                 bounding_box: Bounds {
                     origin: point(0., -200.),
