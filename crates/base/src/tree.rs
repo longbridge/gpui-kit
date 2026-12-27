@@ -12,8 +12,8 @@ use gpui::{
 use crate::{
     LayoutDirection,
     actions::{
-        Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectLeft, SelectRight,
-        SelectUp,
+        Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectFirst, SelectLast,
+        SelectLeft, SelectRight, SelectUp,
     },
     input::SelectAll,
     selection::{SelectionEvents, SelectionKey, SelectionModel, SelectionSource},
@@ -29,6 +29,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
+        KeyBinding::new("home", SelectFirst, Some(CONTEXT)),
+        KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
         KeyBinding::new(
@@ -682,6 +684,20 @@ impl TreeState {
         self.select_adjacent_entry(true, cx);
     }
 
+    fn on_action_select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        let first = self.entries.iter().position(|entry| !entry.is_disabled());
+        if let Some(ix) = first {
+            self.select_entry(ix, false, cx);
+        }
+    }
+
+    fn on_action_select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        let last = self.entries.iter().rposition(|entry| !entry.is_disabled());
+        if let Some(ix) = last {
+            self.select_entry(ix, true, cx);
+        }
+    }
+
     fn on_action_extend_up(
         &mut self,
         _: &ExtendSelectionUp,
@@ -961,6 +977,8 @@ impl RenderOnce for Tree {
             .on_action(window.listener_for(&self.state, TreeState::on_action_right))
             .on_action(window.listener_for(&self.state, TreeState::on_action_up))
             .on_action(window.listener_for(&self.state, TreeState::on_action_down))
+            .on_action(window.listener_for(&self.state, TreeState::on_action_select_first))
+            .on_action(window.listener_for(&self.state, TreeState::on_action_select_last))
             .when(multiple, |this| {
                 this.on_action(window.listener_for(&self.state, TreeState::on_action_extend_up))
                     .on_action(window.listener_for(&self.state, TreeState::on_action_extend_down))
@@ -1918,6 +1936,47 @@ mod tests {
         cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_indices([2], cx)));
         assert_eq!(selected(cx), Vec::<usize>::new(), "nor can code select it");
         assert_eq!(state.read_with(cx, |state, _| state.selected_index()), None);
+    }
+
+    /// Home and End select only the first and last visible entry that is not
+    /// disabled, and scroll to it.
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_enabled_entry(cx: &mut TestAppContext) {
+        cx.update(init);
+        for multiple in [false, true] {
+            let mut items = leaves(10);
+            items[0] = TreeItem::new("leaf-0", "leaf 0").disabled(true);
+            // Its child is hidden, so End stops at the folder itself.
+            items[8] = folder();
+            items[9] = TreeItem::new("leaf-9", "leaf 9").disabled(true);
+            let state = cx.new(|cx| TreeState::new(cx).multiple(multiple).items(items));
+            let (_, cx) = cx.add_window_view({
+                let state = state.clone();
+                move |_, _| CompactTreeHarness { state }
+            });
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_selected_indices([2, 3], cx);
+                    state.focus(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.debug_bounds("tree-entry-8").is_none(), "scrolled out");
+
+            for (key, ix, selector) in [("end", 8, "tree-entry-8"), ("home", 1, "tree-entry-1")] {
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(
+                    state.read_with(cx, |state, _| state.selected_indices()),
+                    vec![ix],
+                    "{key}, multiple: {multiple}"
+                );
+                assert!(
+                    cx.debug_bounds(selector).is_some(),
+                    "{key} scrolls to it, multiple: {multiple}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
