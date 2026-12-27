@@ -1071,6 +1071,69 @@ enum PendingNestedOperation {
     },
 }
 
+impl PendingNestedOperation {
+    #[inline]
+    fn is_creation(&self) -> bool {
+        matches!(self, Self::Create { .. })
+    }
+
+    #[inline]
+    fn is_release(&self) -> bool {
+        matches!(self, Self::Release { .. })
+    }
+}
+
+/// The queued nested-view operations. It counts the creations and releases in
+/// it, so that `cx.new` can tell whether the queue fills the entity store
+/// without walking it.
+#[derive(Default)]
+struct PendingNestedQueue {
+    operations: VecDeque<PendingNestedOperation>,
+    creations: usize,
+    releases: usize,
+}
+
+impl PendingNestedQueue {
+    #[inline]
+    fn push_back(&mut self, operation: PendingNestedOperation) {
+        self.creations += operation.is_creation() as usize;
+        self.releases += operation.is_release() as usize;
+        self.operations.push_back(operation);
+    }
+
+    #[inline]
+    fn pop_front(&mut self) -> Option<PendingNestedOperation> {
+        let operation = self.operations.front()?;
+        self.creations -= operation.is_creation() as usize;
+        self.releases -= operation.is_release() as usize;
+        self.operations.pop_front()
+    }
+
+    /// Drops what was queued after the first `len` operations.
+    fn truncate(&mut self, len: usize) {
+        if len == 0 {
+            self.creations = 0;
+            self.releases = 0;
+        } else {
+            for operation in self.operations.iter().skip(len) {
+                self.creations -= operation.is_creation() as usize;
+                self.releases -= operation.is_release() as usize;
+            }
+        }
+        self.operations.truncate(len);
+    }
+
+    #[inline]
+    fn iter(&self) -> std::collections::vec_deque::Iter<'_, PendingNestedOperation> {
+        self.operations.iter()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.operations.len()
+    }
+}
+
 struct NestedFlushGuard<'a>(&'a Cell<bool>);
 
 impl Drop for NestedFlushGuard<'_> {
@@ -1412,7 +1475,7 @@ pub struct ShellRuntime {
     /// Operations requested by a native function are applied immediately
     /// after the enclosing QuickJS entry unlocks the context. The queue is
     /// declared before `context` because it owns persistent JS values.
-    pending_nested: RefCell<VecDeque<PendingNestedOperation>>,
+    pending_nested: RefCell<PendingNestedQueue>,
     flushing_nested: Cell<bool>,
     in_flight_nested: RefCell<HashMap<u32, NestedViewProvenance>>,
     initializing_views: RefCell<Vec<ViewObject>>,
@@ -1736,7 +1799,7 @@ impl ShellRuntime {
             templates: RefCell::new(Vec::new()),
             discovery: RefCell::new(None),
             entities: RefCell::new(entities),
-            pending_nested: RefCell::new(VecDeque::new()),
+            pending_nested: RefCell::new(PendingNestedQueue::default()),
             flushing_nested: Cell::new(false),
             in_flight_nested: RefCell::new(HashMap::new()),
             initializing_views: RefCell::new(Vec::new()),
@@ -2549,20 +2612,9 @@ impl ShellRuntime {
     /// A queued release makes room that is only known once it ran, so with one
     /// in the queue the store decides.
     fn queued_views_fill_the_store(&self) -> bool {
-        let live = self.entities().len();
         let pending = self.pending_nested.borrow();
-        if live + pending.len() < crate::entities::MAX_LIVE_ENTITIES {
-            return false;
-        }
-        let mut creations = 0;
-        for operation in pending.iter() {
-            match operation {
-                PendingNestedOperation::Create { .. } => creations += 1,
-                PendingNestedOperation::Release { .. } => return false,
-                _ => {}
-            }
-        }
-        live + creations >= crate::entities::MAX_LIVE_ENTITIES
+        pending.releases == 0
+            && self.entities().len() + pending.creations >= crate::entities::MAX_LIVE_ENTITIES
     }
 
     fn queue_nested_view_update(
@@ -2922,7 +2974,7 @@ impl ShellRuntime {
                 }
             })();
             if let Err(error) = result {
-                self.pending_nested.borrow_mut().clear();
+                self.pending_nested.borrow_mut().truncate(0);
                 return Err(error);
             }
         }
@@ -11467,6 +11519,63 @@ export default class Parent extends View {
             runtime.entities().len(),
             crate::entities::MAX_LIVE_ENTITIES,
             "the queue ran, and filled the store"
+        );
+    }
+
+    #[test]
+    fn the_pending_queue_counts_what_is_still_in_it() {
+        let release = |token| PendingNestedOperation::Release {
+            runtime: Weak::new(),
+            token,
+            provenance: NestedViewProvenance {
+                application: None,
+                policy: Rc::new(Policy::default()),
+            },
+        };
+        let mut queue = PendingNestedQueue::default();
+        for token in 0..4 {
+            queue.push_back(release(token));
+        }
+        queue.truncate(3);
+        assert_eq!((queue.len(), queue.releases), (3, 3));
+        assert!(queue.pop_front().is_some());
+        assert_eq!((queue.len(), queue.releases), (2, 2));
+        queue.truncate(0);
+        assert_eq!((queue.len(), queue.releases), (0, 0));
+        assert!(queue.pop_front().is_none());
+    }
+
+    /// What a failed call queued no longer counts against the limit.
+    #[gpui::test]
+    fn a_failed_call_leaves_no_queued_views_counted(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { div, View } from "gpui-kit";
+class Child extends View { render() { return div(); } }
+export default class Parent extends View {
+  init(_props, cx) {
+    const first = cx.new(Child, {});
+    cx.new(Child, {});
+    first.release();
+    throw Error("after queueing");
+  }
+  render() { return div(); }
+}
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let error = context
+            .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+            .err()
+            .expect("init throws");
+        assert!(format!("{error:#}").contains("after queueing"), "{error:#}");
+        let pending = runtime.pending_nested.borrow();
+        assert_eq!(
+            (pending.len(), pending.creations, pending.releases),
+            (0, 0, 0)
         );
     }
 
