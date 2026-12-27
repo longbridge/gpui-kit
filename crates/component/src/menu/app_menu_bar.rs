@@ -329,8 +329,12 @@ impl Render for AppMenuBar {
                     _ = this.update(cx, |bar, cx| bar.focus_left(window, cx));
                 }),
                 // An Alt held while the window is left or entered is for switching windows.
-                cx.observe_window_activation(window, |bar, window, _| {
+                cx.observe_window_activation(window, |bar, window, cx| {
                     bar.alt_used |= window.modifiers().alt;
+                    // GPUI 0.3.0 on Wayland activates the window before it reports the keys held.
+                    cx.on_next_frame(window, |bar, window, _| {
+                        bar.alt_used |= window.modifiers().alt;
+                    });
                 }),
                 // An X11 window manager moves a window with Alt+drag and keeps the mouse press to itself.
                 cx.observe_window_bounds(window, |bar, window, _| {
