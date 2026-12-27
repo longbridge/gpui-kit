@@ -124,6 +124,26 @@ Button::new("sort")
     })
 ```
 
+### Action Documentation
+
+Popup menu items show the action's documentation when hovered. The `Action`
+derive macro reads Rust doc comments, and the tooltip renders them as Markdown.
+Items whose actions have no documentation have no documentation tooltip.
+
+```rust
+/// Open the **document** picker.
+///
+/// Choose a file from the *current project*.
+#[derive(Action, Clone, PartialEq)]
+struct OpenDocument;
+
+// In the popup menu builder:
+menu.menu("Open Document", Box::new(OpenDocument))
+```
+
+Keep the first line descriptive for short tooltips. Additional paragraphs,
+lists, tables, and code blocks can provide more detail.
+
 ### Anchor Position
 
 Control where the dropdown menu appears relative to the trigger:
