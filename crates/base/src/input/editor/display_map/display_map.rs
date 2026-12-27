@@ -787,6 +787,21 @@ impl DisplayMap {
             .visible_wrap_row_count_for_line(line, &self.fold_map)
     }
 
+    /// The first buffer line after `line` that no fold hides, the line count when there is none.
+    /// Goes straight past a fold, however long.
+    pub(crate) fn next_visible_line(&self, line: usize) -> usize {
+        let wrap_row = self.wrap_map.buffer_line_to_wrap_row_range(line).end;
+        let fold_row = self
+            .fold_map
+            .wrap_row_to_display_row(wrap_row)
+            .unwrap_or_else(|| self.fold_map.nearest_visible_display_row(wrap_row) + 1);
+        self.fold_map
+            .display_row_to_wrap_row(fold_row)
+            .map_or(self.buffer_line_count(), |wrap_row| {
+                self.wrap_map.wrap_row_to_buffer_line(wrap_row)
+            })
+    }
+
     /// Get the wrap row count (before folding)
     ///
     /// While lines wait to be wrapped after a wrap width or font change, their rows

@@ -263,6 +263,8 @@ thread_local! {
     static TEST_WRAP_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     /// How many rows [`TextElement::layout_ranges_corners`] went over.
     static WALKED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many lines [`InputState::wrap_for_frame`] went over to find those on screen.
+    static WALKED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn wrap_budget() -> Duration {
@@ -357,10 +359,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let deadline = Instant::now() + wrap_budget();
         // The scroll offset was set for the last frame's line height, which a new font size
         // changes: find the anchor with that height, then scale how far it is into its row.
+        // A font size of 0 leaves no height to scale from.
         let last_line_height = self
             .last_layout
             .as_ref()
-            .map_or(line_height, |layout| layout.line_height);
+            .map(|layout| layout.line_height)
+            .filter(|&height| height > px(0.))
+            .unwrap_or(line_height);
         let anchor = self
             .scroll_anchor(last_line_height)
             .map(|anchor| ScrollAnchor {
@@ -379,16 +384,21 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .offset_to_display_row(anchor.offset, false)
                     .saturating_sub(self.display_map.buffer_line_to_display_row(anchor.line))
             });
-            let screen_rows = viewport_visible_lines(viewport_height, line_height) + 1;
+            // Rows without a height would fit in any number.
+            let screen_rows = if line_height > px(0.) {
+                viewport_visible_lines(viewport_height, line_height) + 1
+            } else {
+                1
+            };
             let mut rows = 0;
             let mut end = first;
             while end < line_count && rows < rows_above + screen_rows {
-                // A line hidden by a fold isn't on screen: it waits like the others.
-                if self.display_map.visible_wrap_row_count_for_buffer_line(end) > 0 {
-                    self.display_map.wrap_stale_lines(end..end + 1, None, cx);
-                    rows += self.display_map.visible_wrap_row_count_for_buffer_line(end);
-                }
-                end += 1;
+                #[cfg(test)]
+                WALKED_LINES.with(|walked| walked.set(walked.get() + 1));
+                self.display_map.wrap_stale_lines(end..end + 1, None, cx);
+                rows += self.display_map.visible_wrap_row_count_for_buffer_line(end);
+                // Lines hidden by a fold aren't on screen: they wait like the others.
+                end = self.display_map.next_visible_line(end);
             }
 
             let margin = (end - first).max(1);
@@ -10354,14 +10364,26 @@ mod tests {
         draw_until_wrapped(&editor, &mut cx);
         cx.update(|_, cx| {
             editor.update(cx, |state, cx| {
-                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 200)], cx);
+                let folds = vec![FoldRange::new(0, 200), FoldRange::new(280, 299)];
+                state.apply_highlighter_fold_candidates(folds, cx);
                 assert!(state.set_folded(0, true, cx));
+                assert!(state.set_folded(280, true, cx));
+                let map = &state.display_map;
+                let count = map.buffer_line_count();
+                for line in 0..count {
+                    let next = (line + 1..count).find(|&line| !map.is_buffer_line_hidden(line));
+                    assert_eq!(map.next_visible_line(line), next.unwrap_or(count), "{line}");
+                }
             })
         });
         draw_frame(&mut cx);
 
         cx.update(|window, _| window.set_rem_size(px(24.)));
+        WALKED_LINES.with(|walked| walked.set(0));
         draw_frame(&mut cx);
+        // Going over the hidden lines would take the budget of the others in a long fold.
+        let walked = WALKED_LINES.with(|walked| walked.get());
+        assert!((2..100).contains(&walked), "{walked} lines");
         cx.update(|_, cx| {
             let state = editor.read(cx);
             let visible = &state.last_layout.as_ref().unwrap().visible_buffer_lines;
@@ -10371,6 +10393,20 @@ mod tests {
             assert!((1..199).filter(|&line| waits(line)).count() > 190);
         });
         draw_until_wrapped(&editor, &mut cx);
+    }
+
+    /// A font size of 0, as at the start of a zoom, leaves a scroll offset to go on from.
+    #[gpui::test]
+    fn a_font_size_of_zero_keeps_the_scroll_offset_finite(cx: &mut TestAppContext) {
+        let (editor, mut cx) = long_wrapped_editor(cx);
+        draw_frame(&mut cx);
+        draw_until_wrapped(&editor, &mut cx);
+        for font_size in [0., 16.] {
+            cx.update(|window, _| window.set_rem_size(px(font_size)));
+            draw_frame(&mut cx);
+            let y = cx.update(|_, cx| editor.read(cx).effective_scroll_y_f64());
+            assert!(y.is_finite(), "{y} at a font size of {font_size}");
+        }
     }
 
     /// A caret on screen when the font grows is still on screen in that frame and once the wrap
