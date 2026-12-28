@@ -219,6 +219,7 @@ pub struct Button {
     toggled: Option<bool>,
     expanded: Option<bool>,
     aria_selected: Option<bool>,
+    active_descendant: bool,
     role: RoleOverride,
     variant: ButtonVariant,
     rounded: ButtonRounded,
@@ -274,6 +275,7 @@ impl Button {
             toggled: None,
             expanded: None,
             aria_selected: None,
+            active_descendant: false,
             role: RoleOverride::default(),
             variant: ButtonVariant::default(),
             rounded: ButtonRounded::Medium,
@@ -527,6 +529,12 @@ impl Button {
     /// visual selected style.
     pub fn aria_selected(mut self, selected: bool) -> Self {
         self.aria_selected = Some(selected);
+        self
+    }
+
+    /// Mark the button as its focused container's highlighted child, so a screen reader reads it.
+    pub(crate) fn active_descendant(mut self, active: bool) -> Self {
+        self.active_descendant = active;
         self
     }
 
@@ -948,6 +956,7 @@ impl RenderOnce for Button {
         .when_some(self.aria_selected, |this, selected| {
             this.aria_selected(selected)
         })
+        .when(self.active_descendant, |this| this.aria_active_descendant())
         .track_focus(&focus_handle)
         .tab_index(self.tab_index)
         .tab_stop(self.tab_stop)
