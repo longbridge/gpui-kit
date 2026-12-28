@@ -639,6 +639,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) accessibility: Option<InputAccessibility>,
     /// The multi-line text runs of the last frame, reused while their lines are unchanged.
     pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
+    pub(super) a11y_folds: Option<Box<super::a11y_text::A11yFolds>>,
     /// The text runs each render gave to an assistive client.
     #[cfg(test)]
     pub(super) a11y_given_runs:
@@ -1226,6 +1227,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             a11y_text_cache: None,
+            a11y_folds: None,
             #[cfg(test)]
             a11y_given_runs: Default::default(),
             scrollbar_renderer: None,
@@ -6530,17 +6532,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
         let expose_full_text = self.exposes_full_accessibility_text();
-        let exposed_text = self
-            .accessibility
-            .as_ref()
-            .is_some_and(|accessibility| {
-                expose_full_text
-                    && accessibility.value_exposed
-                    && !self.masked
-                    && (window.is_a11y_active() || cfg!(feature = "test-support"))
-            })
-            .then(|| self.text.to_string());
-        let text_runs = self.accessibility_text_runs(exposed_text.as_deref(), window);
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6560,6 +6551,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
+        let (exposed_text, text_runs) = self.accessibility_text(window);
         // A single-line editor inside a select root is that root's control:
         // it takes the combo box role, expanded state and activation. An
         // editor with a list of its own already is a combo box and keeps it.

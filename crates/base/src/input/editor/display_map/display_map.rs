@@ -344,6 +344,10 @@ impl DisplayMap {
         self.fold_map.is_fold_candidate(start_line)
     }
 
+    pub(crate) fn fold_version(&self) -> usize {
+        self.fold_map.version()
+    }
+
     /// Get all currently folded ranges
     #[inline]
     pub fn folded_ranges(&self) -> &[FoldRange] {
