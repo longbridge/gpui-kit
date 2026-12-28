@@ -79,6 +79,7 @@ pub struct CarouselState {
     geometry_has_runway: bool,
     loop_layout_removal_pending: bool,
     loop_motion_target: Option<Point<Pixels>>,
+    loop_motion_shift: Pixels,
     wheel_burst_active: bool,
     wheel_burst_epoch: usize,
     focus_handle: OnceCell<FocusHandle>,
@@ -106,6 +107,7 @@ impl CarouselState {
             geometry_has_runway: false,
             loop_layout_removal_pending: false,
             loop_motion_target: None,
+            loop_motion_shift: px(0.),
             wheel_burst_active: false,
             wheel_burst_epoch: 0,
             focus_handle: OnceCell::new(),
@@ -347,11 +349,20 @@ impl CarouselState {
     /// Returns a monotonic key for motion that must be rebased immediately.
     ///
     /// Ordinary adjacent selection and a loop wrap leave this value unchanged.
-    /// It advances only when the scroll coordinate is silently rebased to an
-    /// equivalent cycle, letting the content start a fresh spring at the same
-    /// visual position.
+    /// It advances when a settled wrap returns to the middle cycle and when the
+    /// layout changes, letting the content start a fresh spring at rest. An
+    /// interrupted wrap keeps its spring and moves [`Self::loop_motion_shift`].
     pub(super) fn motion_revision(&self) -> usize {
         self.motion_revision
+    }
+
+    /// Returns how far the scroll coordinate has moved away from the running
+    /// spring's own coordinate.
+    ///
+    /// Interrupting a loop wrap moves the scroll coordinate by one cycle. The
+    /// spring keeps its coordinate, and with it its position and velocity.
+    pub(super) fn loop_motion_shift(&self) -> Pixels {
+        self.loop_motion_shift
     }
 
     /// Returns the size of the clipped content frame that controls and the
@@ -444,6 +455,7 @@ impl CarouselState {
         self.loop_motion_target = None;
         let real_target = self.snap_target_for(selected)?;
         self.scroll_handle.set_offset(real_target);
+        self.loop_motion_shift = px(0.);
         self.motion_revision = self.motion_revision.wrapping_add(1);
         cx.notify();
         Some(real_target)
@@ -916,10 +928,30 @@ impl CarouselState {
             return false;
         };
         let delta = self.primary_offset(real_target) - self.primary_offset(virtual_target);
-        self.shift_scroll_coordinate(delta);
+        // Quick navigation can leave the track more than a cycle behind. It then
+        // stays where it is, which looks the same and drops that lap.
+        if self.is_on_loop_runway(self.primary_offset(self.scroll_handle.offset()) + delta) {
+            self.shift_scroll_coordinate(delta);
+            self.loop_motion_shift += delta;
+        }
         self.loop_motion_target = None;
-        self.motion_revision = self.motion_revision.wrapping_add(1);
         true
+    }
+
+    /// Returns whether `offset` is within one cycle of the real items.
+    fn is_on_loop_runway(&self, offset: Pixels) -> bool {
+        let Some(layout) = self.loop_layout else {
+            return false;
+        };
+        let Some((first, last)) = self.snap_target_for(0).zip(
+            self.item_count
+                .checked_sub(1)
+                .and_then(|last| self.snap_target_for(last)),
+        ) else {
+            return false;
+        };
+        offset <= self.primary_offset(first) + layout.cycle_extent
+            && offset >= self.primary_offset(last) - layout.cycle_extent
     }
 
     /// Keeps an active pointer or trackpad gesture inside the middle runway.

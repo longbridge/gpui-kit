@@ -1272,7 +1272,8 @@ Editor::new(&editor).gutter_style(
 Unspecified properties use the existing editor defaults: a fixed 6px gap,
 the editor's muted/normal foreground for
 normal/current line numbers, and the body font and size. Explicit transparent
-colors are preserved. The gap separates the number/folding lane from the body.
+colors are preserved. The gap separates the number/folding lane from the body,
+but remains part of the gutter: `editor.gutter.background` covers the gap too.
 Line-number typography controls both measurement and painting without changing
 body typography or row height.
 

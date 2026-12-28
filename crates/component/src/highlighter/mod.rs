@@ -17,6 +17,8 @@ pub(crate) use input_adapter::input_highlighter_factory;
 #[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
 mod syntect_backend;
 #[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
+mod syntect_parser;
+#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
 pub(crate) use syntect_backend::{highlight_code, input_highlighter_factory};
 
 #[cfg(not(any(feature = "tree-sitter", feature = "syntect")))]

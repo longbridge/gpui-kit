@@ -657,10 +657,14 @@ impl Entry {
 /// development needs: hidden entries, `node_modules`, and the editor files
 /// `gpui-shell` writes (`gpui-kit.d.ts`, `jsconfig.json`, `AGENTS.md`). A
 /// bundled application does not write them back; see `set_editor_files`.
+///
+/// The bundle holds what a symbolic link points at, under the link's name. One
+/// that leaves the application is refused, as `import` refuses it at run time:
+/// its target may be a file nobody meant to publish.
 fn add_application(tree: &mut Tree, root: &Path, prefix: &str, exclude: &Path) -> Result<()> {
     tree.directory(prefix);
-    let mut visited = BTreeSet::new();
-    add_directory(tree, root, prefix, exclude, true, &mut visited)
+    let mut parents = vec![root.canonicalize()?];
+    add_directory(tree, root, prefix, exclude, &mut parents)
 }
 
 fn add_directory(
@@ -668,13 +672,10 @@ fn add_directory(
     directory: &Path,
     prefix: &str,
     exclude: &Path,
-    is_root: bool,
-    visited: &mut BTreeSet<PathBuf>,
+    // The real paths of the application and the directories down to this one.
+    parents: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    // A symbolic link back up the tree would otherwise copy forever.
-    if !visited.insert(directory.canonicalize()?) {
-        return Ok(());
-    }
+    let is_root = parents.len() == 1;
     let mut entries = fs::read_dir(directory)
         .with_context(|| format!("cannot read {}", directory.display()))?
         .collect::<io::Result<Vec<_>>>()?;
@@ -692,19 +693,34 @@ fn add_directory(
             || name == "node_modules"
             || name == typings::FILE_NAME
             || (is_root && (name == typings::CONFIG_FILE_NAME || name == AGENTS_FILE));
-        let path = entry.path();
-        if left_out || path.canonicalize().is_ok_and(|path| path == exclude) {
+        if left_out {
             continue;
         }
-        // Follows symbolic links: the bundle holds what they point at.
+        let path = entry.path();
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        // A symbolic link back up the tree would otherwise copy forever.
+        if target == exclude || parents.contains(&target) {
+            continue;
+        }
+        if !target.starts_with(&parents[0]) {
+            bail!(
+                "{} links to {}, outside the application; copy what it needs into the application",
+                path.display(),
+                target.display()
+            );
+        }
         let metadata =
-            fs::metadata(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            fs::metadata(&target).with_context(|| format!("cannot read {}", path.display()))?;
         let inner = format!("{prefix}/{name}");
         if metadata.is_dir() {
             tree.directory(&inner);
-            add_directory(tree, &path, &inner, exclude, false, visited)?;
+            parents.push(target);
+            add_directory(tree, &path, &inner, exclude, parents)?;
+            parents.pop();
         } else if metadata.is_file() {
-            tree.add(inner, Contents::File(path), is_executable(&metadata));
+            tree.add(inner, Contents::File(target), is_executable(&metadata));
         }
     }
     Ok(())
@@ -1406,6 +1422,79 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_the_application_are_followed_and_links_out_of_it_refused() {
+        use std::os::unix::fs::symlink;
+
+        let directory =
+            std::env::temp_dir().join(format!("gpui-shell-bundle-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let root = directory.join("app");
+        for path in ["app/lib", "app/dist", "shared"] {
+            fs::create_dir_all(directory.join(path)).expect("directory");
+        }
+        for path in ["app/lib/util.js", "app/dist/old.tar.gz", "shared/key.pem"] {
+            fs::write(directory.join(path), path).expect("file");
+        }
+        let exclude = root.join("dist").canonicalize().expect("dist");
+        let bundle = || {
+            let mut tree = Tree::default();
+            add_application(&mut tree, &root, "app", &exclude).map(|()| tree)
+        };
+
+        // Aliases sorted before and after what they name, each with its
+        // contents; loops through the root and through a directory's parent.
+        symlink("lib", root.join("alias")).expect("directory link");
+        symlink("lib/util.js", root.join("main.js")).expect("file link");
+        symlink("lib", root.join("vendor")).expect("directory link");
+        symlink("dist", root.join("output")).expect("output link");
+        symlink("..", root.join("lib/loop")).expect("loop");
+        symlink(".", root.join("self")).expect("loop");
+        let tree = bundle().expect("links inside the application");
+        let paths: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "app",
+                "app/alias",
+                "app/alias/util.js",
+                "app/lib",
+                "app/lib/util.js",
+                "app/main.js",
+                "app/vendor",
+                "app/vendor/util.js",
+            ]
+        );
+        for entry in &tree.entries {
+            if !matches!(entry.contents, Contents::Directory) {
+                assert_eq!(entry.read().expect("contents"), b"app/lib/util.js");
+            }
+        }
+
+        // The refusal names the link, at any depth and through another link.
+        for (target, link) in [
+            ("../shared/key.pem", "leak.pem"),
+            ("../shared", "leak"),
+            ("../../shared", "lib/leak"),
+        ] {
+            symlink(target, root.join(link)).expect("outside link");
+            let error = bundle().err().expect("a link out of the application");
+            let name = Path::new(link).file_name().expect("name").to_str();
+            assert!(
+                error.to_string().contains(name.expect("UTF-8"))
+                    && error.to_string().contains("outside the application"),
+                "{error}"
+            );
+            fs::remove_file(root.join(link)).expect("remove");
+        }
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]

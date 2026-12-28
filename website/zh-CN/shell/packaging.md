@@ -57,6 +57,8 @@ macOS 和 Linux 的包里没有 `gpui-shell` 二进制，所以在任何平台�
 
 复制应用时会去掉只在开发时需要的内容：隐藏文件和目录、`node_modules/`、所有 `gpui-kit.d.ts`，以及根目录下的 `jsconfig.json` 和 `AGENTS.md`。输出目录本身也会排除，所以 `dist/` 可以放在应用目录里，`gpui-shell new` 也已把它写进 `.gitignore`。目录里的其他内容都会打包进去，所以应用不加载的测试和脚本请放在别处。
 
+应用目录内的符号链接会被跟随：包里以链接的名字存放它所指内容的副本。如果链接指向应用目录之外的文件或目录，打包会停止，因为目标可能不该发布；请把应用需要的内容复制到应用目录里。
+
 ### 运行时
 
 macOS 和 Linux 的包需要的 `gpui-shell` 版本不低于打包时所用的版本：用 `gpui-shell` 0.8.0 打的包，接受 0.8.0 及更新的版本。安装包时（Linux）或打开时（macOS），包会按这个顺序查找：`~/.local/bin/gpui-shell`、`PATH` 上的 `gpui-shell`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.cargo/bin`。

@@ -146,7 +146,50 @@ Common window-local operations include:
 
 `window.bounds()` returns the native window rectangle in **global** coordinates, potentially spanning displays. `window.viewport_size()` returns the drawable content area's size in window-local logical `Pixels`. For a local overlay that must fit inside the content, use the viewport size; for saved placement, use `window.window_bounds()`, which includes the window's restorable state. `window.inner_window_bounds()` excludes platform insets where supported.
 
-On Linux, a window with client-side decorations has its shadow (20px) and border (1px) inside `bounds()` and `viewport_size()`. An 800×600 window gives your view 758×558, or more when it is maximized or tiled, since a tiled side has neither. `window.window_bounds()` includes them too, so saved bounds mean the same as the ones you open a window with. If a fixed-size window needs an exact content size, do not add a constant: the compositor may choose server-side decorations, which take no space inside the window. Measure a `size_full` root view with [`on_prepaint`](./paint) instead and, unless the window is maximized or tiled, call `window.resize` with the viewport size plus what the view is missing (wanted size − measured size).
+On Linux, a window with client-side decorations has its shadow (20px) and border (1px) inside `bounds()` and `viewport_size()`. An 800×600 window gives your view 758×558, or more when it is maximized or tiled, since a tiled side has neither. `window.window_bounds()` includes them too, so saved bounds mean the same as the ones you open a window with.
+
+A window that users cannot resize may need an exact content size. Open it larger by that frame, 42px in each direction, so that the view usually has the right size from its first draw. The frame may change, and a compositor may size a new window differently (sway makes a floating window 40px larger), so also measure a `size_full` root view with [`on_prepaint`](./paint) and resize by the difference:
+
+```rust
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::*;
+
+const CONTENT: Size<Pixels> = size(px(800.), px(600.));
+// The shadow and border on both sides. Only a starting value: the view corrects it.
+const FRAME: f32 = if cfg!(target_os = "linux") { 42. } else { 0. };
+
+struct Content;
+
+impl Render for Content {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().on_prepaint(|bounds, window, cx| {
+            let Decorations::Client { tiling } = window.window_decorations() else {
+                return;
+            };
+            let missing = CONTENT - bounds.size;
+            let fits = missing.width.abs() < px(1.) && missing.height.abs() < px(1.);
+            if fits || tiling.is_tiled() {
+                return;
+            }
+            let size = window.viewport_size() + missing;
+            window.defer(cx, move |window, _| window.resize(size));
+        })
+    }
+}
+
+fn open_fixed_window(cx: &mut App) {
+    let window_size = CONTENT + size(px(FRAME), px(FRAME));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
+        window_decorations: Some(WindowDecorations::Client),
+        is_resizable: false,
+        ..Default::default()
+    };
+    open_window(options, cx, |_, cx| cx.new(|_| Content)).detach_and_log_err(cx);
+}
+```
+
+This leaves maximized and tiled windows alone. The compositor may still choose server-side decorations, which take no space inside the window. The view then keeps the extra 42px: GPUI does not report tiling in that case, so resizing could leave a tiled window smaller than its tile. If the exact size matters more there than the first draw elsewhere, set `FRAME` to zero: the view is then corrected after the first draws. Also do that when you ask for `WindowDecorations::Server`.
 
 `window.scale_factor()` converts logical pixels to physical display pixels: a factor of `2.0` means one logical pixel covers two device pixels along each axis. It may change when the window moves between displays. Do not multiply GPUI layout sizes by it; use it at a boundary that actually needs device pixels, such as a native platform integration. `visual_viewport_bounds()` can shrink or move when a mobile keyboard appears, while `viewport_size()` remains the layout area.
 

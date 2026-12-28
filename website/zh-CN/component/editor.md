@@ -1014,7 +1014,8 @@ Editor::new(&editor).gutter_style(
 
 未指定的属性沿用编辑器现有默认值：间距固定为 6px，
 普通行号和当前行号分别使用编辑器的次要前景色和前景色，字体及字号跟随正文。
-显式设置的透明色会保留。间距位于行号和折叠控件区域与正文之间。
+显式设置的透明色会保留。间距位于行号和折叠控件区域与正文之间，
+但仍属于 gutter：`editor.gutter.background` 也会覆盖这段间距。
 行号字体和字号同时用于宽度测量与绘制，不会改变正文的字体或行高。
 
 `with_gap` 和 `with_line_number_font_size` 接受 `impl Into<AbsoluteLength>`，

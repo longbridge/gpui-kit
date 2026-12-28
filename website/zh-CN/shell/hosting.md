@@ -21,6 +21,14 @@ let runtime = ShellRuntime::new(cx)?;     // 一个 VM，并注册为当前 App 
 
 `new(cx)` 让回调、 HostModule 与 hot reload 不必由 Host 层层传递句柄，也能找到默认 runtime。明确管理多个 VM 的 Host 可以用 `new_isolated()` 创建其他 runtime，并自行保留这些句柄。
 
+JavaScript 堆默认没有上限。运行不受自己控制的代码时，Host 可以给任何一个运行时设置上限，传 `None` 则取消：
+
+```rust
+runtime.set_heap_limit(NonZeroUsize::new(256 * 1024 * 1024));
+```
+
+脚本在这个运行时里分配的内存都计入上限，包括之前每次加载留下的模块（重新加载后它们仍在），所以多次热重载会累积。在 Rust 里分配的内存不计入，比如文件或响应的字节。脚本超出上限时会得到一个内存不足的错误，运行时仍然可用。
+
 `gpui-shell` 通过 GPUI 的 inspector reflection table 暴露 fluent style
 方法，release 构建也不例外。因此，依赖这个 crate 会为 Cargo 统一后的依赖图启用
 `gpui-base/inspector` feature。这是 JavaScript 样式接口正常工作的必要条件；嵌入方

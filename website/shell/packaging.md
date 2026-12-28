@@ -57,6 +57,8 @@ The names come from the manifest: `name` names the `.app`, the Windows executabl
 
 The application is copied without what only development needs: hidden files and directories, `node_modules/`, every `gpui-kit.d.ts`, and the root `jsconfig.json` and `AGENTS.md`. The output directory is left out too, so `dist/` may sit inside the application — `gpui-shell new` lists it in `.gitignore`. Everything else in the directory goes in, so keep tests and scripts that the application does not load elsewhere.
 
+A symbolic link inside the application is followed: the bundle holds a copy of what it points at, under the link's name. A link to a file or directory outside the application stops the bundle, because its target may not be meant for publishing; copy what the application needs into its directory instead.
+
 ### The runtime
 
 The macOS and Linux bundles need `gpui-shell` at the version that made them or later: a bundle made with `gpui-shell` 0.8.0 accepts 0.8.0 and anything newer. When the bundle is installed (Linux) or opened (macOS), it looks for one, in order: `~/.local/bin/gpui-shell`, `gpui-shell` on `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`.
