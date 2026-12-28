@@ -212,6 +212,124 @@ fn a_line_is_revealed_below_a_tall_annotation_not_drawn_yet(cx: &mut TestAppCont
     assert_line_stays_clear(&state, cx);
 }
 
+/// An app can open a diff at a line: it asks for the line before the diff has
+/// drawn, so before it has a width to lay the rows out at.
+#[gpui::test]
+fn a_line_revealed_before_the_first_frame_lands_below_the_pinned_header(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let text = |word: &str| {
+        (0..LINES)
+            .map(|ix| format!("{word} {ix}\n"))
+            .collect::<String>()
+    };
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    for mode in [DiffMode::Unified, DiffMode::Split] {
+        for soft_wrap in [false, true] {
+            let file = fixture::modified("long.txt", &text("old"), &text("new"));
+            let state = cx.new(|cx| {
+                let mut state = DiffState::new([file], cx);
+                state.set_mode(mode, cx);
+                state.scroll_to_line(position.clone(), cx);
+                state
+            });
+            let (_, cx) = cx.add_window_view({
+                let state = state.clone();
+                move |_, _| AnnotatedHost { state, soft_wrap }
+            });
+            // This one gives the diff its width.
+            draw(cx);
+            assert_line_stays_clear(&state, cx);
+            let (gap, bar) = cx.update(|_, cx| {
+                let state = state.read(cx);
+                let row = state.source_row(&position).expect("line has a row");
+                let list = state.list();
+                let bounds = list.bounds_for_item(row).expect("target row is rendered");
+                (
+                    bounds.top() - list.viewport_bounds().top(),
+                    state.pinned_bar_height().expect("the header is pinned"),
+                )
+            });
+            assert!(
+                (gap - bar).abs() < px(1.),
+                "{mode:?}, soft wrap {soft_wrap}: line at {gap:?} under a {bar:?} header"
+            );
+        }
+    }
+}
+
+/// The first frame moves a line near the end of the patch down to its place in
+/// the last screen; the line must still be the one the next frame lowers.
+#[gpui::test]
+fn a_line_revealed_before_the_first_frame_lands_where_a_later_reveal_puts_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    let text = |word: &str, lines: usize| {
+        (0..lines)
+            .map(|ix| format!("{word} {ix}\n"))
+            .collect::<String>()
+    };
+    // The short patches fit in the viewport, or nearly.
+    for (lines, line) in [
+        (LINES, 1),
+        (LINES, 3),
+        (LINES, 296),
+        (LINES, 299),
+        (LINES, 300),
+        (3, 3),
+        (4, 4),
+        (8, 8),
+    ] {
+        let position = DiffLinePosition::new("long.txt", DiffSide::Modified, line);
+        for mode in [DiffMode::Unified, DiffMode::Split] {
+            for soft_wrap in [false, true] {
+                let mut place = |before_first_frame: bool| {
+                    let file =
+                        fixture::modified("long.txt", &text("old", lines), &text("new", lines));
+                    let state = cx.new(|cx| {
+                        let mut state = DiffState::new([file], cx);
+                        state.set_mode(mode, cx);
+                        if before_first_frame {
+                            state.scroll_to_line(position.clone(), cx);
+                        }
+                        state
+                    });
+                    let (_, cx) = cx.add_window_view({
+                        let state = state.clone();
+                        move |_, _| AnnotatedHost { state, soft_wrap }
+                    });
+                    for _ in 0..4 {
+                        draw(cx);
+                    }
+                    // The first of these pins the header, whose painted height
+                    // the second one uses.
+                    for _ in 0..if before_first_frame { 0 } else { 2 } {
+                        state.update(cx, |state, cx| state.scroll_to_line(position.clone(), cx));
+                        for _ in 0..4 {
+                            draw(cx);
+                        }
+                    }
+                    cx.update(|_, cx| {
+                        let state = state.read(cx);
+                        let row = state.source_row(&position).expect("line has a row");
+                        let list = state.list();
+                        let bounds = list.bounds_for_item(row).expect("target row is rendered");
+                        let viewport = list.viewport_bounds();
+                        assert!(bounds.bottom() <= viewport.bottom() + px(1.), "{bounds:?}");
+                        bounds.top() - viewport.top()
+                    })
+                };
+                let (opened, later) = (place(true), place(false));
+                assert!(
+                    (opened - later).abs() < px(1.),
+                    "line {line} of {lines}, {mode:?}, soft wrap {soft_wrap}: \
+                     {opened:?}, not {later:?}"
+                );
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn a_revealed_line_stays_clear_when_the_layout_changes_with_it(cx: &mut TestAppContext) {
     let (state, host, cx) = annotated_patch(cx);
