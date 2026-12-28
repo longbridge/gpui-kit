@@ -639,6 +639,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) accessibility: Option<InputAccessibility>,
     /// The multi-line text runs of the last frame, reused while their lines are unchanged.
     pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
+    /// The text runs each render gave to an assistive client.
+    #[cfg(test)]
+    pub(super) a11y_given_runs:
+        std::cell::RefCell<Vec<Rc<Cell<Option<super::a11y_text::GivenRuns>>>>>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -1219,6 +1223,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             a11y_text_cache: None,
+            #[cfg(test)]
+            a11y_given_runs: Default::default(),
             scrollbar_renderer: None,
             diagnostic_popover: None,
             spelling: None,
@@ -6592,7 +6598,32 @@ impl<M: InputModeKind> InputBaseState<M> {
                     })
                     .when_some(exposed_text, |this, text| this.aria_value(text))
                     .when_some(text_runs, |this, runs| {
-                        this.a11y_synthetic_children(move |builder| runs.push(builder))
+                        // Each view of the input answers for the runs it gave itself.
+                        let given = Rc::new(Cell::new(None));
+                        #[cfg(test)]
+                        self.a11y_given_runs.borrow_mut().push(given.clone());
+                        let revision = self.document_revision;
+                        this.a11y_synthetic_children({
+                            let given = given.clone();
+                            move |builder| {
+                                let first_node = runs.push(builder);
+                                given.set(Some(runs.given(first_node, revision)))
+                            }
+                        })
+                        .on_a11y_action(
+                            gpui::AccessibleAction::SetTextSelection,
+                            {
+                                let entity = entity.clone();
+                                move |data, _, cx| {
+                                    let given = given.get();
+                                    entity.update(cx, |state, cx| {
+                                        state.handle_accessibility_set_text_selection(
+                                            data, given, cx,
+                                        )
+                                    });
+                                }
+                            },
+                        )
                     })
                     .on_a11y_action(gpui::AccessibleAction::Focus, {
                         let entity = entity.clone();

@@ -687,7 +687,7 @@ fn render_diff(
         state.set_content_width(width);
     }
     state.sync_annotations(&props.annotations.items);
-    state.lower_revealed_top(props.sticky_header && props.header_visible);
+    let waiting = state.lower_revealed_top(props.sticky_header && props.header_visible);
     let viewport_width = state.viewport().width;
     let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
         let original = viewport_width * props.split_ratio;
@@ -971,7 +971,7 @@ fn render_diff(
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            let settled = state.settle_lowered_top();
+                            let settled = state.settle_lowered_top(waiting);
                             if state.record_paint(bounds.size, painted) || rehinted || settled {
                                 cx.notify();
                             }

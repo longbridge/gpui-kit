@@ -621,7 +621,7 @@ A slot is not a child: the element is consumed by the component and rendered whe
 | `on_pinch(handler)`                | `(PinchEvent, cx)` on each step of a trackpad or touch pinch                                   |
 | `on_action(action, handler)`       | `(ActionEvent, cx)` when that named action is dispatched to this element or into it            |
 | `on_change(handler)`               | `(checked, cx)` on a toggle; the script owns the new value                                     |
-| `on_step(handler)`                 | `("increment" \| "decrement", cx)`, and it **replaces** built-in stepping                      |
+| `on_step(handler)`                 | `("increment" \| "decrement", cx)`, and it **replaces** built-in stepping; Page Up and Page Down call it ten times |
 | `on_item_click(handler)`           | `(key, cx)` when a virtual list row is clicked, keyed rather than indexed                      |
 | `on_visible_range_change(handler)` | `(range, count, cx)` after a frame that changed which items a `list` shows, or how many it has |
 | `on_open_change(handler)`          | `(open, cx)` when something other than the script changed a `Popover`'s open state             |

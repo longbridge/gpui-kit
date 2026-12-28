@@ -620,7 +620,7 @@ render() {
 | `on_pinch(handler)`                | 触控板或触摸屏双指缩放每一步的 `(PinchEvent, cx)`                           |
 | `on_action(action, handler)`       | 该命名 action 被派发到此元素或其内部时的 `(ActionEvent, cx)`                |
 | `on_change(handler)`               | 开关变化时的 `(checked, cx)`；新值由脚本保存                                |
-| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进              |
+| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进；Page Up 和 Page Down 会调用它十次 |
 | `on_item_click(handler)`           | 虚拟列表某一行被点击时的 `(key, cx)`，按 key 而不是按下标                   |
 | `on_visible_range_change(handler)` | `list` 显示的条目或条目总数在一帧后变化时的 `(range, count, cx)`            |
 | `on_open_change(handler)`          | 脚本之外的东西改变了 `Popover` 的打开状态时的 `(open, cx)`                  |

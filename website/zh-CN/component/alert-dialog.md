@@ -31,7 +31,7 @@ use gpui_kit::component::WindowExt;
 
 ### 配置应用根视图
 
-与 Dialog 一样，你需要在应用根视图中渲染 dialog layer。具体可参考 [Dialog 文档](./dialog.md#setup-application-root-view)。
+与 Dialog 一样，你需要在应用根视图中渲染 dialog layer。具体可参考 [Dialog 文档](./dialog.md#对话框的渲染位置)。
 
 ### 基础 AlertDialog：声明式 API
 

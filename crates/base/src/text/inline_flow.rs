@@ -1590,7 +1590,15 @@ fn code_background(
         .iter()
         .map(|run| {
             let font = window.text_system().resolve_font(&run.font);
-            window.text_system().cap_height(font, font_size)
+            let cap_height = window.text_system().cap_height(font, font_size);
+            if cap_height > Pixels::ZERO {
+                cap_height
+            } else {
+                // Not every font states one (`sCapHeight` came with version 2
+                // of the `OS/2` table, DejaVu Sans Mono has version 1): the
+                // height of capitals in most fonts.
+                font_size * 0.7
+            }
         })
         .fold(Pixels::ZERO, Pixels::max);
     let vertical_padding = font_size * 0.125 + shaped_line.descent / 2.;
@@ -4268,6 +4276,58 @@ mod tests {
                 assert_eq!(reconstructed, "before code after");
             });
         }
+    }
+
+    #[test]
+    fn inline_code_box_covers_the_text_of_a_font_without_a_capital_height() {
+        use super::super::inline::test_fonts::{
+            BODY, WideMonoTextSystem, inline_code_layout_highlight, with_cap_height,
+        };
+        use gpui::{Empty, HighlightStyle, TestApp};
+
+        let font_size = px(20.);
+        let code_box = |cap_height: f32| {
+            with_cap_height(cap_height, || {
+                let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+                let mut window = app.open_window(|_, _| Empty);
+                let style = TextStyle {
+                    font_family: BODY.into(),
+                    font_size: AbsoluteLength::Pixels(font_size),
+                    ..Default::default()
+                };
+                let items = vec![MeasureItem::Text {
+                    text: "a code z".into(),
+                    links: Arc::default(),
+                    highlights: Arc::from([(
+                        2..6,
+                        inline_code_layout_highlight(HighlightStyle::default(), None),
+                    )]),
+                }];
+                window.update(|_, window, cx| {
+                    layout_flow(&items, &[None], &style, None, window, cx)
+                        .fragments
+                        .iter()
+                        .find_map(|fragment| match fragment {
+                            PositionedFragment::Text {
+                                code_background, ..
+                            } => code_background.as_ref().map(|code| code.bounds),
+                            _ => None,
+                        })
+                        .expect("code box")
+                })
+            })
+        };
+
+        // A stated height is used as it is.
+        let stated = code_box(700.);
+        assert_eq!(
+            stated.size.height - code_box(500.).size.height,
+            font_size * 0.2
+        );
+        // Without one the box is as tall as with a usual one, not a strip
+        // along the baseline.
+        assert!(stated.size.height > font_size * 0.7);
+        assert_eq!(code_box(0.), stated);
     }
 
     #[test]

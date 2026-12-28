@@ -3,10 +3,10 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers,
     MouseButton, ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
-    UniformList, UniformListScrollHandle, View, ViewElement, Window, div,
+    UniformList, UniformListScrollHandle, View, ViewElement, WeakEntity, Window, div,
     prelude::FluentBuilder as _, uniform_list,
 };
 
@@ -23,6 +23,14 @@ use crate::{
 
 const CONTEXT: &str = "Tree";
 
+/// Select the first or the last entry.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = tree, no_json)]
+enum SelectEdge {
+    First,
+    Last,
+}
+
 #[doc(hidden)]
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -30,6 +38,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
+        KeyBinding::new("home", SelectEdge::First, Some(CONTEXT)),
+        KeyBinding::new("end", SelectEdge::Last, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
         KeyBinding::new(
@@ -681,6 +691,17 @@ impl TreeState {
         self.select_adjacent_entry(true, cx);
     }
 
+    fn on_action_select_edge(&mut self, edge: &SelectEdge, _: &mut Window, cx: &mut Context<Self>) {
+        let mut entries = self.entries.iter();
+        let ix = match edge {
+            SelectEdge::First => entries.position(|entry| !entry.is_disabled()),
+            SelectEdge::Last => entries.rposition(|entry| !entry.is_disabled()),
+        };
+        if let Some(ix) = ix {
+            self.select_entry(ix, *edge == SelectEdge::Last, cx);
+        }
+    }
+
     fn on_action_extend_up(
         &mut self,
         _: &ExtendSelectionUp,
@@ -823,6 +844,8 @@ impl TreeState {
     }
 
     fn render_entries(&self, render_item: Rc<RenderItem>, cx: &mut Context<Self>) -> UniformList {
+        // The listeners of all entries share one weak handle.
+        let this = Rc::new(cx.weak_entity());
         uniform_list("entries", self.entries.len(), {
             cx.processor(move |state, visible_range: Range<usize>, window, cx| {
                 visible_range
@@ -848,20 +871,30 @@ impl TreeState {
                                 this.aria_expanded(entry.is_expanded())
                             })
                             .child((render_item)(ix, entry, entry_state, window, cx))
-                            .when(!entry.is_disabled(), |this| {
+                            .when(!entry.is_disabled(), |row| {
                                 // Select and toggle on a full click, like `List` and `Table`
                                 // rows, so a press that is dragged away leaves the entry alone.
-                                this.on_click(cx.listener(
-                                    move |state, event: &ClickEvent, _, cx| {
-                                        state.on_entry_click(ix, event.modifiers(), cx);
-                                    },
-                                ))
+                                row.on_click({
+                                    let this = this.clone();
+                                    move |event: &ClickEvent, _, cx| {
+                                        this.update(cx, |state, cx| {
+                                            state.on_entry_click(ix, event.modifiers(), cx);
+                                        })
+                                        .ok();
+                                    }
+                                })
                                 .on_mouse_down(
                                     MouseButton::Right,
-                                    cx.listener(move |state, _, _, cx| {
-                                        state.right_clicked_ix = Some(ix);
-                                        cx.notify();
-                                    }),
+                                    {
+                                        let this = this.clone();
+                                        move |_, _, cx| {
+                                            this.update(cx, |state, cx| {
+                                                state.right_clicked_ix = Some(ix);
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        }
+                                    },
                                 )
                             })
                     })
@@ -914,17 +947,17 @@ pub struct Tree {
     state: Entity<TreeState>,
     style: StyleRefinement,
     list_style: StyleRefinement,
-    render_item: Rc<RenderItem>,
+    render_item: Option<Rc<RenderItem>>,
 }
 
 impl Tree {
     pub fn new(state: &Entity<TreeState>) -> Self {
         Self {
-            id: ElementId::Name(format!("tree-{}", state.entity_id()).into()),
+            id: ("tree", state.entity_id()).into(),
             state: state.clone(),
             style: StyleRefinement::default(),
             list_style: StyleRefinement::default(),
-            render_item: Rc::new(|_, _, _, _, _| div().into_any_element()),
+            render_item: None,
         }
     }
 
@@ -933,7 +966,7 @@ impl Tree {
     where
         R: Fn(usize, &TreeEntry, TreeEntryState, &mut Window, &mut App) -> AnyElement + 'static,
     {
-        self.render_item = Rc::new(render_item);
+        self.render_item = Some(Rc::new(render_item));
         self
     }
 
@@ -950,18 +983,29 @@ impl Styled for Tree {
     }
 }
 
+/// A listener on the tree state. All of them share one weak handle.
+fn listener<A: 'static>(
+    state: &Rc<WeakEntity<TreeState>>,
+    handler: fn(&mut TreeState, &A, &mut Window, &mut Context<TreeState>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let state = state.clone();
+    move |action, window, cx| {
+        state
+            .update(cx, |state, cx| handler(state, action, window, cx))
+            .ok();
+    }
+}
+
 impl RenderOnce for Tree {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (focus_handle, right_clicked, multiple) = {
-            let state = self.state.read(cx);
-            (
-                state.focus_handle.clone(),
-                state.right_clicked_ix.is_some(),
-                state.is_multiple(),
-            )
-        };
-        self.state
-            .update(cx, |state, _| state.list_style = self.list_style);
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let render_item = self
+            .render_item
+            .unwrap_or_else(|| Rc::new(|_, _, _, _, _| div().into_any_element()));
+        let (right_clicked, multiple) = self.state.update(cx, |state, _| {
+            state.list_style = self.list_style;
+            (state.right_clicked_ix.is_some(), state.is_multiple())
+        });
+        let state = Rc::new(self.state.downgrade());
 
         div()
             .id(self.id)
@@ -977,20 +1021,21 @@ impl RenderOnce for Tree {
             .test_support()
             .role(gpui::Role::Tree)
             .key_context(CONTEXT)
-            .track_focus(&focus_handle)
-            .on_action(window.listener_for(&self.state, TreeState::on_action_confirm))
-            .on_action(window.listener_for(&self.state, TreeState::on_action_left))
-            .on_action(window.listener_for(&self.state, TreeState::on_action_right))
-            .on_action(window.listener_for(&self.state, TreeState::on_action_up))
-            .on_action(window.listener_for(&self.state, TreeState::on_action_down))
+            .track_focus(&self.state.read(cx).focus_handle)
+            .on_action(listener(&state, TreeState::on_action_confirm))
+            .on_action(listener(&state, TreeState::on_action_left))
+            .on_action(listener(&state, TreeState::on_action_right))
+            .on_action(listener(&state, TreeState::on_action_up))
+            .on_action(listener(&state, TreeState::on_action_down))
+            .on_action(listener(&state, TreeState::on_action_select_edge))
             .when(multiple, |this| {
-                this.on_action(window.listener_for(&self.state, TreeState::on_action_extend_up))
-                    .on_action(window.listener_for(&self.state, TreeState::on_action_extend_down))
-                    .on_action(window.listener_for(&self.state, TreeState::on_action_select_all))
+                this.on_action(listener(&state, TreeState::on_action_extend_up))
+                    .on_action(listener(&state, TreeState::on_action_extend_down))
+                    .on_action(listener(&state, TreeState::on_action_select_all))
             })
             .child(ViewElement::new(TreeEntries {
                 state: self.state,
-                render_item: self.render_item,
+                render_item,
             }))
             .refine_style(&self.style)
     }
@@ -1943,6 +1988,47 @@ mod tests {
         cx.update(|_, cx| state.update(cx, |state, cx| state.set_selected_indices([2], cx)));
         assert_eq!(selected(cx), Vec::<usize>::new(), "nor can code select it");
         assert_eq!(state.read_with(cx, |state, _| state.selected_index()), None);
+    }
+
+    /// Home and End select only the first and last visible entry that is not
+    /// disabled, and scroll to it.
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_enabled_entry(cx: &mut TestAppContext) {
+        cx.update(init);
+        for multiple in [false, true] {
+            let mut items = leaves(10);
+            items[0] = TreeItem::new("leaf-0", "leaf 0").disabled(true);
+            // Its child is hidden, so End stops at the folder itself.
+            items[8] = folder();
+            items[9] = TreeItem::new("leaf-9", "leaf 9").disabled(true);
+            let state = cx.new(|cx| TreeState::new(cx).multiple(multiple).items(items));
+            let (_, cx) = cx.add_window_view({
+                let state = state.clone();
+                move |_, _| CompactTreeHarness { state }
+            });
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_selected_indices([2, 3], cx);
+                    state.focus(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.debug_bounds("tree-entry-8").is_none(), "scrolled out");
+
+            for (key, ix, selector) in [("end", 8, "tree-entry-8"), ("home", 1, "tree-entry-1")] {
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(
+                    state.read_with(cx, |state, _| state.selected_indices()),
+                    vec![ix],
+                    "{key}, multiple: {multiple}"
+                );
+                assert!(
+                    cx.debug_bounds(selector).is_some(),
+                    "{key} scrolls to it, multiple: {multiple}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
