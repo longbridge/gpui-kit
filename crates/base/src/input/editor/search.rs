@@ -699,11 +699,7 @@ impl SearchMatcher {
                     ranges.push(range);
                 }
             } else {
-                ranges.extend(
-                    query
-                        .stream_find_iter(text.as_bytes())
-                        .map(|result| result.expect("input search match").range()),
-                );
+                ranges.extend(query.find_iter(&text).map(|found| found.range()));
             }
         }
         self.matched_ranges = Rc::new(ranges);
