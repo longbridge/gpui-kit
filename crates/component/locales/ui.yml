@@ -1463,7 +1463,7 @@ Speech:
     en: Dictate
     ar: "بدء الإملاء"
     da: "Indtal"
-    de: "Diktieren"
+    de: "Spracheingabe starten"
     es: "Dictar"
     fr: "Dicter"
     ja: "音声入力"
@@ -1478,7 +1478,7 @@ Speech:
     en: Stop dictation
     ar: "إيقاف الإملاء"
     da: "Stop indtaling"
-    de: "Diktat beenden"
+    de: "Spracheingabe beenden"
     es: "Detener dictado"
     fr: "Arrêter la dictée"
     ja: "音声入力を停止"
@@ -1493,7 +1493,7 @@ Speech:
     en: Dictation unavailable
     ar: "الإملاء غير متاح"
     da: "Indtaling er ikke tilgængelig"
-    de: "Diktat nicht verfügbar"
+    de: "Spracheingabe nicht verfügbar"
     es: "Dictado no disponible"
     fr: "Dictée indisponible"
     ja: "音声入力は利用できません"
@@ -1524,7 +1524,7 @@ Diff:
     en: No text changes in this patch
     ar: "لا توجد تغييرات نصية في هذا الفرق"
     da: "Ingen tekstændringer i denne patch"
-    de: "Keine Textänderungen in diesem Patch"
+    de: "Keine Textänderungen"
     es: "Este parche no cambia texto"
     fr: "Aucune modification de texte dans ce patch"
     ja: "このパッチにはテキストの変更がありません"
@@ -1629,7 +1629,7 @@ Diff:
     en: "%{count} lines not in patch"
     ar: "أسطر خارج الفرق: %{count}"
     da: "%{count} linjer er ikke med i patchen"
-    de: "%{count} Zeilen nicht im Patch"
+    de: "Ausgelassene Zeilen: %{count}"
     es: "%{count} líneas fuera del parche"
     fr: "%{count} lignes hors du patch"
     ja: "パッチに含まれない %{count} 行"
@@ -1644,7 +1644,7 @@ Diff:
     en: Show %{count} lines above
     ar: "إظهار الأسطر أعلاه (%{count})"
     da: "Vis %{count} linjer over"
-    de: "%{count} Zeilen darüber anzeigen"
+    de: "Zeilen darüber anzeigen (%{count})"
     es: "Mostrar %{count} líneas encima"
     fr: "Afficher %{count} lignes au-dessus"
     ja: "上の %{count} 行を表示"
@@ -1659,7 +1659,7 @@ Diff:
     en: Show %{count} lines below
     ar: "إظهار الأسطر أدناه (%{count})"
     da: "Vis %{count} linjer under"
-    de: "%{count} Zeilen darunter anzeigen"
+    de: "Zeilen darunter anzeigen (%{count})"
     es: "Mostrar %{count} líneas debajo"
     fr: "Afficher %{count} lignes en dessous"
     ja: "下の %{count} 行を表示"
@@ -1779,7 +1779,7 @@ Diff:
     en: Accept Current
     ar: "قبول الحالي"
     da: "Behold nuværende"
-    de: "Aktuelle übernehmen"
+    de: "Aktuelle Änderung übernehmen"
     es: "Aceptar el actual"
     fr: "Accepter l’actuelle"
     ja: "現在の変更を取り込む"
@@ -1794,7 +1794,7 @@ Diff:
     en: Accept Incoming
     ar: "قبول الوارد"
     da: "Brug indkommende"
-    de: "Eingehende übernehmen"
+    de: "Eingehende Änderung übernehmen"
     es: "Aceptar el entrante"
     fr: "Accepter l’entrante"
     ja: "入力側の変更を取り込む"
@@ -1809,7 +1809,7 @@ Diff:
     en: Accept Both
     ar: "قبول كليهما"
     da: "Behold begge"
-    de: "Beide übernehmen"
+    de: "Beide Änderungen übernehmen"
     es: "Aceptar ambos"
     fr: "Accepter les deux"
     ja: "両方の変更を取り込む"
@@ -1914,7 +1914,7 @@ Diff:
     en: Expand %{count} unchanged lines
     ar: "توسيع الأسطر غير المتغيرة (%{count})"
     da: "Vis %{count} uændrede linjer"
-    de: "%{count} unveränderte Zeilen anzeigen"
+    de: "Unveränderte Zeilen anzeigen (%{count})"
     es: "Expandir %{count} líneas sin cambios"
     fr: "Déplier %{count} lignes inchangées"
     ja: "変更されていない %{count} 行を展開"
@@ -1974,7 +1974,7 @@ Diff:
     en: "%{count} unchanged lines"
     ar: "أسطر غير متغيرة: %{count}"
     da: "%{count} uændrede linjer"
-    de: "%{count} unveränderte Zeilen"
+    de: "Unveränderte Zeilen: %{count}"
     es: "%{count} líneas sin cambios"
     fr: "%{count} lignes inchangées"
     ja: "変更されていない %{count} 行"
@@ -2019,7 +2019,7 @@ Diff:
     en: Diff for %{name}
     ar: "الفروق في %{name}"
     da: "Ændringer i %{name}"
-    de: "Diff für %{name}"
+    de: "Änderungen in %{name}"
     es: "Diferencias de %{name}"
     fr: "Différences pour %{name}"
     ja: "%{name} の差分"
@@ -2034,7 +2034,7 @@ Diff:
     en: Diff for %{count} files
     ar: "الفروق في الملفات (%{count})"
     da: "Ændringer i %{count} filer"
-    de: "Diff für %{count} Dateien"
+    de: "Änderungen in %{count} Dateien"
     es: "Diferencias de %{count} archivos"
     fr: "Différences pour %{count} fichiers"
     ja: "%{count} 個のファイルの差分"
@@ -2120,7 +2120,7 @@ Inspector:
   accessibility:
     en: Accessibility
     ar: "إمكانية الوصول"
-    de: "Bedienungshilfen"
+    de: "Barrierefreiheit"
     fr: "Accessibilité"
     pt-BR: "Acessibilidade"
     uk: "Доступність"
@@ -2200,7 +2200,7 @@ Inspector:
   inactive:
     en: Connect assistive technology to inspect the accessibility tree.
     ar: "وصّل تقنية مساعدة لفحص شجرة إمكانية الوصول."
-    de: "Aktiviere eine Bedienungshilfe, um den Accessibility-Baum zu untersuchen."
+    de: "Aktiviere eine Bedienungshilfe, um den Barrierefreiheitsbaum zu untersuchen."
     fr: "Activez une technologie d’assistance pour inspecter l’arbre d’accessibilité."
     pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade."
     uk: "Підключіть допоміжну технологію, щоб переглянути дерево доступності."
@@ -2210,7 +2210,7 @@ Inspector:
   unmatched:
     en: No accessibility node matches this element.
     ar: "لا توجد عقدة في شجرة إمكانية الوصول تطابق هذا العنصر."
-    de: "Kein Accessibility-Knoten passt zu diesem Element."
+    de: "Kein Barrierefreiheitsknoten passt zu diesem Element."
     fr: "Aucun nœud de l’arbre d’accessibilité ne correspond à cet élément."
     pt-BR: "Nenhum nó da árvore de acessibilidade corresponde a este elemento."
     uk: "Цьому елементу не відповідає жоден вузол доступності."
@@ -2268,7 +2268,7 @@ Inspector:
   no_nodes:
     en: No accessibility nodes in this window.
     ar: "لا توجد عُقد في شجرة إمكانية الوصول لهذه النافذة."
-    de: "Keine Accessibility-Knoten in diesem Fenster."
+    de: "Keine Barrierefreiheitsknoten in diesem Fenster."
     uk: "У цьому вікні немає вузлів доступності."
     zh-CN: 此窗口中没有无障碍节点。
     zh-HK: 此視窗中沒有無障礙節點。
