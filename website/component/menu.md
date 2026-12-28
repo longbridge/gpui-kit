@@ -275,7 +275,8 @@ menu.menu_element(Box::new(CustomAction), |window, cx| {
 
 A custom element has no label for assistive technology to read. Build the item
 with `PopupMenuItem::element` and name it with `accessibility_label`, so a
-screen reader does not announce an unnamed menu item:
+screen reader does not announce an unnamed menu item. Typing the start of the
+name also highlights the item:
 
 ```rust
 use gpui_kit::component::menu::PopupMenuItem;

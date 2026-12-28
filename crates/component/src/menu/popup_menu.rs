@@ -177,6 +177,7 @@ impl PopupMenuItem {
     /// Set the name assistive technology reads for an item drawn by
     /// [`PopupMenuItem::element`], which has no label of its own to read:
     /// without one, a screen reader announces it as an unnamed menu item.
+    /// Typing the start of the name highlights the item.
     ///
     /// Only works for [`PopupMenuItem::ElementItem`]; the other items are
     /// named by their label.
@@ -1264,6 +1265,11 @@ impl PopupMenu {
             .find(|&ix| match &self.menu_items[ix] {
                 PopupMenuItem::Item {
                     label,
+                    disabled: false,
+                    ..
+                }
+                | PopupMenuItem::ElementItem {
+                    accessibility_label: Some(label),
                     disabled: false,
                     ..
                 }
@@ -3008,6 +3014,26 @@ mod tests {
             prefer_character_input: false,
         });
         assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
+    }
+
+    #[gpui::test]
+    fn typing_highlights_a_custom_item_by_its_accessibility_label(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            let custom = || PopupMenuItem::element(|_, _| div().child("Banana"));
+            PopupMenu::new(cx)
+                .label("Berries")
+                .item(custom())
+                .item(custom().accessibility_label("Banana").disabled(true))
+                .item(custom().accessibility_label("Banana"))
+        });
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Only the last item is both enabled and named.
+        cx.simulate_keystrokes("b");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(3));
     }
 
     #[gpui::test]
