@@ -10992,7 +10992,9 @@ fn describe_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
     if let Some(exception) = value.as_exception() {
         let message = exception.message().unwrap_or_default();
         let message = sandbox::explain_interruption(&message)
-            .or_else(|| sandbox::explain_out_of_memory(ctx, Some(&message)))
+            .or_else(|| {
+                sandbox::explain_out_of_memory(ctx, Some(&*message).filter(|m| !m.is_empty()))
+            })
             .unwrap_or_else(
                 || match exception.get::<_, Option<String>>("name").ok().flatten() {
                     Some(name) if message.is_empty() => name,
