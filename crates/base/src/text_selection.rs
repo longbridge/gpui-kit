@@ -400,6 +400,8 @@ pub struct TextSelectionRun {
     bounds: Bounds<Pixels>,
     /// The boundary a triple-click drag snaps to in this run.
     triple_click: TripleClickSelection,
+    /// The part of `text` that is copied, or `None` for all of it.
+    copy_range: Option<Range<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -420,12 +422,22 @@ impl TextSelectionRun {
             layout,
             bounds,
             triple_click: TripleClickSelection::LogicalLine,
+            copy_range: None,
         }
     }
 
     /// Sets the run's logical order within the participant.
     pub const fn with_document_order(mut self, document_order: u64) -> Self {
         self.document_order = document_order;
+        self
+    }
+
+    /// Copies only the part of the run's text in `range`, in UTF-8 bytes.
+    ///
+    /// Text outside of it is still selected and highlighted, but left out of
+    /// the copy: a spacer the run ends in, or a list marker it starts with.
+    pub fn with_copy_range(mut self, range: Range<usize>) -> Self {
+        self.copy_range = Some(range);
         self
     }
 
@@ -458,6 +470,25 @@ impl TextSelectionRun {
     /// Returns the run's window-coordinate paint bounds.
     pub const fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
+    }
+
+    /// Returns the part of the run's text that is copied, or `None` for all of it.
+    pub fn copy_range(&self) -> Option<Range<usize>> {
+        self.copy_range.clone()
+    }
+
+    /// The text a selection of `range` copies.
+    fn copied_text(&self, range: &Range<usize>) -> &str {
+        debug_assert!(self.text.is_char_boundary(range.start));
+        debug_assert!(self.text.is_char_boundary(range.end));
+        let Some(copied) = &self.copy_range else {
+            return &self.text[range.clone()];
+        };
+        debug_assert!(self.text.is_char_boundary(copied.start));
+        debug_assert!(self.text.is_char_boundary(copied.end));
+        self.text
+            .get(range.start.max(copied.start)..range.end.min(copied.end))
+            .unwrap_or_default()
     }
 }
 
@@ -1344,15 +1375,9 @@ impl SelectableTextState {
             .zip(states.ranges())
             .enumerate()
             .filter_map(|(index, (run, state))| {
-                state.as_ref().map(|range| {
-                    debug_assert!(run.text.is_char_boundary(range.start));
-                    debug_assert!(run.text.is_char_boundary(range.end));
-                    (
-                        run.document_order,
-                        index,
-                        run.text[range.clone()].to_string(),
-                    )
-                })
+                state
+                    .as_ref()
+                    .map(|range| (run.document_order, index, run.copied_text(range)))
             })
             .collect::<Vec<_>>();
         selected_runs.sort_by_key(|(order, index, _)| (*order, *index));
@@ -5367,6 +5392,43 @@ mod tests {
             });
 
             assert_eq!(selection_state.selected_text(cx), "twne");
+        });
+    }
+
+    #[gpui::test]
+    fn a_run_copies_only_the_part_in_its_copy_range(cx: &mut TestAppContext) {
+        let mut runs = laid_out_runs(&["- é one  ", "- two"], cx);
+        let (first_text, first_layout) = runs.remove(0);
+        let (second_text, second_layout) = runs.remove(0);
+        let start = first_layout.position_for_index(0).unwrap();
+        let first_end = first_layout.position_for_index(9).unwrap();
+        let marker_end = second_layout.position_for_index(1).unwrap();
+        let end = second_layout.position_for_index(4).unwrap();
+        let runs = [
+            text_run(0, first_text, first_layout).with_copy_range(2..8),
+            text_run(1, second_text, second_layout).with_copy_range(2..5),
+        ];
+        cx.update(|cx| {
+            let selection = TextSelectionHandle::new("", cx);
+            let copied = |from, to, cx: &mut App| {
+                selection.0.update(cx, |state, cx| {
+                    state.set_snapshot(Some(plain_snapshot(from, to)), cx);
+                    let ranges = state.update_runs(&runs).ranges;
+                    let painted = state.copy_item(0).unwrap().fallback;
+                    // Out of view, it is projected again from the same runs.
+                    assert_eq!(state.scrolled_out_copy_item(0).unwrap().fallback, painted);
+                    (ranges, painted)
+                })
+            };
+
+            // The marker and the spaces are selected, but not copied.
+            let (ranges, text) = copied(start, end, cx);
+            assert_eq!(ranges, [Some(0..10), Some(0..4)]);
+            assert_eq!(text, "é onetw");
+            // A selection within what is left out copies nothing.
+            let (ranges, text) = copied(first_end, marker_end, cx);
+            assert_eq!(ranges, [Some(9..10), Some(0..1)]);
+            assert_eq!(text, "");
         });
     }
 
