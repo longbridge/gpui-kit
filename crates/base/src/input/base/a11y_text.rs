@@ -18,7 +18,7 @@ use super::{
     kind::InputModeKind,
     rope_ext::{next_grapheme_boundary, previous_grapheme_boundary},
 };
-use crate::input::{Rope, RopeExt as _};
+use crate::input::{FoldRange, Rope, RopeExt as _};
 use gpui::{Bounds, Context, Pixels, Window, accesskit, point, px};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -63,15 +63,11 @@ impl A11yFolds {
         let mut hidden: Vec<Hidden> = Vec::new();
         let mut skipped = 0;
         for fold in folds {
-            // The first and last lines stay visible. Merge touching spans
-            // so a hidden caret always goes back to a visible header.
-            let start = state
-                .text
-                .line_start_offset(fold.start_line.saturating_add(1));
-            let end = state.text.line_start_offset(fold.end_line);
+            let Range { start, end } = state.hidden_bytes(fold);
             if start >= end {
                 continue;
             }
+            // Merge touching spans so a hidden caret goes back to a visible header.
             if let Some(last) = hidden.last_mut()
                 && start <= last.bytes.end
             {
@@ -141,9 +137,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             .then_some(FULL_ACCESSIBILITY_TEXT_LIMIT)
     }
 
-    pub(super) fn exposes_full_accessibility_text(&self) -> bool {
+    fn exposes_full_accessibility_text(&self) -> bool {
         self.accessibility_text_limit()
             .is_none_or(|limit| self.text.len() <= limit)
+    }
+
+    // The first and last lines of a fold stay visible.
+    fn hidden_bytes(&self, fold: &FoldRange) -> Range<usize> {
+        let first = fold.start_line.saturating_add(1);
+        self.text.line_start_offset(first)..self.text.line_start_offset(fold.end_line)
+    }
+
+    pub(super) fn allows_accessibility_set_value(&self) -> bool {
+        self.is_editable()
+            && self.exposes_full_accessibility_text()
+            && self
+                .display_map
+                .folded_ranges()
+                .iter()
+                .all(|fold| self.hidden_bytes(fold).is_empty())
     }
 
     fn refresh_accessibility_folds(&mut self) {

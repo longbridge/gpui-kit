@@ -1399,8 +1399,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(gpui::accesskit::ActionData::Value(value)) = data else {
             return;
         };
-        // The action may have been queued before editability or text size changed.
-        if self.is_editable() && self.exposes_full_accessibility_text() {
+        // A fold may have closed or the field changed since the action was queued.
+        if self.allows_accessibility_set_value() {
             self.replace_all(value.to_string(), window, cx);
         }
     }
@@ -6531,7 +6531,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             .projected_editor_style
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
-        let expose_full_text = self.exposes_full_accessibility_text();
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6628,7 +6627,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             });
                         }
                     })
-                    .when(self.is_editable() && expose_full_text, |this| {
+                    .when(self.allows_accessibility_set_value(), |this| {
                         this.on_a11y_action(gpui::AccessibleAction::SetValue, {
                             let entity = entity.clone();
                             move |data, window, cx| {
@@ -6999,6 +6998,55 @@ mod tests {
             });
         });
         assert_eq!(editor.read_with(cx, |editor, _| editor.value()), "(");
+    }
+
+    #[gpui::test]
+    fn accessibility_set_value_cannot_replace_folded_text(cx: &mut TestAppContext) {
+        use crate::input::{EditorState, FoldRange};
+
+        cx.update(crate::init);
+        let text = "start\nhidden\nend";
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut state = EditorState::new(window, cx)
+                .folding(true)
+                .default_value(text);
+            state.set_accessibility(InputAccessibility::new(Some(
+                gpui::Role::MultilineTextInput,
+            )));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+
+            let action = gpui::accesskit::ActionData::Value("updated\nend".into());
+            editor.update(cx, |state, cx| {
+                state.fold_all(cx);
+                // An action queued against the previous tree can arrive before the next draw.
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+            });
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("SetValue"), "{tree}");
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+                state.unfold_all(cx);
+            });
+
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), "updated\nend");
+            });
+        });
     }
 
     #[gpui::test]
