@@ -400,8 +400,8 @@ pub struct TextSelectionRun {
     bounds: Bounds<Pixels>,
     /// The boundary a triple-click drag snaps to in this run.
     triple_click: TripleClickSelection,
-    /// The part of `text` that is copied, or `None` for all of it.
-    copy_range: Option<Range<usize>>,
+    /// The part of `text` that is copied, on character boundaries.
+    copy_range: Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -416,13 +416,14 @@ enum TripleClickSelection {
 impl TextSelectionRun {
     /// Creates a laid-out text run.
     pub fn new(text: impl Into<SharedString>, layout: TextLayout, bounds: Bounds<Pixels>) -> Self {
+        let text = text.into();
         Self {
             document_order: 0,
-            text: text.into(),
+            copy_range: 0..text.len(),
+            text,
             layout,
             bounds,
             triple_click: TripleClickSelection::LogicalLine,
-            copy_range: None,
         }
     }
 
@@ -436,8 +437,11 @@ impl TextSelectionRun {
     ///
     /// Text outside of it is still selected and highlighted, but left out of
     /// the copy: a spacer the run ends in, or a list marker it starts with.
+    /// The range is clipped to the text and widened to whole characters.
     pub fn with_copy_range(mut self, range: Range<usize>) -> Self {
-        self.copy_range = Some(range);
+        let start = self.text.floor_char_boundary(range.start);
+        let end = self.text.ceil_char_boundary(range.end);
+        self.copy_range = start..end;
         self
     }
 
@@ -472,8 +476,8 @@ impl TextSelectionRun {
         self.bounds
     }
 
-    /// Returns the part of the run's text that is copied, or `None` for all of it.
-    pub fn copy_range(&self) -> Option<Range<usize>> {
+    /// Returns the part of the run's text that is copied, all of it by default.
+    pub fn copy_range(&self) -> Range<usize> {
         self.copy_range.clone()
     }
 
@@ -481,14 +485,10 @@ impl TextSelectionRun {
     fn copied_text(&self, range: &Range<usize>) -> &str {
         debug_assert!(self.text.is_char_boundary(range.start));
         debug_assert!(self.text.is_char_boundary(range.end));
-        let Some(copied) = &self.copy_range else {
-            return &self.text[range.clone()];
-        };
-        debug_assert!(self.text.is_char_boundary(copied.start));
-        debug_assert!(self.text.is_char_boundary(copied.end));
-        self.text
-            .get(range.start.max(copied.start)..range.end.min(copied.end))
-            .unwrap_or_default()
+        let start = range.start.max(self.copy_range.start);
+        let end = range.end.min(self.copy_range.end);
+        // Nothing is copied where the two don't overlap.
+        &self.text[start..end.max(start)]
     }
 }
 
@@ -5430,6 +5430,16 @@ mod tests {
             assert_eq!(ranges, [Some(9..10), Some(0..1)]);
             assert_eq!(text, "");
         });
+    }
+
+    #[gpui::test]
+    fn a_copy_range_is_clipped_to_whole_characters_of_the_text(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["é one é"], cx).pop().unwrap();
+        let run = text_run(0, text, layout);
+
+        assert_eq!(run.copy_range(), 0..9);
+        assert_eq!(run.clone().with_copy_range(1..8).copy_range(), 0..9);
+        assert_eq!(run.with_copy_range(3..99).copy_range(), 3..9);
     }
 
     #[gpui::test]
