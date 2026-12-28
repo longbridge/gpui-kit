@@ -35,7 +35,7 @@ animation.
 
 ### Setup Application Root View
 
-Like Dialog, you need to set up your application's root view to render the dialog layer. See [Dialog documentation](./dialog.md#setup-application-root-view) for details.
+Like Dialog, you need to set up your application's root view to render the dialog layer. See [Dialog documentation](./dialog.md#where-dialogs-render) for details.
 
 ### Basic AlertDialog (Declarative API)
 

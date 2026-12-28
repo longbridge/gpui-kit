@@ -924,6 +924,59 @@ fn a_menu_bar_disables_what_nothing_handles(cx: &mut TestAppContext) {
     }
 }
 
+struct TitleBarMenuBar {
+    menu_bar: Entity<AppMenuBar>,
+    focus: FocusHandle,
+}
+
+impl Render for TitleBarMenuBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                div()
+                    .on_action(|_: &Save, _, _| {})
+                    .child(self.menu_bar.clone()),
+            )
+            .child(div().track_focus(&self.focus))
+    }
+}
+
+#[gpui_kit::test]
+fn a_menu_bar_item_is_the_same_after_moving_from_another_menu(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let menus = ["File", "Edit"].map(|name| {
+            let item = MenuItem::action("Title bar only", Save);
+            Menu::new(name).items([item]).owned()
+        });
+        GlobalState::global_mut(cx).set_app_menus(menus.into());
+    });
+    let (handle, _) = common::open_window(cx, Some(size(px(640.), px(480.))), |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            TitleBarMenuBar {
+                menu_bar: AppMenuBar::new(cx),
+                focus,
+            }
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within(0usize).click("menu", cx);
+        window.render_frame(cx);
+        let item = window.within("popup-menu").find_by_label("Title bar only");
+        assert_eq!(item.disabled(), Some(true), "opened directly");
+
+        window.press("right", cx);
+        window.render_frame(cx);
+        let item = window.within("popup-menu").find_by_label("Title bar only");
+        assert_eq!(item.disabled(), Some(true), "after moving to the next menu");
+    })
+    .unwrap();
+}
+
 struct ContextMenuInputs {
     source: Entity<TextareaState>,
     other: Entity<InputState>,
