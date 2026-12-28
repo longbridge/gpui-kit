@@ -100,6 +100,17 @@ Carousel 根节点可通过 Tab 获得焦点，因此省略可选控制按钮时
 let state = cx.new(|_| CarouselState::new(5).with_looping(true));
 ```
 
+## 滑动动效
+
+轨道默认使用主题的 `spring_move` 滑动，其他控件也会使用这个弹簧。只想调整某一个 Carousel 时，在内容上设置 `spring`：
+
+```rust
+use std::time::Duration;
+use gpui_kit::base::Spring;
+
+CarouselContent::new(&state).spring(Spring::new(Duration::from_millis(575)))
+```
+
 ## 受控选中项
 
 应用可以控制 `CarouselState`。使用 `with_selected_index` 设置初始选中项，使用 `set_selected_index` 进行程序化切换。

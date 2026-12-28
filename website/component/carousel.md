@@ -100,6 +100,17 @@ Enable looping to wrap navigation from the last item to the first:
 let state = cx.new(|_| CarouselState::new(5).with_looping(true));
 ```
 
+## Slide motion
+
+The track slides with the theme's `spring_move`, which other controls also use. Set `spring` on the content to change one carousel only:
+
+```rust
+use std::time::Duration;
+use gpui_kit::base::Spring;
+
+CarouselContent::new(&state).spring(Spring::new(Duration::from_millis(575)))
+```
+
 ## Controlled selection
 
 `CarouselState` can be controlled by application state. Use `with_selected_index` for the initial selection and `set_selected_index` for programmatic changes.

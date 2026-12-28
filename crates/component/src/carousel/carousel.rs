@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::{A11yDisabledExt as _, spring};
+use gpui_base::{A11yDisabledExt as _, Spring, spring};
 use rust_i18n::t;
 
 use super::{CONTEXT, scroll_mask::CarouselScrollMask, state::CarouselState};
@@ -281,6 +281,7 @@ pub struct CarouselContent {
     state: Entity<CarouselState>,
     style: StyleRefinement,
     track_style: StyleRefinement,
+    spring: Option<Spring>,
     children: Vec<AnyElement>,
 }
 
@@ -291,6 +292,7 @@ impl CarouselContent {
             state: state.clone(),
             style: StyleRefinement::default(),
             track_style: StyleRefinement::default(),
+            spring: None,
             children: Vec::new(),
         }
     }
@@ -301,6 +303,15 @@ impl CarouselContent {
     /// The [`Styled`] implementation applies to the clipped viewport itself.
     pub fn track_style(mut self, style: StyleRefinement) -> Self {
         self.track_style = style;
+        self
+    }
+
+    /// Sets the spring that slides the track to the selected item.
+    ///
+    /// Defaults to the theme's `spring_move`. The track moves in pixels, so the
+    /// carousel applies its own settling tolerance to either spring.
+    pub fn spring(mut self, spring: Spring) -> Self {
+        self.spring = Some(spring);
         self
     }
 }
@@ -416,14 +427,22 @@ impl RenderOnce for CarouselContent {
                 .unwrap_or(current)
         };
         let target = if interacting { current } else { target };
-        let snap_spring = cx.theme().motion_tokens().spring_move.with_epsilon(0.5);
+        let snap_spring = self
+            .spring
+            .unwrap_or_else(|| cx.theme().motion_tokens().spring_move)
+            .with_epsilon(0.5);
+        let snap_spring = if interacting {
+            snap_spring.with_travel(false)
+        } else {
+            snap_spring
+        };
         let animated = spring(
             (
                 ("carousel-content", entity_id),
                 SharedString::from(format!("offset-{motion_revision}-{geometry_revision}")),
             ),
             target.as_f32(),
-            snap_spring.with_travel(!interacting),
+            snap_spring,
             window,
             cx,
         );
@@ -1043,7 +1062,7 @@ fn snap_offset(handle: &gpui::ScrollHandle, axis: Axis, index: usize) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use super::*;
     use gpui::{AppContext as _, Context, Render, VisualTestContext, point};
@@ -1170,6 +1189,82 @@ mod tests {
     #[gpui::test]
     fn vertical_carousel_dispatches_contextual_navigation_keys(cx: &mut gpui::TestAppContext) {
         assert_contextual_navigation_keys(cx, Axis::Vertical);
+    }
+
+    struct SpringHarness {
+        state: Entity<CarouselState>,
+        spring: Option<Spring>,
+    }
+
+    impl Render for SpringHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Carousel::new("carousel", &self.state)
+                .w(px(100.))
+                .h(px(100.))
+                .child(
+                    CarouselContent::new(&self.state)
+                        .when_some(self.spring, |this, spring| this.spring(spring))
+                        .h(px(100.))
+                        .children((0..3).map(|index| {
+                            CarouselItem::new(("carousel-item", index), index, &self.state)
+                                .child(index.to_string())
+                        })),
+                )
+        }
+    }
+
+    /// Selects the second item and returns the track offset right away, 100 ms
+    /// into the slide, and long after it.
+    fn slide_offsets(cx: &mut gpui::TestAppContext, spring: Option<Spring>) -> [Pixels; 3] {
+        let state = cx.update(|cx| cx.new(|_| CarouselState::new(3)));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| SpringHarness { state, spring }
+        });
+        // The first draw measures the items and the second one snaps to them.
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        state.update(cx, |state, cx| state.set_selected_index(1, cx));
+        [0, 100, 5000].map(|elapsed| {
+            cx.executor().advance_clock(Duration::from_millis(elapsed));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            state.read_with(cx, |state, _| state.scroll_handle().offset().x)
+        })
+    }
+
+    #[gpui::test]
+    fn content_spring_replaces_the_theme_spring(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let theme_spring = cx.update(|cx| cx.theme().motion_tokens().spring_move);
+        let slow = Spring::new(Duration::from_millis(1200));
+
+        let by_default = slide_offsets(cx, None);
+        assert_eq!(by_default, slide_offsets(cx, Some(theme_spring)));
+
+        let [start, slow_midway, end] = slide_offsets(cx, Some(slow));
+        assert_eq!([start, end], [by_default[0], by_default[2]]);
+        assert!(
+            end < by_default[1] && by_default[1] < slow_midway && slow_midway < start,
+            "default {by_default:?}, slow {slow_midway:?}"
+        );
+
+        // The tolerance stays the carousel's own, so a coarse one cannot cut the
+        // slide short.
+        assert_eq!(
+            slide_offsets(cx, Some(slow.with_epsilon(1000.))),
+            [start, slow_midway, end]
+        );
+
+        // A spring that does not travel jumps to the item.
+        assert_eq!(slide_offsets(cx, Some(slow.with_travel(false))), [end; 3]);
     }
 
     struct PropagationHarness {
