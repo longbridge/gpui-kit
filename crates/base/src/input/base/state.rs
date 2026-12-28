@@ -6531,6 +6531,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             .projected_editor_style
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
+        // A single-line editor inside a select root is that root's control:
+        // it takes the combo box role, expanded state and activation. An
+        // editor with a list of its own already is a combo box and keeps it.
+        let trigger = crate::select::editable_trigger()
+            .filter(|trigger| {
+                !trigger.disabled()
+                    && self.is_editable()
+                    && self.accessibility.as_ref().is_some_and(|accessibility| {
+                        accessibility.expanded.is_none()
+                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
+                    })
+            })
+            .filter(|trigger| trigger.claim());
+        // Without a role there is no node to hold the text.
+        let has_node = trigger.is_some()
+            || self
+                .accessibility
+                .as_ref()
+                .is_some_and(|accessibility| accessibility.role.is_some());
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6550,20 +6569,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
-        let (exposed_text, text_runs) = self.accessibility_text(window);
-        // A single-line editor inside a select root is that root's control:
-        // it takes the combo box role, expanded state and activation. An
-        // editor with a list of its own already is a combo box and keeps it.
-        let trigger = crate::select::editable_trigger()
-            .filter(|trigger| {
-                !trigger.disabled()
-                    && self.is_editable()
-                    && self.accessibility.as_ref().is_some_and(|accessibility| {
-                        accessibility.expanded.is_none()
-                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
-                    })
-            })
-            .filter(|trigger| trigger.claim());
+        let (exposed_text, text_runs) = if has_node {
+            self.accessibility_text(window)
+        } else {
+            // Drop the runs and folded ranges an earlier role left.
+            self.a11y_text_cache = None;
+            self.a11y_folds = None;
+            (None, None)
+        };
         let has_label = self
             .accessibility
             .as_ref()
@@ -6627,7 +6640,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             });
                         }
                     })
-                    .when(self.allows_accessibility_set_value(), |this| {
+                    .when(has_node && self.allows_accessibility_set_value(), |this| {
                         this.on_a11y_action(gpui::AccessibleAction::SetValue, {
                             let entity = entity.clone();
                             move |data, window, cx| {

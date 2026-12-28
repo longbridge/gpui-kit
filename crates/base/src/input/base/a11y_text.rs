@@ -1173,6 +1173,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn folded_text_follows_the_editor_role(cx: &mut TestAppContext) {
+        use crate::input::{EditorState, FoldRange};
+
+        cx.update(crate::init);
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            EditorState::new(window, cx)
+                .folding(true)
+                .default_value("first\nhidden\nlast")
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
+                state.fold_all(cx);
+            });
+            let role = Some(gpui::Role::MultilineTextInput);
+            for role in [role, None, role] {
+                editor.update(cx, |state, cx| {
+                    state.set_accessibility(InputAccessibility::new(role));
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert_eq!(tree.contains("SetTextSelection"), role.is_some(), "{tree}");
+                assert!(!tree.contains("SetValue"), "{tree}");
+                let state = editor.read(cx);
+                assert_eq!(state.a11y_folds.is_some(), role.is_some());
+                let text = state.a11y_text_cache.as_ref().map(|c| c.text.as_str());
+                assert_eq!(text, role.map(|_| "first\nlast"));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn overlapping_folds_have_one_visible_header(cx: &mut TestAppContext) {
         use crate::input::{EditorState, FoldRange};
 
