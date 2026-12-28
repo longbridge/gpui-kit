@@ -79,8 +79,21 @@ fn tab_shifts<'a>(
 /// the tab no width. So a start within `TAB_STOP_SNAP` of the next stop counts as on it. The
 /// wrapper measures with the same rule, so both agree on where a tab ends.
 pub(crate) fn next_tab_stop(x: f64, stop: f64) -> f64 {
-    let snap = (x * TAB_STOP_SNAP_RATIO).clamp(TAB_STOP_SNAP_MIN, TAB_STOP_SNAP_MAX);
-    stop * (((x + snap) / stop).floor() + 1.)
+    stop * ((snapped(x) / stop).floor() + 1.)
+}
+
+/// [`next_tab_stop`], or `None` when a start up to `error` away from `x` could end on another stop.
+pub(crate) fn certain_tab_stop(x: f64, error: f64, stop: f64) -> Option<f64> {
+    let start = snapped(x);
+    let end = stop * ((start / stop).floor() + 1.);
+    // The snap distance changes with the start, but by much less.
+    let error = error * (1. + TAB_STOP_SNAP_RATIO);
+    (start - error >= end - stop && start + error < end).then_some(end)
+}
+
+/// `x` moved right by the distance at which a start still counts as on the next stop.
+fn snapped(x: f64) -> f64 {
+    x + (x * TAB_STOP_SNAP_RATIO).clamp(TAB_STOP_SNAP_MIN, TAB_STOP_SNAP_MAX)
 }
 
 /// Share of a tab's start position that it may fall short of a stop and still count as on it.
@@ -220,6 +233,25 @@ mod tests {
                     (after_tab - expected).abs() < 0.05,
                     "advance {advance}, {columns} columns: {after_tab} is not {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_certain_tab_stop_is_the_same_for_every_start_within_the_error() {
+        for stop in [28., 33.6, 33.72] {
+            for error in [0., 0.0005, 0.02, 0.3] {
+                for step in 0..40_000 {
+                    let x = f64::from(step) * 0.173;
+                    let ends = [x - error, x, x + error].map(|x| next_tab_stop(x, stop));
+                    let same = ends.iter().all(|&end| end == ends[0]);
+                    let certain = certain_tab_stop(x, error, stop);
+                    assert!(certain.is_none() || same, "{x} px, {error} px off");
+                    // Not `None` without a reason, up to the change of the snap distance.
+                    let wider = [x - error * 1.001, x + error * 1.001];
+                    let moves = wider.map(|x| next_tab_stop(x, stop)) != [ends[1]; 2];
+                    assert!(certain == Some(ends[1]) || moves, "{x} px, {error} px off");
+                }
             }
         }
     }
