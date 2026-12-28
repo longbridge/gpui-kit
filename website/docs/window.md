@@ -189,7 +189,7 @@ fn open_fixed_window(cx: &mut App) {
 }
 ```
 
-This leaves maximized and tiled windows alone. The compositor may still choose server-side decorations, which take no space inside the window. The view then keeps the extra 42px: GPUI does not report tiling in that case, so resizing could leave a tiled window smaller than its tile. For the same reason, do not add the 42px when you ask for `WindowDecorations::Server`.
+This leaves maximized and tiled windows alone. The compositor may still choose server-side decorations, which take no space inside the window. The view then keeps the extra 42px: GPUI does not report tiling in that case, so resizing could leave a tiled window smaller than its tile. If the exact size matters more there than the first draw elsewhere, set `FRAME` to zero: the view is then corrected after the first draws. Also do that when you ask for `WindowDecorations::Server`.
 
 `window.scale_factor()` converts logical pixels to physical display pixels: a factor of `2.0` means one logical pixel covers two device pixels along each axis. It may change when the window moves between displays. Do not multiply GPUI layout sizes by it; use it at a boundary that actually needs device pixels, such as a native platform integration. `visual_viewport_bounds()` can shrink or move when a mobile keyboard appears, while `viewport_size()` remains the layout area.
 
