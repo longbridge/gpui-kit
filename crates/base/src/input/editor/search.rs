@@ -326,12 +326,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), &replacement, window, cx);
-        // The replacement can match the query itself, as `Foo` for `foo`
-        // does, and is not to be replaced again.
+        // The inserted text can itself match the query. Resume at the caret
+        // the edit left behind: a single-line input drops newlines and tabs.
+        let inserted_end = self.cursor();
         self.sync_search_matcher();
-        self.search_session
-            .matcher
-            .move_to_match_from(range.start + replacement.len());
+        self.search_session.matcher.move_to_match_from(inserted_end);
         true
     }
 
