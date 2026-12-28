@@ -1058,6 +1058,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.last_selected_range = None;
         }
         self.masked = masked;
+        if masked {
+            self.a11y_text_cache = None;
+        }
         cx.notify();
     }
 

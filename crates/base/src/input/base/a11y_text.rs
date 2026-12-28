@@ -99,7 +99,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Select what an assistive client asks for, in positions of the runs it was `given`.
-    /// They are made again here, so that the listener does not have to keep them.
+    /// Reuse the lines of a full multi-line field. Only excerpts and single lines need
+    /// to be captured again.
     pub(super) fn handle_accessibility_set_text_selection(
         &mut self,
         data: Option<&accesskit::ActionData>,
@@ -115,12 +116,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.document_revision != given.revision || self.masked || self.is_composing() {
             return;
         }
-        // The caret may have moved since, so these are not always the runs of its excerpt.
-        let Some(runs) = capture_range(&self.text, given.start..given.end, None, 1.) else {
-            return;
+        let cache = self
+            .a11y_text_cache
+            .as_ref()
+            .filter(|cache| given.start == 0 && given.end == cache.text.len());
+        // The caret may have moved since, so use the exact excerpt the client saw.
+        let runs = if cache.is_none() {
+            capture_range(&self.text, given.start..given.end, None, 1.)
+        } else {
+            None
         };
         let offset_of = |position| {
-            let offset = runs.byte_offset(given.first_node, position)?;
+            if let Some(cache) = cache {
+                return cache.byte_offset(given.first_node, position);
+            }
+            let offset = runs.as_ref()?.byte_offset(given.first_node, position)?;
             // An excerpt can start or end inside a character.
             let previous = previous_grapheme_boundary(&self.text, offset);
             if next_grapheme_boundary(&self.text, previous) == offset {
@@ -129,7 +139,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 Some(previous)
             }
         };
-        let (Some(anchor), Some(focus)) = (offset_of(selection.anchor), offset_of(selection.focus))
+        let (Some(anchor), Some(focus)) = map_ends((selection.anchor, selection.focus), offset_of)
         else {
             return;
         };
@@ -315,6 +325,27 @@ impl A11yTextCache {
         Some(A11yTextRuns::from_lines(lines, text, selection, scale))
     }
 
+    fn byte_offset(
+        &self,
+        first_node: accesskit::NodeId,
+        position: accesskit::TextPosition,
+    ) -> Option<usize> {
+        let mut index = usize::try_from(position.node.0.wrapping_sub(first_node.0)).ok()?;
+        let mut offset = 0;
+        for line in &self.lines {
+            if index < line.runs.len() {
+                return Some(offset + run_offset(&line.runs, index, position.character_index)?);
+            }
+            index -= line.runs.len();
+            offset += line.bytes;
+        }
+        // from_lines adds an empty run for the caret after a final line break.
+        (index == 0
+            && position.character_index == 0
+            && (self.text.is_empty() || self.text.ends_with(['\n', '\r'])))
+        .then_some(offset)
+    }
+
     fn update(self, text: &str, scale: f32) -> Option<Vec<Line>> {
         let old = self.text.as_bytes();
         let new = text.as_bytes();
@@ -376,7 +407,10 @@ impl A11yTextRuns {
         selection: Option<(usize, usize)>,
         scale: f32,
     ) -> Self {
-        let mut runs: Vec<_> = lines.iter().flat_map(|line| &line.runs).cloned().collect();
+        let mut runs = Vec::with_capacity(lines.len() + 1);
+        for line in lines {
+            runs.extend_from_slice(&line.runs);
+        }
         if runs.last().is_none_or(|run| run.ends_line()) {
             // An empty field, or a text ending in a line break, still has a caret after its
             // last character, and a caret needs a run to sit in.
@@ -385,7 +419,7 @@ impl A11yTextRuns {
         Self {
             runs,
             selection: selection.map(|(anchor, focus)| {
-                map_ends((anchor, focus), |end| character_index(lines, text, end))
+                map_ends((anchor, focus), |end| character_index(lines, end))
             }),
             bytes: 0..text.len(),
         }
@@ -400,14 +434,7 @@ impl A11yTextRuns {
     ) -> Option<usize> {
         let index = position.node.0.wrapping_sub(first_node.0);
         let index = usize::try_from(index).ok()?;
-        let characters = self
-            .runs
-            .get(index)?
-            .character_lengths
-            .get(..position.character_index)?;
-        let before: usize = self.runs[..index].iter().map(|run| run.text.len()).sum();
-        let within: usize = characters.iter().map(|&length| usize::from(length)).sum();
-        Some(self.bytes.start + before + within)
+        Some(self.bytes.start + run_offset(&self.runs, index, position.character_index)?)
     }
 
     /// The whole text, as the runs hold it.
@@ -479,14 +506,16 @@ fn run_node(first_node: accesskit::NodeId, index: usize) -> accesskit::NodeId {
 
 impl Run {
     fn new(chunk: &[Grapheme<'_>], has_geometry: bool, scale: f32) -> Self {
-        let text: String = chunk.iter().map(|g| g.text).collect();
-        let character_lengths = chunk.iter().map(|g| g.text.len() as u8).collect();
-        let word_starts = chunk
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.is_word_start)
-            .map(|(index, _)| index as u8)
-            .collect();
+        let mut text = String::with_capacity(chunk.len());
+        let mut character_lengths = Vec::with_capacity(chunk.len());
+        let mut word_starts = Vec::new();
+        for (index, grapheme) in chunk.iter().enumerate() {
+            text.push_str(grapheme.text);
+            character_lengths.push(grapheme.text.len() as u8);
+            if grapheme.is_word_start {
+                word_starts.push(index as u8);
+            }
+        }
         let bounds = || chunk.iter().filter_map(|g| g.bounds);
         let run_bounds = has_geometry
             .then(|| bounds().reduce(|all, bounds| all.union(&bounds)))
@@ -521,31 +550,37 @@ impl Run {
     }
 }
 
+fn run_offset(runs: &[Rc<Run>], index: usize, character: usize) -> Option<usize> {
+    let lengths = runs.get(index)?.character_lengths.get(..character)?;
+    let before: usize = runs[..index].iter().map(|run| run.text.len()).sum();
+    let within: usize = lengths.iter().map(|&length| usize::from(length)).sum();
+    Some(before + within)
+}
+
 fn is_line_break(grapheme: &str) -> bool {
     matches!(grapheme, "\n" | "\r\n" | "\r")
 }
 
 /// The grapheme index at byte `offset`, counting a grapheme the offset falls inside as before it.
 /// Whole lines up to the offset are counted from their lengths, not split again.
-fn character_index(lines: &[Line], text: &str, offset: usize) -> usize {
+fn character_index(lines: &[Line], offset: usize) -> usize {
     let mut bytes = 0;
     let mut characters = 0;
     for line in lines {
         if bytes + line.bytes > offset {
+            for &length in line.runs.iter().flat_map(|run| &run.character_lengths) {
+                if bytes >= offset {
+                    return characters;
+                }
+                bytes += usize::from(length);
+                characters += 1;
+            }
             break;
         }
         bytes += line.bytes;
         characters += line.characters;
     }
-    if bytes == offset {
-        return characters;
-    }
-    let rest = &text[bytes..];
     characters
-        + rest
-            .grapheme_indices(true)
-            .take_while(|(start, _)| bytes + *start < offset)
-            .count()
 }
 
 /// The position of the `index`-th character of the whole text, in its run. An index at the
@@ -573,7 +608,7 @@ fn position(
 }
 
 /// Both ends of a selection through `map`, once where they are the same.
-fn map_ends<T: Copy>((anchor, focus): (usize, usize), map: impl Fn(usize) -> T) -> (T, T) {
+fn map_ends<I: Copy + PartialEq, T: Copy>((anchor, focus): (I, I), map: impl Fn(I) -> T) -> (T, T) {
     let mapped = map(anchor);
     (mapped, if focus == anchor { mapped } else { map(focus) })
 }
@@ -842,10 +877,13 @@ mod tests {
     fn a_position_maps_back_to_its_byte_offset() {
         let long = "é".repeat(RUN_CHARACTERS + 3);
         let text = format!("a👨‍👩‍👧b\nمَرحبا\r\n{long}\n");
-        let runs = capture(&text, (0, 0));
+        let mut cache = None;
+        let runs = A11yTextCache::runs(&mut cache, &text, None, 1.).unwrap();
+        let cache = cache.unwrap();
         let starts = text.grapheme_indices(true).map(|(start, _)| start);
         for (index, offset) in starts.chain([text.len()]).enumerate() {
             let position = position(&runs, FIRST_NODE, index);
+            assert_eq!(cache.byte_offset(FIRST_NODE, position), Some(offset));
             assert_eq!(
                 runs.byte_offset(FIRST_NODE, position),
                 Some(offset),
@@ -859,6 +897,19 @@ mod tests {
         );
         assert_eq!(runs.byte_offset(FIRST_NODE, at_character(0, 5)), None);
         assert_eq!(runs.byte_offset(FIRST_NODE, at_character(99, 0)), None);
+        assert_eq!(cache.byte_offset(FIRST_NODE, at_character(4, 1)), None);
+        assert_eq!(cache.byte_offset(FIRST_NODE, at_character(5, 0)), None);
+        assert_eq!(
+            cache.byte_offset(FIRST_NODE, at_character(2, RUN_CHARACTERS)),
+            cache.byte_offset(FIRST_NODE, at_character(3, 0))
+        );
+        for text in ["", "ab"] {
+            let mut cache = None;
+            A11yTextCache::runs(&mut cache, text, None, 1.).unwrap();
+            let cache = cache.unwrap();
+            assert_eq!(cache.byte_offset(FIRST_NODE, at_character(0, 0)), Some(0));
+            assert_eq!(cache.byte_offset(FIRST_NODE, at_character(1, 0)), None);
+        }
     }
 
     #[gpui::test]
