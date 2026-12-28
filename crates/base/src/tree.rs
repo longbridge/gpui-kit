@@ -3,10 +3,11 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, MouseButton,
-    ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers,
+    MouseButton, ParentElement, Render, RenderOnce, SharedString, StyleRefinement, Styled,
+    UniformList, UniformListScrollHandle, View, ViewElement, Window, div,
+    prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
@@ -259,7 +260,6 @@ pub struct TreeState {
     selection: SelectionModel,
     selection_events: Entity<SelectionEvents>,
     right_clicked_ix: Option<usize>,
-    render_item: Rc<RenderItem>,
     list_style: StyleRefinement,
 }
 
@@ -281,7 +281,6 @@ impl TreeState {
             selection: SelectionModel::new().keyed(true),
             selection_events: cx.new(|_| SelectionEvents::new()),
             right_clicked_ix: None,
-            render_item: Rc::new(|_, _, _, _, _| div().into_any_element()),
             list_style: StyleRefinement::default(),
         }
     }
@@ -822,11 +821,8 @@ impl TreeState {
         self.toggle_expand(ix, cx);
         cx.notify();
     }
-}
 
-impl Render for TreeState {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let render_item = self.render_item.clone();
+    fn render_entries(&self, render_item: Rc<RenderItem>, cx: &mut Context<Self>) -> UniformList {
         uniform_list("entries", self.entries.len(), {
             cx.processor(move |state, visible_range: Range<usize>, window, cx| {
                 visible_range
@@ -874,6 +870,34 @@ impl Render for TreeState {
         })
         .track_scroll(&self.scroll_handle)
         .refine_style(&self.list_style)
+    }
+}
+
+impl Render for TreeState {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_entries(Rc::new(|_, _, _, _, _| div().into_any_element()), cx)
+    }
+}
+
+/// The entries of a [`Tree`], a view of its state. It holds the closure from
+/// [`Tree::item`] so that the state does not: the closure often captures the
+/// view that owns the state.
+struct TreeEntries {
+    state: Entity<TreeState>,
+    render_item: Rc<RenderItem>,
+}
+
+impl View for TreeEntries {
+    fn entity_id(&self) -> Option<EntityId> {
+        Some(self.state.entity_id())
+    }
+
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.state.update(cx, |state, cx| {
+            state
+                .render_entries(self.render_item, cx)
+                .into_any_element()
+        })
     }
 }
 
@@ -936,10 +960,8 @@ impl RenderOnce for Tree {
                 state.is_multiple(),
             )
         };
-        self.state.update(cx, |state, _| {
-            state.render_item = self.render_item;
-            state.list_style = self.list_style;
-        });
+        self.state
+            .update(cx, |state, _| state.list_style = self.list_style);
 
         div()
             .id(self.id)
@@ -966,7 +988,10 @@ impl RenderOnce for Tree {
                     .on_action(window.listener_for(&self.state, TreeState::on_action_extend_down))
                     .on_action(window.listener_for(&self.state, TreeState::on_action_select_all))
             })
-            .child(self.state)
+            .child(ViewElement::new(TreeEntries {
+                state: self.state,
+                render_item: self.render_item,
+            }))
             .refine_style(&self.style)
     }
 }
