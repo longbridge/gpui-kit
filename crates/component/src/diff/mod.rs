@@ -687,6 +687,7 @@ fn render_diff(
         state.set_content_width(width);
     }
     state.sync_annotations(&props.annotations.items);
+    state.lower_revealed_top(props.sticky_header && props.header_visible);
     let viewport_width = state.viewport().width;
     let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
         let original = viewport_width * props.split_ratio;
@@ -763,11 +764,9 @@ fn render_diff(
         .map(|file| {
             let next_header = state.header_rows().get(file + 1).copied();
             let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
-            // Pinned, nothing sits right above the bar: it keeps its top line.
-            let placement = HeaderPlacement {
-                after_collapsed: false,
-                ..HeaderPlacement::resolve(state, &code.files, file)
-            };
+            // The same placement as the header row: the pinned copy keeps its
+            // borders and so its height, and the title does not move as it pins.
+            let placement = HeaderPlacement::resolve(state, &code.files, file);
             // The bar must be opaque over the rows it covers, with whatever
             // background the application gave the Diff itself.
             let background = props
@@ -917,7 +916,7 @@ fn render_diff(
             if !body_focused(this, window, cx) {
                 return;
             }
-            this.list().scroll_to(ListOffset::default());
+            this.scroll_to(ListOffset::default());
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &Last, window, cx| {
@@ -959,7 +958,6 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    let sticky = props.sticky_header && props.header_visible;
                     move |bounds, _, cx| {
                         state.update(cx, |state, cx| {
                             // Runs after the list's prepaint, which drops
@@ -973,7 +971,8 @@ fn render_diff(
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            if state.record_paint(bounds.size, painted, sticky) || rehinted {
+                            let settled = state.settle_lowered_top();
+                            if state.record_paint(bounds.size, painted) || rehinted || settled {
                                 cx.notify();
                             }
                         });

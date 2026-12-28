@@ -339,6 +339,7 @@ From `InputState.new(options?)`, where `options` is `{ placeholder?: string, val
 | -------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `value(): string`                      | The current text                                                                          |
 | `set_value(next: string): void`        | Replaces it                                                                               |
+| `focus(): void`                        | Moves the keyboard into it                                                                |
 | `on(event, handler): boolean`          | `event` is `"change"`, `"submit"`, `"focus"` or `"blur"`; the handler takes `(event, cx)` |
 | `set_step(step: number \| null): void` | The `NumberInput` step, or `null` for none                                                |
 | `set_min(min: number \| null): void`   | The numeric floor, or `null`                                                              |
@@ -354,6 +355,7 @@ From `TextareaState.new(options?)`, where `options` is `{ placeholder?: string, 
 | --------------------------------------------------------- | -------------------------------------------------------------------- |
 | `value(): string`                                         | The current text                                                     |
 | `set_value(next: string): void`                           | Replaces it                                                          |
+| `focus(): void`                                           | Moves the keyboard into it                                           |
 | `on(event, handler): boolean`                             | `"change"`, `"submit"`, `"focus"` or `"blur"`, handler `(event, cx)` |
 | `set_rows(rows: number): void`                            | The visible row count                                                |
 | `set_auto_grow(min_rows: number, max_rows: number): void` | Grows with its content between the two                               |
@@ -678,7 +680,7 @@ Wired is not the same as reachable. A key travels the focus path, so a component
 | `row_count(count)`             | A `Table`'s total rows, including unrendered ones                                         |
 | `column_count(count)`          | A `Table`'s total columns                                                                 |
 | `aria_level(level)`            | An `AccordionHeader`'s announced heading level, default 3; it announces, it sizes nothing |
-| `axis(value)`                  | A `RadioGroup`'s or `ToggleGroup`'s orientation; semantic only, it lays out nothing       |
+| `axis(value)`                  | A `RadioGroup`'s or `ToggleGroup`'s orientation, and which arrow keys move focus in a `ToggleGroup`; it lays out nothing |
 | `tooltip(text)`                | A pointer-only hover label, and no substitute for `accessibility_label`                   |
 
 ### Focus and keyboard

@@ -4,7 +4,9 @@ mod candlestick_chart;
 mod line_chart;
 mod pie_chart;
 mod radar_chart;
+mod radial_bar_chart;
 mod sankey_chart;
+mod scatter_chart;
 
 pub use area_chart::AreaChart;
 pub use bar_chart::BarChart;
@@ -12,7 +14,9 @@ pub use candlestick_chart::CandlestickChart;
 pub use line_chart::LineChart;
 pub use pie_chart::PieChart;
 pub use radar_chart::{RadarChart, RadarLabel};
+pub use radial_bar_chart::RadialBarChart;
 pub use sankey_chart::{SankeyChart, SankeyLabel};
+pub use scatter_chart::ScatterChart;
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},

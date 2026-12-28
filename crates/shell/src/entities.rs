@@ -972,10 +972,9 @@ impl EntityStore {
         }
     }
 
-    /// How many handles are live, for tests that assert the store does not grow
-    /// without bound. Nothing in the runtime asks: the capacity is enforced
-    /// inside [`Self::push`], which is the only way a record gets in.
-    #[cfg(test)]
+    /// How many handles are live. The capacity is enforced inside
+    /// [`Self::push`], which is the only way a record gets in; the runtime asks
+    /// here only to refuse a queued view early.
     pub fn len(&self) -> usize {
         self.records.len()
     }

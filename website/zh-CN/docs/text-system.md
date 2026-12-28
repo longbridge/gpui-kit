@@ -181,7 +181,7 @@ h_flex()
 
 ## 塑形单行文本
 
-`TextRun::len` 以 **UTF-8 字节**计数，所有 run 合起来应覆盖要绘制的文本；对 `shape_text` 也包括换行符字节。只在合法 UTF-8 边界拆分 run。每个 run 指定其字节范围内的字体、颜色、背景、下划线和删除线。文本参数是 [SharedString](./shared-string)。下面的例子沿用 [Plot label](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/plot/label.rs) 的做法：
+`TextRun::len` 以 **UTF-8 字节**计数，所有 run 合起来应覆盖要绘制的文本；对 `shape_text` 也包括换行符字节。只在合法 UTF-8 边界拆分 run。每个 run 指定其字节范围内的字体、颜色、背景、下划线和删除线。文本参数是 [SharedString](./shared-string)。下面的例子沿用 [Plot label](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/plot/label.rs) 的做法：
 
 ```rust
 use gpui_kit::*;
@@ -203,7 +203,7 @@ fn shape_label(text: SharedString, color: Hsla, window: &mut Window) -> ShapedLi
 let width = shape_label("Recent activity".into(), color, window).width();
 ```
 
-这个 helper 可以复制到已有 GPUI view 或元素中使用，其中 `window` 和 `color` 已由外层提供；它不是独立的 `main`。上面的 [canvas 练习](#自己绘制已塑形的文字)给出了完整的塑形到绘制应用。生产实现可参考 [`crates/component/src/plot/label.rs`](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/plot/label.rs)：`measure_text_width` 使用同一塑形方式，`PlotLabel::paint` 调用 `ShapedLine::paint(origin, line_height, align, align_width, window, cx)`。
+这个 helper 可以复制到已有 GPUI view 或元素中使用，其中 `window` 和 `color` 已由外层提供；它不是独立的 `main`。上面的 [canvas 练习](#自己绘制已塑形的文字)给出了完整的塑形到绘制应用。生产实现可参考 [`crates/base/src/plot/label.rs`](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/plot/label.rs)：`measure_text_width` 使用同一塑形方式，`PlotLabel::paint` 调用 `ShapedLine::paint(origin, line_height, align, align_width, window, cx)`。
 
 `shape_line(text, font_size, runs, force_width)` 返回 `ShapedLine`：`width()` 是塑形后的 advance，结果还包含原文、带位置的字形、字体 ID、ascent、descent 和装饰 run。除非自定义布局有意指定宽度，否则 `force_width` 传 `None`。`shape_line` 只处理**一行**，不要传入包含 `\n` 的文本。只需要几何信息时，`layout_line(&str, size, runs, force_width)` 返回 `Arc<LineLayout>`；如果还要绘制，直接选用 `shape_line`。
 

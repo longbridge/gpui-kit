@@ -163,6 +163,7 @@ render(cx) {
 | `InputState.new({ placeholder, value })` | 创建状态，两个选项都可省略 |
 | `state.value()` | 当前文本 |
 | `state.set_value(text)` | 替换文本 |
+| `state.focus()` | 把键盘移进输入框，在 `init` 或事件回调里调用 |
 | `state.on(event, handler)` | 订阅，见下 |
 | `state.release()` | 释放句柄 |
 | `Input.new(state)` | 渲染它的元素 |
