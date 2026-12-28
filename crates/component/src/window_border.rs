@@ -105,7 +105,8 @@ fn client_frame_insets(shadow_size: Pixels, tiling: &Tiling) -> Edges<Pixels> {
     insets
 }
 
-/// Get the window paddings.
+/// The width of the window's shadow on each side: zero with server-side
+/// decorations and on a tiled side. The frame's 1px border is not included.
 pub fn window_paddings(window: &Window) -> Edges<Pixels> {
     let shadow_size = window.client_inset().unwrap_or(SHADOW_SIZE);
     match window.window_decorations() {

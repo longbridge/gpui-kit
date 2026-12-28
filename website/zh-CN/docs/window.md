@@ -146,6 +146,8 @@ fn main() {
 
 `window.bounds()` 返回系统窗口在**全局**坐标空间的矩形，可能横跨多个显示器。`window.viewport_size()` 返回可绘制内容区域在窗口局部坐标中的尺寸，单位是逻辑 `Pixels`。让局部 overlay 保持在内容区域内时，应使用 viewport 尺寸；保存窗口位置时，应使用包含可恢复窗口状态的 `window.window_bounds()`。在支持的平台上，`window.inner_window_bounds()` 会排除系统 inset。
 
+在 Linux 上，使用客户端装饰的窗口会把阴影（20px）和边框（1px）算在 `bounds()` 和 `viewport_size()` 之内。800×600 的窗口留给 View 的空间是 758×558；窗口最大化或平铺时会更大，因为平铺的一侧没有阴影和边框。`window.window_bounds()` 同样包含它们，所以保存下来的尺寸与打开窗口时传入的尺寸含义一致。固定大小的窗口需要精确的内容尺寸时，不要加固定的数值：合成器可能选择服务端装饰，那时它们不占用窗口内的空间。应使用 [`on_prepaint`](./paint) 测量 `size_full` 的根 View；窗口没有最大化或平铺时，把 viewport 尺寸加上 View 缺少的部分（需要的尺寸 − 测得的尺寸）传给 `window.resize`。
+
 `window.scale_factor()` 把逻辑像素换算为物理显示像素：系数 `2.0` 表示每个轴向上一个逻辑像素占两个设备像素。窗口移到另一块屏幕时，它可能变化。GPUI 布局尺寸不需要乘这个系数；只在原生平台集成等真正需要设备像素的边界使用。移动设备键盘出现时，`visual_viewport_bounds()` 可能缩小或移动，而 `viewport_size()` 仍表示布局区域。
 
 这些值的坐标原点不同：`bounds().origin` 属于全局显示坐标，而指针事件和 `visual_viewport_bounds()` 使用窗口局部的逻辑坐标。不要直接拿指针位置与保存的全局窗口原点比较。若 overlay 必须避开系统 inset 或软键盘，可使用 `window.fully_visible_bounds()` 获得保守的窗口局部矩形；平台未报告的遮挡区域不在其计算范围内。
