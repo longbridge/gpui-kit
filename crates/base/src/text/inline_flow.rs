@@ -859,6 +859,10 @@ impl Element for InlineFlow {
                             point(bounds.left(), bounds.top() + selection_bounds.top()),
                             size(bounds.size.width, selection_bounds.size.height),
                         ))
+                        .cursor_bounds(Bounds::new(
+                            flow_origin + selection_bounds.origin,
+                            selection_bounds.size,
+                        ))
                         .paragraph_rows(line_rows[fragment_ix])
                         .paint_origin(flow_origin + origin + point(insets.left, insets.top))
                         .into_any_element();
