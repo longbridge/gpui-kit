@@ -7,9 +7,9 @@
 //! take no text, and syntect notices only the simplest way that repeats. In the
 //! others, such as `i++ /* next */` in JavaScript, its parser never returns.
 //!
-//! The patterns see about [`MAX_RUN`] blanks or letters in a row at most. Many try
-//! every length of such a run from every place in it, so the time for a line grew
-//! much faster than the line.
+//! The patterns see only the ends of a very long run of blanks or letters, about
+//! [`MAX_RUN`] of them. Many try every length of such a run from every place in it,
+//! so the time for a line grew much faster than the line.
 //!
 //! Syntect has the same kind of limit on its main branch. Once a release with
 //! it is out, `ParseState` can take this module's place again.
@@ -47,9 +47,10 @@ const MAX_LOOP_STEPS: usize = 16;
 /// The deepest stack a line may push to, as in syntect.
 const MAX_DEPTH: usize = 100;
 
-/// About the longest word, gap, or row of `~` or `$` that patterns see in full.
+/// About the longest ASCII word, gap, or row of `~` or `$` that patterns see in full.
 /// Of a longer one they see both ends, and what they find is put back in place.
-/// No syntax counts further than 70 characters.
+/// No syntax counts further than 70 characters. For words of other letters, see
+/// [`LONG_WIDE_RUN`].
 const MAX_RUN: usize = 128;
 
 /// Only whole steps of this many characters are left out, so that whatever
@@ -57,8 +58,16 @@ const MAX_RUN: usize = 128;
 /// on where it would have.
 const RUN_STEP: usize = 16;
 
-/// The fewest characters, and so also bytes, of a run that is shortened.
+/// The fewest characters, and so also bytes, of such a run that is shortened.
 const LONG_RUN: usize = MAX_RUN + RUN_STEP;
+
+/// The fewest bytes of a run of [`Kind::OtherWord`] that is shortened, also to about
+/// [`MAX_RUN`] characters. The patterns are quicker with these, so the look for
+/// shorter ones would cost more than it saves.
+const LONG_WIDE_RUN: usize = 4096;
+
+/// How many bytes of a word or a gap to look at together.
+const BLOCK: usize = 16;
 
 /// Room for the patterns that most lines try. What one line needs beyond that
 /// does not stay for the next.
@@ -557,8 +566,13 @@ impl Kind {
     fn of(character: char) -> Self {
         match character {
             '\0'..='\x7f' => Self::ASCII[character as usize],
-            // The common ideographs and their punctuation, which are slower to look up.
-            '\u{4e00}'..='\u{9fff}' => Self::OtherWord,
+            // The common ideographs, kana, Hangul and Cyrillic, and the punctuation of the
+            // first two, which are slower to look up.
+            '\u{4e00}'..='\u{9fff}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{ac00}'..='\u{d7a3}'
+            | '\u{400}'..='\u{481}' => Self::OtherWord,
             '\u{3001}' | '\u{3002}' | '\u{ff0c}' => Self::Other,
             _ if character.is_whitespace() => Self::Blank,
             _ if character.is_alphanumeric() => Self::OtherWord,
@@ -573,6 +587,104 @@ impl Kind {
             .next_back()
             .map_or(Self::Other, Self::of)
     }
+
+    /// Where the run of this kind that ends at `end` in `line` begins, but not before
+    /// `start`. Not for [`Self::OtherWord`]. For blanks, `start` is not in a character.
+    #[inline]
+    fn start_of_run(self, line: &str, start: usize, end: usize) -> usize {
+        if self == Self::Other {
+            return end;
+        }
+        let bytes = line.as_bytes();
+        let mut from = end;
+        while from > start {
+            let before = bytes[from - 1];
+            if !before.is_ascii() && self == Self::Blank {
+                // This may be one of the blanks that are not ASCII.
+                let rest =
+                    line[start..from].trim_end_matches(|character| Self::of(character) == self);
+                return start + rest.len();
+            }
+            if Self::ASCII.get(usize::from(before)) != Some(&self) {
+                break;
+            }
+            from -= 1;
+            // Most words end before that.
+            if end - from >= BLOCK {
+                while let Some(block) = bytes[start..from].last_chunk()
+                    && self.fills(block)
+                {
+                    from -= BLOCK;
+                }
+            }
+        }
+        from
+    }
+
+    /// Whether `block` has only ASCII characters of this kind.
+    fn fills(self, block: &[u8; BLOCK]) -> bool {
+        // Without a way out in between, which is quicker.
+        fn all(block: &[u8; BLOCK], is: impl Fn(u8) -> bool) -> bool {
+            block.iter().fold(true, |all, byte| all & is(*byte))
+        }
+        match self {
+            Self::Blank => all(block, |byte| {
+                (byte == b' ') | (byte.wrapping_sub(b'\t') < 5)
+            }),
+            Self::Word => all(block, |byte| byte.is_ascii_alphanumeric() | (byte == b'_')),
+            Self::Tilde => all(block, |byte| byte == b'~'),
+            Self::Dollar => all(block, |byte| byte == b'$'),
+            Self::OtherWord | Self::Other => false,
+        }
+    }
+
+    /// The kind of the run that is all of `window`, and 0. Without such a run, a place
+    /// that no run of [`Self::OtherWord`] reaches across from the start of the window.
+    ///
+    /// A comment in such letters takes the patterns so little time that a look at every
+    /// character would show. So this first looks at 32 bytes at a time for ASCII and
+    /// for how `\u{2000}`, `\u{3000}` and `\u{ff00}`, the usual punctuation, begin.
+    fn wide_run(window: &str) -> (Self, usize) {
+        let may_end = |bytes: &[u8]| {
+            // As signed numbers, ASCII and what is from `0xef` on are the highest.
+            (bytes[1] as i8 >= 0xef_u8 as i8) | ((bytes[0] & 0xfe == 0xe2) & (bytes[1] == 0x80))
+        };
+        let mut end = window.len();
+        loop {
+            while let Some(block) = window.as_bytes()[..end].last_chunk::<33>()
+                && !(0..32).fold(false, |any, at| any | may_end(&block[at..at + 2]))
+            {
+                end -= 32;
+            }
+            let Some(at) = window.as_bytes()[..end].windows(2).rposition(may_end) else {
+                break;
+            };
+            let after = window.ceil_char_boundary(at + 2);
+            if after == window.len() {
+                break;
+            }
+            if Self::before(window, after) != Self::OtherWord {
+                return (Self::OtherWord, after);
+            }
+            end = at + 1;
+        }
+        let kind = Self::before(window, window.len());
+        if kind == Self::Other {
+            return (kind, window.len());
+        }
+        let rest = window.trim_end_matches(|character| Self::of(character) == kind);
+        (kind, rest.len())
+    }
+}
+
+/// Whether two bytes that follow each other can be within a row of `\u{3000}` or
+/// `\u{a0}`, the usual blanks that are not ASCII.
+#[inline]
+fn may_be_blank(first: u8, second: u8) -> bool {
+    matches!(
+        [first, second],
+        [0xe3 | 0x80, 0x80] | [0x80, 0xe3] | [0xc2, 0xa0] | [0xa0, 0xc2]
+    )
 }
 
 /// Takes the middle out of the runs in `line` that are too long for [`MAX_RUN`].
@@ -580,46 +692,80 @@ impl Kind {
 /// Also returns where that was, as positions in the shorter line, each with the
 /// number of bytes taken out up to there.
 fn shorten_runs(line: &str) -> (Cow<'_, str>, Vec<(usize, usize)>) {
+    let bytes = line.as_bytes();
     let mut cuts = Vec::new();
     let mut shorter = String::new();
     let mut copied = 0;
     // Where the next run may begin. One that is too long takes all of the
     // window after it, so most of a line is never looked at.
     let mut start = 0;
-    while line.len() - start >= LONG_RUN {
-        let end = line.floor_char_boundary(start + LONG_RUN);
-        let kind = Kind::before(line, end);
-        // Other words take two bytes a character or more, so a run of them also
-        // reaches this far. What is in between is too short for a run.
-        let reach = line.floor_char_boundary(end + LONG_RUN);
-        if kind == Kind::Other || (kind == Kind::OtherWord && Kind::before(line, reach) != kind) {
-            start = end;
-            continue;
+    // The same for a run of `Kind::OtherWord`, which has a longer window.
+    // Before it, `start` may be within a character.
+    let mut wide_start = 0;
+    while let Some(&[before, last]) = bytes.get(start + LONG_RUN - 2..start + LONG_RUN) {
+        let (mut kind, mut end) = (Kind::OtherWord, start + LONG_RUN);
+        if last.is_ascii() {
+            kind = Kind::ASCII[usize::from(last)];
+        } else if may_be_blank(before, last) {
+            end = line.ceil_char_boundary(end);
+            kind = Kind::before(line, end);
         }
-        let end = if kind == Kind::OtherWord { reach } else { end };
-        let mut from = end;
-        for character in line[start..end].chars().rev() {
-            if Kind::of(character) != kind {
-                break;
+        if kind == Kind::Blank {
+            start = line.floor_char_boundary(start);
+        }
+        if kind != Kind::OtherWord {
+            let from = kind.start_of_run(line, start, end);
+            if from > start {
+                start = from;
+                continue;
             }
-            from -= character.len_utf8();
-        }
-        if from > start {
-            start = from;
+        } else if start < wide_start {
+            start += LONG_RUN;
+            while start + LONG_RUN <= wide_start
+                && let last = bytes[start + LONG_RUN - 1]
+                && !last.is_ascii()
+                && !may_be_blank(bytes[start + LONG_RUN - 2], last)
+            {
+                start += LONG_RUN;
+            }
+            start = start.min(wide_start);
+            continue;
+        } else if line.len() - start >= LONG_WIDE_RUN {
+            end = line.ceil_char_boundary(start + LONG_WIDE_RUN);
+            let from;
+            (kind, from) = Kind::wide_run(&line[start..end]);
+            if from > 0 {
+                wide_start = start + from;
+                continue;
+            }
+        } else {
+            wide_start = line.len();
             continue;
         }
 
+        // The run is all of the window. Find its end.
         let rest = line[end..].trim_start_matches(|character| Kind::of(character) == kind);
         let run = &line[start..line.len() - rest.len()];
-        let extra = run.chars().count().saturating_sub(MAX_RUN);
+        let is_ascii = run.is_ascii();
+        let count = if is_ascii {
+            run.len()
+        } else {
+            run.chars().count()
+        };
+        let extra = count.saturating_sub(MAX_RUN);
         let left_out = extra - extra % RUN_STEP;
-        let mut characters = run.char_indices().skip(MAX_RUN / 2);
-        if left_out > 0
-            && let Some((from, _)) = characters.next()
-            && let Some((to, _)) = characters.nth(left_out - 1)
-        {
-            shorter.push_str(&line[copied..start + from]);
-            copied = start + to;
+        if left_out > 0 {
+            let position = |count| {
+                if is_ascii {
+                    count
+                } else {
+                    run.char_indices()
+                        .nth(count)
+                        .map_or(run.len(), |(at, _)| at)
+                }
+            };
+            shorter.push_str(&line[copied..start + position(MAX_RUN / 2)]);
+            copied = start + position(MAX_RUN / 2 + left_out);
             cuts.push((shorter.len(), copied - shorter.len()));
         }
         start += run.len();
@@ -878,12 +1024,17 @@ mod tests {
     fn long_runs_keep_the_positions_around_them() {
         static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
-        let word = "é".repeat(300);
+        let word = "é".repeat(LONG_WIDE_RUN);
         let blanks = " ".repeat(300);
         let syntax = SYNTAXES.find_syntax_by_token("js").unwrap();
         for line in [
             format!("let {word} = \"{word} b\"; // {word}\n"),
             format!("let a ={blanks}1;{blanks}// b\n"),
+            format!(
+                "let a = \"{}\"; // 中{}\n",
+                "a".repeat(300),
+                "\u{3000}".repeat(300)
+            ),
         ] {
             assert_eq!(
                 LineParser::new(&SYNTAXES, syntax)
@@ -897,7 +1048,12 @@ mod tests {
     #[test]
     fn only_long_runs_are_shortened() {
         let word = "a".repeat(LONG_RUN - 1);
-        let whole = format!("{word} {} é{word}\n", "(".repeat(MAX_RUN * 2));
+        let whole = format!(
+            "{word} {} é{word}。{}、{}。\n",
+            "(".repeat(MAX_RUN * 2),
+            "中".repeat(LONG_WIDE_RUN / 3),
+            "か、".repeat(LONG_WIDE_RUN)
+        );
         let (line, cuts) = shorten_runs(&whole);
         assert!(matches!(line, Cow::Borrowed(_)));
         assert!(cuts.is_empty());
@@ -907,7 +1063,7 @@ mod tests {
             "({}{})中{}a\n",
             " ".repeat(half),
             "\t".repeat(half + RUN_STEP),
-            "é".repeat(MAX_RUN + RUN_STEP * 2)
+            "é".repeat(LONG_WIDE_RUN)
         );
         let (line, cuts) = shorten_runs(&long);
         assert_eq!(
@@ -925,10 +1081,50 @@ mod tests {
                 (1 + half, RUN_STEP),
                 (
                     2 + MAX_RUN + "中".len() + (half - 1) * "é".len(),
-                    RUN_STEP + RUN_STEP * 2 * "é".len()
+                    RUN_STEP + (LONG_WIDE_RUN - MAX_RUN) * "é".len()
                 )
             ]
         );
+    }
+
+    #[test]
+    fn a_long_run_is_found_wherever_it_begins() {
+        let around = [
+            "",
+            "a",
+            "é",
+            "é中",
+            "中文，",
+            "か。き「く」",
+            "그 ",
+            "— ",
+            "🎉",
+        ];
+        let mixed = (0..40).map(|count| around.map(|text| text.repeat(count)).concat());
+        // One of every length in bytes, so that a run begins at every place of a window.
+        let aligned = (0..LONG_RUN * 2).map(|length| {
+            let last = ["", "a", "é"][length % 3];
+            "中".repeat(length / 3) + last
+        });
+        for before in mixed.chain(aligned) {
+            for (run, count) in [
+                ("a", LONG_RUN),
+                (" ", LONG_RUN),
+                ("\u{a0}", LONG_RUN * 2),
+                ("\u{3000}", LONG_RUN * 2),
+                ("~", LONG_RUN),
+                ("$", LONG_RUN),
+                ("中", LONG_WIDE_RUN / 3 + 1),
+                ("々", LONG_WIDE_RUN / 3 + 1),
+                ("ж", LONG_WIDE_RUN / 2),
+            ] {
+                let line = format!("{before}。{}){before}", run.repeat(count));
+                let (shorter, cuts) = shorten_runs(&line);
+                let kept = count - (count - MAX_RUN) / RUN_STEP * RUN_STEP;
+                assert_eq!(shorter, format!("{before}。{}){before}", run.repeat(kept)));
+                assert_eq!(cuts.len(), 1);
+            }
+        }
     }
 
     #[test]
