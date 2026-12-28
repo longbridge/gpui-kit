@@ -35,6 +35,17 @@ Clipboard::new("copy-url")
     .value("https://example.com")
 ```
 
+### With an Outline
+
+The button is a ghost button by default. `outline` draws it as `Button::outline` does, to match the buttons beside it.
+
+```rust
+Clipboard::new("copy-url")
+    .label("Copy URL")
+    .outline()
+    .value("https://example.com")
+```
+
 ### Using Dynamic Values
 
 The `value_fn` method allows you to provide a closure that generates the content to be copied at the time of the copy action.
