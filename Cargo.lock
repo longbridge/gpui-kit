@@ -4007,7 +4007,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-speech",
  "once_cell",
- "paste",
+ "pastey 0.2.3",
  "raw-window-handle",
  "regex",
  "resvg",
