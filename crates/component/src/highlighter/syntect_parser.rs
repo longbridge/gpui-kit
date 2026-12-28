@@ -22,6 +22,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, hash_map::Entry},
     hash::{BuildHasherDefault, Hasher},
+    ops::Range,
     ptr,
     rc::Rc,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -179,12 +180,15 @@ impl LineParser {
 
     /// The scope changes in `line`, ordered by position, or `None` if the
     /// syntax refers to a context that does not exist.
-    pub(super) fn parse_line(
+    ///
+    /// A line with a very long run is copied to shorten it, unless it is passed as a
+    /// `String`, which is shortened in place.
+    pub(super) fn parse_line<'a>(
         &mut self,
-        line: &str,
+        line: impl Into<Cow<'a, str>>,
         matches: &mut Matches,
     ) -> Option<Vec<(usize, ScopeStackOp)>> {
-        let (line, cuts) = shorten_runs(line);
+        let (line, cuts) = shorten_runs(line.into());
         matches.clear();
         matches.shrink_to(USUAL_MATCHES);
         let mut state = Line::new();
@@ -691,11 +695,51 @@ fn may_be_blank(first: u8, second: u8) -> bool {
 ///
 /// Also returns where that was, as positions in the shorter line, each with the
 /// number of bytes taken out up to there.
-fn shorten_runs(line: &str) -> (Cow<'_, str>, Vec<(usize, usize)>) {
+fn shorten_runs(line: Cow<'_, str>) -> (Cow<'_, str>, Vec<(usize, usize)>) {
+    let middles = middles_of_long_runs(&line);
+    if middles.is_empty() {
+        return (line, Vec::new());
+    }
+    let mut left_out = 0;
+    let cuts = middles
+        .iter()
+        .map(|middle| {
+            left_out += middle.len();
+            (middle.end - left_out, left_out)
+        })
+        .collect();
+
+    let length = line.len() - left_out;
+    let shorter = match line {
+        Cow::Borrowed(line) => {
+            let mut shorter = String::with_capacity(length);
+            let mut copied = 0;
+            for middle in middles {
+                shorter.push_str(&line[copied..middle.start]);
+                copied = middle.end;
+            }
+            shorter + &line[copied..]
+        }
+        // The caller has no more use for the line, so it needs no second one.
+        Cow::Owned(line) => {
+            let mut bytes = line.into_bytes();
+            let ends = middles.iter().skip(1).map(|middle| middle.start);
+            let mut to = middles[0].start;
+            for (middle, end) in middles.iter().zip(ends.chain([bytes.len()])) {
+                bytes.copy_within(middle.end..end, to);
+                to += end - middle.end;
+            }
+            bytes.truncate(length);
+            String::from_utf8(bytes).expect("runs begin and end between characters")
+        }
+    };
+    (Cow::Owned(shorter), cuts)
+}
+
+/// What [`shorten_runs`] takes out of `line`, in order.
+fn middles_of_long_runs(line: &str) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
-    let mut cuts = Vec::new();
-    let mut shorter = String::new();
-    let mut copied = 0;
+    let mut middles = Vec::new();
     // Where the next run may begin. One that is too long takes all of the
     // window after it, so most of a line is never looked at.
     let mut start = 0;
@@ -764,17 +808,12 @@ fn shorten_runs(line: &str) -> (Cow<'_, str>, Vec<(usize, usize)>) {
                         .map_or(run.len(), |(at, _)| at)
                 }
             };
-            shorter.push_str(&line[copied..start + position(MAX_RUN / 2)]);
-            copied = start + position(MAX_RUN / 2 + left_out);
-            cuts.push((shorter.len(), copied - shorter.len()));
+            let (from, to) = (position(MAX_RUN / 2), position(MAX_RUN / 2 + left_out));
+            middles.push(start + from..start + to);
         }
         start += run.len();
     }
-    if cuts.is_empty() {
-        return (Cow::Borrowed(line), cuts);
-    }
-    shorter.push_str(&line[copied..]);
-    (Cow::Owned(shorter), cuts)
+    middles
 }
 
 /// Where `pattern` matches at or after `position`.
@@ -1054,7 +1093,7 @@ mod tests {
             "中".repeat(LONG_WIDE_RUN / 3),
             "か、".repeat(LONG_WIDE_RUN)
         );
-        let (line, cuts) = shorten_runs(&whole);
+        let (line, cuts) = shorten_runs(Cow::Borrowed(&whole));
         assert!(matches!(line, Cow::Borrowed(_)));
         assert!(cuts.is_empty());
 
@@ -1065,7 +1104,11 @@ mod tests {
             "\t".repeat(half + RUN_STEP),
             "é".repeat(LONG_WIDE_RUN)
         );
-        let (line, cuts) = shorten_runs(&long);
+        let (line, cuts) = shorten_runs(Cow::Borrowed(&long));
+        assert_eq!(
+            shorten_runs(Cow::Owned(long.clone())),
+            (line.clone(), cuts.clone())
+        );
         assert_eq!(
             line,
             format!(
@@ -1119,10 +1162,11 @@ mod tests {
                 ("ж", LONG_WIDE_RUN / 2),
             ] {
                 let line = format!("{before}。{}){before}", run.repeat(count));
-                let (shorter, cuts) = shorten_runs(&line);
+                let (shorter, cuts) = shorten_runs(Cow::Borrowed(&line));
                 let kept = count - (count - MAX_RUN) / RUN_STEP * RUN_STEP;
                 assert_eq!(shorter, format!("{before}。{}){before}", run.repeat(kept)));
                 assert_eq!(cuts.len(), 1);
+                assert_eq!(shorten_runs(Cow::Owned(line.clone())), (shorter, cuts));
             }
         }
     }

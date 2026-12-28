@@ -12,6 +12,7 @@
 //! application's theme rather than a syntect theme.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
@@ -134,7 +135,7 @@ fn parse(syntax: &'static SyntaxReference, text: &str) -> Highlights {
     let mut highlights = Highlights::new();
     let mut offset = 0;
     for line in LinesWithEndings::from(text) {
-        for (range, name) in state.parse_line(line, &mut names, &mut matches) {
+        for (range, name) in state.parse_line(line.into(), &mut names, &mut matches) {
             push_highlight(
                 &mut highlights,
                 offset + range.start..offset + range.end,
@@ -176,10 +177,11 @@ impl LineState {
     /// Highlights of `line`, given with its line ending, from its start.
     fn parse_line(
         &mut self,
-        line: &str,
+        line: Cow<'_, str>,
         names: &mut ScopeNames,
         matches: &mut Matches,
     ) -> Highlights {
+        let line_len = line.len();
         let mut highlights = Highlights::new();
         let mut push = |range: Range<usize>, scopes: &ScopeStack| {
             if range.is_empty() {
@@ -210,7 +212,7 @@ impl LineState {
                 let _ = self.scopes.apply(&operation);
                 cursor = index;
             }
-            push(cursor..line.len(), &self.scopes);
+            push(cursor..line_len, &self.scopes);
         }
         highlights
     }
@@ -418,7 +420,7 @@ impl Document {
                 let offset = line.start.saturating_sub(block.start);
                 let line = self.text.slice(line).to_string();
                 let parsed = state
-                    .parse_line(&line, &mut self.names, matches)
+                    .parse_line(line.into(), &mut self.names, matches)
                     .into_iter();
                 highlights.extend(
                     parsed.map(|(range, name)| (offset + range.start..offset + range.end, name)),
