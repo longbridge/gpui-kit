@@ -1264,12 +1264,23 @@ impl PopupMenu {
 
         let found = (0..count)
             .map(|offset| (start + offset) % count)
-            .find(|&ix| {
-                let item = &self.menu_items[ix];
-                item.is_clickable()
-                    && item
-                        .a11y_label()
-                        .is_some_and(|label| label.trim_start().to_lowercase().starts_with(&prefix))
+            .find(|&ix| match &self.menu_items[ix] {
+                PopupMenuItem::Item {
+                    label,
+                    disabled: false,
+                    ..
+                }
+                | PopupMenuItem::ElementItem {
+                    accessibility_label: Some(label),
+                    disabled: false,
+                    ..
+                }
+                | PopupMenuItem::Submenu {
+                    label,
+                    disabled: false,
+                    ..
+                } => label.trim_start().to_lowercase().starts_with(&prefix),
+                _ => false,
             });
 
         if let Some(ix) = found {
