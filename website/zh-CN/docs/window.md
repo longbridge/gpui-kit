@@ -146,7 +146,50 @@ fn main() {
 
 `window.bounds()` 返回系统窗口在**全局**坐标空间的矩形，可能横跨多个显示器。`window.viewport_size()` 返回可绘制内容区域在窗口局部坐标中的尺寸，单位是逻辑 `Pixels`。让局部 overlay 保持在内容区域内时，应使用 viewport 尺寸；保存窗口位置时，应使用包含可恢复窗口状态的 `window.window_bounds()`。在支持的平台上，`window.inner_window_bounds()` 会排除系统 inset。
 
-在 Linux 上，使用客户端装饰的窗口会把阴影（20px）和边框（1px）算在 `bounds()` 和 `viewport_size()` 之内。800×600 的窗口留给 View 的空间是 758×558；窗口最大化或平铺时会更大，因为平铺的一侧没有阴影和边框。`window.window_bounds()` 同样包含它们，所以保存下来的尺寸与打开窗口时传入的尺寸含义一致。固定大小的窗口需要精确的内容尺寸时，不要加固定的数值：合成器可能选择服务端装饰，那时它们不占用窗口内的空间。应使用 [`on_prepaint`](./paint) 测量 `size_full` 的根 View；窗口没有最大化或平铺时，把 viewport 尺寸加上 View 缺少的部分（需要的尺寸 − 测得的尺寸）传给 `window.resize`。
+在 Linux 上，使用客户端装饰的窗口会把阴影（20px）和边框（1px）算在 `bounds()` 和 `viewport_size()` 之内。800×600 的窗口留给 View 的空间是 758×558；窗口最大化或平铺时会更大，因为平铺的一侧没有阴影和边框。`window.window_bounds()` 同样包含它们，所以保存下来的尺寸与打开窗口时传入的尺寸含义一致。
+
+用户不能调整大小的窗口，有时需要精确的内容尺寸。打开窗口时把宽和高各加上这部分空间（42px），View 通常从第一次绘制起尺寸就是对的。阴影和边框的大小以后可能变化，合成器也可能给新窗口另一个尺寸（sway 的浮动窗口会大 40px），所以还要用 [`on_prepaint`](./paint) 测量 `size_full` 的根 View，再按差值调整窗口：
+
+```rust
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::*;
+
+const CONTENT: Size<Pixels> = size(px(800.), px(600.));
+// The shadow and border on both sides. Only a starting value: the view corrects it.
+const FRAME: f32 = if cfg!(target_os = "linux") { 42. } else { 0. };
+
+struct Content;
+
+impl Render for Content {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().on_prepaint(|bounds, window, cx| {
+            let Decorations::Client { tiling } = window.window_decorations() else {
+                return;
+            };
+            let missing = CONTENT - bounds.size;
+            let fits = missing.width.abs() < px(1.) && missing.height.abs() < px(1.);
+            if fits || tiling.is_tiled() {
+                return;
+            }
+            let size = window.viewport_size() + missing;
+            window.defer(cx, move |window, _| window.resize(size));
+        })
+    }
+}
+
+fn open_fixed_window(cx: &mut App) {
+    let window_size = CONTENT + size(px(FRAME), px(FRAME));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
+        window_decorations: Some(WindowDecorations::Client),
+        is_resizable: false,
+        ..Default::default()
+    };
+    open_window(options, cx, |_, cx| cx.new(|_| Content)).detach_and_log_err(cx);
+}
+```
+
+最大化和平铺的窗口不受影响。合成器仍可能选择服务端装饰，那时阴影和边框不占用窗口内的空间，View 会保留多出的 42px：GPUI 在这种情况下不报告平铺状态，调整尺寸可能让平铺的窗口小于它所在的格子。如果这种情况下的精确尺寸比其他情况下的第一次绘制更重要，把 `FRAME` 设为 0，View 会在最初几次绘制之后调整到正确尺寸。请求 `WindowDecorations::Server` 时也应这样做。
 
 `window.scale_factor()` 把逻辑像素换算为物理显示像素：系数 `2.0` 表示每个轴向上一个逻辑像素占两个设备像素。窗口移到另一块屏幕时，它可能变化。GPUI 布局尺寸不需要乘这个系数；只在原生平台集成等真正需要设备像素的边界使用。移动设备键盘出现时，`visual_viewport_bounds()` 可能缩小或移动，而 `viewport_size()` 仍表示布局区域。
 
