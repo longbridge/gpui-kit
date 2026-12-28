@@ -17,6 +17,7 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    num::NonZeroUsize,
     path::Path,
     rc::{Rc, Weak},
 };
@@ -1782,7 +1783,7 @@ impl ShellRuntime {
         // Resource limits belong to the sandbox policy, but only the engine
         // owns the runtime handle, so the policy hands out values and this is
         // where they are applied. A runaway script must not be able to hold the
-        // UI thread (§19.3). The heap is deliberately unbounded; see `sandbox`.
+        // UI thread (§19.3). The heap has no limit until a host sets one.
         js_runtime.set_max_stack_size(sandbox::max_stack_size_bytes());
         js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
 
@@ -2081,6 +2082,27 @@ impl ShellRuntime {
     /// signed bundle's seal, and an installed location may be read-only.
     pub fn set_editor_files(&self, enabled: bool) {
         self.editor_files.set(enabled);
+    }
+
+    /// Limits the runtime's JavaScript heap to `limit` bytes; `None`, the
+    /// default, leaves it unlimited.
+    ///
+    /// Everything script allocates in this runtime counts, including the
+    /// modules of earlier loads, which stay after a reload. Memory allocated
+    /// in Rust, such as the bytes of a file or a response, does not. A script
+    /// that would pass the limit gets an out-of-memory error, and the runtime
+    /// stays usable. A new limit applies from the next allocation on.
+    pub fn set_heap_limit(&self, limit: Option<NonZeroUsize>) {
+        // To QuickJS, zero is no limit.
+        let bytes = limit.map_or(0, NonZeroUsize::get);
+        // SAFETY: the context keeps its runtime alive, both stay on this
+        // thread, and the call only stores a number. `Runtime::set_memory_limit`
+        // would panic for a host function called from script, which holds the
+        // runtime's lock.
+        unsafe {
+            let runtime = rquickjs::qjs::JS_GetRuntime(self.context.as_raw().as_ptr());
+            rquickjs::qjs::JS_SetMemoryLimit(runtime, bytes as _);
+        }
     }
 
     pub(crate) fn set_global(self: &Rc<Self>, cx: &mut App) {

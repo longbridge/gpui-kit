@@ -18,7 +18,8 @@
 //! is network access: without the grant a WebView would read loopback and LAN
 //! services the application's own `fetch` is refused. The grant is the one
 //! the creating script holds, checked on every load, every navigation, every
-//! script evaluation and every page message.
+//! script evaluation and every page message. What a page loads itself, such as
+//! images, scripts and `fetch`, is the browser's and is not checked.
 
 use std::{
     cell::{Cell, RefCell},
@@ -156,7 +157,8 @@ impl WebViewHandle {
                 let capabilities = capabilities.clone();
                 move |request| {
                     // The URI is the sending document's, so a page reached
-                    // past the navigation check still cannot answer.
+                    // past the navigation check still cannot answer. WebKitGTK
+                    // only knows the top document, also for a frame's message.
                     let sender = request.uri().to_string();
                     if !capabilities.may_get(&sender) {
                         tracing::warn!(
@@ -428,7 +430,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
         )
         .with_methods(state_methods())
         .with_documentation(
-            "A retained native web page loaded from an http or https URL. The application needs the network grant `fetch` would need to GET each page it shows. The page posts text to the script with `window.ipc.postMessage(text)`.",
+            "A retained native web page loaded from an http or https URL. The application needs the network grant `fetch` would need to GET each page it shows; what a page loads itself is not checked, so show only pages you trust. The page posts text to the script with `window.ipc.postMessage(text)`.",
         ),
     )?;
     registry.register(
@@ -458,7 +460,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     },
                 )
                 .with_documentation(
-                    "Receives the text a page sends with `window.ipc.postMessage(text)`.",
+                    "Receives the text a page sends with `window.ipc.postMessage(text)`. Check it before acting on it.",
                 ),
                 MethodDescriptor::new(
                     "on_load",
