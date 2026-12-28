@@ -1073,7 +1073,7 @@ impl ShellStory {
                 .w(rems(width))
                 .flex_none()
                 .when(right, |this| this.text_right())
-                .child(muted(value, cx))
+                .child(muted(value, cx).id(value))
         };
 
         h_flex()
@@ -1326,6 +1326,7 @@ fn title(value: impl Into<SharedString>, cx: &Context<ShellStory>) -> Label {
         .text_color(cx.theme().foreground)
 }
 
+#[track_caller]
 fn body(value: impl Into<SharedString>, cx: &Context<ShellStory>) -> Label {
     Label::new(value)
         .text_size(rems(BODY_SIZE))
@@ -1333,6 +1334,7 @@ fn body(value: impl Into<SharedString>, cx: &Context<ShellStory>) -> Label {
         .text_color(cx.theme().foreground)
 }
 
+#[track_caller]
 fn muted(value: impl Into<SharedString>, cx: &Context<ShellStory>) -> Label {
     Label::new(value)
         .text_size(rems(BODY_SIZE))
@@ -1523,6 +1525,7 @@ fn reading(
     cx: &Context<ShellStory>,
 ) -> impl IntoElement {
     v_flex()
+        .id(caption)
         .gap_1()
         .child(
             Label::new(caption)
@@ -1569,6 +1572,7 @@ fn boundary_line(
     cx: &Context<ShellStory>,
 ) -> impl IntoElement {
     h_flex()
+        .id(call)
         .w_full()
         .items_start()
         .gap_3()
@@ -1589,6 +1593,31 @@ mod tests {
     use gpui_kit::*;
 
     use super::*;
+
+    #[gpui_kit::test]
+    async fn shell_labels_are_accessible(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+        cx.update(gpui_kit::init);
+        let (handle, _story) = cx
+            .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, ShellStory::view))
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let labels = window.find_all_by_role(Role::Label);
+            for (symbol, name, _) in BOARD {
+                for value in [symbol, name] {
+                    assert!(labels.iter().any(|label| label.value() == Some(value)));
+                }
+            }
+            // Five cells per quote, nine other board labels, twelve in the readout
+            // and six in the boundary summary.
+            assert_eq!(labels.len(), 5 * BOARD.len() + 9 + 12 + 6);
+        });
+    }
 
     struct ScriptRoot {
         view: Entity<ScriptView>,
