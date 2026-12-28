@@ -35,9 +35,13 @@ fn markdown_with_inline_code() -> String {
 }
 
 fn markdown_with(inline_code: bool) -> String {
+    reply(inline_code, 24)
+}
+
+fn reply(inline_code: bool, sections: usize) -> String {
     let mut out = String::new();
     let (c, s) = if inline_code { ("`", "`") } else { ("", "") };
-    for section in 0..24 {
+    for section in 0..sections {
         let _ = writeln!(out, "## Section {section}: what the data shows\n");
         for paragraph in 0..4 {
             let _ = writeln!(
@@ -90,27 +94,30 @@ struct Chat {
 impl Render for Chat {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let answer = TextView::new(&self.answer);
-        div().size_full().child(
-            div()
-                .id("viewport")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .child(div().w_full().px(px(20.)).map(|this| {
-                    if self.bubble {
-                        this.flex().child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .max_w(relative(0.8))
-                                .child(answer),
-                        )
-                    } else {
-                        this.child(answer)
-                    }
-                })),
-        )
+        div()
+            .size_full()
+            .child(gpui_base::TextSelectionLayer)
+            .child(
+                div()
+                    .id("viewport")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().w_full().px(px(20.)).map(|this| {
+                        if self.bubble {
+                            this.flex().child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .max_w(relative(0.8))
+                                    .child(answer),
+                            )
+                        } else {
+                            this.child(answer)
+                        }
+                    })),
+            )
     }
 }
 
@@ -132,6 +139,7 @@ fn text_view_scroll_inline_code_bubble(cx: &mut BenchAppContext) {
 fn scroll_answer(markdown: String, bubble: bool, cx: &mut BenchAppContext) {
     cx.update(gpui_base::init);
     let mut window = cx.add_empty_window();
+    window.simulate_resize(gpui::size(px(640.), px(320.)));
     let chat = window.update(|window, cx| {
         window.replace_root(cx, |_, cx| Chat {
             answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
@@ -141,6 +149,8 @@ fn scroll_answer(markdown: String, bubble: bool, cx: &mut BenchAppContext) {
     });
     // The Markdown parse is a background task; scroll only once it is in.
     cx.run_until_idle();
+
+    assert!(chat.read_with(cx, |chat, _| chat.scroll.max_offset().y > px(40.)));
 
     // A steady swipe: 40px a frame, wrapping back to the top at the end, so
     // every frame moves the visible paragraphs and reuses the shaped text of
@@ -243,11 +253,127 @@ fn text_view_append_long_paragraph(cx: &mut BenchAppContext) {
     );
 }
 
+#[gpui::bench]
+fn text_view_scroll_short_bubble(cx: &mut BenchAppContext) {
+    scroll_answer(reply(true, 1), true, cx);
+}
+
+// A pointer drag through an answer in an enclosing scroll view.
+fn select_answer(markdown: String, cx: &mut BenchAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
+
+    cx.update(gpui_base::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(gpui::size(px(640.), px(320.)));
+    let chat = window.update(|window, cx| {
+        window.replace_root(cx, |_, cx| Chat {
+            answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+            scroll: ScrollHandle::new(),
+            bubble: true,
+        })
+    });
+    cx.run_until_idle();
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    window.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(28.), px(12.)),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    window.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                pressed_button: Some(MouseButton::Left),
+                position: point(px(150.), px(48.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    cx.run_until_idle();
+    assert!(chat.read_with(cx, |chat, cx| chat.answer.read(cx).is_selecting()));
+    let mut y = 48.;
+    window.bench_window(move |window| {
+        y = if y >= 260. { 48. } else { y + 8. };
+        window.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    pressed_button: Some(MouseButton::Left),
+                    position: point(px(180.), px(y)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            chat.update(cx, |_, cx| cx.notify());
+        });
+    });
+}
+
+#[gpui::bench]
+fn text_view_select_short_bubble(cx: &mut BenchAppContext) {
+    select_answer(reply(true, 1), cx);
+}
+
+#[gpui::bench]
+fn text_view_select_long_bubble(cx: &mut BenchAppContext) {
+    select_answer(markdown_with_inline_code(), cx);
+}
+
+fn append_answer(markdown: String, cx: &mut BenchAppContext) {
+    cx.update(gpui_base::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(gpui::size(px(640.), px(320.)));
+    let chat = window.update(|window, cx| {
+        window.replace_root(cx, |_, cx| Chat {
+            answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+            scroll: ScrollHandle::new(),
+            bubble: true,
+        })
+    });
+    cx.run_until_idle();
+    let answer = chat.read_with(cx, |chat, _| {
+        chat.scroll
+            .set_offset(point(px(0.), -chat.scroll.max_offset().y));
+        chat.answer.clone()
+    });
+    cx.bench_batched_task(
+        |cx| {
+            cx.update(|cx| answer.update(cx, |state, cx| state.set_text(&markdown, cx)));
+            cx.run_until_idle();
+        },
+        |_, cx| {
+            cx.update(|cx| answer.update(cx, |state, cx| state.push_str(CHUNK, cx)));
+            cx.run_until_idle();
+            Task::ready(())
+        },
+    );
+}
+
+#[gpui::bench]
+fn text_view_append_short_bubble(cx: &mut BenchAppContext) {
+    append_answer(reply(true, 1), cx);
+}
+
+#[gpui::bench]
+fn text_view_append_long_bubble(cx: &mut BenchAppContext) {
+    append_answer(markdown_with_inline_code(), cx);
+}
+
 gpui::bench_group!(
     benches,
     text_view_scroll,
     text_view_scroll_inline_code,
     text_view_scroll_inline_code_bubble,
+    text_view_scroll_short_bubble,
+    text_view_select_short_bubble,
+    text_view_select_long_bubble,
+    text_view_append_short_bubble,
+    text_view_append_long_bubble,
     text_view_resize_long_paragraph,
     text_view_redraw_long_paragraph,
     text_view_append_long_paragraph
