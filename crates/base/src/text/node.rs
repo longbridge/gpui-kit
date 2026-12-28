@@ -2503,7 +2503,7 @@ impl Table {
                         .into_iter()
                         .map(|children| TableCell {
                             children,
-                            width: None,
+                            align: ColumnumnAlign::None,
                         })
                         .collect(),
                 })
@@ -2639,7 +2639,8 @@ pub(crate) struct TableRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableCell {
     pub children: Paragraph,
-    pub width: Option<DefiniteLength>,
+    /// The cell's own alignment, which only HTML has. `None` follows the column.
+    pub align: ColumnumnAlign,
 }
 
 impl Paragraph {
@@ -4601,7 +4602,7 @@ impl BlockNode {
     /// widest ones share what is left. The slack grows only after every cell
     /// is frozen, so a frame wider than the content spreads the extra width
     /// in proportion to the columns, placed after, around or before the cell
-    /// to follow the column alignment.
+    /// to follow the cell's alignment.
     ///
     /// A row with fewer cells than the table keeps empty cells in their
     /// place, so its columns line up with the other rows.
@@ -4646,8 +4647,13 @@ impl BlockNode {
             let mut cells = Vec::with_capacity(col_count * 2);
             for (ix, column) in columns.iter().enumerate() {
                 let is_last_col = ix + 1 == col_count;
-                let align = table.column_align(ix);
-                let content = row.children.get(ix).map(|cell| {
+                let cell = row.children.get(ix);
+                let align = match cell {
+                    Some(cell) if cell.align != ColumnumnAlign::None => cell.align,
+                    _ => table.column_align(ix),
+                };
+                let is_flow = || cell.is_some_and(|cell| cell.children.should_render_inline_flow());
+                let content = cell.map(|cell| {
                     let fade_key = table
                         .span
                         .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
@@ -4681,9 +4687,16 @@ impl BlockNode {
                             // paints `text_align` with an offset that
                             // `TextLayout` hit-testing leaves out, so
                             // aligned text could not be selected where it
-                            // shows.
-                            .when(align == ColumnumnAlign::Center, |this| this.items_center())
-                            .when(align == ColumnumnAlign::Right, |this| this.items_end())
+                            // shows. An inline flow places its own lines, and
+                            // its box must keep the cell's width, which an
+                            // image's width in percent is taken from.
+                            .map(|this| match align {
+                                ColumnumnAlign::None | ColumnumnAlign::Left => this,
+                                ColumnumnAlign::Center if is_flow() => this.text_center(),
+                                ColumnumnAlign::Center => this.items_center(),
+                                ColumnumnAlign::Right if is_flow() => this.text_right(),
+                                ColumnumnAlign::Right => this.items_end(),
+                            })
                             .px_3()
                             .py(px(7.))
                             .refine_style(&style.table_cell())
@@ -6024,7 +6037,7 @@ mod tests {
                         children: vec![InlineNode::custom(MarkdownNode::new("test", ()).text("x"))],
                         ..Default::default()
                     },
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             ],
             vec![],
@@ -6257,7 +6270,7 @@ mod tests {
                 plain_cell(code),
                 TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 },
             ]],
             vec![],
@@ -6376,7 +6389,7 @@ mod tests {
             children: vec![TableRow {
                 children: vec![TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             }],
             column_aligns: vec![],
@@ -6433,7 +6446,7 @@ mod tests {
             children: vec![TableRow {
                 children: vec![TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             }],
             column_aligns: vec![],
@@ -7034,7 +7047,7 @@ mod tests {
     fn table_selected_source_pipes_cells_with_alignment_row() {
         let cell = |text: &str| TableCell {
             children: selected_paragraph(text),
-            width: None,
+            align: ColumnumnAlign::None,
         };
         let table = Table {
             children: vec![
@@ -7061,7 +7074,7 @@ mod tests {
     fn a_copied_table_keeps_a_pipe_inside_its_cell() {
         let cell = |text: &str| TableCell {
             children: selected_paragraph(text),
-            width: None,
+            align: ColumnumnAlign::None,
         };
         let block = BlockNode::Table(table_of(
             vec![
@@ -7086,7 +7099,7 @@ mod tests {
                 vec![
                     TableCell {
                         children: selected_paragraph("Alice"),
-                        width: None,
+                        align: ColumnumnAlign::None,
                     },
                     plain_cell("30"),
                 ],
@@ -7103,7 +7116,7 @@ mod tests {
     fn plain_cell(text: &str) -> TableCell {
         TableCell {
             children: Paragraph::new(text.to_string()),
-            width: None,
+            align: ColumnumnAlign::None,
         }
     }
 
@@ -7161,7 +7174,7 @@ mod tests {
             children: paragraph_with_children(vec![
                 InlineNode::new("bold").marks(vec![(0..4, TextMark::default().bold())]),
             ]),
-            width: None,
+            align: ColumnumnAlign::None,
         };
         let table = table_of(
             vec![

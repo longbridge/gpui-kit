@@ -11,8 +11,8 @@ use markup5ever_rcdom::{Node, NodeData, RcDom};
 
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
-    self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
-    Table, TableRow, TextMark, VerticalAlign,
+    self, BlockNode, CodeBlock, ColumnumnAlign, ImageNode, InlineNode, LinkMark, NodeContext,
+    Paragraph, Span, Table, TableRow, TextMark, VerticalAlign,
 };
 
 const BLOCK_ELEMENTS: [&str; 36] = [
@@ -166,7 +166,7 @@ fn block_align(attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<TextAlign> 
     let value = attr_value(attrs, local_name!("align"))?;
     match value.trim().to_ascii_lowercase().as_str() {
         "left" => Some(TextAlign::Left),
-        "center" => Some(TextAlign::Center),
+        "center" | "middle" => Some(TextAlign::Center),
         "right" => Some(TextAlign::Right),
         _ => None,
     }
@@ -331,10 +331,15 @@ fn parse_table_cell(
     for child in node.children.borrow().iter() {
         parse_paragraph(&mut paragraph, child);
     }
-    let width = attr_width_height(attrs).0;
+    let align = match block_align(attrs) {
+        Some(TextAlign::Left) => ColumnumnAlign::Left,
+        Some(TextAlign::Center) => ColumnumnAlign::Center,
+        Some(TextAlign::Right) => ColumnumnAlign::Right,
+        None => ColumnumnAlign::None,
+    };
     let table_cell = node::TableCell {
         children: paragraph.take(),
-        width,
+        align,
     };
     row.children.push(table_cell);
 }
@@ -1399,6 +1404,10 @@ mod tests {
                 ("One".to_string(), Some(TextAlign::Right)),
                 ("Two".to_string(), Some(TextAlign::Right)),
             ]
+        );
+        assert_eq!(
+            aligned_texts(r#"<p align="middle">Logo</p>"#),
+            vec![("Logo".to_string(), center)]
         );
         // The text before the block is not part of it.
         assert_eq!(
