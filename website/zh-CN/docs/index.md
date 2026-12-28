@@ -45,18 +45,17 @@ GPUI Kit 是一个基于 GPUI 的 Rust 原生桌面应用框架，支持 macOS�
 - **原生体验与无障碍**：参考 macOS 与 Windows 原生控件习惯，交互层内置 AccessKit 角色、状态与键盘导航。
 - **无头 UI 集成测试**：在自动化测试中驱动真实鼠标、键盘、Focus、布局与无障碍树。
 - **高刷新率与类型化动效**：当整帧负载落在约 8.3 ms 预算内时可面向 120 Hz 显示器运行（见 [FPS Monitor](./fps.md#120-hz-是帧预算不是刷新承诺)），并配套零分配稳态采样的 [GPUI Base Motion](../base/motion.md)。
-- **跨平台**：一份 Rust 代码覆盖 macOS、Windows 与 Linux，并支持通过 WebAssembly 在浏览器展示组件。
+- **跨平台**：一份 Rust 代码覆盖 macOS、Windows 与 Linux，并可通过 [WebAssembly](./webassembly.md) 在浏览器中运行。
 
 ## 成熟度
 
-GPUI Kit 的桌面组件已用于 macOS、Windows 与 Linux 上的生产应用。桌面主路径之外的能力会在页面标题下方标注成熟度；未标注的页面默认为**稳定**。
+GPUI Kit 的桌面组件已用于 macOS、Windows 与 Linux 上的生产应用。同一套组件也可以在浏览器中运行，平台差异见 [WebAssembly](./webassembly.md)。稳定主路径之外的能力会在页面标题下方标注成熟度；未标注的页面默认为**稳定**。
 
 | 标注 | 含义 |
 | --- | --- |
 | **稳定** | 已用于 macOS、Windows 与 Linux 上的生产桌面应用。 |
 | **预览** | 可以使用且有文档；API 与边界行为在后续版本中仍可能调整。 |
 | **实验性** | 可以运行但存在已知缺口；正式依赖前请结合业务验证。 |
-| **仅用于演示** | 目前用于在浏览器展示组件（showcase），尚不用于交付 Web 应用。 |
 | **依赖平台** | 可用性或行为因操作系统或目标平台而异，具体差异见对应页面。 |
 
 ## 社区与许可

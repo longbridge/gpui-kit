@@ -23,7 +23,7 @@ GPUI draws images with two elements. `img()` draws a full-color image: a photo, 
 
 A string is a URL whenever it parses as one, and an asset key otherwise. A relative-looking string such as `"images/a.png"` is never read from the working directory. Pass a `Path` for a file on disk, so it is never taken for a URL or an asset key.
 
-On native platforms the default `HttpClient` fails every request, so URL images load only after the application installs a client with `cx.set_http_client(...)` or `Application::with_http_client(...)`. On the web, `gpui_kit::application()` installs a client backed by the browser's Fetch API.
+The default `HttpClient` fails every request, so URL images load only after the application installs a client with `cx.set_http_client(...)` or `Application::with_http_client(...)`. On the web, use the client from `WebPlatform::fetch_http_client()`, backed by the browser's Fetch API; see [Browser Canvas fallback](./fonts.md#browser-canvas-fallback) for the setup.
 
 A `Custom` loader runs during layout and paint of every frame. Return `None` while the image is loading and keep the result yourself, for example with `window.use_asset::<YourAsset>(...)`, so that each frame does not start a new load.
 

@@ -45,18 +45,17 @@ Once your first window works, review the [Design Guides](./design-guides.md) and
 - **Native feel & accessibility:** desktop controls inspired by macOS and Windows, with AccessKit roles, states, and keyboard navigation built in.
 - **Headless UI testing:** drive real pointer, keyboard, focus, layout, and accessibility flows in automated tests.
 - **High refresh & typed motion:** targets 120 Hz displays when the full frame workload fits within an ~8.3 ms budget ([FPS Monitor](./fps.md#120-hz-is-a-frame-budget-not-a-refresh-promise)), paired with allocation-free [GPUI Base Motion](../base/motion.md).
-- **Cross-platform:** one Rust codebase for macOS, Windows, and Linux, plus WebAssembly for component showcases.
+- **Cross-platform:** one Rust codebase for macOS, Windows, and Linux, plus the browser through [WebAssembly](./webassembly.md).
 
 ## Maturity
 
-GPUI Kit's desktop components run in production applications on macOS, Windows, and Linux. Capabilities outside that stable desktop path carry a label under the page title; unmarked pages are **Stable**.
+GPUI Kit's desktop components run in production applications on macOS, Windows, and Linux. The same components also run in the browser; [WebAssembly](./webassembly.md) lists the platform differences. Capabilities outside the stable path carry a label under the page title; unmarked pages are **Stable**.
 
 | Label | Meaning |
 | --- | --- |
 | **Stable** | Used in production desktop applications on macOS, Windows, and Linux. |
 | **Preview** | Usable and documented; API and edge-case behavior may still evolve. |
 | **Experimental** | Works with known gaps; validate for your product before depending on it. |
-| **Showcase only** | Used to demonstrate components in a browser, not to ship web apps yet. |
 | **Platform-dependent** | Availability or behavior varies by operating system or target; see the page for details. |
 
 ## Community & License
