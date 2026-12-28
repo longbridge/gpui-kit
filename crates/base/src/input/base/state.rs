@@ -758,11 +758,6 @@ impl InputAccessibility {
     pub fn value_exposed(&self) -> bool {
         self.value_exposed
     }
-
-    /// Whether the tree has the text: a presentational field has no node to hold it.
-    pub(super) fn is_read(&self) -> bool {
-        self.value_exposed && self.role.is_some()
-    }
 }
 
 /// Read-only styling data exposed to presentation facades.
@@ -6471,18 +6466,44 @@ impl<M: InputModeKind> InputBaseState<M> {
             .projected_editor_style
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
+        // A single-line editor inside a select root is that root's control:
+        // it takes the combo box role, expanded state and activation. An
+        // editor with a list of its own already is a combo box and keeps it.
+        let trigger = crate::select::editable_trigger()
+            .filter(|trigger| {
+                !trigger.disabled()
+                    && self.is_editable()
+                    && self.accessibility.as_ref().is_some_and(|accessibility| {
+                        accessibility.expanded.is_none()
+                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
+                    })
+            })
+            .filter(|trigger| trigger.claim());
+        // Without a role there is no node to hold the text.
+        let has_node = trigger.is_some()
+            || self
+                .accessibility
+                .as_ref()
+                .is_some_and(|accessibility| accessibility.role.is_some());
         let expose_full_text = self.exposes_full_accessibility_text();
         let exposed_text = self
             .accessibility
             .as_ref()
             .is_some_and(|accessibility| {
-                expose_full_text
-                    && accessibility.is_read()
+                has_node
+                    && expose_full_text
+                    && accessibility.value_exposed
                     && !self.masked
                     && (window.is_a11y_active() || cfg!(feature = "test-support"))
             })
             .then(|| self.text.to_string());
-        let text_runs = self.accessibility_text_runs(exposed_text.as_deref(), window);
+        let text_runs = if has_node {
+            self.accessibility_text_runs(exposed_text.as_deref(), window)
+        } else {
+            // Nor one to hold the runs an earlier role left.
+            self.a11y_text_cache = None;
+            None
+        };
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6502,19 +6523,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
-        // A single-line editor inside a select root is that root's control:
-        // it takes the combo box role, expanded state and activation. An
-        // editor with a list of its own already is a combo box and keeps it.
-        let trigger = crate::select::editable_trigger()
-            .filter(|trigger| {
-                !trigger.disabled()
-                    && self.is_editable()
-                    && self.accessibility.as_ref().is_some_and(|accessibility| {
-                        accessibility.expanded.is_none()
-                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
-                    })
-            })
-            .filter(|trigger| trigger.claim());
         let has_label = self
             .accessibility
             .as_ref()

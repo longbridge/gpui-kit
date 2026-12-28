@@ -12772,13 +12772,19 @@ mod tests {
 
     #[gpui::test]
     fn a_presentational_editor_captures_no_accessibility_runs(cx: &mut TestAppContext) {
-        for (role, has_runs) in [(Some(gpui::Role::MultilineTextInput), true), (None, false)] {
-            let (editor, window) = decoration_editor(cx, "one\ntwo\n", false);
-            let mut cx = VisualTestContext::from_window(window.into(), cx);
-            cx.simulate_accessibility_activation();
+        let (editor, window) = decoration_editor(cx, "one\ntwo\n", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        // The last step also takes the runs of the role before it.
+        for (role, has_runs) in [
+            (None, false),
+            (Some(gpui::Role::MultilineTextInput), true),
+            (None, false),
+        ] {
             cx.update(|window, cx| {
-                editor.update(cx, |state, _| {
-                    state.set_accessibility(crate::input::InputAccessibility::new(role))
+                editor.update(cx, |state, cx| {
+                    state.set_accessibility(crate::input::InputAccessibility::new(role));
+                    cx.notify();
                 });
                 window.draw(cx).clear(cx);
                 assert_eq!(
