@@ -1568,7 +1568,11 @@ impl Element for Inline {
         let text_hitboxes = if text_cursor {
             let mask_bounds = window.content_mask().bounds;
             let rows = match self.cursor_bounds {
-                Some(bounds) => vec![bounds.intersect(&mask_bounds)],
+                // Scrolled out of view, it needs no hitbox.
+                Some(bounds) => Some(bounds.intersect(&mask_bounds))
+                    .filter(|row| row.size.width > px(0.) && row.size.height > px(0.))
+                    .into_iter()
+                    .collect(),
                 None => {
                     let layout = self.styled_text.layout();
                     Self::text_line_bounds(
@@ -4252,6 +4256,40 @@ mod text_cursor_tests {
             for above in &pair[0] {
                 assert!(near(above.bottom(), pair[1][0].top()), "down: {pair:?}");
             }
+        }
+    }
+
+    /// The lines of a paragraph that are scrolled out of view take no part in
+    /// finding the cursor, with inline code as without it.
+    #[gpui::test]
+    fn the_text_cursor_skips_clipped_lines_with_inline_code(cx: &mut TestAppContext) {
+        struct Clipped(Entity<TextViewState>);
+        impl Render for Clipped {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(600.))
+                    .h(px(30.))
+                    .overflow_hidden()
+                    .child(TextView::new(&self.0).selectable(true))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let words = "some words then `code` and `more code` after it, ".repeat(20);
+            Clipped(cx.new(|cx| TextViewState::markdown(&words, cx)))
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        ROWS.with_borrow_mut(Vec::clear);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rows = ROWS.with_borrow(Clone::clone);
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert!(
+                row.size.width > px(0.) && row.size.height > px(0.),
+                "{row:?}"
+            );
+            assert!(row.top() < px(30.), "{row:?}");
         }
     }
 
