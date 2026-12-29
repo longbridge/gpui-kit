@@ -1522,6 +1522,12 @@ pub struct ShellRuntime {
     /// that frame returns, so nothing can read it after the borrow it names has
     /// ended.
     active_context: Cell<Option<std::ptr::NonNull<rquickjs::qjs::JSContext>>>,
+    /// Set while a promise job executes, which holds the same lock without a
+    /// context anyone here can name.
+    running_job: Cell<bool>,
+    /// The call that last left promise jobs queued. See
+    /// [`Self::settle_jobs_before`].
+    job_owner: RefCell<Option<scope::JobOwner>>,
     context: JsContext,
     /// Incremented per `load_app`, so a reload re-reads every module rather
     /// than serving the first version from QuickJS's module cache.
@@ -1808,6 +1814,8 @@ impl ShellRuntime {
             next_nested_view_token: Cell::new(0),
             panel_scripts: RefCell::new(HashMap::new()),
             active_context: Cell::new(None),
+            running_job: Cell::new(false),
+            job_owner: RefCell::new(None),
             terminal_job_error: RefCell::new(None),
             metrics: Metrics::default(),
             #[cfg(test)]
@@ -2502,6 +2510,11 @@ impl ShellRuntime {
         // Establish an empty queue boundary while the caller's scope is still
         // installed. Otherwise an older parent reaction would be executed by
         // the child-init drain and acquire the child's ownership/authority.
+        // The host can restore a layout with no call open, and then whatever is
+        // queued belongs to an earlier one.
+        if scope::current_policy().is_none() {
+            self.settle_jobs_before(None, &policy, ScopePhase::Event, window, cx);
+        }
         scheduler::drain_jobs_transactionally(self, window, cx)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
@@ -3221,6 +3234,14 @@ impl ShellRuntime {
         // The native snapshot crosses the boundary only when this revision
         // changes, rather than once per component asking for the theme.
         crate::theme_tokens::sync(cx);
+        // Before the staging below opens, which a continuation must not see.
+        self.settle_jobs_before(
+            object.application_generation().as_ref(),
+            &policy,
+            ScopePhase::Render,
+            window,
+            cx,
+        );
         self.arena.borrow_mut().reset();
         let callbacks = self.callbacks.borrow_mut().begin();
 
@@ -3760,6 +3781,10 @@ impl ShellRuntime {
             )
         };
 
+        // The caller drains the queue as itself. Its own panel may leave jobs for
+        // that, and must: the dock being loaded cannot be read until it is done.
+        let crosses_applications =
+            scope::current_policy().is_some() && !scope::is_running(application.as_ref(), &policy);
         let (_guard, _) = scope::enter_with_application(
             self,
             window,
@@ -3779,6 +3804,9 @@ impl ShellRuntime {
         });
         if let Err(error) = result {
             tracing::error!("error in a dock panel's deserialize(data): {error}");
+        }
+        if crosses_applications && self.active_context.get().is_none() {
+            scheduler::drain_runtime_jobs(self, window, cx);
         }
         // The view described itself before the payload arrived, so what it
         // described is now out of date.
@@ -5378,6 +5406,7 @@ impl ShellRuntime {
             return Err(error);
         }
         let pending_checkpoint = self.pending_nested.borrow().len();
+        let had_jobs = self.js_runtime.is_job_pending();
         sandbox::begin_host_execution();
         let result = self.context.with(|ctx| {
             // Restored rather than cleared, because a `with_js` reached from
@@ -5390,6 +5419,9 @@ impl ShellRuntime {
             self.active_context.set(outer);
             produced
         });
+        if !had_jobs {
+            self.note_job_owner();
+        }
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -5399,6 +5431,28 @@ impl ShellRuntime {
                 Err(error)
             }
         }
+    }
+
+    /// Evaluates `source` outside any call, for a test that reads script state.
+    #[cfg(test)]
+    pub(crate) fn evaluate<T>(&self, source: &str) -> Result<T>
+    where
+        T: for<'js> FromJs<'js>,
+    {
+        self.with_js(|ctx| ctx.eval::<T, _>(source))
+    }
+
+    /// Remembers whose jobs the queue holds, if a call left some behind.
+    ///
+    /// Asked by the call that found the queue empty. One that did not has either
+    /// settled it first or, saving a layout, could not.
+    fn note_job_owner(&self) {
+        let owner = self
+            .js_runtime
+            .is_job_pending()
+            .then(scope::job_owner)
+            .flatten();
+        *self.job_owner.borrow_mut() = owner;
     }
 
     /// Runs `body` against the context already executing, when one is.

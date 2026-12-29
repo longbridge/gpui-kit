@@ -26,7 +26,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gpui::{App, Entity, Window};
+use gpui::{AnyWindowHandle, App, Entity, WeakEntity, Window};
 
 use crate::{
     engine::ShellRuntime, policy::Policy, runtime::ApplicationGeneration, view::ScriptView,
@@ -207,6 +207,9 @@ pub fn enter_with_runtime(
 }
 
 /// Opens a scope owned by an explicitly selected application incarnation.
+///
+/// This is how the engine enters script, so it is also where promise jobs of
+/// another application are run first. See [`ShellRuntime::settle_jobs_before`].
 pub(crate) fn enter_with_application(
     runtime: &Rc<ShellRuntime>,
     window: &mut Window,
@@ -216,6 +219,7 @@ pub(crate) fn enter_with_application(
     policy: Rc<Policy>,
     application: Option<Rc<ApplicationGeneration>>,
 ) -> (CallScopeGuard, u64) {
+    runtime.settle_jobs_before(application.as_ref(), &policy, phase, window, app);
     enter_with_runtime_opt(window, app, phase, view, policy, Some(runtime), application)
 }
 
@@ -418,6 +422,122 @@ pub(crate) fn current_application_generation() -> Option<Rc<ApplicationGeneratio
             .borrow()
             .last()
             .and_then(|frame| frame.application.clone())
+    })
+}
+
+/// The call promise jobs were left queued by, kept so they run as that call
+/// would have run them.
+///
+/// Holds the policy and the view weakly: jobs left behind must not keep an
+/// unloaded application alive.
+pub(crate) struct JobOwner {
+    application: Option<Rc<ApplicationGeneration>>,
+    policy: Weak<Policy>,
+    view: Option<WeakEntity<ScriptView>>,
+    window: Option<AnyWindowHandle>,
+}
+
+/// The innermost call as an owner of promise jobs, if there is one.
+pub(crate) fn job_owner() -> Option<JobOwner> {
+    let window = with_current(|window, _| window.window_handle());
+    STACK.with(|stack| {
+        stack.borrow().last().map(|frame| JobOwner {
+            application: frame.application.clone(),
+            policy: Rc::downgrade(&frame.policy),
+            view: frame.view.as_ref().map(Entity::downgrade),
+            window,
+        })
+    })
+}
+
+impl JobOwner {
+    pub(crate) fn is_same(
+        &self,
+        application: Option<&Rc<ApplicationGeneration>>,
+        policy: &Rc<Policy>,
+    ) -> bool {
+        is_same_application(
+            (self.application.as_ref(), self.policy.as_ptr()),
+            (application, Rc::as_ptr(policy)),
+        )
+    }
+
+    /// Runs `drain` as this owner, in the window it was called from.
+    ///
+    /// When that window is closed there is no host call to offer, only the
+    /// owner's authority. An application that was unloaded has no authority left
+    /// either: its jobs still have to leave the queue, so they run under a
+    /// policy that permits nothing.
+    pub(crate) fn run(
+        &self,
+        runtime: &Rc<ShellRuntime>,
+        window: &mut Window,
+        cx: &mut App,
+        drain: impl Fn(&mut Window, &mut App),
+    ) {
+        let policy = self.policy.upgrade().filter(|_| {
+            self.application
+                .as_ref()
+                .is_none_or(|application| application.is_active())
+        });
+        let Some(policy) = policy else {
+            let _guard = enter_authority(runtime, Rc::new(Policy::new()), self.application.clone());
+            return drain(window, cx);
+        };
+
+        let as_owner = |window: &mut Window, cx: &mut App| {
+            let (_guard, _) = enter_with_application(
+                runtime,
+                window,
+                cx,
+                ScopePhase::Task,
+                self.view.as_ref().and_then(WeakEntity::upgrade),
+                policy.clone(),
+                self.application.clone(),
+            );
+            drain(window, cx);
+        };
+        let ran = match self.window {
+            Some(handle) if handle == window.window_handle() => {
+                as_owner(window, cx);
+                true
+            }
+            Some(handle) => handle
+                .update(cx, |_, window, cx| as_owner(window, cx))
+                .is_ok(),
+            None => false,
+        };
+        if !ran {
+            let _guard = enter_authority(runtime, policy, self.application.clone());
+            drain(window, cx);
+        }
+    }
+}
+
+/// Two calls belong together when they run one application incarnation. Code
+/// loaded without one is told apart by its policy.
+fn is_same_application(
+    left: (Option<&Rc<ApplicationGeneration>>, *const Policy),
+    right: (Option<&Rc<ApplicationGeneration>>, *const Policy),
+) -> bool {
+    match (left.0, right.0) {
+        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+        _ => std::ptr::eq(left.1, right.1),
+    }
+}
+
+/// Whether the innermost call belongs to this application.
+pub(crate) fn is_running(
+    application: Option<&Rc<ApplicationGeneration>>,
+    policy: &Rc<Policy>,
+) -> bool {
+    STACK.with(|stack| {
+        stack.borrow().last().is_some_and(|frame| {
+            is_same_application(
+                (frame.application.as_ref(), Rc::as_ptr(&frame.policy)),
+                (application, Rc::as_ptr(policy)),
+            )
+        })
     })
 }
 
