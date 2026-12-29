@@ -684,9 +684,10 @@ const NEARLY_FULL: f64 = 0.9;
 /// Says that the heap ran out, when that is what a thrown value means.
 ///
 /// QuickJS reports exhaustion as `InternalError: out of memory` — and when it
-/// cannot even allocate that error, it throws `null` instead. An author who
-/// sees `null` has nothing to go on, so a `null` thrown while the heap is
-/// nearly at its ceiling is reported as what it almost certainly is.
+/// cannot even allocate that, it throws the error without its message, or
+/// `null` instead. An author who sees either has nothing to go on, so one thrown
+/// while the heap is nearly at its ceiling (`message` is `None`) is reported as
+/// what it almost certainly is.
 pub(super) fn explain_out_of_memory(ctx: &Ctx<'_>, message: Option<&str>) -> Option<String> {
     let advice = "Keep less data in script — derive values instead of storing them on every \
                   item — or move a large data set into a host module.";
@@ -1282,7 +1283,7 @@ mod tests {
         context.with(|ctx| {
             let failed = ctx
                 .eval::<Value, _>(
-                    "globalThis.kept = []; \
+                    "globalThis.bare = new Error(); globalThis.kept = []; \
                      while (true) kept.push({ path: 'x'.repeat(64) + kept.length });",
                 )
                 .is_err();
@@ -1301,12 +1302,24 @@ mod tests {
                 "{message}"
             );
 
+            // The error whose message could not be.
+            let bare = ctx.globals().get("bare").unwrap();
+            let message = super::super::describe_value(&ctx, &bare);
+            assert!(
+                message.starts_with("The script ran out of memory"),
+                "{message}"
+            );
+
             ctx.globals().remove("kept").unwrap();
         });
 
-        // And with the heap released, a thrown `null` is only a `null`.
+        // And with the heap released, a thrown `null` is only a `null`, and an
+        // error without a message only that.
         runtime.run_gc();
         context.with(|ctx| {
+            let bare = ctx.globals().get("bare").unwrap();
+            let message = super::super::describe_value(&ctx, &bare);
+            assert!(message.starts_with("Error"), "{message}");
             let message = super::super::describe_value(&ctx, &Value::new_null(ctx.clone()));
             assert!(message.starts_with("A script threw null"), "{message}");
         });
