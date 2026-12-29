@@ -85,12 +85,12 @@ impl RenderOnce for Link {
             .when(disabled, |this| this.opacity(0.5).cursor_not_allowed())
             .when(!disabled, |this| {
                 this.hover(|this| {
-                    this.text_color(cx.theme().link.opacity(0.8))
+                    this.text_color(cx.theme().link_hover)
                         .text_decoration_1()
                         .text_decoration_color(cx.theme().link)
                 })
                 .active(|this| {
-                    this.text_color(cx.theme().link.opacity(0.6))
+                    this.text_color(cx.theme().link_active)
                         .text_decoration_1()
                         .text_decoration_color(cx.theme().link)
                 })
@@ -142,6 +142,52 @@ mod tests {
                 )
                 .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
         }
+    }
+
+    #[gpui::test]
+    fn link_text_uses_the_hover_and_active_theme_colors(cx: &mut TestAppContext) {
+        struct Probe(Rc<Cell<Option<gpui::Hsla>>>);
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let color = self.0.clone();
+                Link::new("link").size(px(100.)).child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| color.set(Some(window.text_style().color)),
+                    )
+                    .size_full(),
+                )
+            }
+        }
+
+        let (rest, hover, active) = cx.update(|cx| {
+            crate::init(cx);
+            let theme = crate::Theme::global_mut(cx);
+            theme.link = gpui::rgb(0x123456).into();
+            theme.link_hover = gpui::rgb(0x234567).into();
+            theme.link_active = gpui::rgb(0x345678).into();
+            (theme.link, theme.link_hover, theme.link_active)
+        });
+        let color = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let color = color.clone();
+            move |_, _| Probe(color)
+        });
+        let draw =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let inside = point(px(10.), px(10.));
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(rest));
+
+        cx.simulate_mouse_move(inside, None, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(hover));
+
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(active));
     }
 
     #[gpui::test]
