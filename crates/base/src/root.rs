@@ -40,14 +40,19 @@ fn advance_focus(window: &mut Window, cx: &mut App, advance: fn(&mut Window, &mu
 }
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", Tab, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
-    ]);
+    // The system the app runs on, not the one it was built for: a WebAssembly
+    // build is never macOS, but its visitor may be on one.
+    let mac = cx.platform_info().is_mac();
+    cx.bind_keys(
+        [
+            Some(KeyBinding::new("tab", Tab, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-c", Copy, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-c", Copy, Some(CONTEXT))),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// A presentation layer's retained, per-window facilities.

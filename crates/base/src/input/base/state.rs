@@ -184,210 +184,169 @@ impl InputEditsEvent {
 pub(super) const CONTEXT: &str = "Input";
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
-        KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-h", Backspace, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-d", Delete, Some(CONTEXT)),
-        KeyBinding::new("delete", Delete, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
-        // Windows/Linux convention: Shift+Delete cuts the selection.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("shift-delete", Cut, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-k", DeleteToEndOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-delete", DeleteToEndOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("alt-backspace", DeleteToPreviousWordStart, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-backspace", DeleteToPreviousWordStart, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("alt-delete", DeleteToNextWordEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-delete", DeleteToNextWordEnd, Some(CONTEXT)),
-        KeyBinding::new(
-            "enter",
-            Enter {
-                secondary: false,
-                shift: false,
-            },
-            Some(CONTEXT),
-        ),
-        KeyBinding::new(
-            "shift-enter",
-            Enter {
-                secondary: false,
-                shift: true,
-            },
-            Some(CONTEXT),
-        ),
-        KeyBinding::new(
-            if cx.platform_info().is_mac() {
-                "cmd-enter"
-            } else {
-                "ctrl-enter"
-            },
-            Enter {
-                secondary: true,
-                shift: false,
-            },
-            Some(CONTEXT),
-        ),
-        KeyBinding::new("escape", Escape, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-p", MoveUp, Some(CONTEXT)),
-        KeyBinding::new("up", MoveUp, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-n", MoveDown, Some(CONTEXT)),
-        KeyBinding::new("down", MoveDown, Some(CONTEXT)),
-        KeyBinding::new("alt-up", SignatureHelpPrevious, Some(CONTEXT)),
-        KeyBinding::new("alt-down", SignatureHelpNext, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-b", MoveLeft, Some(CONTEXT)),
-        KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-f", MoveRight, Some(CONTEXT)),
-        KeyBinding::new("right", MoveRight, Some(CONTEXT)),
-        KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
-        KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
-        KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-]", Indent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-]", Indent, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-[", Outdent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-[", Outdent, Some(CONTEXT)),
-        KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
-        KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
-        KeyBinding::new("shift-up", SelectUp, Some(CONTEXT)),
-        KeyBinding::new("shift-down", SelectDown, Some(CONTEXT)),
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        KeyBinding::new("shift-alt-left", SelectLeft, Some(CONTEXT)),
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        KeyBinding::new("shift-alt-right", SelectRight, Some(CONTEXT)),
-        // Avoid Ctrl+Alt+arrows on Linux, where desktops may reserve them.
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-alt-up", AddCursorAbove, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-alt-down", AddCursorBelow, Some(CONTEXT)),
-        #[cfg(target_os = "windows")]
-        KeyBinding::new("ctrl-alt-up", AddCursorAbove, Some(CONTEXT)),
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        KeyBinding::new("shift-alt-up", AddCursorAbove, Some(CONTEXT)),
-        #[cfg(target_os = "windows")]
-        KeyBinding::new("ctrl-alt-down", AddCursorBelow, Some(CONTEXT)),
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        KeyBinding::new("shift-alt-down", AddCursorBelow, Some(CONTEXT)),
-        KeyBinding::new("home", MoveHome, Some(CONTEXT)),
-        KeyBinding::new("end", MoveEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-home", MoveToStart, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-end", MoveToEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-home", SelectToStart, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-end", SelectToEnd, Some(CONTEXT)),
-        KeyBinding::new("shift-home", SelectToStartOfLine, Some(CONTEXT)),
-        KeyBinding::new("shift-end", SelectToEndOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-a", SelectToStartOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-e", SelectToEndOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("shift-cmd-left", SelectToStartOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("shift-cmd-right", SelectToEndOfLine, Some(CONTEXT)),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        KeyBinding::new("alt-shift-left", SelectToPreviousWordStart, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-left", SelectToPreviousWordStart, Some(CONTEXT)),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        KeyBinding::new("alt-shift-right", SelectToNextWordEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-right", SelectToNextWordEnd, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
-        // Windows/Linux convention: Ctrl+Insert copies, Shift+Insert pastes.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-a", MoveHome, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-left", MoveHome, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-e", MoveEnd, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-right", MoveEnd, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-up", MoveToStart, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-down", MoveToEnd, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("alt-left", MoveToPreviousWord, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("alt-right", MoveToNextWord, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-left", MoveToPreviousWord, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-right", MoveToNextWord, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-up", SelectToStart, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-down", SelectToEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
-        // GTK, and most editors on Windows and Linux, redo with Ctrl+Shift+Z.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-.", ToggleCodeActions, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-.", ToggleCodeActions, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-f", Search, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-f", Search, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-f", Replace, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-h", Replace, Some(CONTEXT)),
-    ]);
+    // The system the app runs on, not the one it was built for: a WebAssembly
+    // build is never macOS, but its visitor may be on one.
+    let os = cx.platform_info().os;
+    let mac = os == gpui::OperatingSystem::Mac;
+    let linux = os == gpui::OperatingSystem::Linux;
+    let windows = os == gpui::OperatingSystem::Windows;
+    cx.bind_keys(
+        [
+            Some(KeyBinding::new("backspace", Backspace, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-h", Backspace, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-d", Delete, Some(CONTEXT))),
+            Some(KeyBinding::new("delete", Delete, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("shift-delete", Delete, Some(CONTEXT))),
+            // Windows/Linux convention: Shift+Delete cuts the selection.
+            (!mac).then(|| KeyBinding::new("shift-delete", Cut, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-k", DeleteToEndOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-delete", DeleteToEndOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("alt-backspace", DeleteToPreviousWordStart, Some(CONTEXT))),
+            (!mac).then(|| {
+                KeyBinding::new("ctrl-backspace", DeleteToPreviousWordStart, Some(CONTEXT))
+            }),
+            mac.then(|| KeyBinding::new("alt-delete", DeleteToNextWordEnd, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-delete", DeleteToNextWordEnd, Some(CONTEXT))),
+            Some(KeyBinding::new(
+                "enter",
+                Enter {
+                    secondary: false,
+                    shift: false,
+                },
+                Some(CONTEXT),
+            )),
+            Some(KeyBinding::new(
+                "shift-enter",
+                Enter {
+                    secondary: false,
+                    shift: true,
+                },
+                Some(CONTEXT),
+            )),
+            Some(KeyBinding::new(
+                if mac { "cmd-enter" } else { "ctrl-enter" },
+                Enter {
+                    secondary: true,
+                    shift: false,
+                },
+                Some(CONTEXT),
+            )),
+            Some(KeyBinding::new("escape", Escape, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-p", MoveUp, Some(CONTEXT))),
+            Some(KeyBinding::new("up", MoveUp, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-n", MoveDown, Some(CONTEXT))),
+            Some(KeyBinding::new("down", MoveDown, Some(CONTEXT))),
+            Some(KeyBinding::new(
+                "alt-up",
+                SignatureHelpPrevious,
+                Some(CONTEXT),
+            )),
+            Some(KeyBinding::new(
+                "alt-down",
+                SignatureHelpNext,
+                Some(CONTEXT),
+            )),
+            mac.then(|| KeyBinding::new("ctrl-b", MoveLeft, Some(CONTEXT))),
+            Some(KeyBinding::new("left", MoveLeft, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-f", MoveRight, Some(CONTEXT))),
+            Some(KeyBinding::new("right", MoveRight, Some(CONTEXT))),
+            Some(KeyBinding::new("pageup", MovePageUp, Some(CONTEXT))),
+            Some(KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT))),
+            Some(KeyBinding::new("tab", IndentInline, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-]", Indent, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-]", Indent, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-[", Outdent, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-[", Outdent, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-right", SelectRight, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-up", SelectUp, Some(CONTEXT))),
+            Some(KeyBinding::new("shift-down", SelectDown, Some(CONTEXT))),
+            (!mac && !linux).then(|| KeyBinding::new("shift-alt-left", SelectLeft, Some(CONTEXT))),
+            (!mac && !linux)
+                .then(|| KeyBinding::new("shift-alt-right", SelectRight, Some(CONTEXT))),
+            // Avoid Ctrl+Alt+arrows on Linux, where desktops may reserve them.
+            mac.then(|| KeyBinding::new("cmd-alt-up", AddCursorAbove, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-alt-down", AddCursorBelow, Some(CONTEXT))),
+            windows.then(|| KeyBinding::new("ctrl-alt-up", AddCursorAbove, Some(CONTEXT))),
+            (!mac && !windows)
+                .then(|| KeyBinding::new("shift-alt-up", AddCursorAbove, Some(CONTEXT))),
+            windows.then(|| KeyBinding::new("ctrl-alt-down", AddCursorBelow, Some(CONTEXT))),
+            (!mac && !windows)
+                .then(|| KeyBinding::new("shift-alt-down", AddCursorBelow, Some(CONTEXT))),
+            Some(KeyBinding::new("home", MoveHome, Some(CONTEXT))),
+            Some(KeyBinding::new("end", MoveEnd, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-home", MoveToStart, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-end", MoveToEnd, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-shift-home", SelectToStart, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-shift-end", SelectToEnd, Some(CONTEXT))),
+            Some(KeyBinding::new(
+                "shift-home",
+                SelectToStartOfLine,
+                Some(CONTEXT),
+            )),
+            Some(KeyBinding::new(
+                "shift-end",
+                SelectToEndOfLine,
+                Some(CONTEXT),
+            )),
+            mac.then(|| KeyBinding::new("ctrl-shift-a", SelectToStartOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-shift-e", SelectToEndOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("shift-cmd-left", SelectToStartOfLine, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("shift-cmd-right", SelectToEndOfLine, Some(CONTEXT))),
+            (mac || linux).then(|| {
+                KeyBinding::new("alt-shift-left", SelectToPreviousWordStart, Some(CONTEXT))
+            }),
+            (!mac).then(|| {
+                KeyBinding::new("ctrl-shift-left", SelectToPreviousWordStart, Some(CONTEXT))
+            }),
+            (mac || linux)
+                .then(|| KeyBinding::new("alt-shift-right", SelectToNextWordEnd, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-shift-right", SelectToNextWordEnd, Some(CONTEXT))),
+            (mac && !cfg!(target_family = "wasm"))
+                .then(|| KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-c", Copy, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-c", Copy, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-x", Cut, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-x", Cut, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-v", Paste, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-v", Paste, Some(CONTEXT))),
+            // Windows/Linux convention: Ctrl+Insert copies, Shift+Insert pastes.
+            (!mac).then(|| KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("shift-insert", Paste, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-a", MoveHome, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-left", MoveHome, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("ctrl-e", MoveEnd, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-right", MoveEnd, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-z", Undo, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-up", MoveToStart, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-down", MoveToEnd, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("alt-left", MoveToPreviousWord, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("alt-right", MoveToNextWord, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-left", MoveToPreviousWord, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-right", MoveToNextWord, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-shift-up", SelectToStart, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-shift-down", SelectToEnd, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-z", Undo, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-y", Redo, Some(CONTEXT))),
+            // GTK, and most editors on Windows and Linux, redo with Ctrl+Shift+Z.
+            (!mac).then(|| KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-.", ToggleCodeActions, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-.", ToggleCodeActions, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-f", Search, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-f", Search, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-shift-f", Replace, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-h", Replace, Some(CONTEXT))),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// A mouse position resolved for a columnar (block) selection.
@@ -20466,5 +20425,36 @@ impl InputBaseState<crate::input::EditorMode> {
     pub fn set_smart_indent(&mut self, smart_indent: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.mode.set_smart_indent(smart_indent);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod key_binding_tests {
+    use super::*;
+    use gpui::{OperatingSystem, PlatformInfo, PlatformTarget, TestAppContext};
+
+    #[gpui::test]
+    fn a_browser_takes_the_visitors_keys(cx: &mut TestAppContext) {
+        for (os, key) in [
+            (OperatingSystem::Mac, "cmd-a"),
+            (OperatingSystem::Windows, "ctrl-a"),
+            (OperatingSystem::Linux, "ctrl-a"),
+        ] {
+            cx.set_platform_info(PlatformInfo {
+                os,
+                target: PlatformTarget::Web,
+            });
+            cx.update(|cx| {
+                cx.clear_key_bindings();
+                init(cx);
+                let expected = gpui::Keystroke::parse(key).unwrap();
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let bound = keymap.bindings_for_action(&SelectAll).last().unwrap();
+                let stroke = gpui::AsKeystroke::as_keystroke(&bound.keystrokes()[0]);
+                assert_eq!(stroke.key, expected.key, "{os:?}");
+                assert_eq!(stroke.modifiers, expected.modifiers, "{os:?}");
+            });
+        }
     }
 }
