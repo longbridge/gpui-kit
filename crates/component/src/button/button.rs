@@ -5,6 +5,7 @@ use crate::{
     ActiveTheme, Colorize as _, Disableable, Icon, Placement, RoleOverride, Selectable, Sizable,
     Size, StyleSized, StyledExt,
     button::ButtonIcon,
+    dialog::DefaultAction,
     h_flex,
     select::Caret,
     spinner::Spinner,
@@ -735,6 +736,9 @@ impl RenderOnce for Button {
                 .read(cx)
                 .clone()
         });
+        if self.variant == ButtonVariant::Primary && interactive && self.tab_stop {
+            DefaultAction::offer(&focus_handle, cx);
+        }
         let focus_visible = is_focus_visible(&focus_handle, window);
 
         let rounding = match self.rounded {

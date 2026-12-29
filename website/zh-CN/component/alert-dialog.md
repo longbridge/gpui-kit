@@ -195,7 +195,9 @@ window.open_alert_dialog(cx, move |alert, _, _| {
 - 「确定」按钮是默认的 `Primary` 时，聚焦「确定」，按 Enter 即确认。
 - `ok_variant` 设为其他样式（如 `ButtonVariant::Danger`）时，聚焦「取消」，误按 Enter 不会执行危险操作。
 
-对话框正文里有可聚焦的控件时，先聚焦该控件。自定义 `footer` 时聚焦其中第一个控件。除非设置了 `keyboard(false)`，Esc 始终是取消。
+自定义 `footer` 遵循同样的规则：聚焦其中的 `primary()` 按钮，即使它前面还有「不再提示」复选框之类的控件。没有主按钮，或主按钮被禁用时，聚焦 `footer` 里的第一个控件。
+
+对话框正文里有可聚焦的控件时，先聚焦该控件。除非设置了 `keyboard(false)`，Esc 始终是取消。
 
 ### 带图标的 AlertDialog
 

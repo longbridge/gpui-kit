@@ -1,6 +1,9 @@
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, relative,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+    relative,
 };
 
 use gpui_base::LogicalStyledExt as _;
@@ -8,7 +11,7 @@ use gpui_base::LogicalStyledExt as _;
 use crate::{
     ActiveTheme as _, StyledExt as _,
     button::Button,
-    dialog::{Confirm, DialogDispatchAnchor},
+    dialog::{Cancel, Confirm, DialogDispatchAnchor},
     h_flex,
 };
 
@@ -71,15 +74,54 @@ pub trait DialogFooterButton {
         false
     }
 }
+
+/// Runs `activate` when Enter or Space is pressed and released on a control
+/// inside `wrapper`. A click on that control bubbles to the wrapper, but GPUI
+/// sends a keyboard click only to the focused element.
+///
+/// The wrapper keeps Enter from the dialog, which would otherwise confirm
+/// whichever button is focused.
+fn on_keyboard_click(
+    wrapper: Div,
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let pressed = window
+        .use_keyed_state(key, cx, |_, _| Rc::new(Cell::new(false)))
+        .read(cx)
+        .clone();
+    let released = pressed.clone();
+    wrapper
+        .on_key_down(move |event, window, _| {
+            let is_activation = matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified();
+            // A repeat continues a press made here, or belongs to one made
+            // before the dialog opened.
+            pressed.set(is_activation && (pressed.get() || !event.is_held));
+            if is_activation {
+                window.prevent_default();
+            }
+        })
+        .on_key_up(move |_, window, cx| {
+            if released.take() {
+                activate(window, cx);
+            }
+        })
+}
+
 #[derive(IntoElement)]
 pub struct DialogClose {
     base: gpui_base::DialogClose,
+    has_trigger: bool,
 }
 
 impl DialogClose {
     pub fn new() -> Self {
         Self {
             base: gpui_base::DialogClose::new(),
+            has_trigger: false,
         }
     }
 
@@ -88,6 +130,7 @@ impl DialogClose {
         self.base = self
             .base
             .trigger(|button| build(Button::new("close").with_base(button)));
+        self.has_trigger = true;
         self
     }
 }
@@ -99,8 +142,21 @@ impl ParentElement for DialogClose {
 }
 
 impl RenderOnce for DialogClose {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div().size_full().child(self.base)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .size_full()
+            // The button of a trigger already closes the dialog itself.
+            .when(!self.has_trigger, |this| {
+                let anchor = DialogDispatchAnchor::new("dialog-close-key-anchor", window, cx);
+                on_keyboard_click(
+                    this.child(anchor.element()),
+                    "dialog-close-pressed",
+                    window,
+                    cx,
+                    move |window, cx| anchor.dispatch(&Cancel, window, cx),
+                )
+            })
+            .child(self.base)
     }
 }
 
@@ -126,13 +182,17 @@ impl ParentElement for DialogAction {
 impl RenderOnce for DialogAction {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let anchor = DialogDispatchAnchor::new("dialog-action-anchor", window, cx);
-        div()
-            .size_full()
-            .id("dialog-action")
-            .child(anchor.element())
-            .on_click(move |_, window, cx| {
-                anchor.dispatch(&Confirm { secondary: false }, window, cx)
-            })
-            .children(self.children)
+        let key_anchor = anchor.clone();
+        on_keyboard_click(
+            div().size_full(),
+            "dialog-action-pressed",
+            window,
+            cx,
+            move |window, cx| key_anchor.dispatch(&Confirm { secondary: false }, window, cx),
+        )
+        .id("dialog-action")
+        .child(anchor.element())
+        .on_click(move |_, window, cx| anchor.dispatch(&Confirm { secondary: false }, window, cx))
+        .children(self.children)
     }
 }
