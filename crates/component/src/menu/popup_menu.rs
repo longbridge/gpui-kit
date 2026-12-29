@@ -397,8 +397,12 @@ pub struct PopupMenu {
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
     /// True until the first draw.
-    /// On the first draw, a menu that opens on its checked item highlights it.
+    /// On the first draw, a picker that opens on its checked item highlights it.
     highlights_checked_item: bool,
+    /// Whether the menu drops down from a button, as a picker of one value does.
+    /// An application that shows a `PopupMenu` itself may use checks as toggles,
+    /// where Enter would clear a highlighted one, so nothing is highlighted there.
+    is_picker: bool,
     /// Letters that the user typed since the last pause.
     /// The menu highlights the first item that starts with these letters.
     typed_prefix: String,
@@ -460,6 +464,7 @@ impl PopupMenu {
             opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             highlights_checked_item: true,
+            is_picker: false,
             typed_prefix: String::new(),
             _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
@@ -1106,6 +1111,12 @@ impl PopupMenu {
         self.opens_on_checked_item = opens_on_checked_item;
     }
 
+    /// Set that the menu drops down from a button, so it opens with its checked
+    /// item highlighted. Its submenus follow when the menu is drawn.
+    pub(crate) fn set_picker(&mut self) {
+        self.is_picker = true;
+    }
+
     /// Scroll a menu that overflows once, as it opens, so its checked item is the
     /// first one in view, the way a native picker opens on its current value.
     /// A menu that does not open on its checked item is left at the top.
@@ -1196,10 +1207,13 @@ impl PopupMenu {
         resizes
     }
 
-    /// Highlight the checked item as the menu opens,
+    /// Highlight the checked item as a picker opens,
     /// so the arrow keys move from the current value.
     fn highlight_checked_item(&mut self) {
-        if !std::mem::take(&mut self.highlights_checked_item) || !self.opens_on_checked_item {
+        if !std::mem::take(&mut self.highlights_checked_item)
+            || !self.opens_on_checked_item
+            || !self.is_picker
+        {
             return;
         }
 
@@ -1967,12 +1981,16 @@ impl Render for PopupMenu {
         let parent = cx.entity().downgrade();
         let parent_priority = self.priority;
         let opens_on_checked_item = self.opens_on_checked_item;
+        let is_picker = self.is_picker;
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
                 // A submenu of a menu that opens on its first item, such as a
                 // context menu's, opens on its first item too.
                 if !opens_on_checked_item && menu.read(cx).opens_on_checked_item {
                     menu.update(cx, |menu, _| menu.opens_on_checked_item = false);
+                }
+                if is_picker && !menu.read(cx).is_picker {
+                    menu.update(cx, |menu, _| menu.set_picker());
                 }
                 if menu.read(cx).parent_menu.is_none() {
                     menu.update(cx, |menu, _| {
@@ -2950,9 +2968,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_menu_that_opens_on_its_checked_item_highlights_it(cx: &mut gpui::TestAppContext) {
+    fn a_picker_that_opens_on_its_checked_item_highlights_it(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            let mut menu = fruit_menu(cx);
+            menu.set_picker();
+            menu
+        });
         let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
         cx.update(|window, cx| focus.focus(window, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2967,12 +2989,28 @@ mod tests {
         cx.update(crate::init);
         let (menu, cx) = cx.add_window_view(|_, cx| {
             let mut menu = fruit_menu(cx);
+            menu.set_picker();
             menu.set_opens_on_checked_item(false);
             menu
         });
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(selected_label(&menu, cx), None);
+    }
+
+    /// An application's own menu may hold toggles, and it may open again after
+    /// each choice: Enter must not clear one the user did not move to.
+    #[gpui::test]
+    fn a_menu_the_application_shows_opens_with_nothing_highlighted(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| fruit_menu(cx));
+        let focus = menu.read_with(cx, |menu, _| menu.focus_handle.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(selected_label(&menu, cx), None);
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected_label(&menu, cx).as_deref(), Some("Apple"));
     }
 
     #[gpui::test]
