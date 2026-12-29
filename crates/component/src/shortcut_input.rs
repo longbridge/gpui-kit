@@ -26,8 +26,18 @@ pub struct ShortcutInputState {
     focus_handle: FocusHandle,
     value: Option<Keystroke>,
     /// The last key taken, until it is released.
-    held: Option<Keystroke>,
+    held: Option<HeldKey>,
     _subscriptions: [Subscription; 2],
+}
+
+/// A key that is down, and may be sending repeats.
+struct HeldKey {
+    keystroke: Keystroke,
+    /// The modifiers that are down. The keystroke may leave Shift out: Shift+1
+    /// is `!` on some platforms.
+    modifiers: Modifiers,
+    /// Whether a modifier was released since the press.
+    modifier_released: bool,
 }
 
 impl ShortcutInputState {
@@ -100,7 +110,11 @@ impl ShortcutInputState {
             return;
         }
 
-        self.held = Some(event.keystroke.clone());
+        self.held = Some(HeldKey {
+            modifiers: window.modifiers() | event.keystroke.modifiers,
+            keystroke: event.keystroke.clone(),
+            modifier_released: false,
+        });
         match recorded {
             Recorded::Shortcut(shortcut) => self.record(Some(shortcut), cx),
             Recorded::Clear => self.record(None, cx),
@@ -109,11 +123,14 @@ impl ShortcutInputState {
         }
     }
 
-    /// Whether the keystroke repeats the held key, which goes on after some of
-    /// its modifiers are released. A [`KeystrokeEvent`] does not tell.
+    /// Whether the keystroke repeats the held key. A [`KeystrokeEvent`] does not
+    /// tell. After a modifier is released the repeats may name another key, as
+    /// `!` turns into `1`, so every key is one until the held key is released.
     fn is_repeat(&self, keystroke: &Keystroke) -> bool {
         self.held.as_ref().is_some_and(|held| {
-            held.key == keystroke.key && keystroke.modifiers.is_subset_of(&held.modifiers)
+            held.modifier_released
+                || (held.keystroke.key == keystroke.key
+                    && keystroke.modifiers.is_subset_of(&held.modifiers))
         })
     }
 
@@ -125,7 +142,11 @@ impl ShortcutInputState {
             .held
             .take()
             .filter(|held| !held.modifiers.platform && modifiers.is_subset_of(&held.modifiers))
-            .map(|held| Keystroke { modifiers, ..held });
+            .map(|held| HeldKey {
+                modifier_released: held.modifier_released || modifiers != held.modifiers,
+                modifiers,
+                ..held
+            });
     }
 
     fn record(&mut self, value: Option<Keystroke>, cx: &mut Context<Self>) {
@@ -516,6 +537,25 @@ mod tests {
         });
         cx.simulate_keystrokes("t");
         assert_eq!(changes(cx), [keystroke("t")]);
+
+        // Shift+1 is `!` on some platforms, and its repeats turn into `1` once
+        // Shift is released.
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("t").unwrap(),
+        });
+        for first_released in [Modifiers::control(), Modifiers::shift()] {
+            cx.simulate_modifiers_change(control_shift);
+            cx.simulate_keystrokes("ctrl-! ctrl-!");
+            cx.simulate_modifiers_change(first_released);
+            cx.simulate_keystrokes(if first_released.shift { "!" } else { "ctrl-1" });
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.simulate_keystrokes("1 1");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("1").unwrap(),
+            });
+            assert_eq!(changes(cx), [keystroke("ctrl-!")]);
+            state.update_in(cx, |state, window, cx| state.set_value(None, window, cx));
+        }
 
         // AppKit sends no key up while Command is held, so a key pressed again
         // after a modifier changed is taken.
