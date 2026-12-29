@@ -1,17 +1,15 @@
-use std::{cell::Cell, rc::Rc};
-
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
-    relative,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, relative,
 };
 
 use gpui_base::LogicalStyledExt as _;
 
 use crate::{
     ActiveTheme as _, StyledExt as _,
-    button::Button,
-    dialog::{Cancel, Confirm, DialogDispatchAnchor},
+    button::{Button, is_activation_key},
+    dialog::{Cancel, Confirm, DefaultAction, DialogDispatchAnchor},
     h_flex,
 };
 
@@ -54,14 +52,17 @@ impl Styled for DialogFooter {
 impl RenderOnce for DialogFooter {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         // Mirrored in RTL: the primary action stays on the end edge.
-        h_flex()
+        let footer = h_flex()
             .flex_row_dir(cx)
             .gap_2()
             .justify_flex_end()
             .line_height(relative(1.25))
             .rounded_b(cx.theme().radius_lg)
-            .refine_style(&self.style)
-            .children(self.children)
+            .refine_style(&self.style);
+        match DefaultAction::of_content() {
+            Some(action) => action.footer(footer, self.children).into_any_element(),
+            None => footer.children(self.children).into_any_element(),
+        }
     }
 }
 
@@ -88,24 +89,35 @@ fn on_keyboard_click(
     cx: &mut App,
     activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
-    let pressed = window
-        .use_keyed_state(key, cx, |_, _| Rc::new(Cell::new(false)))
-        .read(cx)
-        .clone();
-    let released = pressed.clone();
+    // Cancel the press if focus leaves the control, even if it later returns.
+    let pending = window.use_keyed_state(key, cx, |_, _| None::<(String, Subscription)>);
     wrapper
-        .on_key_down(move |event, window, _| {
-            let is_activation = matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified();
-            // A repeat continues a press made here, or belongs to one made
-            // before the dialog opened.
-            pressed.set(is_activation && (pressed.get() || !event.is_held));
-            if is_activation {
-                window.prevent_default();
+        .on_key_down({
+            let pending = pending.clone();
+            move |event, window, cx| {
+                let is_activation =
+                    is_activation_key(&event.keystroke) && !event.prefer_character_input;
+                if is_activation {
+                    window.prevent_default();
+                }
+                // A repeat continues a press made here, or belongs to one made
+                // before the dialog opened.
+                if event.is_held {
+                    return;
+                }
+                pending.update(cx, |pending, cx| {
+                    *pending = window.focused(cx).filter(|_| is_activation).map(|focus| {
+                        let blur = cx.on_blur(&focus, window, |pending, _, _| *pending = None);
+                        (event.keystroke.key.clone(), blur)
+                    });
+                });
             }
         })
-        .on_key_up(move |_, window, cx| {
-            if released.take() {
+        .on_key_up(move |event, window, cx| {
+            let press = pending.update(cx, |pending, _| pending.take());
+            if press.is_some_and(|(key, _)| key == event.keystroke.key)
+                && !event.keystroke.modifiers.modified()
+            {
                 activate(window, cx);
             }
         })

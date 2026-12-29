@@ -896,65 +896,70 @@ impl RenderOnce for Dialog {
                                         .when_some(self.props.max_width, |this, w| this.max_w(w))
                                         .max_h(max_height)
                                         .child(
-                                            // Both this and the body clip their content. The
-                                            // matching padding and negative margin leave room
-                                            // for a control's focus ring, which is painted
-                                            // outside its border, without moving anything.
-                                            v_flex()
-                                                .flex_1()
-                                                .overflow_hidden()
-                                                .py(FOCUS_RING_WIDTH)
-                                                .my(-FOCUS_RING_WIDTH)
-                                                .gap_y_2()
-                                                .when_some(self.header, |this, header| {
-                                                    this.child(
-                                                        div()
-                                                            .pl(paddings.left)
-                                                            .pr(paddings.right)
-                                                            .child(header),
-                                                    )
-                                                })
-                                                .when_some(self.title, |this, title| {
-                                                    this.child(
-                                                        DialogTitle::new()
-                                                            .pl(paddings.left)
-                                                            .pr(paddings.right)
-                                                            .child(title),
-                                                    )
-                                                })
-                                                .when_some(self.content_builder, |this, builder| {
-                                                    this.child(builder(
-                                                        DialogContent::new()
-                                                            .gap(paddings.bottom)
-                                                            .pl(paddings.left)
-                                                            .pr(paddings.right),
-                                                        window,
-                                                        cx,
-                                                    ))
-                                                })
-                                                .when(!self.children.is_empty(), |this| {
-                                                    this.child(
-                                                        div()
-                                                            .flex_1()
-                                                            .overflow_hidden()
-                                                            .my(-FOCUS_RING_WIDTH)
-                                                            .child(
-                                                                // Body
-                                                                v_flex()
-                                                                    .size_full()
-                                                                    .overflow_y_scrollbar()
-                                                                    .py(FOCUS_RING_WIDTH)
+                                            self.default_action.content(
+                                                // Both this and the body clip their content. The
+                                                // matching padding and negative margin leave room
+                                                // for a control's focus ring, which is painted
+                                                // outside its border, without moving anything.
+                                                v_flex()
+                                                    .flex_1()
+                                                    .overflow_hidden()
+                                                    .py(FOCUS_RING_WIDTH)
+                                                    .my(-FOCUS_RING_WIDTH)
+                                                    .gap_y_2()
+                                                    .when_some(self.header, |this, header| {
+                                                        this.child(
+                                                            div()
+                                                                .pl(paddings.left)
+                                                                .pr(paddings.right)
+                                                                .child(header),
+                                                        )
+                                                    })
+                                                    .when_some(self.title, |this, title| {
+                                                        this.child(
+                                                            DialogTitle::new()
+                                                                .pl(paddings.left)
+                                                                .pr(paddings.right)
+                                                                .child(title),
+                                                        )
+                                                    })
+                                                    .when_some(
+                                                        self.content_builder,
+                                                        |this, builder| {
+                                                            this.child(builder(
+                                                                DialogContent::new()
+                                                                    .gap(paddings.bottom)
                                                                     .pl(paddings.left)
-                                                                    .pr(paddings.right)
-                                                                    .children(self.children),
-                                                            ),
+                                                                    .pr(paddings.right),
+                                                                window,
+                                                                cx,
+                                                            ))
+                                                        },
                                                     )
-                                                }),
+                                                    .when(!self.children.is_empty(), |this| {
+                                                        this.child(
+                                                            div()
+                                                                .flex_1()
+                                                                .overflow_hidden()
+                                                                .my(-FOCUS_RING_WIDTH)
+                                                                .child(
+                                                                    // Body
+                                                                    v_flex()
+                                                                        .size_full()
+                                                                        .overflow_y_scrollbar()
+                                                                        .py(FOCUS_RING_WIDTH)
+                                                                        .pl(paddings.left)
+                                                                        .pr(paddings.right)
+                                                                        .children(self.children),
+                                                                ),
+                                                        )
+                                                    }),
+                                            ),
                                         )
                                         .when_some(self.footer, |this, footer| {
                                             this.child(self.default_action.footer(
                                                 div().pl(paddings.left).pr(paddings.right),
-                                                footer,
+                                                [footer],
                                             ))
                                         })
                                         .children(self.props.close_button.then(|| {
@@ -1042,8 +1047,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         Disableable as _,
+        button::DropdownButton,
         checkbox::Checkbox,
         dialog::{AlertDialog, DialogAction, DialogClose, DialogFooter},
+        menu::DropdownMenu as _,
+        popover::Popover,
     };
     use gpui::{
         AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
@@ -2605,6 +2613,237 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// Opens a dialog whose footer sits inside its `content`, with `action` as
+    /// the confirm button. Returns how often it was confirmed and canceled.
+    fn open_with_footer_in_content(
+        cx: &mut VisualTestContext,
+        action: impl Fn() -> Button + 'static,
+    ) -> Rc<Cell<(usize, usize)>> {
+        let result = Rc::new(Cell::new((0, 0)));
+        let counts = result.clone();
+        let action = Rc::new(action);
+        open(cx, move |dialog, _, _| {
+            let (ok, cancel) = (counts.clone(), counts.clone());
+            let action = action.clone();
+            dialog
+                .content(move |content, _, _| {
+                    content.child(
+                        DialogFooter::new()
+                            .child(DialogClose::new().child(Button::new("cancel").label("Cancel")))
+                            .child(DialogAction::new().child(action())),
+                    )
+                })
+                .on_ok(move |_, _, _| {
+                    ok.set((ok.get().0 + 1, ok.get().1));
+                    false
+                })
+                .on_cancel(move |_, _, _| {
+                    cancel.set((cancel.get().0, cancel.get().1 + 1));
+                    false
+                })
+        });
+        frame(cx);
+        result
+    }
+
+    /// A footer placed in the content follows the same rule as one passed to
+    /// `footer`.
+    #[gpui::test]
+    fn a_footer_in_the_content_focuses_its_primary_button(cx: &mut TestAppContext) {
+        let primary: fn() -> Button = || Button::new("submit").primary().label("OK");
+        let danger: fn() -> Button = || Button::new("submit").danger().label("Delete");
+        for (action, keys, expected) in [
+            (primary, &["enter"][..], (1, 0)),
+            (primary, &["shift-tab", "enter"][..], (0, 1)),
+            (danger, &["enter"][..], (0, 1)),
+            (danger, &["tab", "enter"][..], (1, 0)),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let result = open_with_footer_in_content(cx, action);
+            for key in keys {
+                press_key(cx, key);
+                frame(cx);
+            }
+            assert_eq!(result.get(), expected, "{keys:?}");
+        }
+    }
+
+    /// A key pressed on a wrapped button is forgotten once focus leaves it, so
+    /// releasing another key there later does not run the wrapper.
+    #[gpui::test]
+    fn moving_focus_during_a_press_cancels_it(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        // GPUI reports a blur only in the active window.
+        cx.update(|window, _| window.activate_window());
+        let result =
+            open_with_footer_in_content(cx, || Button::new("submit").primary().label("OK"));
+        let down = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            frame(cx);
+        };
+        let up = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+            frame(cx);
+        };
+        down(cx, "enter");
+        down(cx, "shift-tab");
+        up(cx, "enter");
+        down(cx, "tab");
+        up(cx, "tab");
+        assert_eq!(result.get(), (0, 0));
+
+        down(cx, "enter");
+        down(cx, "shift-tab");
+        down(cx, "tab");
+        up(cx, "enter");
+        assert_eq!(result.get(), (0, 0));
+
+        press_key(cx, "enter");
+        assert_eq!(result.get(), (1, 0), "a fresh press confirms");
+    }
+
+    /// A confirm button that is disabled while it holds focus, as one that is
+    /// submitting, does not confirm again.
+    #[gpui::test]
+    fn a_disabled_footer_button_that_keeps_focus_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let disabled = Rc::new(Cell::new(false));
+        let result = open_with_footer_in_content(cx, {
+            let disabled = disabled.clone();
+            move || {
+                Button::new("submit")
+                    .primary()
+                    .disabled(disabled.get())
+                    .label("OK")
+            }
+        });
+        press_key(cx, "enter");
+        assert_eq!(result.get(), (1, 0));
+
+        disabled.set(true);
+        frame(cx);
+        for key in ["enter", "space"] {
+            press_key(cx, key);
+            frame(cx);
+            assert_eq!(result.get(), (1, 0), "{key}");
+        }
+    }
+
+    /// The half of a split button that opens its menu is not the default action.
+    #[gpui::test]
+    fn enter_runs_the_action_of_a_primary_split_button(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let saved = Rc::new(Cell::new(0usize));
+        let save_cb = saved.clone();
+        press_in_confirm_alert(cx, &["enter"], move |alert| {
+            let save_cb = save_cb.clone();
+            alert.footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    .child(
+                        DropdownButton::new("save")
+                            .primary()
+                            .button(
+                                Button::new("save-now")
+                                    .label("Save")
+                                    .on_click(move |_, _, _| save_cb.set(save_cb.get() + 1)),
+                            )
+                            .dropdown_menu(|menu, _, _| menu),
+                    ),
+            )
+        });
+        assert_eq!(saved.get(), 1);
+    }
+
+    /// A primary button that opens a menu or popover commits nothing, so the
+    /// first control of the footer keeps focus.
+    #[gpui::test]
+    fn a_primary_popup_trigger_is_not_the_default_action(cx: &mut TestAppContext) {
+        fn more() -> Button {
+            Button::new("more").primary().label("More")
+        }
+        let triggers: [fn() -> AnyElement; 2] = [
+            || more().dropdown_menu(|menu, _, _| menu).into_any_element(),
+            || {
+                Popover::new("more-popover")
+                    .trigger(more())
+                    .into_any_element()
+            },
+        ];
+        for trigger in triggers {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+                alert.footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(trigger()),
+                )
+            });
+            assert_eq!(result, (0, 1));
+        }
+    }
+
+    /// Looking for the default action must not make the views behind the
+    /// dialog render again with it.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_dialog_leaves_a_page_with_a_primary_button_retained(cx: &mut TestAppContext) {
+        struct Page(Rc<Cell<usize>>);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                Button::new("page-action").primary().label("Save")
+            }
+        }
+
+        struct Ticker(usize);
+
+        impl Render for Ticker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.to_string())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let renders = Rc::new(Cell::new(0));
+        let ticker = cx.new(|_| Ticker(0));
+        let (_, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |window, cx| {
+                let page = cx.new(|_| Page(renders));
+                crate::Root::new(page, window, cx)
+            }
+        });
+        let body = ticker.clone();
+        open(cx, move |dialog, _, _| {
+            dialog
+                .child(body.clone())
+                .footer(DialogFooter::new().child(Button::new("submit").primary().label("OK")))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rendered = renders.get();
+        for tick in 1..=3 {
+            cx.update(|window, cx| {
+                ticker.update(cx, |ticker, cx| {
+                    ticker.0 = tick;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+        assert_eq!(renders.get(), rendered, "the page was built again");
     }
 
     /// Without a primary button that can be activated, a custom footer has no
