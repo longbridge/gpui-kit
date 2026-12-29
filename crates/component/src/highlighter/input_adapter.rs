@@ -389,17 +389,20 @@ fn extract_fold_ranges_in_rows(
         }
         while has_child {
             let node = cursor.node();
-            let start = node.start_position().row;
-            let end = node.end_position().row;
-            if start > *rows.end() {
-                break;
-            }
-            // A node on one row has no child that spans two rows.
-            if node.is_named() && end != start && end + 1 >= *rows.start() {
-                if let Some(range) = fold_range_for_node(node, text) {
-                    ranges.push(range);
+            // Only a named node folds, so do not read the rows of each comma.
+            if node.is_named() {
+                let start = node.start_position().row;
+                let end = node.end_position().row;
+                if start > *rows.end() {
+                    break;
                 }
-                collect(cursor, text, rows, ranges);
+                // A node on one row has no child that spans two rows.
+                if end != start && end + 1 >= *rows.start() {
+                    if let Some(range) = fold_range_for_node(node, text) {
+                        ranges.push(range);
+                    }
+                    collect(cursor, text, rows, ranges);
+                }
             }
             has_child = cursor.goto_next_sibling();
         }
