@@ -9688,6 +9688,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn replace_in_one_line_moves_past_only_the_text_inserted(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                for (regex, query, replacement) in [(false, "a", "A\r\n"), (true, "(a)", "$1\t\n")]
+                {
+                    state.set_value("a a a", window, cx);
+                    state.set_search_regex(regex, cx);
+                    state.set_search_query(query, true, cx);
+                    for next in [1, 2, 0] {
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.search_session().matcher.current(), Some(next));
+                    }
+                    assert_eq!(
+                        state.text().to_string(),
+                        if regex { "a a a" } else { "A A A" }
+                    );
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn replace_moves_on_when_the_field_refuses_an_edit(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.validate(|text, _| !text.contains('x')));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a a a", window, cx);
+                state.set_search_query("a", false, cx);
+                for next in [1, 2, 0] {
+                    assert!(state.replace_current_search_match("x", window, cx));
+                    assert_eq!(state.text().to_string(), "a a a");
+                    assert_eq!(state.search_session().matcher.current(), Some(next));
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_replace_moves_past_a_replacement_that_matches(cx: &mut TestAppContext) {
         let input_view = InputView::<EditorMode>::new(cx);
         let input = input_view.input;
