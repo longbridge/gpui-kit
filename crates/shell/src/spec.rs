@@ -259,6 +259,29 @@ impl PartialEq for TextViewSpec {
     }
 }
 
+/// An image keeps the authority of the script that described it, for the same
+/// reason a [`TextViewSpec`] does: a URL loads after the script scope ends.
+#[derive(Clone)]
+pub(crate) struct ImageSpec {
+    pub(crate) path: String,
+    pub(crate) policy: Rc<crate::policy::Policy>,
+}
+
+impl std::fmt::Debug for ImageSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImageSpec")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ImageSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && Rc::ptr_eq(&self.policy, &other.policy)
+    }
+}
+
 /// Which constructor produced a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Component {
@@ -337,12 +360,13 @@ pub(crate) enum Component {
     /// A component of its own rather than a plain `Image` in the slot, because
     /// base's `Avatar::image` takes an `AvatarImage` and not an element: the
     /// slot has to be resolved into that type, which needs the path back.
-    AvatarImage(String),
+    AvatarImage(ImageSpec),
     /// The fallback slot: an ordinary box holding whatever stands in for the
     /// image — initials, a shape, an svg the script supplies.
     AvatarFallback,
-    /// A full-color image, loaded from the application's own directory.
-    Image(String),
+    /// A full-color image, loaded from the application's own directory, or from
+    /// a URL the script's network grant covers.
+    Image(ImageSpec),
     /// A native GPUI path. Its geometry is retained in method operations and
     /// resolved against final element bounds during prepaint.
     Path {
@@ -1540,7 +1564,6 @@ impl SpecArena {
             | Component::Checkbox(value)
             | Component::Switch(value)
             | Component::Svg(value)
-            | Component::Image(value)
             | Component::Tabs(value)
             | Component::Tab(value)
             | Component::Progress(value)
@@ -1574,9 +1597,11 @@ impl SpecArena {
             Component::Accordion(value) | Component::AccordionTrigger(value) => {
                 out.push_str(&format!(" {value:?}"))
             }
-            // The path is what an avatar image *is*; without it the dump says
+            // The path is what an image *is*; without it the dump says
             // an image is there but not which one.
-            Component::AvatarImage(path) => out.push_str(&format!(" {path:?}")),
+            Component::Image(image) | Component::AvatarImage(image) => {
+                out.push_str(&format!(" {:?}", image.path))
+            }
             // The item count, not the item sizes: a dump of a hundred thousand
             // extents is not something a test reads, and the count is the part
             // that says what the list is.

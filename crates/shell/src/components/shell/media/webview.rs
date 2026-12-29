@@ -232,11 +232,15 @@ impl WebViewHandle {
     }
 }
 
-/// Whether a document may load, from a script call or the page's own navigation.
+/// Whether the page may navigate to a document.
 ///
 /// `about:` is allowed because the platform engines navigate to `about:blank`
 /// while they set up, and it carries nothing from outside the page. Any other
 /// document needs the grant `fetch` would need to `GET` it.
+///
+/// This answers for the engine's navigations only. What a script asks for goes
+/// through [`require_url`] and [`require_page`], which let no `about:` page
+/// pass: a script running in one could request any address from it.
 fn may_load(capabilities: &Capabilities, url: &str) -> bool {
     url.starts_with("about:") || capabilities.may_get(url)
 }
@@ -262,12 +266,22 @@ fn creation_error(error: &anyhow::Error) -> String {
 
 fn require_url(capabilities: &Capabilities, url: &str, context: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        url.starts_with("about:") || is_web_url(url),
+        is_web_url(url),
         "{context} expects an http or https URL, got `{url}`"
     );
     anyhow::ensure!(
-        may_load(capabilities, url),
+        capabilities.may_get(url),
         "{context} cannot load `{url}`; grant GET for it in capabilities.network.hosts or capabilities.network.http"
+    );
+    Ok(())
+}
+
+/// Refuses to run script in a page whose document is not granted, `about:`
+/// pages included.
+fn require_page(capabilities: &Capabilities, url: &str, context: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        capabilities.may_get(url),
+        "{context} cannot run in `{url}`; it is not granted"
     );
     Ok(())
 }
@@ -353,10 +367,7 @@ fn state_methods() -> Vec<StateMethodDescriptor> {
                 let script = string_argument(arguments, "WebViewState.evaluate_script")?;
                 let page = state.view.read(cx).raw();
                 let url = page.url()?;
-                anyhow::ensure!(
-                    may_load(&state.capabilities, &url),
-                    "WebViewState.evaluate_script cannot run in `{url}`; it is not granted"
-                );
+                require_page(&state.capabilities, &url, "WebViewState.evaluate_script")?;
                 page.evaluate_script(script)?;
                 Ok(ComponentDataValue::Null)
             },
@@ -525,5 +536,24 @@ mod tests {
         let error =
             require_url(&Capabilities::new(), "file:///etc/passwd", "WebViewState").unwrap_err();
         assert!(error.to_string().contains("http or https"));
+    }
+
+    /// The engine may pass through `about:blank`, but a script that could load
+    /// it and run code there would reach any address without a grant.
+    #[test]
+    fn a_script_cannot_use_an_about_page() {
+        let capabilities = Capabilities::new().network_hosts(["gpui-kit.com".to_owned()]);
+        for url in ["about:blank", "about:srcdoc", "ABOUT:blank"] {
+            assert!(
+                require_url(&capabilities, url, "WebViewState").is_err(),
+                "loaded {url}"
+            );
+            assert!(
+                require_page(&capabilities, url, "WebViewState").is_err(),
+                "ran in {url}"
+            );
+        }
+        require_url(&capabilities, "https://gpui-kit.com", "WebViewState").unwrap();
+        require_page(&capabilities, "https://gpui-kit.com/docs", "WebViewState").unwrap();
     }
 }

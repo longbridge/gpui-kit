@@ -148,7 +148,7 @@ There are two context lifetimes with the same methods. `Context`, received by `r
 | `phase()`                  | Which `ScopePhase` the call is in                                                                  |
 | `theme()`                  | The current `gpui_kit::base::Theme` semantic token projection                                      |
 | `open_url(url)`            | Hands an absolute `http`/`https` URL to the system handler                                         |
-| `open_path(path)`          | Opens a file or directory inside a `capabilities.fs.read` grant with its default application       |
+| `open_path(path)`          | Opens a file or directory inside a `capabilities.fs.read` grant with its default application; a program also needs `capabilities.fs.execute` |
 | `read_from_clipboard()`    | The clipboard's text, or `undefined` when it holds none                                            |
 | `write_to_clipboard(text)` | Replaces the clipboard's text                                                                      |
 | `focus_handle()`           | A new `FocusHandle`; belongs in `init` or an event handler, never in `render`                      |

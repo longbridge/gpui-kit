@@ -1076,7 +1076,9 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
      * a directory. `App::open_with_system`.
      *
      * The path must be inside a directory granted in `capabilities.fs.read`
-     * and must exist; anything else throws. Use this rather than running
+     * and must exist; anything else throws. A path the system would run rather
+     * than show, such as a `.exe`, a `.app` or a `.desktop` file, also has to
+     * be listed in `capabilities.fs.execute`, written the same way. Use this rather than running
      * `xdg-open` or `open` through `process.run`, which starts commands
      * without the desktop session's environment, so the opener cannot find
      * the default application.
@@ -2266,6 +2268,10 @@ const ELEMENTS: &str = r#"
    * Unlike `svg`, this preserves the source image's colors instead of using it
    * as a theme-tinted icon mask. SVG, PNG, JPEG and other GPUI image formats
    * are supported by the host image loader.
+   *
+   * An `http` or `https` URL loads only where `capabilities.network` lets this
+   * script `GET` it, checked again at every redirect, and only in a host that
+   * has an HTTP client.
    */
   export function image(path: string): NativeElement;
 

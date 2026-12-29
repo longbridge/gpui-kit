@@ -110,7 +110,7 @@ fn avatar_image(
     cx: &mut App,
 ) -> Option<AvatarImage> {
     let node = arena.node(slot)?;
-    let Some(Component::AvatarImage(path)) = node.component() else {
+    let Some(Component::AvatarImage(spec)) = node.component() else {
         tracing::warn!(
             "an Avatar's `image` slot must be an AvatarImage.new(path); a {} there is not \
              rendered at all",
@@ -119,7 +119,7 @@ fn avatar_image(
         return None;
     };
     let (refinement, _, _) = resolve_slot(arena, slot, "AvatarImage", window, cx);
-    let mut image = AvatarImage::new(gpui::SharedString::from(path.clone()));
+    let mut image = AvatarImage::new(crate::materialize::text_view::image_source(spec));
     image.style().refine(&refinement);
     Some(image)
 }
