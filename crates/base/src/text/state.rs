@@ -1571,13 +1571,43 @@ pub(crate) struct ParsedContent {
 }
 
 impl ParsedContent {
-    /// Whether text appended to this content has to be parsed together with
-    /// all of it rather than from its last block: see
-    /// [`ParsedDocument::parses_whole`]. A link definition reaches the whole
-    /// source as well: `[text][id]` is a link only when parsed with the
-    /// definition of `id`, wherever that is.
+    /// Whether a change can affect blocks before the tail. Keep the
+    /// whole-document reconciliation path even when an independent
+    /// paragraph can be parsed on its own.
     fn parses_whole(&self) -> bool {
         self.document.parses_whole() || self.link_refs.is_some()
+    }
+
+    // A reference anywhere in the last paragraph needs the earlier
+    // definitions even when the new chunk just finishes its label. Without
+    // an opening bracket neither a reference nor a definition can start.
+    fn independent_link_tail(&self, options: &UpdateOptions) -> bool {
+        use super::node::BlockNode;
+
+        if self.document.parses_whole() || options.markdown_extensions.revision() != 0 {
+            return false;
+        }
+        let [.., previous, last @ BlockNode::Paragraph(_)] = self.document.blocks.as_slice() else {
+            return false;
+        };
+        if !matches!(
+            previous,
+            BlockNode::Paragraph(_) | BlockNode::Definition { .. }
+        ) {
+            return false;
+        }
+        let Some(span) = last.span() else {
+            return false;
+        };
+        // Only restart at a top-level blank line. An HTML div may carry
+        // alignment from a previous block into this paragraph.
+        let Some((prefix, tail)) = self.document.source.split_at_checked(span.start) else {
+            return false;
+        };
+        (prefix.ends_with("\n\n") || prefix.ends_with("\r\n\r\n"))
+            && !prefix.contains('<')
+            && !tail.contains(['[', '<'])
+            && !options.pending_text.contains(['[', '<'])
     }
 }
 
@@ -1745,7 +1775,7 @@ fn parse_content(
         ..NodeContext::default()
     };
 
-    if options.append && content.parses_whole() {
+    if options.append && content.parses_whole() && !content.independent_link_tail(options) {
         return parse_whole_append(content, options);
     }
 
@@ -1789,10 +1819,17 @@ fn parse_content(
             return parse_whole_append(content, options);
         }
         let blocks = Arc::make_mut(&mut content.document.blocks);
-        if last_span.is_some() {
-            blocks.pop();
+        let mut tail = Arc::unwrap_or_clone(new_document.blocks);
+        // Keep the same layout and selection as a full append when
+        // only a blank line was added after the last paragraph.
+        if last_span.is_some()
+            && let Some(old) = blocks.pop()
+            && content.link_refs.is_some()
+            && tail.first() == Some(&old)
+        {
+            tail[0] = old;
         }
-        blocks.extend(Arc::unwrap_or_clone(new_document.blocks));
+        blocks.extend(tail);
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
     } else {
@@ -2646,6 +2683,70 @@ mod tests {
             "Intro with a note1 and another2.\nA paragraph.\nAfter the notes1.\n\
              The first note. ↩ ↩2\nThe second note. ↩\n"
         );
+    }
+
+    #[test]
+    fn append_after_a_definition_matches_a_full_parse_at_each_split() {
+        let parse = |text: &str| {
+            parse_content_synchronously(TextViewFormat::Markdown, text, Arc::default()).unwrap()
+        };
+        for (prefix, chunk, independent) in [
+            ("[d]: /a\n\nFirst\n\n第二段", " 字 **bold**.\n\nNext", true),
+            ("[d]: /a\n\nText", "\n\nNext **paragraph**\n\nMore", true),
+            ("[d]: /a\n\nText", "\n---\n\nBody", true),
+            ("[d]: /a\n\nText", "\n\n~~~rs\nlet x = 0;\n~~~", true),
+            ("[d]: /a\n\nText", " | B\n---|---\nx|y", true),
+            ("[d]: /a\n\n- item\n\nText", " after list", false),
+            ("[^f]: note\n\nText", " in a document with footnotes", false),
+            ("[d]: /a\r\n\r\nText", " with `code`", true),
+            ("[d]: /a\n\nText", "  \n\nmore", true),
+            ("[d]: /a\n\nSee [the", " docs][d]", false),
+            ("[d]: /a\n\nText", " and ![x][d]", false),
+            ("[d]: /a\n\n[d]: /b\n\nText", "\n\nRead [d].", false),
+            ("[a]: /x\n\nSee [b].\n\nTail", "\n\n[b]: /y", false),
+            ("[d]: /a\n\nText", "\n\n[^f]: note\n\n[^f]", false),
+            ("[d]: /a\n\n<div align=\"right\">\n\nText", " more", false),
+        ] {
+            let old = parse(prefix);
+            let mut successive = old.clone();
+            let mut previous = 0;
+            for end in chunk
+                .char_indices()
+                .map(|(i, _)| i)
+                .skip(1)
+                .chain([chunk.len()])
+            {
+                let options = UpdateOptions {
+                    revision: 1,
+                    pending_text: chunk[..end].into(),
+                    append: true,
+                    mode: ParseMode::Compatible,
+                    markdown_extensions: Arc::default(),
+                };
+                if end == chunk.len() {
+                    assert_eq!(
+                        old.independent_link_tail(&options),
+                        independent,
+                        "{prefix:?}"
+                    );
+                }
+                let appended =
+                    parse_content(TextViewFormat::Markdown, old.clone(), &options).unwrap();
+                let full = parse(&format!("{}{}", prefix, &chunk[..end]));
+                assert!(appended == full, "{prefix:?} + {:?}", &chunk[..end]);
+                let step = UpdateOptions {
+                    pending_text: chunk[previous..end].into(),
+                    ..options
+                };
+                successive = parse_content(TextViewFormat::Markdown, successive, &step).unwrap();
+                assert!(
+                    successive == full,
+                    "streaming {prefix:?} + {:?}",
+                    &chunk[..end]
+                );
+                previous = end;
+            }
+        }
     }
 
     #[gpui::test]
