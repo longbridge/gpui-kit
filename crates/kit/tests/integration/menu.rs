@@ -1,6 +1,6 @@
 use crate::common;
 use gpui_kit::component::{
-    GlobalState,
+    GlobalState, WindowExt as _,
     button::Button,
     input::{Copy, Input, InputState, SelectAll, Textarea, TextareaState},
     menu::{AppMenuBar, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -856,6 +856,49 @@ fn a_menu_in_a_popover_stays_inside_the_window(cx: &mut TestAppContext) {
             host.read(cx).menu.focus_handle(cx).focus(window, cx);
             window.render_frame(cx);
             assert_scrolls_to_its_last_item(window, "popup-menu", px(8.), cx);
+        })
+        .unwrap();
+    }
+}
+
+/// A sheet is as tall as the window leaves it and does not follow the keyboard,
+/// so a menu in it stops at the window's height and scrolls by itself.
+#[gpui_kit::test]
+fn a_menu_in_a_sheet_scrolls_to_its_highlighted_item(cx: &mut TestAppContext) {
+    const LAST: usize = ShortWindowMenus::LAST;
+
+    cx.update(gpui_kit::init);
+    for max_height in [None, Some(px(600.))] {
+        let (window, _) = common::open_window(cx, Some(size(px(750.), px(320.))), |_, cx| {
+            cx.new(|_| gpui_kit::EmptyView)
+        });
+        let window = AnyWindowHandle::from(window);
+        cx.update_window(window, |_, window, cx| {
+            let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                let menu = ShortWindowMenus::items(menu, None);
+                match max_height {
+                    Some(height) => menu.max_h(height),
+                    None => menu,
+                }
+            });
+            let content = menu.clone();
+            window.open_sheet(cx, move |sheet, _, _| sheet.child(content.clone()));
+            window.render_frame(cx);
+            menu.focus_handle(cx).focus(window, cx);
+        })
+        .unwrap();
+        // Past the 150 ms entrance of the sheet.
+        cx.executor().advance_clock(Duration::from_millis(160));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu = window.find("popup-menu").bounds();
+            assert_eq!(menu.size.height, px(304.), "max_h: {max_height:?}");
+
+            window.within("popup-menu").press("end", cx);
+            window.render_frame(cx);
+            let last = window.within("popup-menu").find(LAST).bounds();
+            assert!(last.bottom() <= menu.bottom(), "{last:?} below {menu:?}");
         })
         .unwrap();
     }
