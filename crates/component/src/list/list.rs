@@ -1833,6 +1833,38 @@ mod measurement_tests {
     }
 
     #[gpui::test]
+    fn a_wheel_scroll_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            crate::Theme::set_scrollbar_mode(crate::scroll::ScrollbarMode::Scrolling, cx)
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            BounceList(cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx)))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(cx, |view, _| view.0.clone());
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| state.scroll_handle.offset().y)
+        };
+        // A hidden scrollbar leaves a press on its track to the list.
+        let press_track = |cx: &mut gpui::VisualTestContext| {
+            let before = offset(cx);
+            cx.simulate_click(gpui::point(px(235.), px(190.)), gpui::Modifiers::default());
+            offset(cx) != before
+        };
+        assert!(!press_track(cx));
+
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(100.), px(100.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(offset(cx) < px(0.));
+        assert!(press_track(cx));
+    }
+
+    #[gpui::test]
     fn scrolling_to_the_top_supersedes_a_pending_scroll(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let window = cx.add_empty_window();
