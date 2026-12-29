@@ -249,13 +249,10 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         // untouched by every edit. The editor still has the individual edits.
         if edits.len() > 32 {
             let edit = covering_edit(self.inner.borrow().text(), text, edits);
-            self.inner
-                .borrow_mut()
-                .edit_tree(Some(to_tree_sitter_edit(edit)), text);
-            // A whole replacement is ready to parse now. The edited tree
-            // no longer describes the folds inside the combined range.
+            // Try the ordinary edit budget. If it runs out, the old tree
+            // cannot supply folds inside the span, so reparse without delay.
             self.parsed.set(false);
-            self.finish_update(false, text, folding, window, cx);
+            self.update(Some(edit), text, folding, window, cx);
             return;
         }
         let edits: Vec<InputEdit> = edits
@@ -609,14 +606,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn large_batch_reparses_once_and_recovers_the_folds(cx: &mut gpui::TestAppContext) {
+    fn a_small_file_keeps_its_highlights_across_the_batch_cutoff(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for count in [32, 33, 40] {
+            check_batch(cx, count, 0);
+        }
+    }
+
+    #[gpui::test]
+    fn a_large_batch_over_the_size_cap_recovers_its_folds_without_a_debounce(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        check_batch(cx, 40, SYNC_PARSE_MAX_BYTES);
+    }
+
+    fn check_batch(cx: &mut gpui::TestAppContext, count: usize, padding: usize) {
         use crate::highlighter::HighlightTheme;
         use gpui::AppContext as _;
 
-        cx.update(crate::init);
         let cx = cx.add_empty_window();
         let state = cx.update(|window, cx| cx.new(|cx| EditorState::new(window, cx)));
-        let source = format!("[\n{}0\n]", "  \"命中\",\n".repeat(40));
+        let source = format!(
+            "[\n{}0\n]{}",
+            "  \"命中\",\n".repeat(count),
+            " ".repeat(padding)
+        );
         let old = Rope::from_str(&source);
         let mut text = old.clone();
         let mut edits = Vec::new();
@@ -641,19 +656,28 @@ mod tests {
         let span = covering_edit(&old, &text, &edits);
         assert_eq!(span.start_byte, source.find('"').unwrap());
         assert_eq!(span.old_end_byte, source.rfind('"').unwrap() + 1);
-        assert_eq!(span.new_end_byte, text.len() - ",\n0\n]".len());
+        assert_eq!(span.new_end_byte, text.len() - padding - ",\n0\n]".len());
 
+        let mut fresh = SyntaxHighlighter::new("json");
+        assert!(fresh.update(None, &text, None));
+        let theme = HighlightTheme::default_dark();
+        let expected = fresh.styles(&(0..text.len()), theme.as_ref());
         let mut adapter = TreeSitterInputHighlighter::new("json");
         cx.update(|window, cx| {
             state.update(cx, |_, cx| {
                 adapter.update(None, &old, true, window, cx);
                 adapter.update_batch(&edits, true, window, cx);
-                assert!(!adapter.parsed.get());
-                assert!(
-                    adapter
-                        .fold_ranges_for_edit(0..text.len(), &text)
-                        .is_empty()
-                );
+                if padding == 0 {
+                    // Check before a background parse can repair the colors.
+                    assert_eq!(adapter.styles(&(0..text.len()), theme.as_ref()), expected);
+                } else {
+                    assert!(!adapter.parsed.get());
+                    assert!(
+                        adapter
+                            .fold_ranges_for_edit(0..text.len(), &text)
+                            .is_empty()
+                    );
+                }
             });
         });
         cx.run_until_parked();
@@ -661,13 +685,7 @@ mod tests {
             adapter.parsed.get(),
             "the batch should not wait for a debounce"
         );
-        let mut fresh = SyntaxHighlighter::new("json");
-        assert!(fresh.update(None, &text, None));
-        let theme = HighlightTheme::default_dark();
-        assert_eq!(
-            adapter.styles(&(0..text.len()), theme.as_ref()),
-            fresh.styles(&(0..text.len()), theme.as_ref())
-        );
+        assert_eq!(adapter.styles(&(0..text.len()), theme.as_ref()), expected);
         let folds = extract_fold_ranges(fresh.tree().unwrap(), &text);
         assert!(!folds.is_empty());
         assert_eq!(adapter.fold_ranges(&text), folds);
