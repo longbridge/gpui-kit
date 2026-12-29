@@ -24,6 +24,8 @@ extend-ignore-re = [
     'da: "Erstat alle"',
     'da: "Nulstil alle"',
     'da: "Giv %\{value\} ud af %\{max\}"',
+    # German translations; keep English spellings checked elsewhere.
+    '\bde: ".*"',
     # Valid French translations.
     'fr: "Aucun libellé explicite"',
     'fr: "Aucun paramètre correspondant"',
