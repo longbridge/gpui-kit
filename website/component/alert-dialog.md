@@ -208,7 +208,7 @@ A custom `footer`, or a `DialogFooter` placed in the `content`, follows the
 same rule. Its `primary()` button takes focus, even after other controls such as
 a "Don't ask again" checkbox. Without a primary button, or while that button is
 disabled, the first control in the footer takes focus. A button that opens a
-menu does not count as the primary one.
+menu or popover does not count as the primary one.
 
 A control in the dialog body takes focus before the footer. Escape always
 cancels unless `keyboard(false)` is set.

@@ -215,8 +215,9 @@ pub struct Button {
     pub(crate) selected: bool,
     /// Held by the popover, menu or dropdown this button triggers, for as long
     /// as it is open. Kept apart from `selected` because the two states mean
-    /// different things, even though they paint the same today.
-    open: bool,
+    /// different things, even though they paint the same today. `None` when the
+    /// button is not the trigger of one.
+    open: Option<bool>,
     toggled: Option<bool>,
     expanded: Option<bool>,
     aria_selected: Option<bool>,
@@ -272,7 +273,7 @@ impl Button {
             children: Vec::new(),
             disabled: false,
             selected: false,
-            open: false,
+            open: None,
             toggled: None,
             expanded: None,
             aria_selected: None,
@@ -589,7 +590,7 @@ impl Button {
     /// caller-set selection and an open popup look like today.
     #[inline]
     fn shows_selected_style(&self) -> bool {
-        self.selected || self.open
+        self.selected || self.is_open()
     }
 
     /// Whether the button responds to the pointer at all.
@@ -636,12 +637,12 @@ impl Selectable for Button {
     }
 
     fn open(mut self, open: bool) -> Self {
-        self.open = open;
+        self.open = Some(open);
         self
     }
 
     fn is_open(&self) -> bool {
-        self.open
+        self.open.unwrap_or(false)
     }
 }
 
@@ -736,11 +737,11 @@ impl RenderOnce for Button {
                 .read(cx)
                 .clone()
         });
-        // A button that opens a menu commits nothing, so it is no default action.
+        // A popup trigger commits nothing, so it is no default action.
         if self.variant == ButtonVariant::Primary
             && interactive
             && self.tab_stop
-            && self.expanded.is_none()
+            && self.open.is_none()
         {
             DefaultAction::offer(&focus_handle);
         }

@@ -1050,6 +1050,8 @@ pub(crate) mod tests {
         button::DropdownButton,
         checkbox::Checkbox,
         dialog::{AlertDialog, DialogAction, DialogClose, DialogFooter},
+        menu::DropdownMenu as _,
+        popover::Popover,
     };
     use gpui::{
         AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
@@ -2759,6 +2761,34 @@ pub(crate) mod tests {
             )
         });
         assert_eq!(saved.get(), 1);
+    }
+
+    /// A primary button that opens a menu or popover commits nothing, so the
+    /// first control of the footer keeps focus.
+    #[gpui::test]
+    fn a_primary_popup_trigger_is_not_the_default_action(cx: &mut TestAppContext) {
+        fn more() -> Button {
+            Button::new("more").primary().label("More")
+        }
+        let triggers: [fn() -> AnyElement; 2] = [
+            || more().dropdown_menu(|menu, _, _| menu).into_any_element(),
+            || {
+                Popover::new("more-popover")
+                    .trigger(more())
+                    .into_any_element()
+            },
+        ];
+        for trigger in triggers {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+                alert.footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(trigger()),
+                )
+            });
+            assert_eq!(result, (0, 1));
+        }
     }
 
     /// Looking for the default action must not make the views behind the
