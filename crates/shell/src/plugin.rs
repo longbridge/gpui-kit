@@ -2370,6 +2370,156 @@ mod tests {
         );
     }
 
+    /// Loads each `(directory name, script)` as `com.example.<name>`, in order,
+    /// into one runtime.
+    fn load_plugins(
+        cx: &mut TestAppContext,
+        scripts: &[(&str, &str)],
+    ) -> (
+        [TempTree; 2],
+        Rc<ShellRuntime>,
+        PluginManager,
+        VisualTestContext,
+    ) {
+        let plugins = TempTree::new("side-by-side");
+        let data = TempTree::new("side-by-side-data");
+        for (name, script) in scripts {
+            let root = plugins.plugin(
+                name,
+                &format!(
+                    r#"{{ "id": "com.example.{name}", "name": "{name}", "entry": "main.js" }}"#
+                ),
+            );
+            std::fs::write(root.join("main.js"), script).expect("write script");
+        }
+
+        cx.update(crate::init);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()])
+            .with_data_home(data.path().to_path_buf());
+        assert!(manager.discover().iter().all(Result::is_ok));
+        for (name, _) in scripts {
+            context
+                .update(|window, cx| {
+                    let id = format!("com.example.{name}");
+                    manager.load(&runtime, &id, |_| true, window, cx).map(drop)
+                })
+                .expect("load plugin");
+        }
+        context.run_until_parked();
+        ([plugins, data], runtime, manager, context)
+    }
+
+    fn drawn_text(context: &mut VisualTestContext, manager: &PluginManager, name: &str) -> String {
+        let view = manager
+            .plugin(&format!("com.example.{name}"))
+            .expect("loaded plugin")
+            .view()
+            .clone();
+        draw(context, &view);
+        context.run_until_parked();
+        draw(context, &view);
+        if let Some(error) = context.update(|_, cx| view.read(cx).build_error().map(str::to_owned))
+        {
+            panic!("`{name}` did not render: {error}");
+        }
+        snapshot_text(context, &view)
+    }
+
+    /// A layout belongs to the plugin that made the dock, and its panels to
+    /// whichever plugin registered them.
+    #[gpui::test]
+    fn a_plugin_dock_restores_a_panel_of_another_plugin(cx: &mut TestAppContext) {
+        const PROVIDER: &str = r#"
+            import { View, div } from "gpui-kit";
+            import { DockArea, InputState } from "gpui-base";
+            class Inbox extends View {
+              init() { this.field = InputState.new({ value: "unset" }); }
+              deserialize(data) { this.field.set_value(data.text); }
+              serialize() {
+                localStorage.setItem("saved-by", "provider");
+                return { text: "again", store: localStorage.getItem("name") };
+              }
+              render() { return div().child("inbox:" + this.field.value()); }
+            }
+            export default class Provider extends View {
+              init() {
+                localStorage.setItem("name", "provider");
+                DockArea.register_panel("inbox", Inbox);
+              }
+              render() { return div().child("saved-by:" + localStorage.getItem("saved-by")); }
+            }
+        "#;
+        const WORKSPACE: &str = r#"
+            import { View, div } from "gpui-kit";
+            import { v_flex, h_flex, DockArea, dock_area } from "gpui-base";
+            class Seed extends View { render() { return div(); } }
+            export default class Workspace extends View {
+              init(_props, cx) {
+                localStorage.setItem("name", "workspace");
+                this.focus = cx.focus_handle();
+                this.dock = DockArea.new("workspace");
+                this.dock.add_panel(cx.new(Seed), { name: "seed" });
+                this.stage = 0;
+                this.trouble = "none";
+                this.dock.on("layout_changed", (cx) => {
+                  try {
+                    if (this.stage++ === 0) {
+                      const saved = JSON.stringify(this.dock.dump())
+                        .replaceAll("shell:com.example.b-workspace/seed", "shell:com.example.a-provider/inbox")
+                        .replace('"info":{"panel":null}', '"info":{"panel":{"text":"restored"}}');
+                      this.saved = saved;
+                      this.dock.load(JSON.parse(saved));
+                    } else {
+                      this.dumped = JSON.stringify(this.dock.dump());
+                    }
+                  } catch (error) { this.trouble = String(error); }
+                  cx.notify();
+                });
+              }
+              render() {
+                return v_flex().size_full()
+                  .child("trouble:" + this.trouble)
+                  .child("saved:" + this.saved)
+                  .child("dumped:" + this.dumped)
+                  .child(dock_area(this.dock).flex_1().tab_bar((group) =>
+                    h_flex().h(30).track_focus(this.focus).children(
+                      group.tabs.map((tab) => div().id("tab-" + tab.id).select_tab(group, tab.index).child(tab.name)))));
+              }
+            }
+        "#;
+
+        let (_trees, runtime, manager, mut context) =
+            load_plugins(cx, &[("a-provider", PROVIDER), ("b-workspace", WORKSPACE)]);
+        let workspace = drawn_text(&mut context, &manager, "b-workspace");
+        assert!(workspace.contains("trouble:none"), "{workspace}");
+        assert!(
+            workspace.contains("com.example.a-provider/inbox"),
+            "{workspace}"
+        );
+
+        let views = runtime.entities().views();
+        assert!(
+            views
+                .iter()
+                .any(|view| snapshot_text(&mut context, view).contains("inbox:")),
+            "the panel of the other plugin was not rebuilt: {workspace}"
+        );
+
+        // `serialize()` ran under the panel's plugin, though the other plugin
+        // asked for the layout.
+        assert!(
+            workspace.contains(r#"store\":\"provider"#)
+                || workspace.contains(r#""store":"provider""#),
+            "{workspace}"
+        );
+        let provider = drawn_text(&mut context, &manager, "a-provider");
+        assert!(provider.contains("saved-by:provider"), "{provider}");
+    }
+
     #[gpui::test]
     fn a_plugin_can_import_every_manager_host_module(cx: &mut TestAppContext) {
         let plugins = TempTree::new("host-module");

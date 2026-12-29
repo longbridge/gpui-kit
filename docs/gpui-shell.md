@@ -2463,7 +2463,9 @@ reads it afterwards.
 ### 15.5 Re-entering the VM for `serialize()`
 
 `Panel::dump` is a read with only an `&App`, so `PanelScript::serialize` opens no
-call scope and a script `serialize()` must be a plain value-returning method.
+host call and a script `serialize()` must be a plain value-returning method. What
+it does open is a scope with the panel's own policy and application, so storage
+and grants are the panel's own even when another application's dock is dumped.
 But `dock.dump()` is itself a call _from_ script, so reaching the panel's
 `serialize()` means entering the VM while its runtime lock is already held —
 which `Context::with` answers with a re-entrant borrow panic.
