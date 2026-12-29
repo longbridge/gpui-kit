@@ -38,6 +38,7 @@ use crate::{
     dock::{DockChromeSlots, DockContexts, ScriptDockSkin},
     engine::ShellRuntime,
     runtime::ApplicationGeneration,
+    scope::{self, Authority},
     view::ScriptView,
 };
 
@@ -180,6 +181,15 @@ struct OtpSubscription {
 struct StoredRecord {
     record: Record,
     owner: Option<EntityId>,
+    /// The application and policy it was created under, or `None` for a record
+    /// the host made outside any script call. See [`scope::may_use`].
+    authority: Option<Authority>,
+}
+
+impl StoredRecord {
+    fn is_usable(&self) -> bool {
+        self.authority.as_ref().is_none_or(scope::may_use)
+    }
 }
 
 thread_local! {
@@ -303,8 +313,11 @@ impl EntityStore {
 
     /// The nested script view behind a handle, if it is live and belongs here.
     pub(crate) fn view(&self, handle: EntityHandle) -> Option<Entity<ScriptView>> {
-        match self.record(handle) {
-            Some(Record::View { view, .. }) => Some(view.clone()),
+        // Not through `record`: script names a view by a token whose owner is
+        // checked where it is resolved, and restoring a layout legitimately
+        // reaches the panels of another application.
+        match &self.records.get(&self.entity_id(handle)?)?.record {
+            Record::View { view, .. } => Some(view.clone()),
             _ => None,
         }
     }
@@ -826,10 +839,7 @@ impl EntityStore {
         let Some(id) = self.entity_id(handle) else {
             return false;
         };
-        let Some(record) = self.records.get(&id) else {
-            return false;
-        };
-        if matches!(record.record, Record::View { .. }) {
+        if matches!(self.record(handle), None | Some(Record::View { .. })) {
             return false;
         }
         self.records.remove(&id).is_some()
@@ -1096,15 +1106,32 @@ impl EntityStore {
         Some((handle & ENTITY_ID_MASK) as u32)
     }
 
+    /// The record behind a handle the running code may use.
+    ///
+    /// A handle is a number a script can make up, so state of another
+    /// application answers exactly as a released handle does.
     fn record(&self, handle: EntityHandle) -> Option<&Record> {
         self.records
             .get(&self.entity_id(handle)?)
+            .filter(|stored| stored.is_usable())
             .map(|stored| &stored.record)
     }
 
     fn record_mut(&mut self, handle: EntityHandle) -> Option<&mut Record> {
         let id = self.entity_id(handle)?;
-        self.records.get_mut(&id).map(|stored| &mut stored.record)
+        self.records
+            .get_mut(&id)
+            .filter(|stored| stored.is_usable())
+            .map(|stored| &mut stored.record)
+    }
+
+    /// Whether a handle names live state of an application other than the one
+    /// running. For a description that stores the handle and has it resolved
+    /// later, outside any script call.
+    pub(crate) fn is_foreign(&self, handle: EntityHandle) -> bool {
+        self.entity_id(handle)
+            .and_then(|id| self.records.get(&id))
+            .is_some_and(|stored| !stored.is_usable())
     }
 
     fn push(&mut self, record: Record) -> Result<EntityHandle, EntityLimitError> {
@@ -1118,7 +1145,8 @@ impl EntityStore {
             id,
             StoredRecord {
                 record,
-                owner: crate::scope::current_view().map(|view| view.entity_id()),
+                owner: scope::current_view().map(|view| view.entity_id()),
+                authority: scope::current_authority(),
             },
         );
         Ok((u64::from(self.id) << STORE_SHIFT) | u64::from(id))

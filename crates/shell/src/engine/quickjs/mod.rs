@@ -8750,6 +8750,12 @@ impl ShellRuntime {
             | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
+                if matches!(
+                    method,
+                    "track_focus" | "track_scroll" | "content_focus_handle"
+                ) {
+                    self.refuse_foreign_handle(ctx, method, &bridged)?;
+                }
                 let name = match method {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
@@ -8998,6 +9004,7 @@ impl ShellRuntime {
             "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab"
             | "toggle_dock" | "resize_dock" => {
                 let bridged = args.values(method)?;
+                self.refuse_foreign_handle(ctx, method, &bridged)?;
                 let name = match method {
                     "select_tab" => "select_tab",
                     "close_panel" => "close_panel",
@@ -9360,6 +9367,30 @@ impl ShellRuntime {
                 &format!("{api}({name}) expects {}", schema_name(schema)),
             )
         })
+    }
+
+    /// Refuses a handle to another application's state as the first argument.
+    ///
+    /// These methods only record the handle. The host resolves it while drawing,
+    /// when nothing says whose description it came from.
+    fn refuse_foreign_handle(
+        &self,
+        ctx: &Ctx<'_>,
+        method: &str,
+        arguments: &[Bridged],
+    ) -> JsResult<()> {
+        let foreign = matches!(
+            arguments.first(),
+            Some(Bridged::Number(handle))
+                if *handle >= 0.0 && self.entities().is_foreign(*handle as EntityHandle)
+        );
+        if foreign {
+            return Err(js_error::type_error(
+                ctx,
+                &format!("the handle given to {method}(...) has been released"),
+            ));
+        }
+        Ok(())
     }
 
     fn push_op_checked<E: std::fmt::Display>(

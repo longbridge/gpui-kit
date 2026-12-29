@@ -2431,6 +2431,117 @@ mod tests {
         snapshot_text(context, &view)
     }
 
+    const STATE_OWNER: &str = r#"
+        import { View, div } from "gpui-kit";
+        import { v_flex, Input, InputState, DockArea } from "gpui-base";
+        class Field extends View {
+          init(props) { this.field = props.field; }
+          render() { return div().child("child:" + this.field.value()).child(Input.new(this.field)); }
+        }
+        export default class Owner extends View {
+          init(_props, cx) {
+            this.field = InputState.new({ value: "owned" });
+            this.focus = cx.focus_handle();
+            this.dock = DockArea.new("owner");
+            this.child = cx.new(Field, { field: this.field });
+          }
+          render() {
+            return v_flex()
+              .track_focus(this.focus)
+              .child("parent:" + this.field.value())
+              .child(this.child);
+          }
+        }
+    "#;
+
+    #[gpui::test]
+    fn a_plugin_cannot_use_state_another_plugin_created(cx: &mut TestAppContext) {
+        const GUESSER: &str = r#"
+            import { View, div } from "gpui-kit";
+            import { v_flex, Input, InputState, DatePicker } from "gpui-base";
+            export default class Guesser extends View {
+              init() {
+                const own = InputState.new({ value: "mine" });
+                const first = own.__handle - (own.__handle % 2 ** 32);
+                this.log = [];
+                this.attempt = (name, body) => {
+                  let outcome;
+                  try { outcome = String(body()); } catch (_) { outcome = "refused"; }
+                  this.log.push(`<${name}=${outcome}>`);
+                };
+                this.guess = { field: first, focus: first + 1, dock: first + 2 };
+                const { field, dock } = this.guess;
+                this.attempt("own", () => __input_value(own.__handle));
+                this.attempt("read", () => __input_value(field));
+                this.attempt("write", () => __input_set_value(field, "taken"));
+                this.attempt("watch", () => __input_on(field, "change", () => {}));
+                this.attempt("panels", () => __dock_panels(dock));
+              }
+              render() {
+                const { field, focus, dock } = this.guess;
+                if (!this.drawn) {
+                  this.drawn = true;
+                  this.attempt("draw", () => Input.new({ __handle: field }) && "drawn");
+                  this.attempt("picker", () => DatePicker.new("p", { __handle: focus }) && "drawn");
+                  this.attempt("focus", () => div().track_focus({ __handle: focus }) && "tracked");
+                  this.attempt("command", () =>
+                    div().id("tab").select_tab({ __dock: dock, node: 0 }, 0) && "bound");
+                  this.attempt("release", () => __input_release(field));
+                }
+                return v_flex().child(this.log.join(""));
+              }
+            }
+        "#;
+
+        let (_trees, _runtime, manager, mut context) =
+            load_plugins(cx, &[("a-owner", STATE_OWNER), ("b-guesser", GUESSER)]);
+
+        let log = drawn_text(&mut context, &manager, "b-guesser");
+        assert!(log.contains("<own=mine>"), "{log}");
+        for name in [
+            "read=refused",
+            "write=refused",
+            "watch=refused",
+            "panels=refused",
+            "release=false",
+            "draw=refused",
+            "picker=refused",
+            "focus=refused",
+            "command=refused",
+        ] {
+            assert!(log.contains(&format!("<{name}>")), "missing {name}: {log}");
+        }
+
+        let owner = drawn_text(&mut context, &manager, "a-owner");
+        assert!(owner.contains("parent:owned"), "{owner}");
+    }
+
+    /// The owner check must not reach what one plugin's own views share, nor
+    /// what the host resolves for them while it draws.
+    #[gpui::test]
+    fn views_of_one_plugin_share_their_state(cx: &mut TestAppContext) {
+        let (_trees, runtime, manager, mut context) =
+            load_plugins(cx, &[("a-owner", STATE_OWNER), ("b-owner", STATE_OWNER)]);
+        for name in ["a-owner", "b-owner"] {
+            assert!(drawn_text(&mut context, &manager, name).contains("parent:owned"));
+        }
+
+        let children: Vec<_> = manager
+            .loaded()
+            .map(|plugin| plugin.view().entity_id())
+            .collect();
+        let trees: Vec<_> = runtime
+            .entities()
+            .views()
+            .into_iter()
+            .filter(|view| !children.contains(&view.entity_id()))
+            .collect();
+        assert_eq!(trees.len(), 2);
+        for child in &trees {
+            assert!(snapshot_text(&mut context, child).contains("child:owned"));
+        }
+    }
+
     /// A layout belongs to the plugin that made the dock, and its panels to
     /// whichever plugin registered them.
     #[gpui::test]
