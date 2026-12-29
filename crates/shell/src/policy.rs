@@ -47,6 +47,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use crate::{
@@ -73,7 +74,10 @@ pub struct Policy {
     /// answers "under whose authority?"; "filed under whose name?" is the same
     /// question asked of persistence.
     application: Rc<str>,
-    capabilities: Capabilities,
+    /// Shared rather than copied: every remote image of a frame carries it.
+    capabilities: Arc<Capabilities>,
+    /// [`Capabilities::network_key`], computed once with the grant.
+    network_key: u64,
     /// The application's own data directory, shown to script as
     /// `process.dataDir`. A path, not a grant: reaching it still needs a root.
     data_dir: Option<Rc<Path>>,
@@ -117,9 +121,11 @@ impl Default for Policy {
 impl Policy {
     /// A policy that permits nothing. Every grant is added deliberately.
     pub fn new() -> Self {
+        let capabilities = Capabilities::default();
         Self {
             application: Rc::from(DEFAULT_APPLICATION),
-            capabilities: Capabilities::default(),
+            network_key: capabilities.network_key(),
+            capabilities: Arc::new(capabilities),
             data_dir: None,
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
@@ -149,7 +155,8 @@ impl Policy {
     }
 
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
-        self.capabilities = capabilities;
+        self.network_key = capabilities.network_key();
+        self.capabilities = Arc::new(capabilities);
         self
     }
 
@@ -215,6 +222,15 @@ impl Policy {
 
     pub fn capabilities(&self) -> &Capabilities {
         &self.capabilities
+    }
+
+    pub(crate) fn shared_capabilities(&self) -> Arc<Capabilities> {
+        self.capabilities.clone()
+    }
+
+    /// Equal for policies with the same network grant.
+    pub(crate) fn network_key(&self) -> u64 {
+        self.network_key
     }
 
     pub(crate) fn modules(&self) -> Rc<HostModules> {
@@ -287,6 +303,7 @@ impl Policy {
             // the layout the user had.
             application: self.application.clone(),
             capabilities: self.capabilities.clone(),
+            network_key: self.network_key,
             data_dir: self.data_dir.clone(),
             modules: self.modules.clone(),
             store: self.store.clone(),

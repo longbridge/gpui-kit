@@ -131,6 +131,10 @@ fn open_url(ctx: Ctx<'_>, url: String) -> JsResult<()> {
 /// on macOS, the shell on Windows — which is what a script running a process
 /// of its own cannot do: `process.run` starts commands without the session's
 /// environment, so the opener cannot find the user's default application.
+///
+/// For a program, "opens" means "runs", so one needs `capabilities.fs.execute`
+/// as well: a directory a script may read, and perhaps write, must not become a
+/// way to run what is in it.
 fn open_path(ctx: Ctx<'_>, path: String) -> JsResult<()> {
     let grant = grant(&ctx, &path, Access::Read)?;
     let target = grant.system_path().map_err(|error| {
@@ -139,6 +143,15 @@ fn open_path(ctx: Ctx<'_>, path: String) -> JsResult<()> {
             &format!("cx.open_path(path) cannot open `{path}`: {error}"),
         )
     })?;
+    if crate::launch::runs_when_opened(&target) && !capabilities().may_run(&path) {
+        return Err(js_error::type_error(
+            &ctx,
+            &format!(
+                "cx.open_path(path) would run a program: {}",
+                crate::capability::CapabilityError::ExecuteDenied(path)
+            ),
+        ));
+    }
     with_app(&ctx, "cx.open_path(path)", move |app| {
         app.open_with_system(&target)
     })
@@ -1482,6 +1495,32 @@ mod tests {
 
         let message = with_host(|ctx| error_of(ctx, "__open_path('/etc/hosts')"));
         assert!(message.contains("capabilities.fs.read"), "{message}");
+    }
+
+    #[test]
+    fn open_path_runs_a_program_only_with_an_execute_grant() {
+        let directory = TempDir::new();
+        let name = if cfg!(target_os = "windows") {
+            "run.bat"
+        } else if cfg!(target_os = "macos") {
+            "run.command"
+        } else {
+            "run.desktop"
+        };
+        let program = directory.path().join(name);
+        std::fs::write(&program, "").unwrap();
+        let read = Capabilities::new().read_roots([directory.path().to_path_buf()]);
+        let open = || with_host(|ctx| error_of(ctx, &format!("__open_path({program:?})")));
+
+        crate::capability::install(read.clone());
+        let message = open();
+        assert!(message.contains("capabilities.fs.execute"), "{message}");
+
+        crate::capability::install(read.execute(crate::capability::ExecuteGrant::Allowed(vec![
+            program.display().to_string(),
+        ])));
+        let message = open();
+        assert!(message.contains("needs a live host call"), "{message}");
     }
 
     #[test]

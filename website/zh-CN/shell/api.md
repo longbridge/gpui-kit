@@ -147,7 +147,7 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `phase()`                  | 这次调用处于哪个 `ScopePhase`                                        |
 | `theme()`                  | 当前 `gpui_kit::base::Theme` 的语义 token 投影                       |
 | `open_url(url)`            | 把一个绝对的 `http`/`https` URL 交给系统处理器                       |
-| `open_path(path)`          | 用默认程序打开 `capabilities.fs.read` 授权范围内的文件或目录              |
+| `open_path(path)`          | 用默认程序打开 `capabilities.fs.read` 授权范围内的文件或目录；打开程序还需要 `capabilities.fs.execute` |
 | `read_from_clipboard()`    | 剪贴板里的文本，没有文本时是 `undefined`                             |
 | `write_to_clipboard(text)` | 替换剪贴板里的文本                                                   |
 | `focus_handle()`           | 一个新的 `FocusHandle`；属于 `init` 或事件处理器，绝不属于 `render`  |
