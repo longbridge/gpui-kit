@@ -20,6 +20,8 @@
 //!   and KDE back with their own animation switches. The portal answers over
 //!   D-Bus, so the reading lands a moment after `init` returns, and Base keeps
 //!   following the portal's change signal for the life of the application.
+//! - Web: the `prefers-reduced-motion` media query, which browsers answer from
+//!   the operating system's setting. Base follows its changes.
 //!
 //! Use [`set_reduce_motion_preference`] for an explicit application choice,
 //! including a choice equal to the current flag, or to resume the system
@@ -62,8 +64,8 @@ pub(crate) fn init(cx: &mut App) {
 /// same-value application choice cannot be detected. This function does not
 /// clear either override: use [`set_reduce_motion_preference`] with
 /// [`ReduceMotionPreference::System`].
-/// Where the platform cannot say (wasm, an unsupported desktop, a Linux
-/// session without the portal) the flag is left as it is, and under GPUI's
+/// Where the platform cannot say (an unsupported desktop, a Linux session
+/// without the portal) the flag is left as it is, and under GPUI's
 /// test scheduler the platform is not asked at all.
 pub fn apply_system_reduce_motion(cx: &mut App) {
     if is_test_scheduler(cx) {
@@ -224,7 +226,55 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(target_family = "wasm")]
+mod platform {
+    use gpui::App;
+    use wasm_bindgen::{JsCast as _, closure::Closure};
+    use web_sys::{MediaQueryList, MediaQueryListEvent};
+
+    fn query() -> Option<MediaQueryList> {
+        web_sys::window()?
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()?
+    }
+
+    pub(super) fn read() -> Option<bool> {
+        Some(query()?.matches())
+    }
+
+    pub(super) fn follow(cx: &mut App) {
+        let Some(query) = query() else {
+            return;
+        };
+        let (changed, changes) = async_channel::unbounded();
+        // The page owns the listener, so it can outlive the application. Sending
+        // then fails and there is nothing left to update.
+        let listener =
+            Closure::<dyn FnMut(MediaQueryListEvent)>::new(move |event: MediaQueryListEvent| {
+                changed.try_send(event.matches()).ok();
+            })
+            .into_js_value();
+        if query
+            .add_event_listener_with_callback("change", listener.unchecked_ref())
+            .is_err()
+        {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            while let Ok(reduce) = changes.recv().await {
+                cx.update(|cx| super::apply_preference(Some(reduce), cx));
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_family = "wasm"
+)))]
 mod platform {
     use gpui::App;
 
