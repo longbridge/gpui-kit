@@ -4,7 +4,8 @@ use gpui_kit::{
 };
 
 use gpui_kit::component::{
-    WindowExt,
+    Sizable as _, WindowExt,
+    button::Button,
     clipboard::Clipboard,
     h_flex,
     input::{Input, InputState},
@@ -81,6 +82,28 @@ impl Render for ClipboardStory {
                                     window.push_notification(format!("Copied value: {}", value), cx)
                                 }),
                         ),
+                    ),
+            )
+            .child(
+                section("Outline")
+                    .description("Matches an outlined button beside it.")
+                    .w(px(480.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Clipboard::new("clipboard-outline")
+                                    .label("Copy link")
+                                    .outline()
+                                    .small()
+                                    .value("https://github.com"),
+                            )
+                            .child(
+                                Button::new("open-link")
+                                    .label("Open link")
+                                    .outline()
+                                    .small(),
+                            ),
                     ),
             )
             .child(
