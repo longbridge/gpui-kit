@@ -70,6 +70,25 @@ LineChart::new(data)
     .stroke(cx.theme().success)
 ```
 
+#### 多条折线
+
+每调用一次 `y` 就多一条线，其后的 `stroke` 和 `name` 属于这条线。各条线共用坐标轴，坐标轴的范围容纳所有的线，提示框里每条线占一行。没有设置 `stroke` 时，各条线依次使用主题的图表颜色：`chart_2`、`chart_4`、`chart_1`、`chart_5`、`chart_3`。
+
+```rust
+LineChart::new(data)
+    .x(|d| d.date.clone())
+    .y(|d| d.desktop)  // 第一条线
+    .stroke(cx.theme().chart_1)
+    .name("Desktop")
+    .y(|d| d.mobile)   // 第二条线
+    .stroke(cx.theme().chart_2)
+    .name("Mobile")
+```
+
+某个点的值不是有限数（例如 `f64::NAN`）时，折线会跳过该点，直接连接两侧的有效点。提示框会省略该系列的这一行。
+
+`linear`、`natural`、`step_after` 和 `dot` 对所有折线生效。`AreaChart` 则可以为每个系列单独设置曲线。
+
 #### 刻度控制
 
 ```rust

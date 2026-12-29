@@ -75,6 +75,25 @@ LineChart::new(data)
     .stroke(cx.theme().success)
 ```
 
+#### Multiple Lines
+
+Each `y` adds a line, and the `stroke` and `name` after it belong to that line. The lines share the axes, which fit all of them, and the tooltip lists one row per line. Without a `stroke`, the lines take the theme's chart colors in turn: `chart_2`, `chart_4`, `chart_1`, `chart_5` and `chart_3`.
+
+```rust
+LineChart::new(data)
+    .x(|d| d.date.clone())
+    .y(|d| d.desktop)  // First line
+    .stroke(cx.theme().chart_1)
+    .name("Desktop")
+    .y(|d| d.mobile)   // Second line
+    .stroke(cx.theme().chart_2)
+    .name("Mobile")
+```
+
+A line skips non-finite values such as `f64::NAN` and joins the points on either side. The tooltip omits that line at the skipped point.
+
+`linear`, `natural`, `step_after` and `dot` apply to every line. `AreaChart` lets each series choose its own curve.
+
 #### Tick Control
 
 ```rust
