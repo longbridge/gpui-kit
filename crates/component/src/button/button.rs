@@ -14,9 +14,9 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Background, ClickEvent, Corners, Edges, ElementId, FocusHandle, Hsla,
-    InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, relative, transparent_white,
+    InteractiveElement, Interactivity, IntoElement, Keystroke, MouseButton, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder as _, relative, transparent_white,
 };
 
 /// Ink of the focus line a filled button draws inside its fill: its own
@@ -736,8 +736,13 @@ impl RenderOnce for Button {
                 .read(cx)
                 .clone()
         });
-        if self.variant == ButtonVariant::Primary && interactive && self.tab_stop {
-            DefaultAction::offer(&focus_handle, cx);
+        // A button that opens a menu commits nothing, so it is no default action.
+        if self.variant == ButtonVariant::Primary
+            && interactive
+            && self.tab_stop
+            && self.expanded.is_none()
+        {
+            DefaultAction::offer(&focus_handle);
         }
         let focus_visible = is_focus_visible(&focus_handle, window);
 
@@ -971,6 +976,20 @@ impl RenderOnce for Button {
         // `Ghost`, `Link` and `Text` are transparent, so an alpha on their
         // background changes nothing.
         .when(loading && !disabled, |this| this.opacity(0.8))
+        // Base keeps the pointer from what is around a disabled button. A button
+        // disabled while it holds focus keeps its activation keys the same way.
+        .when(disabled, |this| {
+            this.on_key_down(|event, _, cx| {
+                if is_activation_key(&event.keystroke) {
+                    cx.stop_propagation();
+                }
+            })
+            .on_key_up(|event, _, cx| {
+                if is_activation_key(&event.keystroke) {
+                    cx.stop_propagation();
+                }
+            })
+        })
         .when(!disabled, |this| {
             this.on_any_mouse_down(move |event, window, cx| {
                 // A press with any mouse button must not focus the button.
@@ -1036,6 +1055,11 @@ impl RenderOnce for Button {
             focus_style(this, focus_line, window, cx)
         })
     }
+}
+
+/// Whether the keystroke activates a focused button.
+pub(crate) fn is_activation_key(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "enter" | "space") && !keystroke.modifiers.modified()
 }
 
 struct ButtonVariantStyle {
