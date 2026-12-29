@@ -12,6 +12,7 @@ use gpui::{
 use std::time::Instant;
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -408,6 +409,68 @@ struct ScrollOwner {
     claim: Option<ScrollClaim>,
     pending_start: Option<WindowId>,
     held: Option<HeldScroll>,
+    taken: TakenScrolls,
+}
+
+/// The scrolls that areas made in the capture phase, which end the dispatch
+/// before a scrollbar painted above the area sees the event.
+#[derive(Default)]
+struct TakenScrolls {
+    count: u64,
+    /// The last scroll of each area, oldest first. One frame can hold the
+    /// scrolls of several areas, so the last one alone is not enough.
+    recent: VecDeque<TakenScroll>,
+}
+
+struct TakenScroll {
+    count: u64,
+    window: WindowId,
+    viewport: Bounds<Pixels>,
+}
+
+/// More areas than one frame's events reach.
+const RECENT_TAKEN_SCROLLS: usize = 8;
+
+/// Tell the scrollbar of `handle` that the user scrolled it in the capture
+/// phase, which it reads in its next prepaint ([`scroll_taken_since`]).
+pub(crate) fn note_taken_scroll(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
+    let viewport = handle.viewport_bounds();
+    let window = window.window_handle().window_id();
+    let taken = &mut cx.default_global::<ScrollOwner>().taken;
+    taken.count += 1;
+    taken
+        .recent
+        .retain(|scroll| scroll.window != window || scroll.viewport != viewport);
+    if taken.recent.len() == RECENT_TAKEN_SCROLLS {
+        taken.recent.pop_front();
+    }
+    taken.recent.push_back(TakenScroll {
+        count: taken.count,
+        window,
+        viewport,
+    });
+}
+
+/// How many scrolls areas have made in the capture phase.
+pub(crate) fn taken_scroll_count(cx: &App) -> u64 {
+    cx.try_global::<ScrollOwner>()
+        .map_or(0, |owner| owner.taken.count)
+}
+
+/// Whether an area with this viewport in `window` made a scroll in the
+/// capture phase after the first `count` ones.
+pub(crate) fn scroll_taken_since(
+    count: u64,
+    viewport: Bounds<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let window = window.window_handle().window_id();
+    cx.try_global::<ScrollOwner>().is_some_and(|owner| {
+        owner.taken.recent.iter().any(|scroll| {
+            scroll.count > count && scroll.window == window && scroll.viewport == viewport
+        })
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -932,8 +995,11 @@ impl Element for ScrollBounce {
                 if changed {
                     cx.notify(view);
                 }
-                if scrolled && let Some(handler) = &on_scroll {
-                    handler(window, cx);
+                if scrolled {
+                    note_taken_scroll(handle.as_ref(), window, cx);
+                    if let Some(handler) = &on_scroll {
+                        handler(window, cx);
+                    }
                 }
             });
         }
@@ -1048,8 +1114,11 @@ impl Element for ScrollBounce {
                 if changed || scrolled {
                     cx.notify(view);
                 }
-                if scrolled && let Some(handler) = &on_scroll {
-                    handler(window, cx);
+                if scrolled {
+                    note_taken_scroll(handle.as_ref(), window, cx);
+                    if let Some(handler) = &on_scroll {
+                        handler(window, cx);
+                    }
                 }
             });
         }

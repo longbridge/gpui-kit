@@ -3,6 +3,7 @@ use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 use std::time::Duration;
 use web_time::Instant;
 
+use crate::scroll_bounce::{scroll_taken_since, taken_scroll_count};
 use crate::{
     AxisExt,
     animation::{ease_in_cubic, ease_out_cubic},
@@ -164,6 +165,11 @@ struct ScrollbarStateInner {
     /// scrollbar since the last prepaint, so the next change of the offset
     /// is the user's.
     user_scrolled: bool,
+    /// How many scrolls areas had taken in the capture phase at the last
+    /// prepaint ([`taken_scroll_count`]).
+    taken_scrolls: u64,
+    /// The viewport of the scrolled content at the last prepaint.
+    last_viewport: Bounds<Pixels>,
     last_scroll_time: Option<Instant>,
     // Last update offset
     last_update: Instant,
@@ -186,6 +192,8 @@ impl Default for ScrollbarState {
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: None,
             user_scrolled: false,
+            taken_scrolls: 0,
+            last_viewport: Bounds::default(),
             last_scroll_time: None,
             last_update: now,
             drag_update_scheduled: false,
@@ -1497,7 +1505,16 @@ impl Element for Scrollbar {
         // (`scroll_to_item`, following a growing list, rows measured again)
         // move the thumb without showing it, as AppKit's overlay scrollers do.
         let current_offset = self.scroll_handle.offset();
-        let by_user = inner.user_scrolled || inner.dragged_axis.is_some();
+        // The listener below misses a wheel event that the content took in the
+        // capture phase, as `ScrollBounce` and `ScrollableMask` do. They note
+        // the viewport they scrolled, as it was laid out when they did: that of
+        // the last prepaint, or the current one if the content comes after the
+        // scrollbar and has not been laid out in this frame yet.
+        let viewport = self.scroll_handle.viewport_bounds();
+        let content_scrolled = [inner.last_viewport, viewport]
+            .into_iter()
+            .any(|viewport| scroll_taken_since(inner.taken_scrolls, viewport, window, cx));
+        let by_user = inner.user_scrolled || content_scrolled || inner.dragged_axis.is_some();
         if by_user
             && inner
                 .last_scroll_offset
@@ -1507,6 +1524,8 @@ impl Element for Scrollbar {
         }
         inner.last_scroll_offset = Some(current_offset);
         inner.user_scrolled = false;
+        inner.taken_scrolls = taken_scroll_count(cx);
+        inner.last_viewport = viewport;
 
         let is_hovered = inner.hovered_axis.is_some() || inner.hovered_on_thumb.is_some();
         let is_dragging = inner.dragged_axis.is_some();
@@ -2087,9 +2106,11 @@ mod tests {
 
     use gpui::{
         Context, Entity, InteractiveElement as _, IntoElement as _, ListAlignment, Modifiers,
-        MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
-        div, list,
+        MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+        TestAppContext, VisualTestContext, div, list, prelude::FluentBuilder as _,
     };
+
+    use crate::{ScrollBounce, ScrollableMask};
 
     #[test]
     fn thumb_radius_is_limited_by_its_actual_bounds() {
@@ -3195,6 +3216,349 @@ mod tests {
         wheel(cx);
 
         assert!(track_takes_a_press(cx, &handle));
+    }
+
+    /// Content that takes the wheel in the capture phase, so the scrollbar's
+    /// own listener never sees it. With `strip` the scrollbar is laid out in
+    /// a strip beside the content, away from the pointer.
+    struct CapturedContent {
+        handle: gpui::ScrollHandle,
+        masked: bool,
+        strip: bool,
+    }
+
+    impl Render for CapturedContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let scrollbar = Scrollbar::new(&self.handle)
+                .axis(ScrollbarAxis::Vertical)
+                .mode(ScrollbarMode::Scrolling)
+                .viewport_from_layout();
+            let content = div()
+                .id("content")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.handle)
+                .child(div().h(px(500.)).w_full());
+            div()
+                .relative()
+                .size(px(100.))
+                .map(|this| {
+                    if self.masked {
+                        this.child(content)
+                            .child(ScrollableMask::new(Axis::Vertical, &self.handle))
+                    } else {
+                        this.child(ScrollBounce::new("bounce", &self.handle, content))
+                    }
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .map(|this| match self.strip {
+                            true => this.w(Scrollbar::width()),
+                            false => this.left_0(),
+                        })
+                        .child(scrollbar),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_the_content_captures_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        for (masked, strip) in [(false, false), (false, true), (true, false), (true, true)] {
+            let handle = gpui::ScrollHandle::new();
+            let (view, cx) = cx.add_window_view({
+                let handle = handle.clone();
+                move |_, _| CapturedContent {
+                    handle,
+                    masked,
+                    strip,
+                }
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            let track_takes_a_press = |cx: &mut VisualTestContext| {
+                let before = handle.offset();
+                cx.simulate_click(point(px(95.), px(90.)), Modifiers::default());
+                handle.offset() != before
+            };
+            draw(cx);
+            draw(cx);
+
+            // The application scrolls: the scrollbar stays hidden.
+            handle.set_offset(point(px(0.), px(-20.)));
+            view.update(cx, |_, cx| cx.notify());
+            draw(cx);
+            assert!(!track_takes_a_press(cx), "masked {masked}, strip {strip}");
+
+            wheel(cx);
+            assert!(handle.offset().y < px(-20.));
+            assert!(track_takes_a_press(cx), "masked {masked}, strip {strip}");
+        }
+    }
+
+    /// A page and a viewport inside it, each in a [`ScrollBounce`], which
+    /// takes the wheel in the capture phase and stops the event there.
+    struct NestedViewports {
+        page: ScrollHandle,
+        inner: ScrollHandle,
+        bar: InnerBar,
+        /// An element that takes the pointer, as a dialog does, is on top.
+        covered: bool,
+    }
+
+    /// Where the scrollbar of the inner viewport is.
+    #[derive(Clone, Copy, Debug)]
+    enum InnerBar {
+        AfterBounce,
+        BeforeBounce,
+        InBounce,
+    }
+
+    const PAGE_THUMB: Hsla = gpui::red();
+    const INNER_THUMB: Hsla = gpui::blue();
+
+    impl Render for NestedViewports {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let bar = |handle: &ScrollHandle, id: &'static str, color: Hsla| {
+                Scrollbar::vertical(handle)
+                    .id(id)
+                    .mode(ScrollbarMode::Scrolling)
+                    .styles(|styles| styles.thumb(|thumb| thumb.bg(color)))
+            };
+            let inner_bar = bar(&self.inner, "inner-bar", INNER_THUMB);
+            let viewport = div()
+                .id("inner")
+                .size(px(100.))
+                .overflow_y_scroll()
+                .track_scroll(&self.inner)
+                .child(div().h(px(400.)));
+            let bounce =
+                |child: gpui::AnyElement| ScrollBounce::new("inner-bounce", &self.inner, child);
+            let inner = div().relative().size(px(100.)).map(|this| match self.bar {
+                InnerBar::AfterBounce => this
+                    .child(bounce(viewport.into_any_element()))
+                    .child(inner_bar),
+                InnerBar::BeforeBounce => this
+                    .child(inner_bar)
+                    .child(bounce(viewport.into_any_element())),
+                InnerBar::InBounce => this.child(bounce(
+                    div()
+                        .size(px(100.))
+                        .child(viewport)
+                        .child(inner_bar)
+                        .into_any_element(),
+                )),
+            });
+            div()
+                .relative()
+                .size(px(200.))
+                .child(ScrollBounce::new(
+                    "page-bounce",
+                    &self.page,
+                    div()
+                        .id("page")
+                        .size(px(200.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.page)
+                        .child(inner)
+                        .child(div().h(px(600.))),
+                ))
+                .child(bar(&self.page, "page-bar", PAGE_THUMB))
+                .when(self.covered, |this| {
+                    this.child(div().absolute().inset_0().occlude())
+                })
+        }
+    }
+
+    fn nested_viewports(
+        cx: &mut TestAppContext,
+        bar: InnerBar,
+    ) -> (&mut VisualTestContext, Entity<NestedViewports>) {
+        let (view, cx) = cx.add_window_view(|_, _| NestedViewports {
+            page: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+            bar,
+            covered: false,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, view)
+    }
+
+    fn wheel_lines(cx: &mut VisualTestContext, lines: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(50.)),
+            delta: gpui::ScrollDelta::Lines(point(0., lines)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn paints(cx: &mut VisualTestContext, thumb: Hsla) -> bool {
+        cx.update(|window, _| {
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == thumb.into())
+        })
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_taken_before_the_scrollbar_reveals_only_what_moved(cx: &mut TestAppContext) {
+        for bar in [
+            InnerBar::AfterBounce,
+            InnerBar::BeforeBounce,
+            InnerBar::InBounce,
+        ] {
+            let (cx, view) = nested_viewports(cx, bar);
+            let (page, inner) =
+                view.read_with(cx, |view, _| (view.page.clone(), view.inner.clone()));
+
+            // The page moves the inner viewport, which a scrollbar laid out
+            // before the viewport learns one frame late.
+            page.set_offset(point(px(0.), px(-5.)));
+            // The update draws one frame; a second one would hide the lag.
+            view.update(cx, |_, cx| cx.notify());
+            assert!(!paints(cx, PAGE_THUMB), "{bar:?}");
+
+            // The application scrolls the page in the frame in which the user
+            // scrolls the viewport inside it.
+            page.set_offset(point(px(0.), px(-8.)));
+            wheel_lines(cx, -2.);
+            assert!(inner.offset().y < px(0.));
+            assert!(paints(cx, INNER_THUMB), "{bar:?}");
+            assert!(!paints(cx, PAGE_THUMB), "{bar:?}");
+
+            // At its end the inner viewport leaves the wheel to the page.
+            wheel_lines(cx, -100.);
+            assert!(!paints(cx, PAGE_THUMB), "{bar:?}");
+            wheel_lines(cx, -1.);
+            assert!(page.offset().y < px(-8.));
+            assert!(paints(cx, PAGE_THUMB), "{bar:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_viewport_under_another_element_keeps_its_scrollbar_hidden(cx: &mut TestAppContext) {
+        let (cx, view) = nested_viewports(cx, InnerBar::AfterBounce);
+        view.update(cx, |view, cx| {
+            view.covered = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        wheel_lines(cx, -2.);
+
+        assert!(!paints(cx, INNER_THUMB));
+        assert!(!paints(cx, PAGE_THUMB));
+    }
+
+    #[gpui::test]
+    fn a_scroll_the_application_makes_after_a_taken_wheel_stays_hidden(cx: &mut TestAppContext) {
+        let (cx, view) = nested_viewports(cx, InnerBar::AfterBounce);
+        let (page, inner) = view.read_with(cx, |view, _| (view.page.clone(), view.inner.clone()));
+        for handle in [&page, &inner] {
+            handle.set_offset(point(px(0.), -handle.max_offset().y));
+        }
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Both are at their ends: the wheel stretches an edge where the
+        // platform bounces, and scrolls neither.
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(50.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-50.))),
+            ..Default::default()
+        });
+        for handle in [&page, &inner] {
+            handle.set_offset(point(px(0.), px(-40.)));
+        }
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(!paints(cx, INNER_THUMB));
+        assert!(!paints(cx, PAGE_THUMB));
+    }
+
+    #[gpui::test]
+    fn wheel_scrolls_two_areas_take_in_one_frame_reveal_both_scrollbars(cx: &mut TestAppContext) {
+        let (cx, view) = nested_viewports(cx, InnerBar::AfterBounce);
+        let (page, inner) = view.read_with(cx, |view, _| (view.page.clone(), view.inner.clone()));
+
+        // The inner viewport reaches its end and the page goes on.
+        cx.update(|window, cx| {
+            for lines in [-100., -1.] {
+                let event = ScrollEvent {
+                    position: point(px(50.), px(50.)),
+                    delta: gpui::ScrollDelta::Lines(point(0., lines)),
+                    ..Default::default()
+                };
+                window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(inner.offset().y, -inner.max_offset().y);
+        assert!(page.offset().y < px(0.));
+        assert!(paints(cx, INNER_THUMB));
+        assert!(paints(cx, PAGE_THUMB));
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_in_one_window_keeps_the_scrollbar_of_another_hidden(cx: &mut TestAppContext) {
+        let (first, view) = nested_viewports(cx, InnerBar::AfterBounce);
+        let inner = view.read_with(first, |view, _| view.inner.clone());
+        let mut first = first.clone();
+        let (second, _) = nested_viewports(cx, InnerBar::AfterBounce);
+
+        // The same viewport in both: the user scrolls it in the second one,
+        // and the application in the first.
+        wheel_lines(second, -2.);
+        inner.set_offset(point(px(0.), px(-40.)));
+        view.update(&mut first, |_, cx| cx.notify());
+
+        assert!(paints(second, INNER_THUMB));
+        assert!(!paints(&mut first, INNER_THUMB));
+    }
+
+    #[gpui::test]
+    fn a_sideways_scroll_a_mask_takes_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        struct Strip(ScrollHandle);
+        impl Render for Strip {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div()
+                    .relative()
+                    .size(px(100.))
+                    .child(
+                        div()
+                            .id("strip")
+                            .size_full()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.0)
+                            .child(div().w(px(400.)).h(px(20.))),
+                    )
+                    .child(ScrollableMask::new(Axis::Horizontal, &self.0))
+                    .child(
+                        Scrollbar::horizontal(&self.0)
+                            .mode(ScrollbarMode::Scrolling)
+                            .styles(|styles| styles.thumb(|thumb| thumb.bg(INNER_THUMB))),
+                    )
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Strip(ScrollHandle::new()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!paints(cx, INNER_THUMB));
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(50.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(-30.), px(0.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(paints(cx, INNER_THUMB));
     }
 
     #[gpui::test]
