@@ -399,12 +399,14 @@ impl Capabilities {
                 .any(|grant| grant.allows(scheme, host, port, method, path))
     }
 
-    /// Hashes what [`Self::may_get`] answers from, so a cache of loaded
+    /// Stands for what [`Self::may_get`] answers from, so a cache of loaded
     /// resources never hands one grant what only another may load.
-    pub(crate) fn hash_network<H: std::hash::Hasher>(&self, state: &mut H) {
-        use std::hash::Hash as _;
-        self.network_hosts.hash(state);
-        self.http_requests.hash(state);
+    pub(crate) fn network_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        self.network_hosts.hash(&mut hasher);
+        self.http_requests.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Whether a `GET` of an absolute `http` or `https` URL is permitted.

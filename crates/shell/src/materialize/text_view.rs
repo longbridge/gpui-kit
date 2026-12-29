@@ -16,8 +16,8 @@ use std::{
 
 use gpui::{
     App, Asset, Bounds, Element, ElementId, GlobalElementId, ImageCacheError, ImageSource,
-    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, SharedString, SharedUri,
-    SvgRenderer, WeakEntity, Window, http_client::HttpClient,
+    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, Resource, SharedString,
+    SharedUri, SvgRenderer, WeakEntity, Window, http_client::HttpClient,
 };
 use gpui_base::TextView;
 use image::AnimationDecoder as _;
@@ -153,7 +153,7 @@ impl Asset for DocumentImage {
     ) -> impl Future<Output = ImageResult> + Send + 'static {
         let capabilities = owner
             .upgrade()
-            .map(|images| images.read(cx).policy.capabilities().clone());
+            .map(|images| images.read(cx).policy.shared_capabilities());
         load_image(capabilities, uri, cx)
     }
 }
@@ -165,10 +165,12 @@ impl Asset for DocumentImage {
 /// knows no grant, so such a string never reaches it.
 pub(super) fn image_source(spec: &ImageSpec) -> ImageSource {
     if reqwest::Url::parse(&spec.path).is_err() {
-        return SharedString::from(spec.path.clone()).into();
+        // What GPUI makes of such a string, without parsing it again.
+        return ImageSource::Resource(Resource::Embedded(spec.path.clone().into()));
     }
     let source = GrantedImageSource {
-        capabilities: Arc::new(spec.policy.capabilities().clone()),
+        capabilities: spec.policy.shared_capabilities(),
+        network_key: spec.policy.network_key(),
         uri: SharedString::from(spec.path.clone()).into(),
     };
     ImageSource::Custom(Arc::new(move |window, cx| {
@@ -180,12 +182,13 @@ pub(super) fn image_source(spec: &ImageSpec) -> ImageSource {
 #[derive(Clone)]
 struct GrantedImageSource {
     capabilities: Arc<Capabilities>,
+    network_key: u64,
     uri: SharedUri,
 }
 
 impl Hash for GrantedImageSource {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.capabilities.hash_network(state);
+        self.network_key.hash(state);
         self.uri.hash(state);
     }
 }
@@ -201,7 +204,7 @@ impl Asset for GrantedImage {
         cx: &mut App,
     ) -> impl Future<Output = ImageResult> + Send + 'static {
         let uri = source.uri.clone();
-        let image = load_image(Some((*source.capabilities).clone()), source.uri, cx);
+        let image = load_image(Some(source.capabilities), source.uri, cx);
         async move {
             let image = image.await;
             if let Err(error) = &image {
@@ -213,7 +216,7 @@ impl Asset for GrantedImage {
 }
 
 fn load_image(
-    capabilities: Option<Capabilities>,
+    capabilities: Option<Arc<Capabilities>>,
     uri: SharedUri,
     cx: &mut App,
 ) -> impl Future<Output = ImageResult> + Send + 'static {
@@ -266,7 +269,7 @@ fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, I
 
 async fn request_image(
     client: Arc<dyn HttpClient>,
-    capabilities: Capabilities,
+    capabilities: Arc<Capabilities>,
     mut url: reqwest::Url,
 ) -> Result<Vec<u8>, ImageCacheError> {
     for redirects in 0..=MAX_REDIRECTS {
