@@ -301,6 +301,15 @@ impl RenderOnce for WindowControl {
             .active(|style| style.bg(active_bg).text_color(hover_fg))
             .when(is_windows, |this| {
                 this.window_control_area(icon.window_control_area())
+                    // Windows acts on the button through the caption hit test.
+                    // Mark the press as taken so the bar does not read it, plus
+                    // any drift, as the start of a window move: that move
+                    // releases the mouse capture the press holds, and the click
+                    // is lost. Propagation is left alone so the native press
+                    // still ends in the button's action.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
             })
             .when(is_linux, |this| {
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -585,6 +594,9 @@ impl RenderOnce for TitleBar {
                         .justify_between()
                         .flex_shrink_0()
                         .flex_1()
+                        // Without it the bar is never narrower than its content,
+                        // and wide content pushes the window controls off the window.
+                        .min_w_0()
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(is_linux && window.is_fullscreen(), |this| {
@@ -741,6 +753,51 @@ mod tests {
 
     const CONTENT: &str = "title-bar-content";
 
+    const WIDE_CONTENT_END: &str = "title-bar-wide-content-end";
+
+    struct WideBar;
+
+    impl Render for WideBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TitleBar::new().child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().w(px(5000.)).child("Tabs")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(10.))
+                            .debug_selector(|| WIDE_CONTENT_END.to_string()),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn wide_content_stays_inside_the_window(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = cx.new(|_| WideBar);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = cx.debug_bounds(WIDE_CONTENT_END).expect("the end is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(end.right() <= width, "{:?} > {:?}", end.right(), width);
+    }
+
     struct Bar {
         window_controls: bool,
         start_padding: Option<Pixels>,
@@ -862,6 +919,24 @@ mod tests {
                 assert_eq!(control.label(), Some(name), "{id}");
             }
         });
+    }
+
+    /// On Windows the controls act through the native caption hit test. A
+    /// press on one that drifts by a pixel must stay the control's, not turn
+    /// into a window move (the test platform panics in `start_window_move`).
+    #[cfg(feature = "test-support")]
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_press_on_a_window_control_does_not_move_the_window(cx: &mut TestAppContext) {
+        use gpui::ElementId;
+
+        let mut cx = open_bar(true, None, cx);
+        let close = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from("close"))
+                .expect("the close button is drawn")
+                .bounds()
+        });
+        click_with_drift(&mut cx, close.center());
     }
 
     #[gpui::test]

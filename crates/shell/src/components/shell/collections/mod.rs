@@ -7,7 +7,7 @@
 //! a measurement budget. None of those capabilities exists in the shell yet,
 //! so only the native Tree surface that fits typed children is registered.
 
-pub(super) use super::support::{bool_method, require_child};
+pub(super) use super::support::{bool_method, disabled_method, require_child};
 
 pub(super) use super::typed_child::{Carrier, take};
 

@@ -1,13 +1,13 @@
 use gpui::{
-    AnyElement, App, Axis, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Axis, Background, ClickEvent, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 
 use crate::{
     ActiveTheme as _, AxisExt, Icon, Size, StyleSized, StyledExt as _, ThemeStyled as _,
-    styled::is_focus_visible,
+    styled::{DISABLED_OPACITY, disabled_on_fill, is_focus_visible},
 };
 
 /// The trigger part of a stepper item.
@@ -113,6 +113,12 @@ impl RenderOnce for StepperTrigger {
             .read(cx)
             .clone();
         let focus_visible = is_focus_visible(&focus_handle, window);
+        let tokens = &cx.theme().tokens;
+        let (bg, fg): (Background, _) = if is_checked {
+            (tokens.primary.into(), cx.theme().primary_foreground)
+        } else {
+            (tokens.secondary.into(), cx.theme().secondary_foreground)
+        };
 
         div()
             .id(("trigger", self.step))
@@ -128,6 +134,9 @@ impl RenderOnce for StepperTrigger {
             .items_start()
             .when(self.text_center, |this| this.items_center())
             .input_text_size(self.size.smaller())
+            .when(disabled, |this| {
+                this.text_color(window.text_style().color.opacity(DISABLED_OPACITY))
+            })
             .refine_style(&self.style)
             .child(
                 div()
@@ -138,15 +147,15 @@ impl RenderOnce for StepperTrigger {
                     .rounded_full_style(cx)
                     .items_center()
                     .justify_center()
-                    .bg(cx.theme().tokens.secondary)
-                    .when(!self.disabled && !is_checked, |this| {
+                    .bg(bg)
+                    .text_color(fg)
+                    .when(disabled, |this| {
+                        this.bg(bg.opacity(DISABLED_OPACITY))
+                            .text_color(disabled_on_fill(fg, cx))
+                    })
+                    .when(!disabled && !is_checked, |this| {
                         this.hover(|this| this.bg(cx.theme().tokens.secondary_hover))
                             .active(|this| this.bg(cx.theme().tokens.secondary_active))
-                    })
-                    .text_color(cx.theme().secondary_foreground)
-                    .when(is_checked, |this| {
-                        this.bg(cx.theme().tokens.primary)
-                            .text_color(cx.theme().primary_foreground)
                     })
                     .when(self.size != Size::XSmall, |this| {
                         this.map(|this| {

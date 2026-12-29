@@ -15,6 +15,7 @@ use crate::{
         },
         reveal::ItemMark,
     },
+    styled::DISABLED_OPACITY,
     text::Text,
     v_flex,
 };
@@ -190,11 +191,11 @@ impl SettingItem {
 
     /// Set whether the setting item is disabled, default is false.
     ///
-    /// A disabled item is rendered with reduced opacity. For
-    /// [`SettingItem::Item`] the underlying field is also rendered in a
-    /// non-interactive state. For [`SettingItem::Element`] the `disabled` flag
-    /// is forwarded via [`RenderOptions::disabled`] so the custom renderer can
-    /// disable its interactive controls.
+    /// For [`SettingItem::Item`] the title and description are dimmed and the
+    /// underlying field is rendered in its own disabled state. For
+    /// [`SettingItem::Element`] the whole element is dimmed and the `disabled`
+    /// flag is forwarded via [`RenderOptions::disabled`] so the custom renderer
+    /// can disable its interactive controls.
     pub fn disabled(mut self, disabled: bool) -> Self {
         match &mut self {
             SettingItem::Item { disabled: d, .. } => *d = disabled,
@@ -351,9 +352,12 @@ impl SettingItem {
                         layout
                     };
 
+                    // A field of the kit draws its own disabled look, which
+                    // fading the row would fade again.
+                    let fades_field = disabled && field.field_type().is_element();
+
                     div()
                         .w_full()
-                        .when(disabled, |this| this.opacity(0.5))
                         .map(|this| {
                             if layout.is_horizontal() {
                                 this.h_flex()
@@ -374,6 +378,7 @@ impl SettingItem {
                                         this.w_full()
                                     }
                                 })
+                                .when(disabled, |this| this.opacity(DISABLED_OPACITY))
                                 .child(Label::new(title.clone()).text_sm())
                                 .when_some(description, |this, description| {
                                     this.child(
@@ -385,20 +390,25 @@ impl SettingItem {
                                     )
                                 }),
                         )
-                        .child(div().id("field").child(Self::render_field(
-                            title,
-                            field,
-                            options.with_layout(layout).with_disabled(disabled),
-                            window,
-                            cx,
-                        )))
+                        .child(
+                            div()
+                                .id("field")
+                                .when(fades_field, |this| this.opacity(DISABLED_OPACITY))
+                                .child(Self::render_field(
+                                    title,
+                                    field,
+                                    options.with_layout(layout).with_disabled(disabled),
+                                    window,
+                                    cx,
+                                )),
+                        )
                         .into_any_element()
                 }
                 SettingItem::Element {
                     disabled, render, ..
                 } => div()
                     .w_full()
-                    .when(disabled, |this| this.opacity(0.5))
+                    .when(disabled, |this| this.opacity(DISABLED_OPACITY))
                     .child((render)(&options.with_disabled(disabled), window, cx))
                     .into_any_element(),
             })

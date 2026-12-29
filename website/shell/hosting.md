@@ -21,6 +21,14 @@ let runtime = ShellRuntime::new(cx)?;     // one VM, installed as this App's def
 
 `new(cx)` lets callbacks, HostModule registrations and hot reload find the default runtime without the host threading a handle through every layer. A host deliberately managing more than one VM can create additional runtimes with `new_isolated()` and retain those handles itself.
 
+The JavaScript heap has no limit by default. A host that runs code it does not control can set one on any runtime, and `None` removes it:
+
+```rust
+runtime.set_heap_limit(NonZeroUsize::new(256 * 1024 * 1024));
+```
+
+Everything script allocates in that runtime counts, including the modules of earlier loads, which stay after a reload, so hot reloads add up. Memory allocated in Rust, such as the bytes of a file or a response, does not count. A script that would pass the limit gets an out-of-memory error, and the runtime stays usable.
+
 `gpui-shell` uses GPUI's inspector reflection table to expose the fluent style
 methods, including in release builds. Depending on this crate therefore enables
 the `gpui-base/inspector` feature for the unified Cargo dependency graph. This

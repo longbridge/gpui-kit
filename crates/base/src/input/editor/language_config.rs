@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::SyntaxContext;
 
-/// A structural pair, used for indentation and splitting Enter between delimiters.
+/// A structural pair, used for indentation, splitting Enter between delimiters,
+/// and outlining the bracket at a caret with its partner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BracketPair {

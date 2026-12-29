@@ -177,7 +177,7 @@ Three of these behave in a way worth stating, each for the same reason:
 
 A **denial still throws at the call site** rather than rejecting. The capability check costs nothing and stays on the calling thread, and a rejected promise nobody awaited is a denial nobody sees.
 
-`readFile` refuses a file over 64 MiB, naming it and the limit. The alternative to a ceiling is a string that has to fit in the JavaScript heap — which is itself capped — so the failure without one is an out-of-memory inside the VM rather than a sentence you can act on.
+`readFile` refuses a file over 64 MiB, naming it and the limit. Read as text, the whole file becomes one JavaScript string, and in a runtime with a heap limit the failure without this ceiling is an out-of-memory error that does not name the file.
 
 `writeFile` accepts at most 8 MiB per call. `readdir` stops at 10,000 entries or 1 MiB of UTF-8 name bytes, whichever comes first, so an adversarial directory cannot turn one promise into unbounded allocation.
 
@@ -391,19 +391,21 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 **Module resolution is confined to the application root.** `import "./ui.js"` resolves relative to the importing file; anything that resolves outside the application directory is refused. Dynamic `import()` stays callable on purpose — it is how lazy loading will work — and is confined by the same resolver.
 
+**A WebView page is the browser's.** A `WebView` opens a page only with the network grant a `fetch` of it would need, and drops messages from pages without one. The images, scripts and requests the page loads itself are not checked and can reach other hosts. On Linux a message carries the address of the top page even when a frame inside it sent the message. Show only pages you trust, and check a message before acting on it.
+
 **Resource limits**, so a runaway script reports rather than taking the window with it:
 
 | Limit                                                         | Value                                                                                                                                 |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Heap                                                          | 256 MiB — a leak becomes a catchable JavaScript exception, not an OOM kill                                                            |
+| Heap                                                          | None by default; a host sets one with [`ShellRuntime::set_heap_limit`](./hosting.md#the-runtime)                                      |
 | Interpreter stack                                             | 1 MiB — deep script recursion becomes a `RangeError`, not a native stack overflow                                                     |
 | Element nesting                                               | 64 levels — the call that would nest deeper throws, so a deep tree cannot overflow the native stack when drawn                        |
 | View nesting                                                  | 65 levels across Views mounted inside one another — a mount past it, or a View mounted inside itself, draws nothing and logs an error |
 | Loaded JavaScript module                                      | 8 MiB per source file                                                                                                                 |
 | Outstanding host tasks                                        | 1,024 per runtime                                                                                                                     |
-| Time in one call: render and layout                           | 50 ms                                                                                                                                 |
-| Time in one call: event and task                              | 500 ms                                                                                                                                |
-| Time in one call: outside any call, such as module evaluation | 5 s                                                                                                                                   |
+| Time in one call: render and layout                           | 2 s                                                                                                                                   |
+| Time in one call: event and task                              | 5 s                                                                                                                                   |
+| Time in one call: outside any call, such as module evaluation | 10 s                                                                                                                                  |
 
 The clock restarts on every host call, which is what lets the render path have a tighter budget than an event handler. **The interrupt cannot be swallowed by a `catch` block** — that is measured by a test, because if it could be, the interrupt would not be a defence at all. Each WebSocket also has an 8-command queue shared by `read`, `write`, and `close`; when full, a new operation rejects and tells the caller to wait for outstanding work.
 

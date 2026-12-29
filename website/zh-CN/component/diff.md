@@ -261,8 +261,8 @@ Diff::new(&self.diff)
     .h(rems(24.))
 ```
 
-- `hunk_separator` 用 `@@` 头（`Metadata`）、patch 未包含的行数（`LineInfo`）或细分隔线（`Simple`）
-  标记每个 hunk。
+- `hunk_separator` 用 `@@` 头（`Metadata`）、patch 未包含的行数（`LineInfo`）、细分隔线（`Simple`）
+  标记每个 hunk，或不加标记（`None`）。
 - `change_indicator` 用 `+`、`−` 符号（`Signs`）、彩色竖条（`Bars`）或不加标记（`None`）
   标记变更行；`change_background(false)` 去掉整行底色，但保留行内强调。
 - `hover_highlight` 强调指针下的行、行号或两者。
@@ -367,6 +367,9 @@ Diff::new(&self.diff)
 `path()` 和 `position()` 查找应用内容；文件级批注的 `position()` 为 `None`。批注 ID
 在同一个 Diff 中必须稳定且唯一。批注位于隐藏上下文时，对应源文件行展开后才会显示。
 无效行位置或不存在的一侧不会渲染批注。Unified 中未修改的行只显示一次，但可以显示两侧的批注。
+
+Split 模式中，行批注位于其所在一侧的列中。对于关于整个变更的内容（例如某个 hunk 的操作），
+可对批注调用 `full_width()`，它会在该行下方横跨两列。Unified 模式和文件级批注始终占满整行宽度。
 
 批注内容的高度可以随意变化。可见行每一帧都会重新测量；添加、移动、删除或替换批注时，
 相关行也会重新测量。Split 模式中的配对行随较高的一侧伸展。复制源文本时不包含批注内容；

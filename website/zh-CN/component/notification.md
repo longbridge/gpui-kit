@@ -78,6 +78,21 @@ Notification::new()
 
 指针悬停在通知上或某条通知获得键盘焦点时倒计时暂停，指针移开或焦点离开后继续。窗口未激活时倒计时照常进行，不能错过的消息应关闭自动隐藏或使用系统通知投递。
 
+### 设置单条通知的停留时间
+
+用 `timeout(Some(duration))` 设置应用内通知的停留时间，默认为 5 秒。调用 `timeout(None)` 后，通知会保持显示，直到手动关闭。系统通知的停留时间由操作系统决定。
+
+同时使用 `timeout`、`autohide` 和 `action` 时，最后一次调用决定通知是否自动关闭。
+
+```rust
+let saved = Notification::success("Saved")
+    .timeout(Some(std::time::Duration::from_secs(2)));
+window.push_notification(saved, cx);
+
+let warning = Notification::warning("Sync paused").timeout(None);
+window.push_notification(warning, cx);
+```
+
 ### 通知位置
 
 通知默认出现在窗口右上角。可以为所有通知设置全局默认值，也可以为单条通知覆盖。每个位置分别维护自己的堆叠。
@@ -97,13 +112,15 @@ Notification::info("Download complete.")
 
 ### 操作按钮
 
+添加操作按钮后，通知默认不会自动关闭。
+
 ```rust
 Notification::new()
     .title("Connection Lost")
     .message("Unable to connect to server.")
     .with_type(NotificationType::Error)
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("retry")
             .primary()
             .label("Retry")
@@ -252,7 +269,7 @@ window.push_notification(
 Notification::warning("System maintenance will begin in 30 minutes.")
     .title("Scheduled Maintenance")
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("details")
             .link()
             .label("View Details")
@@ -296,7 +313,7 @@ Notification::new()
     .title("Unsaved Changes")
     .message("You have unsaved changes. Save before leaving?")
     .autohide(false)
-    .action(|_, cx| {
+    .action(|_, _, cx| {
         Button::new("save")
             .primary()
             .label("Save")

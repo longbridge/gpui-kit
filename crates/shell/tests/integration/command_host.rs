@@ -137,7 +137,9 @@ export default class App extends View {
         );
     };
     let mount_builds = command::command_probe::take();
-    assert_builds("mount", &mount_builds, 1, 1, 5);
+    // Each custom row is also built once before the list width is known, so the
+    // list opens at its settled height.
+    assert_builds("mount", &mount_builds, 1, 1, 7);
     // Count actual repaints, not clean frames that may reuse retained content.
     context.update(|window, _| window.refresh());
     draw(&mut context);

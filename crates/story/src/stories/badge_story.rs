@@ -122,7 +122,7 @@ impl Render for BadgeStory {
             )
             .child(
                 section("Dot").w(px(480.)).child(
-                    Badge::new().with_size(self.size).dot().count(1).child(
+                    Badge::new().with_size(self.size).dot().child(
                         Avatar::new()
                             .with_size(self.size)
                             .src("https://avatars.githubusercontent.com/u/5518?v=4"),
@@ -148,7 +148,6 @@ impl Render for BadgeStory {
                             .with_size(self.size)
                             .dot()
                             .color(cx.theme().green)
-                            .count(1)
                             .child(
                                 Avatar::new()
                                     .with_size(self.size)

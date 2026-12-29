@@ -135,9 +135,9 @@ impl RenderOnce for ToolbarGroup {
 ///
 /// The bar exposes `Toolbar` semantics to assistive technology and owns
 /// roving keyboard focus: when focus is on one of its controls, the arrow
-/// keys move focus along the bar, wrapping around at the ends. Hosted inputs
-/// keep their own arrow-key caret behavior; place them at the trailing end of
-/// the bar.
+/// keys move focus along the bar, wrapping around at the ends, and Home and End
+/// move it to the first and last control. Hosted inputs keep these keys for
+/// their caret; place them at the trailing end of the bar.
 ///
 /// `child` accepts [`Sizable`] controls and automatically applies the toolbar's
 /// final size, regardless of builder order. Use `content` for separators,

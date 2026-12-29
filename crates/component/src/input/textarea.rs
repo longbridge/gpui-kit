@@ -275,4 +275,57 @@ mod tests {
             Probe
         });
     }
+
+    /// A field limited to fewer rows than its text scrolls to the last row.
+    /// The text used to keep its full height and was cut at the field's edges.
+    #[gpui::test]
+    fn auto_grow_textarea_scrolls_in_a_limited_height(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            AppContext as _, ParentElement as _, Render, ScrollDelta, ScrollEvent, div, point, px,
+        };
+
+        struct Limited(Entity<TextareaState>);
+        impl Render for Limited {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                div().child(Textarea::new(&self.0).w(px(240.)).max_h(px(80.)))
+            }
+        }
+
+        cx.update(crate::init);
+        for soft_wrap in [true, false] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                Limited(cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(1, 10)
+                        .soft_wrap(soft_wrap)
+                        .default_value("1\n2\n3\n4\n5\n6\n7\n8")
+                }))
+            });
+            cx.run_until_parked();
+            let field = view.read_with(cx, |view, _| view.0.clone());
+            let text = field.read_with(cx, |field, _| field.text_bounds().unwrap());
+            assert!(
+                text.top() >= px(0.) && text.bottom() <= px(80.),
+                "text at {text:?} with soft_wrap({soft_wrap})"
+            );
+
+            cx.simulate_event(ScrollEvent {
+                position: text.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            field.read_with(cx, |field, _| {
+                assert_eq!(
+                    text.size.height - field.scroll_offset().y,
+                    field.line_height().unwrap() * 8.,
+                    "the last row is in view with soft_wrap({soft_wrap})"
+                );
+            });
+        }
+    }
 }

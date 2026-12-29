@@ -5,7 +5,9 @@ use gpui::{AnyWindowHandle, App, AppContext as _, Context, Task, Window};
 use lsp_types::{SignatureHelp, SignatureHelpContext, SignatureHelpTriggerKind};
 use ropey::Rope;
 
-use crate::input::{EditorMode, InputBaseState, ShowSignatureHelp};
+use crate::input::{
+    EditorMode, InputBaseState, ShowSignatureHelp, SignatureHelpNext, SignatureHelpPrevious,
+};
 
 /// A provider of signature help: the signature of the call the caret is in,
 /// shown while its arguments are typed, with the parameter being typed
@@ -19,8 +21,10 @@ use crate::input::{EditorMode, InputBaseState, ShowSignatureHelp};
 /// [`SignatureHelpContext::active_signature_help`]. An answer of `None`, or one
 /// without signatures, closes it, and so do Escape and losing focus.
 ///
-/// The active signature is shown with its active parameter highlighted.
-/// Stepping through the other signatures of an answer is not supported.
+/// The active signature is shown with its active parameter highlighted. When
+/// an answer has several signatures, Down/Up while the help is open or
+/// [`SignatureHelpNext`] / [`SignatureHelpPrevious`] switch between them
+/// without asking the provider again.
 pub trait SignatureHelpProvider {
     /// Fetches the signatures of the call around the byte `offset`.
     ///
@@ -119,6 +123,68 @@ impl InputBaseState<EditorMode> {
     /// changed.
     pub fn signature_help(&self) -> Option<Rc<SignatureHelp>> {
         self.extras.signature_help.help.clone()
+    }
+
+    /// Select the next signature of the open signature help answer, wrapping
+    /// to the first after the last.
+    ///
+    /// Returns `false` while no help is open or when the answer has fewer than
+    /// two signatures.
+    pub(crate) fn signature_help_next(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cycle_signature_help(true, cx)
+    }
+
+    /// Select the previous signature of the open signature help answer,
+    /// wrapping to the last before the first.
+    ///
+    /// Returns `false` while no help is open or when the answer has fewer than
+    /// two signatures.
+    pub(crate) fn signature_help_previous(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cycle_signature_help(false, cx)
+    }
+
+    fn cycle_signature_help(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(help) = self.extras.signature_help.help.clone() else {
+            return false;
+        };
+        let count = help.signatures.len();
+        if count < 2 {
+            return false;
+        }
+        let requested = help.active_signature.unwrap_or(0) as usize;
+        let current = if requested < count { requested } else { 0 };
+        let next = if forward {
+            (current + 1) % count
+        } else {
+            (current + count - 1) % count
+        };
+        let mut updated = (*help).clone();
+        updated.active_signature = Some(next as u32);
+        self.extras.signature_help.help = Some(Rc::new(updated));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn on_action_signature_help_next(
+        &mut self,
+        _: &SignatureHelpNext,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.signature_help_next(cx) {
+            cx.propagate();
+        }
+    }
+
+    pub(crate) fn on_action_signature_help_previous(
+        &mut self,
+        _: &SignatureHelpPrevious,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.signature_help_previous(cx) {
+            cx.propagate();
+        }
     }
 
     /// Opens signature help, or asks again while it is open, when the provider

@@ -14,8 +14,30 @@
 //! left-to-right run has it on its left edge. Hit testing walks the glyphs in
 //! paint order and picks the nearer edge.
 
-use gpui::{Half as _, LineLayout, Pixels, px};
+use gpui::{Half as _, LineLayout, Pixels, ShapedRun, px};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
+
+/// Whether `text` has characters written from right to left.
+pub(super) fn has_rtl(text: &str) -> bool {
+    !text.is_ascii()
+        && text
+            .chars()
+            .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
+}
+
+/// [`LineLayout::x_for_index`] of a line that needs no [`BidiCaretMap`], without
+/// a walk over the glyphs before `index`: they are in byte order.
+pub(super) fn x_for_index_in_order(layout: &LineLayout, index: usize) -> Pixels {
+    let ends_after = |run: &&ShapedRun| run.glyphs.last().is_some_and(|last| last.index >= index);
+    layout
+        .runs
+        .iter()
+        .find(ends_after)
+        .map_or(layout.width, |run| {
+            let glyph = run.glyphs.partition_point(|glyph| glyph.index < index);
+            run.glyphs[glyph].position.x
+        })
+}
 
 /// One glyph in paint order, with the geometry the map needs.
 #[derive(Clone, Copy, Debug)]
@@ -54,9 +76,7 @@ impl BidiCaretMap {
             return None;
         }
 
-        let has_rtl = text
-            .chars()
-            .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN));
+        let has_rtl = has_rtl(text);
         let in_byte_order = layout
             .runs
             .iter()
@@ -215,7 +235,7 @@ impl BidiCaretMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{FontId, GlyphId, ShapedGlyph, ShapedRun, point};
+    use gpui::{FontId, GlyphId, ShapedGlyph, point};
 
     /// A shaped line whose glyphs are given in paint order as
     /// `(logical index, x)`, each `advance` wide.
@@ -248,6 +268,22 @@ mod tests {
 
     fn map(text: &str, glyphs: &[(usize, f32)], advance: f32) -> BidiCaretMap {
         BidiCaretMap::new(&layout(text, glyphs, advance), text).expect("a bidi line has a map")
+    }
+
+    #[test]
+    fn a_line_in_byte_order_needs_no_walk() {
+        // "éb" and "ffi" as a ligature, in runs of two fonts around an empty one.
+        let text = "ébffi";
+        let mut line = layout(text, &[(0, 0.), (2, 10.)], 10.);
+        let end = layout(text, &[(3, 20.)], 15.);
+        let empty = layout(text, &[], 0.);
+        line.runs.extend(empty.runs.into_iter().chain(end.runs));
+        line.width = end.width;
+        assert!(BidiCaretMap::new(&line, text).is_none());
+        for index in 0..=text.len() {
+            assert_eq!(x_for_index_in_order(&line, index), line.x_for_index(index));
+        }
+        assert_eq!(x_for_index_in_order(&line, text.len()), px(35.));
     }
 
     #[test]

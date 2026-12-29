@@ -338,6 +338,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | -------------------------------------- | ---------------------------------------------------------------------------------- |
 | `value(): string`                      | 当前文本                                                                           |
 | `set_value(next: string): void`        | 替换它                                                                             |
+| `focus(): void`                        | 把键盘移进去                                                                       |
 | `on(event, handler): boolean`          | `event` 为 `"change"`、`"submit"`、`"focus"` 或 `"blur"`；handler 收 `(event, cx)` |
 | `set_step(step: number \| null): void` | `NumberInput` 的步长，`null` 表示没有                                              |
 | `set_min(min: number \| null): void`   | 数值下界，或 `null`                                                                |
@@ -353,6 +354,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | --------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `value(): string`                                         | 当前文本                                                                |
 | `set_value(next: string): void`                           | 替换它                                                                  |
+| `focus(): void`                                           | 把键盘移进去                                                            |
 | `on(event, handler): boolean`                             | `"change"`、`"submit"`、`"focus"` 或 `"blur"`，handler 收 `(event, cx)` |
 | `set_rows(rows: number): void`                            | 可见行数                                                                |
 | `set_auto_grow(min_rows: number, max_rows: number): void` | 在这两者之间随内容增高                                                  |
@@ -618,7 +620,7 @@ render() {
 | `on_pinch(handler)`                | 触控板或触摸屏双指缩放每一步的 `(PinchEvent, cx)`                           |
 | `on_action(action, handler)`       | 该命名 action 被派发到此元素或其内部时的 `(ActionEvent, cx)`                |
 | `on_change(handler)`               | 开关变化时的 `(checked, cx)`；新值由脚本保存                                |
-| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进              |
+| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进；Page Up 和 Page Down 会调用它十次 |
 | `on_item_click(handler)`           | 虚拟列表某一行被点击时的 `(key, cx)`，按 key 而不是按下标                   |
 | `on_visible_range_change(handler)` | `list` 显示的条目或条目总数在一帧后变化时的 `(range, count, cx)`            |
 | `on_open_change(handler)`          | 脚本之外的东西改变了 `Popover` 的打开状态时的 `(open, cx)`                  |
@@ -677,7 +679,7 @@ render(_cx) {
 | `row_count(count)`             | `Table` 的总行数，包含未渲染的行                               |
 | `column_count(count)`          | `Table` 的总列数                                               |
 | `aria_level(level)`            | `AccordionHeader` 报读的标题层级，默认 3；只报读，不改字号     |
-| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向；只有语义，不做任何布局   |
+| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向，也决定 `ToggleGroup` 用哪组方向键移动焦点；不做任何布局 |
 | `tooltip(text)`                | 只对指针有效的悬停说明，不能替代 `accessibility_label`         |
 
 ### 焦点与键盘

@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use gpui::{App, Font, Pixels};
-use ropey::Rope;
+use ropey::{LineType, Rope};
 
 use super::fold_map::FoldMap;
 use super::folding::FoldRange;
@@ -100,7 +100,7 @@ impl DisplayMap {
 
     /// A number that changes whenever a buffer line may have taken different
     /// display rows: an edit, a rewrap, a change of folds or of spacers. A wrap
-    /// width change rewraps over several frames, changing it on each.
+    /// width or font change rewraps over several frames, changing it on each.
     ///
     /// Compare versions for equality on the same map to invalidate cached
     /// queries. The counter can wrap; it is not a document revision or a count
@@ -313,6 +313,13 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Fold ranges that an edit moved, before the highlighter reports them in
+    /// their new place.
+    pub(crate) fn insert_folds(&mut self, ranges: &[FoldRange]) {
+        self.fold_map.insert_folds(ranges);
+        self.rebuild_fold_projection();
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub fn set_folded(&mut self, start_line: usize, folded: bool) {
         self.fold_map.set_folded(start_line, folded);
@@ -413,12 +420,12 @@ impl DisplayMap {
         let mut byte_delta: isize = 0;
 
         for (range, inserted_len) in edits {
-            let old_start_line = old_text.offset_to_point(range.start.min(old_len)).row;
-            let old_end_line = old_text.offset_to_point(range.end.min(old_len)).row;
+            let old_start_line = old_text.byte_to_line_idx(range.start.min(old_len), LineType::LF);
+            let old_end_line = old_text.byte_to_line_idx(range.end.min(old_len), LineType::LF);
             let new_start = range.start.saturating_add_signed(byte_delta).min(new_len);
             let new_end = (new_start + *inserted_len).min(new_len);
-            let new_start_line = new_text.offset_to_point(new_start).row;
-            let new_end_line = new_text.offset_to_point(new_end).row;
+            let new_start_line = new_text.byte_to_line_idx(new_start, LineType::LF);
+            let new_end_line = new_text.byte_to_line_idx(new_end, LineType::LF);
 
             let old_lines = old_end_line.saturating_sub(old_start_line);
             let new_lines = new_end_line.saturating_sub(new_start_line);
@@ -478,8 +485,8 @@ impl DisplayMap {
         for range in edit_byte_ranges {
             let start = range.start.min(text_len);
             let end = range.end.min(text_len);
-            let start_line = new_text.offset_to_point(start).row;
-            let end_line = new_text.offset_to_point(end).row;
+            let start_line = new_text.byte_to_line_idx(start, LineType::LF);
+            let end_line = new_text.byte_to_line_idx(end, LineType::LF);
 
             if let Some(last_lines) = merged_lines.last_mut()
                 && start_line <= last_lines.end().saturating_add(1)
@@ -561,19 +568,20 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
-    /// Whether some buffer line still waits to be wrapped at the current width.
+    /// Whether some buffer line still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_lines(&self) -> bool {
         self.wrap_map.wrapper().has_stale_rows()
     }
 
-    /// Whether some buffer line of `lines` still waits to be wrapped at the current width.
+    /// Whether some buffer line of `lines` still waits to be wrapped at the current width and
+    /// font.
     pub(crate) fn has_stale_lines_in(&self, lines: Range<usize>) -> bool {
         self.wrap_map.wrapper().has_stale_rows_in(lines)
     }
 
-    /// Wrap at the current width the buffer lines of `lines` that wait for it, in order, until
-    /// `deadline` passes, one line at least. Returns the line to continue from: `lines.end`
-    /// once none of `lines` waits.
+    /// Wrap at the current width and font the buffer lines of `lines` that wait to be, in order,
+    /// until `deadline` passes, one line at least. Returns the line to continue from:
+    /// `lines.end` once none of `lines` waits.
     pub(crate) fn wrap_stale_lines(
         &mut self,
         lines: Range<usize>,
@@ -623,6 +631,13 @@ impl DisplayMap {
     /// Set font parameters
     pub fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
         self.wrap_map.set_font(font, font_size, cx);
+        self.rebuild_fold_projection();
+    }
+
+    /// Take `font` as the font to wrap in, leaving every buffer line to
+    /// [`Self::wrap_stale_lines`]. Until then they keep their rows, as estimates.
+    pub(crate) fn begin_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
+        self.wrap_map.begin_font(font, font_size, cx);
         self.rebuild_fold_projection();
     }
 
@@ -755,7 +770,7 @@ impl DisplayMap {
 
     /// Get the line item by buffer row index.
     #[inline]
-    pub(crate) fn line(&self, row: usize) -> Option<&LineItem> {
+    pub(crate) fn line(&self, row: usize) -> Option<std::borrow::Cow<'_, LineItem>> {
         self.wrap_map.line(row)
     }
 
@@ -772,9 +787,24 @@ impl DisplayMap {
             .visible_wrap_row_count_for_line(line, &self.fold_map)
     }
 
+    /// The first buffer line after `line` that no fold hides, the line count when there is none.
+    /// Goes straight past a fold, however long.
+    pub(crate) fn next_visible_line(&self, line: usize) -> usize {
+        let wrap_row = self.wrap_map.buffer_line_to_wrap_row_range(line).end;
+        let fold_row = self
+            .fold_map
+            .wrap_row_to_display_row(wrap_row)
+            .unwrap_or_else(|| self.fold_map.nearest_visible_display_row(wrap_row) + 1);
+        self.fold_map
+            .display_row_to_wrap_row(fold_row)
+            .map_or(self.buffer_line_count(), |wrap_row| {
+                self.wrap_map.wrap_row_to_buffer_line(wrap_row)
+            })
+    }
+
     /// Get the wrap row count (before folding)
     ///
-    /// While lines wait to be wrapped after a wrap width change, their rows
+    /// While lines wait to be wrapped after a wrap width or font change, their rows
     /// are estimates and the count may change on the next frames.
     #[inline]
     pub fn wrap_row_count(&self) -> usize {

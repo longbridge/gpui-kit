@@ -1,6 +1,6 @@
-use super::bool_method;
 use super::reject_style;
 use super::{Carrier, take};
+use super::{bool_method, disabled_method};
 use gpui_component::{GlobalState, menu::AppMenuBar};
 use gpui_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor,
@@ -35,10 +35,7 @@ struct MenuSpec {
 #[derive(Clone)]
 struct Label(String);
 #[derive(Clone, Copy)]
-enum BoolOp {
-    Disabled(bool),
-    Checked(bool),
-}
+struct Checked(bool);
 
 struct ItemMaterializer;
 impl ComponentMaterializer for ItemMaterializer {
@@ -48,14 +45,12 @@ impl ComponentMaterializer for ItemMaterializer {
             .downcast_ref::<ItemSpec>()
             .ok_or_else(|| anyhow::anyhow!("MenuItem incompatible payload"))?
             .clone();
-        for op in request
+        item.disabled = request.disabled();
+        for Checked(value) in request
             .methods()
-            .filter_map(|m| m.payload().downcast_ref::<BoolOp>())
+            .filter_map(|m| m.payload().downcast_ref::<Checked>())
         {
-            match op {
-                BoolOp::Disabled(value) => item.disabled = *value,
-                BoolOp::Checked(value) => item.checked = *value,
-            }
+            item.checked = *value;
         }
         reject_style(request.take_style(), "MenuItem")?;
         Ok(Carrier::new(Entry::Item(item)).into_any_element())
@@ -78,17 +73,9 @@ impl ComponentMaterializer for MenuMaterializer {
                 .ok_or_else(|| anyhow::anyhow!("Menu incompatible payload"))?
                 .0
                 .clone(),
-            disabled: false,
+            disabled: request.disabled(),
             entries: vec![],
         };
-        for op in request
-            .methods()
-            .filter_map(|m| m.payload().downcast_ref::<BoolOp>())
-        {
-            if let BoolOp::Disabled(value) = op {
-                spec.disabled = *value
-            }
-        }
         reject_style(request.take_style(), "Menu")?;
         for mut child in request.take_typed_children()? {
             anyhow::ensure!(
@@ -240,18 +227,8 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                 },
             )])
             .with_methods(vec![
-                bool_method(
-                    "Menu",
-                    "disabled",
-                    "Sets native menu item state.",
-                    BoolOp::Disabled,
-                ),
-                bool_method(
-                    "Menu",
-                    "checked",
-                    "Sets native menu item state.",
-                    BoolOp::Checked,
-                ),
+                disabled_method("MenuItem").with_documentation("Sets native menu item state."),
+                bool_method("Menu", "checked", "Sets native menu item state.", Checked),
             ])
             .with_documentation("Typed application-menu action data."),
     )?;
@@ -274,12 +251,9 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
     registry.register(
         ComponentDescriptor::new("Menu", Arc::new(MenuMaterializer))
             .with_constructors(vec![label_constructor("Menu")])
-            .with_methods(vec![bool_method(
-                "Menu",
-                "disabled",
-                "Disables the whole menu.",
-                BoolOp::Disabled,
-            )])
+            .with_methods(vec![
+                disabled_method("Menu").with_documentation("Disables the whole menu."),
+            ])
             .with_documentation("Typed top-level application menu data."),
     )?;
     registry.register(

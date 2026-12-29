@@ -115,3 +115,89 @@ export default class App extends View { render() { return new DataTable(DataTabl
     assert_eq!(data_table::test_probe::cell_builds(), 0);
     assert_eq!(data_table::test_probe::errors(), 1);
 }
+
+struct ScriptRoot(Entity<gpui_shell::ScriptView>);
+impl gpui::Render for ScriptRoot {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.0.clone()
+    }
+}
+
+/// The state holds the widths and the order the user gives the columns, so
+/// they outlast the next render, which binds the rows again.
+#[gpui::test]
+fn data_table_keeps_the_columns_as_the_user_arranged_them(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let (mut context, view) = mount(
+        cx,
+        r#"
+import { View, div } from "gpui-kit"; import { DataTableState, DataTable } from "gpui-component";
+export default class App extends View { render() { return new DataTable(
+  DataTableState(["name", "status", "owner"]),
+  () => [{name: "Ada", status: "Ready", owner: "Lin"}],
+  (row, column) => div().child(row[column])
+).column_resizable(true).column_movable(true); } }
+"#,
+    );
+    let draw = |context: &mut VisualTestContext| {
+        view.update(context, |_, cx| cx.notify());
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let drag = |context: &mut VisualTestContext, from: f32, to: f32| {
+        let at = |x| point(px(x), px(16.));
+        context.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
+        for x in [(from + to) / 2., to, to] {
+            context.simulate_mouse_move(at(x), MouseButton::Left, Modifiers::none());
+            draw(context);
+        }
+        context.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+        draw(context);
+        draw(context);
+    };
+    // The name and the width of each column, from left to right.
+    let columns = |context: &mut VisualTestContext| {
+        let mut headers = context.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|element| element.role() == Some(gpui::Role::ColumnHeader))
+                .collect::<Vec<_>>()
+        });
+        headers.sort_by_key(|header| header.bounds().left());
+        headers
+            .iter()
+            .map(|header| {
+                let name = header.label().unwrap().to_string();
+                (name, f32::from(header.bounds().size.width))
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected =
+        |columns: [(&str, f32); 3]| columns.map(|(name, width)| (name.to_string(), width));
+
+    context.update(|window, cx| window.replace_root(cx, |_, _| ScriptRoot(view.clone())));
+    draw(&mut context);
+    assert_eq!(
+        columns(&mut context),
+        expected([("name", 100.), ("status", 100.), ("owner", 100.)])
+    );
+
+    // The divider after the first column, 80px to the right.
+    drag(&mut context, 100., 180.);
+    assert_eq!(
+        columns(&mut context),
+        expected([("name", 180.), ("status", 100.), ("owner", 100.)])
+    );
+
+    // The last column, onto the left half of the first.
+    drag(&mut context, 330., 40.);
+    assert_eq!(
+        columns(&mut context),
+        expected([("owner", 100.), ("name", 180.), ("status", 100.)])
+    );
+}

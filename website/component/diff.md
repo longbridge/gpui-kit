@@ -306,7 +306,8 @@ Diff::new(&self.diff)
 ```
 
 - `hunk_separator` marks each hunk with its `@@` header (`Metadata`), the count
-  of lines the patch does not supply (`LineInfo`), or a thin divider (`Simple`).
+  of lines the patch does not supply (`LineInfo`), a thin divider (`Simple`) or
+  nothing (`None`).
 - `change_indicator` marks changed lines with `+` and `−` signs (`Signs`), a
   colored bar (`Bars`) or nothing (`None`); `change_background(false)` removes
   the line tint while keeping inline emphasis.
@@ -440,6 +441,11 @@ unique within the Diff. An annotation on hidden context appears when that source
 line is revealed. Invalid or missing-side positions are not rendered. Unified
 context rows can display annotations from either source side, even though the
 code is shown once.
+
+In Split mode, a line annotation sits in the column of its side. Call
+`full_width()` on it for content about the change as a whole, such as actions
+for a hunk: it then spans both columns beneath the row. Unified mode and file
+annotations always use the full width.
 
 Annotation content may change height freely. Visible rows are measured on every
 frame, and rows are measured again when annotations are added, moved, removed or

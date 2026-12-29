@@ -604,8 +604,9 @@ plain text removes every token, even if the text is unchanged. Passing content
 restores its tokens, except in modes that cannot show them. Use `replace_all` for
 an undoable plain-text replacement in an editable input. Token edits,
 including adding a reference to existing text, emit `InputEvent::Change`.
-Read-only and disabled inputs clear undo and redo history when entering either
-mode. Programmatic updates still work in these modes and record no history.
+Undo and redo do nothing in a read-only or disabled input. Their history is kept
+for when the input is editable again. Programmatic updates still work in these
+modes but are not recorded, so one that changes the text clears the history.
 Check these states in application commands that should be unavailable to users.
 
 ### Derive tokens from the text

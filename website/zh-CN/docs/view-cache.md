@@ -133,7 +133,7 @@ GPUI Kit 的 [`Plot` 路径缓存](../component/plot) 是具体例子。Plot 及
 
 这个缓存节省的是**路径构建**，不是 Plot View 的 `render`，也不是当前帧提交绘图命令的工作。它的 slot 按位置编号：series 可以重排时，应将稳定的 series 身份映射到 slot，或确保 shape key 能安全地使变化的 slot 失效。源码分析见 [Paint](./paint#plot每帧重建的值使用-keyed-window-state)。
 
-key 必须包含改变缓存**几何形状**的所有输入：投影后的点、尺寸、描边宽度、曲线样式，以及构建路径时使用的其他三角化设置。如果颜色只在 paint 时选取，则不必纳入几何 key。漏掉几何输入可能绘制过期路径；纳入绝对原点则会让滚动失去复用机会。GPUI Kit 的 [`PathCache::get` 和 `ShapeKey`](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/plot/path_cache.rs) 明确表达了这种依赖。`PathCaches` 由窗口 keyed element state 持有；如果 Plot 路径在一帧中消失，该窗口持有的缓存也会结束，即使后来有同 ID 的 Plot 再出现。
+key 必须包含改变缓存**几何形状**的所有输入：投影后的点、尺寸、描边宽度、曲线样式，以及构建路径时使用的其他三角化设置。如果颜色只在 paint 时选取，则不必纳入几何 key。漏掉几何输入可能绘制过期路径；纳入绝对原点则会让滚动失去复用机会。GPUI Kit 的 [`PathCache::get` 和 `ShapeKey`](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/plot/path_cache.rs) 明确表达了这种依赖。`PathCaches` 由窗口 keyed element state 持有；如果 Plot 路径在一帧中消失，该窗口持有的缓存也会结束，即使后来有同 ID 的 Plot 再出现。
 
 ## 虚拟化通过少做工作提升性能
 

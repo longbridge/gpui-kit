@@ -69,6 +69,8 @@ struct Signatures {
     /// Whether `(` and `,` open it; off is the trait's default.
     triggers: bool,
     deferred: bool,
+    /// Add a second signature to every answer, for overload navigation.
+    overloads: bool,
     requests: RefCell<Vec<Request>>,
     pending: RefCell<Vec<Rc<RefCell<Pending>>>>,
 }
@@ -147,7 +149,20 @@ impl SignatureHelpProvider for Signatures {
                 .active_signature_help
                 .and_then(|help| help.active_parameter),
         });
-        let answer = draw_signature(&text.to_string(), offset);
+        let answer = draw_signature(&text.to_string(), offset).map(|mut help| {
+            if self.overloads {
+                let mut second = help.signatures[0].clone();
+                second.label = "draw(x: i32, y: i32, z: i32)".into();
+                if let Some(parameters) = second.parameters.as_mut() {
+                    parameters.push(ParameterInformation {
+                        label: ParameterLabel::Simple("z: i32".into()),
+                        documentation: None,
+                    });
+                }
+                help.signatures.push(second);
+            }
+            help
+        });
         if !self.deferred {
             return Task::ready(Ok(answer));
         }
@@ -302,6 +317,13 @@ impl Fixture {
         })
     }
 
+    /// The active signature index of the answer on screen, or `None` when closed.
+    fn shown_signature(&self, cx: &mut TestAppContext) -> Option<Option<u32>> {
+        self.state.read_with(cx, |state, _| {
+            state.signature_help().map(|help| help.active_signature)
+        })
+    }
+
     fn popover_painted(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -318,6 +340,10 @@ impl Fixture {
     fn value(&self, cx: &mut TestAppContext) -> String {
         self.state
             .read_with(cx, |state, _| state.value().to_string())
+    }
+
+    fn cursor(&self, cx: &mut TestAppContext) -> usize {
+        self.state.read_with(cx, |state, _| state.cursor())
     }
 
     fn assert_focused(&self, cx: &mut TestAppContext) {
@@ -544,6 +570,108 @@ fn signature_help_opens_above_the_caret(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn overload_signatures_can_be_switched_without_asking_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(
+        cx,
+        Signatures {
+            triggers: true,
+            overloads: true,
+            ..Default::default()
+        },
+        false,
+    );
+    fixture.input("(", cx);
+    fixture.provider.take_requests();
+    assert_eq!(fixture.shown_signature(cx), Some(None));
+    assert!(fixture.popover_painted(cx));
+    let cursor = fixture.cursor(cx);
+
+    // Cycling wraps at both ends, locally, without moving the caret.
+    fixture.press("up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    fixture.press("down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    assert!(fixture.provider.take_requests().is_empty());
+
+    // Down/Up switch locally without moving the caret or asking the provider.
+    fixture.press("down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    assert!(fixture.provider.take_requests().is_empty());
+    assert!(fixture.popover_painted(cx));
+
+    fixture.press("up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+    assert!(fixture.provider.take_requests().is_empty());
+
+    // Alt+Up/Alt+Down dispatch the same actions and also wrap at both ends.
+    fixture.press("alt-up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.press("alt-up", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    assert_eq!(fixture.cursor(cx), cursor);
+
+    // The popover chevrons dispatch those actions too, wrap around the
+    // answers, and keep focus in the editor for the call being typed.
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-next", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    assert!(fixture.provider.take_requests().is_empty());
+    fixture.assert_focused(cx);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-previous", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(0)));
+    fixture.assert_focused(cx);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("signature-help-previous", cx);
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(fixture.shown_signature(cx), Some(Some(1)));
+    fixture.assert_focused(cx);
+
+    // Once closed, Up/Down no longer switch signatures and move the caret.
+    fixture.press("escape", cx);
+    assert_eq!(fixture.shown_signature(cx), None);
+    fixture.press("alt-down", cx);
+    assert_eq!(fixture.shown_signature(cx), None);
+    fixture.press("up", cx);
+    assert_ne!(fixture.cursor(cx), cursor);
+    assert_eq!(fixture.shown_signature(cx), None);
+}
+
+#[gpui_kit::test]
+fn single_signature_leaves_up_and_down_to_caret_movement(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, triggers(), false);
+    fixture.input("(", cx);
+    assert_eq!(fixture.shown_signature(cx), Some(None));
+    let cursor = fixture.cursor(cx);
+
+    fixture.press("up", cx);
+    assert_ne!(fixture.cursor(cx), cursor);
+    assert_eq!(fixture.shown_signature(cx), None);
+    assert!(!fixture.popover_painted(cx));
 }
 
 #[gpui_kit::test]

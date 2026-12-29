@@ -192,6 +192,46 @@ Select::new(&state)
     .title_prefix("Country: ")
 ```
 
+### 不等高选项
+
+```rust
+use gpui_kit::prelude::FluentBuilder as _;
+
+#[derive(Clone)]
+struct SaveLocation {
+    name: SharedString,
+    detail: Option<SharedString>,
+}
+
+impl SelectItem for SaveLocation {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.name
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        v_flex()
+            .child(self.name.clone())
+            .when_some(self.detail.clone(), |this, detail| this.child(detail))
+    }
+}
+
+Select::new(&state).variable_item_height(true)
+```
+
+默认情况下，所有选项都使用第一项的高度。设置 `variable_item_height(true)` 后，每个选项的高度由自身内容决定，适合有的选项带说明或进度条、有的只有名称的情况。超出菜单宽度的文字也会换行，不再截断。
+
+菜单打开、搜索完成，以及选项数据、选中项或菜单宽度变化时，会重新测量选项。可见的选项先测量，其余在随后几帧内分批完成，因此长列表打开时不会卡顿，只是全部测完前滚动条可能会略有调整。
+
+如果选项内容依赖选项数据之外的状态，请在该状态变化时调用 `set_items`，让已打开的菜单重新测量。此时即使搜索框中有文字，也会显示全部选项。
+
+菜单宽度请使用像素或 rem，或保持自动；相对的 `menu_width` 无法用于测量选项。
+
 ### 空状态
 
 ```rust
@@ -315,7 +355,10 @@ h_flex()
 | `Enter` | 打开菜单或确认当前项 |
 | `Up/Down` | 在选项间移动 |
 | `Escape` | 关闭菜单 |
-| `Space` | 打开菜单 |
+| `Space` | 打开菜单或确认当前项 |
+| 字母 | 按标签高亮下一个选项 |
+
+菜单打开时，输入一个字母会高亮下一个以该字母开头的选项，再次输入同一个字母则继续移到后一个匹配项。间隔不到一秒的连续输入会组成前缀。匹配不区分大小写，并跳过禁用的选项。在[可搜索](#可搜索)的 Select 中，字母会输入到搜索框。
 
 ## 主题
 

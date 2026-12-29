@@ -4,10 +4,11 @@
 //! [`crate::Root`]. Unlike a real native menu it is clipped to the window, but it keeps
 //! the [`super::NativeMenu`] API working on every platform.
 
-use crate::root::WindowState;
+use crate::{root::WindowState, window_border::popup_must_avoid_shadow};
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
-    Point, Render, Subscription, Window, anchored, deferred, div, px,
+    Anchor, App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    Pixels, Point, Render, Subscription, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::menu::{PopupMenu, PopupMenuItem};
@@ -116,20 +117,26 @@ fn build_popup(
 }
 
 impl Render for FallbackMenuOverlay {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div();
-        if let Some(active) = self.active.as_ref() {
-            root = root.child(
-                deferred(
-                    anchored()
-                        .position(active.position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(active.menu.clone()),
-                )
-                .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY)),
-            );
-        }
-        root
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        const EDGE_MARGIN: Pixels = px(8.);
+
+        div().when_some(self.active.as_ref(), |this, active| {
+            let menu = if popup_must_avoid_shadow(false, window) {
+                gpui_base::Positioner::corner(Anchor::TopLeft, active.position)
+                    .margin(EDGE_MARGIN)
+                    .child(active.menu.clone())
+                    .into_any_element()
+            } else {
+                anchored()
+                    .position(active.position)
+                    .snap_to_window_with_margin(EDGE_MARGIN)
+                    .child(active.menu.clone())
+                    .into_any_element()
+            };
+            this.child(
+                deferred(menu).with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY)),
+            )
+        })
     }
 }
 

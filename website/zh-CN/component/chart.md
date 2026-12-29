@@ -1,17 +1,18 @@
 ---
 title: Chart
-description: 支持折线图、柱状图、面积图、饼图、雷达图、K 线图和桑基图的数据可视化组件。
+description: 支持折线图、柱状图、面积图、散点图、饼图、雷达图、径向柱状图、K 线图和桑基图的数据可视化组件。
 ---
 
 # Chart
 
-Chart 是一组完整的数据可视化组件，提供 Line、Bar、Area、Pie、Radar、Candlestick 和 Sankey 图表。它们支持动画、自定义样式、主题配色和多种展示方式，适合仪表盘、统计分析和行情场景。
+Chart 是一组完整的数据可视化组件，提供 Line、Bar、Area、Scatter、Pie、Radar、Radial Bar、Candlestick 和 Sankey 图表。它们支持动画、自定义样式、主题配色和多种展示方式，适合仪表盘、统计分析和行情场景。
 
 ## 导入
 
 ```rust
 use gpui_kit::component::chart::{
-    LineChart, BarChart, AreaChart, PieChart, RadarChart, CandlestickChart, SankeyChart,
+    LineChart, BarChart, AreaChart, ScatterChart, PieChart, RadarChart, RadialBarChart,
+    CandlestickChart, SankeyChart,
 };
 ```
 
@@ -387,6 +388,56 @@ AreaChart::new(minutes)
 
 第 i 条数据固定落在第 i 个点位，所以数据必须从第一个点位开始连续，中间缺一条会让后面的数据都向左错一位。
 
+### ScatterChart
+
+散点图用两个数值确定每条数据的位置，两条轴各对应一个，用来观察两者的关系，比如负载与延迟。
+
+#### 基础散点图
+
+```rust
+ScatterChart::new(requests)
+    .x(|d| d.load)
+    .y(|d| d.latency)
+    .name("Latency")
+```
+
+`x` 和 `y` 都返回数值。每条轴默认从 0 开始，到不小于最大值的整齐刻度为止；有负值时，则从不大于最小值的整齐刻度开始。X 或 Y 不是有限值的点不会绘制，也不会撑大任何一条轴。
+
+#### 多系列
+
+每次调用 `y` 都会添加一个系列，其后的 `fill` 和 `name` 属于该系列。不设置 `fill` 时，各系列依次使用主题的图表颜色。
+
+如果要按分组着色，就为每个分组添加一个系列，不属于该组的数据返回 `f64::NAN`：
+
+```rust
+ScatterChart::new(sessions)
+    .x(|d| d.change)
+    .y(|d| if d.change >= 0. { d.range } else { f64::NAN })
+    .fill(cx.theme().chart_bullish)
+    .name("Up")
+    .y(|d| if d.change < 0. { d.range } else { f64::NAN })
+    .fill(cx.theme().chart_bearish)
+    .name("Down")
+```
+
+#### 自定义
+
+```rust
+ScatterChart::new(requests)
+    .x(|d| d.load)
+    .y(|d| d.latency)
+    .x_domain(20., 100.) // 从 0 开始没有意义时固定坐标轴
+    .y_domain(0., 500.)
+    .y_axis(true) // 默认关闭，与 LineChart 一致
+    .x_tick_format(|v| format!("{v:.0}%"))
+    .y_tick_format(|v| format!("{v:.0} ms"))
+    .tooltip_title(|d| d.endpoint.clone())
+```
+
+超出固定区间的点不会绘制。`min` 必须小于 `max`，否则什么都不画；区间内只有一个值时，需要先自行放宽。
+
+tooltip 以 X 值为标题，每个系列各占一行。`tooltip_title` 和 `tooltip_value` 用来替换这些文字，参数与 `AreaChart` 相同。
+
 ### PieChart
 
 饼图适合展示占比关系。
@@ -511,6 +562,48 @@ RadarChart::new(data)
     .outer_radius(120.)
 ```
 
+### RadialBarChart
+
+径向柱状图把每条数据画成一根围绕同一中心弯曲的柱，适合将少量数值与同一个最大值对比，也可以把单个数值画成仪表盘。第一条数据位于最内圈。
+
+#### 基础径向柱状图
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .max_value(100.)
+    .color(|d| d.color)
+    .tooltip_name(|d| d.browser.clone())
+```
+
+柱的长度是数值占 `max_value` 的比例。`max_value` 默认取数据中的最大值，因此不设置时最长的柱总是画满。超过最大值的数值止于终点；零、负数和非有限值不画柱，只保留轨道。
+
+#### 仪表盘
+
+柱从 `start_angle` 顺时针画到 `end_angle`，两者都是从 12 点方向起算的弧度，最多相差一圈：
+
+```rust
+use std::f32::consts::FRAC_PI_2;
+
+RadialBarChart::new([score])
+    .value(|d| *d)
+    .max_value(100.)
+    .start_angle(-FRAC_PI_2) // 9 点方向
+    .end_angle(FRAC_PI_2) // 3 点方向
+```
+
+#### 自定义
+
+```rust
+RadialBarChart::new(data)
+    .value(|d| d.share)
+    .inner_radius(30.) // 最内圈的柱从这里开始，默认为外半径的 30%
+    .outer_radius(110.) // 最外圈的柱到这里结束，默认为图表高度的 40%
+    .track(false) // 隐藏每根柱后面浅色的完整圆环
+```
+
+所有柱平分两个半径之间的空间，想要更细的柱，就让两个半径更接近。
+
 ### CandlestickChart
 
 K 线图适合展示金融行情中的 OHLC 数据。
@@ -572,6 +665,45 @@ CandlestickChart::new(data)
     .close(|d| d.close)
     .bullish(cx.theme().danger)
     .bearish(cx.theme().success)
+```
+
+#### 叠加价格折线
+
+每条折线调用一次 `line`，传入名称、颜色和取值函数。下面的行情数据比基础示例多了 `sma5` 和 `upper` 两个 `Option<f64>` 字段，由应用提前算好。前四个交易日还没有五日均价，`sma5` 填 `None`。
+
+```rust
+CandlestickChart::new(quotes)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .line("SMA 5", cx.theme().chart_1, |d| d.sma5)
+    .line("Upper", cx.theme().chart_2, |d| d.upper)
+```
+
+折线经过每根 K 线的中心，随 K 线一起从左向右显示。价格范围会扩展到能容纳所有折线。`None`、`NaN` 和无穷值会让对应的折线断开，其他折线不受影响。孤立的价格点仍计入价格范围，也会出现在提示框中，但没有相邻的点可供连线。
+
+悬停时，提示框在开、高、低、收之后列出有值的折线，名称和颜色取自 `line`。折线的格式化下标从 4 开始，按添加顺序固定。即使当天没有五日均价，`upper` 的下标仍为 5。
+
+#### Y 轴
+
+`CandlestickChart` 与 `LineChart`、`AreaChart` 共用 `y_axis`、`y_axis_label_placement`、`y_tick_count`、`y_tick_format` 和 `y_domain`。未设置 `y_domain` 时，纵轴仍按行情与折线的价格范围自适应（不会拉到 0）；设置 `y_domain` 后，K 线和价格折线会裁剪在绘图区域内。
+
+```rust
+use gpui_kit::component::plot::AxisLabelPlacement;
+
+CandlestickChart::new(data)
+    .x(|d| d.date.clone())
+    .open(|d| d.open)
+    .high(|d| d.high)
+    .low(|d| d.low)
+    .close(|d| d.close)
+    .y_axis(true)
+    .y_tick_count(4)
+    .y_tick_format(|v| format!("${v:.2}"))
+    .y_axis_label_placement(AxisLabelPlacement::Outside)
+    .y_domain(90.0, 125.0)
 ```
 
 ### SankeyChart
@@ -682,15 +814,17 @@ LineChart::new(data)
 | 图表 | 悬停时 |
 | --- | --- |
 | `LineChart`、`AreaChart` | 十字线和每个系列的圆点沿折线滑到悬停的数据点，圆点外扩出一圈光晕。 |
+| `ScatterChart` | 光标附近最近的点外扩出一圈光晕，十字线标出它在两条轴上的位置。tooltip 为在该数据上有点的每个系列各显示一行。 |
 | `BarChart` | 与柱同宽的高亮条滑到悬停的柱，其余柱淡出到它后面。 |
 | `PieChart` | 悬停的扇区从圆环中抬起，其余扇区淡出；tooltip 显示数值与占比，设了 `tooltip_value` 则用它。 |
 | `RadarChart` | 每个系列的圆点沿多边形滑到悬停的辐条。 |
-| `CandlestickChart` | 高亮条滑到悬停的 K 线；tooltip 列出开盘、最高、最低、收盘。 |
+| `RadialBarChart` | 光标位于轨道任意位置时，悬停的柱保持颜色，其余淡出；tooltip 显示它的数值，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
+| `CandlestickChart` | 高亮条滑到悬停的 K 线。提示框列出开盘、最高、最低、收盘价，随后是有值的折线。 |
 | `SankeyChart` | 悬停节点的连接保持颜色，其余淡出；tooltip 显示节点的名称与流量，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
 
-tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`AreaChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。
+tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`AreaChart`、`ScatterChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。
 
-tooltip 的一行由色块、名称、数值三部分组成。`PieChart::tooltip_name` 与 `SankeyChart::tooltip_name` 用光标所在的数据项来填这个名称——扇区名、节点名——对于每个数据项只有一个数字的图表，这正是那一行想要的。不设时，饼图回落到 `name`（整个系列共用的那一个名字），桑基图的行则完全没有名称：只剩一个色块和一个数字，中间空着。
+tooltip 的一行由色块、名称、数值三部分组成。`PieChart::tooltip_name`、`RadialBarChart::tooltip_name` 与 `SankeyChart::tooltip_name` 用光标所在的数据项来填这个名称——扇区名、柱名、节点名——对于每个数据项只有一个数字的图表，这正是那一行想要的。不设时，饼图回落到 `name`（整个系列共用的那一个名字），径向柱状图和桑基图的行则完全没有名称：只剩一个色块和一个数字，中间空着。
 
 `name` 顶替不了它。它说的是这些数字在计量什么，对每个扇区都一样，因此永远说不出 tooltip 讲的是哪一块。把 `label` 拿来做标题也不行——`label` 会同时在圆环外画引线标签，桑基图的 `node_label` 同理会把名字写在节点旁边。
 
@@ -760,7 +894,7 @@ AreaChart::new(range).interactive(false)       // 拖拽手柄下面的底图
 
 ### 入场
 
-图表第一次绘制时，数据会按 `easeOutQuart` 曲线（Chart.js 的默认曲线）在 1000 ms 内画出来：折线、面积、K 线和桑基图像 ECharts、Highcharts、Recharts 那样从左往右展开，柱子从零线同时长出，饼图从第一个扇区顺时针扫开，雷达图从中心向外放大。坐标轴、网格线和刻度文字从第一帧起就完整显示，tooltip 等数据画完才出现。
+图表第一次绘制时，数据会按 `easeOutQuart` 曲线（Chart.js 的默认曲线）在 1000 ms 内画出来：折线、面积、K 线和桑基图像 ECharts、Highcharts、Recharts 那样从左往右展开，柱子从零线同时长出，散点在原位放大，饼图从第一个扇区顺时针扫开，雷达图从中心向外放大。坐标轴、网格线和刻度文字从第一帧起就完整显示，tooltip 等数据画完才出现。
 
 每个 id 只播放一次入场。之后数据变化会原地重绘，所以接实时行情的图表不会每次推送都重播。图表换成展示别的内容（比如换了股票或周期）时，传一个 key 让它重播：
 
@@ -929,8 +1063,10 @@ let chart = LineChart::new(data)
 - [LineChart]
 - [BarChart]
 - [AreaChart]
+- [ScatterChart]
 - [PieChart]
 - [RadarChart]
+- [RadialBarChart]
 - [CandlestickChart]
 - [SankeyChart]
 
@@ -1259,6 +1395,8 @@ impl LiveChart {
 [LineChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.LineChart.html
 [BarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.BarChart.html
 [AreaChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.AreaChart.html
+[ScatterChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.ScatterChart.html
 [PieChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.PieChart.html
 [RadarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadarChart.html
+[RadialBarChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.RadialBarChart.html
 [CandlestickChart]: https://docs.rs/gpui-component/latest/gpui_component/chart/struct.CandlestickChart.html

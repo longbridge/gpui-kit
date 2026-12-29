@@ -74,7 +74,7 @@ pub struct ThemeConfig {
     /// The corner radius of client-decorated windows, default is 0.
     #[serde(rename = "window.radius")]
     pub window_radius: Option<usize>,
-    /// Set shadows in the theme, for example the Input and Button, default is true.
+    /// Draw the shadow of custom buttons that ask for one, default is true. Menus, notifications and other popups keep their own shadow.
     #[serde(rename = "shadow")]
     pub shadow: Option<bool>,
 
@@ -1090,14 +1090,15 @@ impl Theme {
         } else {
             self.light_theme = config.clone();
         }
-        if let Some(style) = &config.highlight {
-            let highlight_theme = Arc::new(HighlightTheme {
+        self.highlight_theme = match &config.highlight {
+            Some(style) => Arc::new(HighlightTheme {
                 name: config.name.to_string(),
                 appearance: config.mode,
                 style: style.clone(),
-            });
-            self.highlight_theme = highlight_theme;
-        }
+            }),
+            None if config.mode.is_dark() => HighlightTheme::default_dark(),
+            None => HighlightTheme::default_light(),
+        };
 
         let default_colors = if config.mode.is_dark() {
             ThemeColor::dark()

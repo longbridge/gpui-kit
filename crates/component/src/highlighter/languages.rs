@@ -633,7 +633,7 @@ impl Language {
             Self::Erb => (
                 tree_sitter_embedded_template::LANGUAGE,
                 tree_sitter_embedded_template::HIGHLIGHTS_QUERY,
-                tree_sitter_embedded_template::INJECTIONS_EJS_QUERY,
+                tree_sitter_embedded_template::INJECTIONS_ERB_QUERY,
                 "",
             ),
             #[cfg(feature = "tree-sitter-ejs")]

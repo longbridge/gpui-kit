@@ -204,6 +204,29 @@ export default class App extends View {
     );
 }
 
+#[gpui::test]
+fn a_disabled_tree_item_is_not_selected_by_a_click(cx: &mut TestAppContext) {
+    for disabled in [false, true] {
+        let source = format!(
+            r#"import {{ View }} from "gpui-kit";
+import {{ Tree, TreeItem }} from "gpui-component";
+export default class App extends View {{ render() {{
+  return new Tree("files").p(2).child(new TreeItem("readme", "README").disabled({disabled}));
+}} }}"#
+        );
+        let (mut context, view, _app) = mount(cx, &source);
+        draw(&mut context, view.clone());
+        context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        context.run_until_parked();
+        collections::test_probe::take_rows();
+        draw(&mut context, view);
+        assert_eq!(
+            distinct_rows(collections::test_probe::take_rows()),
+            [("readme".into(), "README".into(), !disabled)]
+        );
+    }
+}
+
 fn draw_invalid(cx: &mut TestAppContext, expression: &str) -> Vec<String> {
     let source = format!(
         r#"import {{ View, div }} from "gpui-kit";

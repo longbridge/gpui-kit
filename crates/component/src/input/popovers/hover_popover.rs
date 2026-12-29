@@ -9,6 +9,7 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 
 use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
+use crate::window_border::window_frame_bounds;
 use crate::{
     ActiveTheme as _, StyledExt, ThemeStyled as _,
     input::{EditorState, popovers::render_markdown},
@@ -220,8 +221,7 @@ impl Element for PopoverSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let trigger_bounds = self.trigger_bounds;
-        let room = beyond_window_area(window)
-            .unwrap_or_else(|| Bounds::new(Point::default(), window.bounds().size));
+        let room = beyond_window_area(window).unwrap_or_else(|| window_frame_bounds(window));
 
         // Resolve both constraints against the room before measuring Markdown.
         // A readable maximum width makes prose wrap, while the single scroll owner

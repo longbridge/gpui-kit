@@ -134,9 +134,9 @@ fn measured_wrap_boundaries(
 
 /// [`measured_wrap`] for printable ASCII in a font whose widths come from `widths`.
 ///
-/// A byte is a character here, and the lookup equals the shaped width. Widths also grow with
-/// every character, so a line that fits whole needs no search: every prefix the search would
-/// probe fits too, and the widest of them is the whole line.
+/// A byte is a character here, and the lookup equals the shaped width up to rounding. Widths also
+/// grow with every character, so a line that fits whole needs no search: every prefix the search
+/// would probe fits too, and the widest of them is the whole line.
 fn monospace_wrap(
     text: &str,
     width: Pixels,
@@ -162,23 +162,39 @@ fn monospace_wrap(
 
 /// [`measured_wrap`] for a line whose widths come from `widths`.
 ///
-/// Widths grow with every character, so a line that fits whole needs no search.
+/// Widths grow with every character, so a line that fits whole needs no search. `shaped` measures
+/// the few ranges whose tabs the sums cannot place for certain.
 fn fast_wrap(
     text: &str,
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
     widths: &LineWidths<'_>,
+    mut shaped: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
-    let line_width = widths.width(0..text.len());
-    if line_width <= width {
-        let mut valid_widths = WidthRange::all();
-        valid_widths.fits(line_width, width, px(0.));
-        return MeasuredWrap::unbroken(valid_widths);
+    let mut measure = |range: Range<usize>| {
+        widths
+            .width_in_row(range.clone(), width)
+            .unwrap_or_else(|| shaped(&text[range]))
+    };
+    if widths.width_without_tabs() <= width {
+        let line_width = measure(0..text.len());
+        if line_width <= width {
+            let mut valid_widths = WidthRange::all();
+            valid_widths.fits(line_width, width, px(0.));
+            return MeasuredWrap::unbroken(valid_widths);
+        }
     }
-    measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
-        widths.width(range)
-    })
+    // Every character these widths cover is a grapheme of its own, see `is_fast_char`.
+    let ends = GraphemeEnds::of_chars(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
 }
 
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
@@ -200,6 +216,26 @@ fn measured_wrap_ranges(
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
+    measure: impl FnMut(Range<usize>) -> Pixels,
+) -> MeasuredWrap {
+    let ends = GraphemeEnds::new(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
+}
+
+/// [`measured_wrap_ranges`] for a text whose graphemes end at `ends`.
+fn measured_wrap_ends(
+    text: &str,
+    width: Pixels,
+    wrapping_indent: WrappingIndent,
+    ends: GraphemeEnds<'_>,
+    opportunities: &mut Vec<usize>,
     mut measure: impl FnMut(Range<usize>) -> Pixels,
 ) -> MeasuredWrap {
     #[cfg(test)]
@@ -214,11 +250,6 @@ fn measured_wrap_ranges(
         0
     };
     let indent_width = measure(0..indent);
-    let WrapScratch {
-        ends,
-        opportunities,
-    } = scratch;
-    let ends = GraphemeEnds::new(text, ends);
     opportunities.clear();
     opportunities.extend(
         unicode_linebreak::linebreaks(text)
@@ -339,7 +370,7 @@ impl WrapScratch {
 /// End offsets of a line's grapheme clusters.
 #[derive(Clone, Copy)]
 enum GraphemeEnds<'a> {
-    /// Printable ASCII of this byte length, where every byte is its own grapheme.
+    /// ASCII of this byte length, where every byte is its own grapheme.
     Bytes(usize),
     Segmented(&'a [usize]),
 }
@@ -354,6 +385,16 @@ impl<'a> GraphemeEnds<'a> {
             text.grapheme_indices(true)
                 .map(|(ix, grapheme)| ix + grapheme.len()),
         );
+        Self::Segmented(buffer.as_slice())
+    }
+
+    /// Ends for a text in which every character is a grapheme of its own.
+    fn of_chars(text: &str, buffer: &'a mut Vec<usize>) -> Self {
+        if text.is_ascii() {
+            return Self::Bytes(text.len());
+        }
+        buffer.clear();
+        buffer.extend(text.char_indices().map(|(ix, c)| ix + c.len_utf8()));
         Self::Segmented(buffer.as_slice())
     }
 
@@ -436,8 +477,8 @@ pub(crate) struct LineItem {
     /// Width-only reuse is valid only while every measured fit decision stays unchanged.
     valid_widths: WidthRange,
     /// The wrapper's generation when the line was wrapped. A lower one than the wrapper's
-    /// means the line still waits to be wrapped at the current width, and keeps its old rows,
-    /// or rows estimated from its length, until then.
+    /// means the line still waits to be wrapped at the current width and font, and keeps its
+    /// old rows, or rows estimated from its length, until then.
     generation: u32,
 }
 
@@ -452,6 +493,173 @@ impl LineItem {
     #[inline]
     pub(crate) fn lines_len(&self) -> usize {
         self.wrapped_lines.len()
+    }
+
+    /// A line of `len` bytes shown as one row, as [`TextWrapper::wrap_line_item`] makes it when
+    /// the text is not wrapped.
+    fn unwrapped(len: usize, generation: u32) -> Self {
+        let mut wrapped_lines = SmallVec::new();
+        wrapped_lines.push(0..len);
+        Self {
+            len,
+            indent: 0,
+            wrapped_lines,
+            valid_widths: WidthRange::all(),
+            generation,
+        }
+    }
+}
+
+/// Most rows in a [`PlainBlock`] made by a scan. An edit rescans the blocks it touches, so this
+/// bounds the work of an edit, while the block list stays a few bytes per thousand rows.
+const PLAIN_BLOCK_ROWS: usize = 1024;
+
+/// Consecutive rows of unwrapped text with their longest line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlainBlock {
+    rows: usize,
+    longest_len: usize,
+    /// First row in the block with `longest_len` bytes, counted from the block start.
+    longest_at: usize,
+}
+
+/// What the row queries need while the text is not wrapped: each buffer line is one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlainLines {
+    rows: usize,
+    /// First row with the greatest byte length, as [`LineSummary::longest_row`].
+    longest_row: usize,
+    longest_len: usize,
+    /// All rows in order, grouped so an edit rescans only the blocks it touches.
+    blocks: Vec<PlainBlock>,
+}
+
+impl PlainLines {
+    /// Walk every line of `text`.
+    fn scan(text: &Rope) -> Self {
+        let blocks = Self::scan_blocks(text, 0, None).unwrap_or_default();
+        Self::from_blocks(blocks)
+    }
+
+    /// Blocks for the `rows` lines from `start_row` on, or for all of them when `rows` is `None`.
+    /// `None` when the text has fewer lines than asked for.
+    fn scan_blocks(text: &Rope, start_row: usize, rows: Option<usize>) -> Option<Vec<PlainBlock>> {
+        let mut blocks = Vec::new();
+        let mut block = PlainBlock {
+            rows: 0,
+            longest_len: 0,
+            longest_at: 0,
+        };
+        let mut lens = LineLens::new(text, start_row);
+        for _ in 0..rows.unwrap_or(usize::MAX) {
+            let Some(len) = lens.next() else {
+                if rows.is_some() {
+                    return None;
+                }
+                break;
+            };
+            if block.rows == PLAIN_BLOCK_ROWS {
+                blocks.push(block);
+                block = PlainBlock {
+                    rows: 0,
+                    longest_len: 0,
+                    longest_at: 0,
+                };
+            }
+            if block.rows == 0 || len > block.longest_len {
+                block.longest_len = len;
+                block.longest_at = block.rows;
+            }
+            block.rows += 1;
+        }
+        if block.rows > 0 {
+            blocks.push(block);
+        }
+        Some(blocks)
+    }
+
+    fn from_blocks(blocks: Vec<PlainBlock>) -> Self {
+        let mut plain = Self {
+            rows: 0,
+            longest_row: 0,
+            longest_len: 0,
+            blocks: Vec::new(),
+        };
+        for block in &blocks {
+            // Strictly longer, so a tie keeps the first row.
+            if plain.rows == 0 || block.longest_len > plain.longest_len {
+                plain.longest_len = block.longest_len;
+                plain.longest_row = plain.rows + block.longest_at;
+            }
+            plain.rows += block.rows;
+        }
+        plain.blocks = blocks;
+        plain
+    }
+
+    /// Follow the edits by rescanning only the blocks they touch. `None` when the edits do not
+    /// fit the blocks, so the text has to be scanned again.
+    fn after_splices(
+        mut self,
+        text: &Rope,
+        row_splices: &[(usize, usize, usize, usize)],
+    ) -> Option<Self> {
+        let mut starts = Vec::with_capacity(self.blocks.len());
+        let mut rows = 0;
+        for block in &self.blocks {
+            starts.push(rows);
+            rows += block.rows;
+        }
+        if rows != self.rows {
+            return None;
+        }
+
+        // From the last edit back: rows before an edit keep their old numbers, so the earlier
+        // edits still find their blocks. The touched blocks become one dirty block.
+        let mut dirty = vec![false; self.blocks.len()];
+        for &(old_start, old_end, new_start, new_end) in row_splices.iter().rev() {
+            if old_start > old_end || old_end >= self.rows || new_start > new_end {
+                return None;
+            }
+            let first = starts
+                .partition_point(|&start| start <= old_start)
+                .checked_sub(1)?;
+            let last = starts
+                .partition_point(|&start| start <= old_end)
+                .checked_sub(1)?;
+            let old_rows: usize = self.blocks.get(first..=last)?.iter().map(|b| b.rows).sum();
+            let rows =
+                (old_rows + (new_end - new_start + 1)).checked_sub(old_end - old_start + 1)?;
+            let block = PlainBlock {
+                rows,
+                longest_len: 0,
+                longest_at: 0,
+            };
+            self.blocks.splice(first..=last, [block]);
+            dirty.splice(first..=last, [true]);
+            // A block left small by deletions takes in the next one, so blocks do not dwindle.
+            if rows < PLAIN_BLOCK_ROWS / 2 && first + 1 < self.blocks.len() {
+                let absorbed = self.blocks.remove(first + 1);
+                dirty.remove(first + 1);
+                self.blocks[first].rows += absorbed.rows;
+            }
+            starts.truncate(first + 1);
+        }
+
+        let mut blocks = Vec::with_capacity(self.blocks.len() + 1);
+        let mut row = 0;
+        for (block, dirty) in self.blocks.iter().zip(dirty) {
+            if dirty {
+                blocks.extend(Self::scan_blocks(text, row, Some(block.rows))?);
+            } else {
+                blocks.push(*block);
+            }
+            row += block.rows;
+        }
+        if row != text.offset_to_point(text.len()).row + 1 {
+            return None;
+        }
+        Some(Self::from_blocks(blocks))
     }
 }
 
@@ -560,7 +768,12 @@ pub(crate) struct TextWrapper {
     /// Spaces per tab stop, so tabs are measured as they are drawn.
     tab_size: usize,
     /// The lines by split \n
+    ///
+    /// Empty while the text is not wrapped: every buffer line is then one row, and [`Self::plain`]
+    /// answers the row queries from the rope, so a large file does not keep a [`LineItem`] per line.
     pub(crate) lines: SumTree<LineItem>,
+    /// Row count and longest line while the text is not wrapped; None until they are computed.
+    plain: Option<PlainLines>,
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
     /// Sorted, disjoint ranges drawn in another weight or style than `font`.
@@ -569,9 +782,12 @@ pub(crate) struct TextWrapper {
     width_measurements: Rc<std::cell::RefCell<WidthMeasurements>>,
     /// Bumped whenever the lines are wrapped again.
     version: usize,
-    /// Raised by a width change that moves some line's breaks; see [`LineItem::generation`].
-    /// It cannot wrap in practice: that takes four billion such changes.
+    /// Raised by a font change, and by a width change that moves some line's breaks; see
+    /// [`LineItem::generation`]. It cannot wrap in practice: that takes four billion such changes.
     generation: u32,
+    /// The generation the current font came with. A line with a lower one was measured in an
+    /// older font, so its [`LineItem::valid_widths`] don't count.
+    font_generation: u32,
     /// Whether the font measures printable ASCII by lookup; `None` until first needed.
     monospace: Option<Option<Rc<MonospaceWidths>>>,
     scratch: WrapScratch,
@@ -593,11 +809,13 @@ impl TextWrapper {
             wrapping_indent: WrappingIndent::default(),
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
+            plain: None,
             inline_metrics: Rc::from([]),
             font_spans: Rc::from([]),
             width_measurements: Rc::default(),
             version: 0,
             generation: 0,
+            font_generation: 0,
             monospace: None,
             scratch: WrapScratch::default(),
             char_widths: CharWidths::default(),
@@ -621,6 +839,7 @@ impl TextWrapper {
         // rows as the new text has, and its lines are then read past their end.
         if !self._initialized {
             self.lines = SumTree::new(&());
+            self.plain = None;
             self.version = self.version.wrapping_add(1);
         }
     }
@@ -634,7 +853,22 @@ impl TextWrapper {
     /// Get the total number of lines including wrapped lines.
     #[inline]
     pub(crate) fn len(&self) -> usize {
+        if self.is_plain() {
+            return self.plain_rows();
+        }
         self.lines.summary().wrap_rows
+    }
+
+    /// Whether the row queries are answered from the rope: the text is not wrapped and `lines`
+    /// was not built. Updates leave `lines` empty while the text is not wrapped.
+    #[inline]
+    fn is_plain(&self) -> bool {
+        self.wrap_width.is_none() && self.lines.is_empty()
+    }
+
+    #[inline]
+    fn plain_rows(&self) -> usize {
+        self.plain.as_ref().map_or(0, |plain| plain.rows)
     }
 
     /// A number that changes whenever the lines are wrapped again.
@@ -646,32 +880,52 @@ impl TextWrapper {
     /// Get the total number of buffer lines.
     #[inline]
     pub(crate) fn lines_count(&self) -> usize {
+        if self.is_plain() {
+            return self.plain_rows();
+        }
         self.lines.summary().buffer_rows
     }
 
     /// Get the 0-based row index of the longest line (by byte length).
     #[inline]
     pub(crate) fn longest_row(&self) -> usize {
+        if self.is_plain() {
+            return self.plain.as_ref().map_or(0, |plain| plain.longest_row);
+        }
         self.lines.summary().longest_row
     }
 
     /// Get the line item by buffer row index.
+    ///
+    /// Borrowed from `lines` when the text is wrapped; made from the rope when it is not.
     #[inline]
-    pub(crate) fn line(&self, row: usize) -> Option<&LineItem> {
+    pub(crate) fn line(&self, row: usize) -> Option<Cow<'_, LineItem>> {
+        if self.is_plain() {
+            if row >= self.plain_rows() {
+                return None;
+            }
+            return Some(Cow::Owned(LineItem::unwrapped(
+                self.text.line_len(row),
+                self.generation,
+            )));
+        }
         let mut cursor = self.lines.cursor::<BufferRows>(&());
         cursor.seek(&BufferRows(row), Bias::Right);
-        cursor.item()
+        cursor.item().map(Cow::Borrowed)
     }
 
     /// Iterate buffer lines in order.
-    #[inline]
-    pub(crate) fn iter_lines(&self) -> impl Iterator<Item = &LineItem> {
-        self.lines.iter()
+    #[cfg(test)]
+    pub(crate) fn iter_lines(&self) -> impl Iterator<Item = Cow<'_, LineItem>> {
+        (0..self.lines_count()).filter_map(move |row| self.line(row))
     }
 
     /// First wrap row of buffer line `row`. Returns the total wrap row count if `row` is
     /// out of range.
     pub(crate) fn buffer_line_to_first_wrap_row(&self, row: usize) -> usize {
+        if self.is_plain() {
+            return row.min(self.plain_rows());
+        }
         let mut cursor = self.lines.cursor::<Dimensions<BufferRows, WrapRows>>(&());
         cursor.seek(&BufferRows(row), Bias::Right);
         cursor.start().1.0
@@ -679,6 +933,10 @@ impl TextWrapper {
 
     /// Wrap row range of buffer line `row`.
     pub(crate) fn buffer_line_to_wrap_row_range(&self, row: usize) -> Range<usize> {
+        if self.is_plain() {
+            let rows = self.plain_rows();
+            return if row < rows { row..row + 1 } else { rows..rows };
+        }
         let mut cursor = self.lines.cursor::<Dimensions<BufferRows, WrapRows>>(&());
         cursor.seek(&BufferRows(row), Bias::Right);
         let start = cursor.start().1.0;
@@ -688,6 +946,9 @@ impl TextWrapper {
 
     /// Buffer line containing wrap row `wrap_row`, clamped to the last line.
     pub(crate) fn wrap_row_to_buffer_line(&self, wrap_row: usize) -> usize {
+        if self.is_plain() {
+            return wrap_row.min(self.plain_rows().saturating_sub(1));
+        }
         let mut cursor = self.lines.cursor::<Dimensions<WrapRows, BufferRows>>(&());
         cursor.seek(&WrapRows(wrap_row), Bias::Right);
         match cursor.item() {
@@ -742,23 +1003,23 @@ impl TextWrapper {
             // An unwrapped line fits every width; it must fit none to be wrapped. Until it is,
             // its rows are estimated from its length, so that the text has about its height.
             let bytes_per_row = self.estimated_bytes_per_row(width, cx);
-            let mut line_start = 0;
-            let lines = self
-                .lines
-                .iter()
-                .map(|line| {
-                    let wrapped_lines =
-                        estimated_rows(&self.text, line_start, line.len, bytes_per_row);
-                    line_start += line.len + 1;
-                    LineItem {
-                        indent: 0,
-                        wrapped_lines,
-                        valid_widths: WidthRange::empty(),
-                        ..line.clone()
-                    }
+            // The unwrapped text kept no line items (see `plain`), so they are made from the rope.
+            let lines = LinesFrom::new(&self.text, 0)
+                .map(|(line_start, line)| LineItem {
+                    len: line.len(),
+                    indent: 0,
+                    wrapped_lines: estimated_rows(
+                        &self.text,
+                        line_start,
+                        line.len(),
+                        bytes_per_row,
+                    ),
+                    valid_widths: WidthRange::empty(),
+                    generation: self.generation,
                 })
                 .collect::<Vec<_>>();
             self.lines = SumTree::from_iter(lines, &());
+            self.plain = None;
             self.version = self.version.wrapping_add(1);
         } else if self.lines.summary().valid_widths.contains(width) {
             return;
@@ -779,12 +1040,12 @@ impl TextWrapper {
         ((width / char_width).floor() as usize).max(1)
     }
 
-    /// Whether some line still waits to be wrapped at the current width.
+    /// Whether some line still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_rows(&self) -> bool {
         self.lines.summary().min_generation < self.generation
     }
 
-    /// Whether some line of `rows` still waits to be wrapped at the current width.
+    /// Whether some line of `rows` still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_rows_in(&self, rows: Range<usize>) -> bool {
         self.has_stale_rows()
             && self
@@ -792,7 +1053,7 @@ impl TextWrapper {
                 .is_some_and(|row| row < rows.end)
     }
 
-    /// The first row from `row` on that still waits to be wrapped at the current width.
+    /// The first row from `row` on that still waits to be wrapped at the current width and font.
     fn next_stale_row(&self, row: usize) -> Option<usize> {
         let generation = self.generation;
         let mut cursor = self.lines.cursor::<BufferRows>(&());
@@ -803,9 +1064,9 @@ impl TextWrapper {
         cursor.item().map(|_| cursor.start().0)
     }
 
-    /// Wrap at the current width the lines of `rows` that still wait for it, in order, until
-    /// `deadline` passes, one line at least. A line whose breaks stay the same is only marked
-    /// as wrapped.
+    /// Wrap at the current width and font the lines of `rows` that still wait to be, in order,
+    /// until `deadline` passes, one line at least. A line whose breaks stay the same is only
+    /// marked as wrapped.
     ///
     /// Returns the row to continue from: `rows.end` once no line of `rows` waits.
     pub(crate) fn wrap_stale_rows(
@@ -818,11 +1079,12 @@ impl TextWrapper {
         let Some(wrap_width) = self.wrap_width else {
             return rows.end;
         };
-        if rows.start >= end || !self.has_stale_rows() {
+        if !self.has_stale_rows_in(rows.start..end) {
             return rows.end;
         }
 
         let generation = self.generation;
+        let font_generation = self.font_generation;
         let wrapping_indent = self.wrapping_indent;
         let text = self.text.clone();
         // Runs of consecutive lines, from their first row, with their new items.
@@ -848,7 +1110,9 @@ impl TextWrapper {
                     started = true;
                     let (line_start, line_str) =
                         lines.next().unwrap_or((text.len(), Cow::Borrowed("")));
-                    items.push(if line.valid_widths.contains(wrap_width) {
+                    let keeps_breaks = line.generation >= font_generation
+                        && line.valid_widths.contains(wrap_width);
+                    items.push(if keeps_breaks {
                         LineItem {
                             generation,
                             ..line.clone()
@@ -915,7 +1179,21 @@ impl TextWrapper {
         self.fast_non_ascii = enabled;
     }
 
+    /// Wrap every line in `font` now. The same font changes nothing, and leaves the lines still
+    /// waiting to wrap to the frames that wrap them.
     pub(crate) fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
+        if self.font.eq(&font) && self.font_size == font_size {
+            return;
+        }
+        self.begin_font(font, font_size, cx);
+        self.wrap_stale_rows(0..self.lines_count(), None, cx);
+    }
+
+    /// Take `font` as the font to wrap in, and leave every line to [`Self::wrap_stale_rows`].
+    /// Until then they keep their rows, which stand as estimates.
+    ///
+    /// A text that is not wrapped, or has had no layout yet, is updated at once.
+    pub(crate) fn begin_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
         if self.font.eq(&font) && self.font_size == font_size {
             return;
         }
@@ -924,7 +1202,13 @@ impl TextWrapper {
         self.font_size = font_size;
         self.monospace = None;
         self.char_widths.clear();
-        self.update_all(&self.text.clone(), cx);
+        if !self._initialized || self.wrap_width.is_none() {
+            self.update_all(&self.text.clone(), cx);
+            return;
+        }
+        self.width_measurements.borrow_mut().clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.font_generation = self.generation;
     }
 
     pub(crate) fn prepare_if_need(&mut self, text: &Rope, cx: &mut App) -> bool {
@@ -934,6 +1218,7 @@ impl TextWrapper {
         self._initialized = true;
         // The first layout wraps `text` from scratch, whatever rows were made before it.
         self.lines = SumTree::new(&());
+        self.plain = None;
         self.text = text.clone();
         self.update_all(text, cx);
         true
@@ -973,6 +1258,19 @@ impl TextWrapper {
         let buffer_line_count = self.lines_count();
         let old_len = old_text.len();
         let new_len = changed_text.len();
+        // For many closely spaced matches, wrapping the intervening text
+        // once costs less than walking and splicing the tree for every hit.
+        // Only the wrap projection is combined. Folds, annotations and undo
+        // still see all the individual edit ranges.
+        let span;
+        let range = edits[0].0.start..edits[edits.len() - 1].0.end;
+        let edits = if edits.len() > 32 && range.len() <= 64 * edits.len() {
+            let unchanged = old_len - range.len();
+            span = [(range, new_len - unchanged)];
+            &span[..]
+        } else {
+            edits
+        };
         let mut byte_delta: isize = 0;
         let mut row_splices: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(edits.len());
 
@@ -1108,7 +1406,8 @@ impl TextWrapper {
         let glyph_starts = |text: &str| {
             let layout = layout(text);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
-            let mut starts: Vec<Pixels> = glyphs.map(|glyph| glyph.position.x).collect();
+            let mut starts = Vec::with_capacity(text.len() + 1);
+            starts.extend(glyphs.map(|glyph| glyph.position.x));
             starts.push(layout.width);
             starts
         };
@@ -1235,7 +1534,14 @@ impl TextWrapper {
                         &mut |text: &str| glyph_starts(text),
                     )
                 {
-                    return fast_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, &widths);
+                    return fast_wrap(
+                        line_str,
+                        wrap_width,
+                        wrapping_indent,
+                        &mut scratch,
+                        &widths,
+                        cached,
+                    );
                 }
                 return measured_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, cached);
             }
@@ -1554,6 +1860,11 @@ impl TextWrapper {
     ) where
         F: FnMut(&str, Pixels, usize) -> MeasuredWrap + ?Sized,
     {
+        if self.wrap_width.is_none() {
+            self.update_plain(changed_text, row_splices);
+            return;
+        }
+        self.plain = None;
         let wrap_width = self.wrap_width;
         let wrapping_indent = self.wrapping_indent;
         let generation = self.generation;
@@ -1612,7 +1923,8 @@ impl TextWrapper {
 
     /// Splice changed rows into the sole display map, retaining valid rows on full width passes.
     ///
-    /// Layout passes `reuse_rows` false: width changes go through [`Self::wrap_stale_rows`].
+    /// Layout passes `reuse_rows` false: width and font changes go through
+    /// [`Self::wrap_stale_rows`].
     /// The tests pass true to check each line's `valid_widths` against wrapping from scratch,
     /// which `wrap_stale_rows` relies on to keep a line's rows without wrapping it.
     fn update_lines<F>(
@@ -1637,6 +1949,15 @@ impl TextWrapper {
         let new_end_row = changed_text
             .offset_to_point(range.start + new_text.len())
             .row;
+
+        if self.wrap_width.is_none() {
+            self.update_plain(
+                changed_text,
+                &[(start_row, end_row, new_start_row, new_end_row)],
+            );
+            return;
+        }
+        self.plain = None;
 
         let mut new_lines = Vec::with_capacity(new_end_row.saturating_sub(new_start_row) + 1);
         let wrap_width = self.wrap_width;
@@ -1691,6 +2012,21 @@ impl TextWrapper {
         self.version = self.version.wrapping_add(1);
     }
 
+    /// Replace the rows of sorted, disjoint `(old_start_row, old_end_row, new_start_row, new_end_row)`
+    /// edits while the text is not wrapped. Only the row count and the longest line are kept, per
+    /// block of rows; an edit rescans the blocks it touches.
+    fn update_plain(&mut self, changed_text: &Rope, row_splices: &[(usize, usize, usize, usize)]) {
+        self.lines = SumTree::new(&());
+        self.plain = Some(match self.plain.take() {
+            Some(old) => old
+                .after_splices(changed_text, row_splices)
+                .unwrap_or_else(|| PlainLines::scan(changed_text)),
+            None => PlainLines::scan(changed_text),
+        });
+        self.text = changed_text.clone();
+        self.version = self.version.wrapping_add(1);
+    }
+
     /// Update the text wrapper and recalculate the wrapped lines.
     ///
     /// If the `text` is the same as the current text, do nothing.
@@ -1718,6 +2054,14 @@ impl TextWrapper {
     ) -> WrapDisplayPoint {
         let row = self.text.offset_to_point(offset).row;
         let start = self.text.line_start_offset(row);
+        if self.is_plain() {
+            let rows = self.plain_rows();
+            if row >= rows {
+                return WrapDisplayPoint::new(rows, 0, 0);
+            }
+            let local_offset = offset.saturating_sub(start).min(self.text.line_len(row));
+            return WrapDisplayPoint::new(row, 0, local_offset);
+        }
 
         // Seek to buffer row
         let mut cursor = self.lines.cursor::<Dimensions<BufferRows, WrapRows>>(&());
@@ -1752,6 +2096,13 @@ impl TextWrapper {
     ///
     /// Panics if the `point.row` is out of bounds.
     pub(crate) fn display_point_to_offset(&self, point: WrapDisplayPoint) -> usize {
+        if self.is_plain() {
+            if point.row >= self.plain_rows() {
+                return self.text.len();
+            }
+            let line_start = self.text.line_start_offset(point.row);
+            return line_start + point.column.min(self.text.line_len(point.row));
+        }
         // Seek to wrap row `point.row`
         let mut cursor = self.lines.cursor::<Dimensions<WrapRows, BufferRows>>(&());
         cursor.seek(&WrapRows(point.row), Bias::Right);
@@ -1859,6 +2210,56 @@ impl<'a> LinesFrom<'a> {
     }
 }
 
+/// Byte lengths of the lines from a row on, without their `\n`, read from the rope chunks without
+/// copying a line that spans chunks. The text after the last `\n` is a line too, even when empty.
+struct LineLens<'a> {
+    chunks: ropey::iter::Chunks<'a>,
+    /// Unread text of the current chunk.
+    rest: &'a str,
+    done: bool,
+}
+
+impl<'a> LineLens<'a> {
+    fn new(text: &'a Rope, row: usize) -> Self {
+        let offset = text.line_start_offset(row);
+        let (mut chunks, chunk_start) = text.chunks_at(offset);
+        let rest = chunks
+            .next()
+            .map_or("", |chunk| &chunk[offset - chunk_start..]);
+        Self {
+            chunks,
+            rest,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for LineLens<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.done {
+            return None;
+        }
+        let mut len = 0;
+        loop {
+            if let Some(newline) = self.rest.find('\n') {
+                self.rest = &self.rest[newline + 1..];
+                return Some(len + newline);
+            }
+            len += self.rest.len();
+            match self.chunks.next() {
+                Some(chunk) => self.rest = chunk,
+                None => {
+                    self.done = true;
+                    self.rest = "";
+                    return Some(len);
+                }
+            }
+        }
+    }
+}
+
 /// A display point within the soft-wrapped text.
 ///
 /// This represents a position in the text after soft-wrapping,
@@ -1898,6 +2299,9 @@ pub(crate) struct LineLayout {
     pub(crate) longest_width: Pixels,
     /// The edge this line's rows are aligned to.
     pub(crate) align: TextAlign,
+    /// Whether this is the placeholder of an empty input. The caret then stands
+    /// where a row without text starts.
+    pub(crate) is_placeholder: bool,
     pub(crate) whitespace_indicators: Option<WhitespaceIndicators>,
     /// Whitespace indicators: (line_index, x_position, the tab's width, or `None` for a space)
     pub(crate) whitespace_chars: Vec<(usize, Pixels, Option<Pixels>)>,
@@ -1912,6 +2316,7 @@ impl LineLayout {
             len: 0,
             longest_width: px(0.),
             align: TextAlign::Left,
+            is_placeholder: false,
             wrapped_lines: SmallVec::new(),
             wrap_indent: px(0.),
             whitespace_chars: Vec::new(),
@@ -1964,17 +2369,20 @@ impl LineLayout {
     /// Each visual line is aligned on its own, by its own width, as it is
     /// painted, so the caret, a selection and a click land where it is drawn.
     pub(crate) fn row_x(&self, line_index: usize, content_width: Pixels) -> Pixels {
-        let indent = self.line_indent(line_index);
         let width = self
             .wrapped_lines
             .get(line_index)
             .map_or(px(0.), |line| line.width);
-        indent
-            + match self.align {
-                TextAlign::Left => px(0.),
-                TextAlign::Center => (content_width - width).half().max(px(0.)),
-                TextAlign::Right => (content_width - width).max(px(0.)),
-            }
+        self.line_indent(line_index) + self.aligned_x(width, content_width)
+    }
+
+    /// Where a row of this `width` starts in `content_width`, by its alignment.
+    fn aligned_x(&self, width: Pixels, content_width: Pixels) -> Pixels {
+        match self.align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => (content_width - width).half().max(px(0.)),
+            TextAlign::Right => (content_width - width).max(px(0.)),
+        }
     }
 
     pub(crate) fn lines(mut self, wrapped_lines: SmallVec<[ShapedLine; 1]>) -> Self {
@@ -2082,8 +2490,12 @@ impl LineLayout {
             };
 
             if matches {
-                let x = line.x_for_index(offset.saturating_sub(acc_len))
-                    + self.row_x(i, last_layout.content_width);
+                let content_width = last_layout.content_width;
+                let x = if self.is_placeholder {
+                    self.aligned_x(px(0.), content_width)
+                } else {
+                    line.x_for_index(offset.saturating_sub(acc_len)) + self.row_x(i, content_width)
+                };
                 return Some(point(x, offset_y));
             }
 
@@ -2377,6 +2789,57 @@ mod tests {
                     usize::from(value.ends_with('s'))
                 );
                 previous = text;
+            }
+        });
+    }
+
+    /// Text drawn in another weight or style is measured in it at the new font size too, for the
+    /// lines on screen as for those wrapped later, and through a second change midway.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_font_wraps_font_spans_as_drawn() {
+        let cx = shaping_test_context();
+        cx.update(|cx| {
+            let line = "some words drawn in another weight, enough of them to wrap 中文";
+            let text = Rope::from(vec![line; 60].join("\n"));
+            let spans: Rc<[FontSpan]> = (0..60)
+                .filter(|row| row % 3 != 0)
+                .map(|row| {
+                    let start = text.line_start_offset(row);
+                    FontSpan {
+                        range: start + 5..start + 40,
+                        weight: (row % 3 == 1).then_some(FontWeight::BOLD),
+                        style: (row % 3 == 2).then_some(FontStyle::Italic),
+                    }
+                })
+                .collect();
+            let mut font = test_font();
+            font.family = "Liberation Sans".into();
+            let rows = |wrapper: &TextWrapper| {
+                wrapper
+                    .iter_lines()
+                    .map(|line| line.wrapped_lines.to_vec())
+                    .collect::<Vec<_>>()
+            };
+            let mut wrapper = TextWrapper::new(font.clone(), px(14.), Some(px(200.)));
+            wrapper.prepare_if_need(&text, cx);
+            wrapper.set_font_spans(spans.clone(), cx);
+
+            for size in [15., 17., 13.] {
+                let mut full = TextWrapper::new(font.clone(), px(size), Some(px(200.)));
+                full.set_font_spans(spans.clone(), cx);
+                full.prepare_if_need(&text, cx);
+
+                wrapper.begin_font(font.clone(), px(size), cx);
+                wrapper.wrap_stale_rows(20..30, None, cx);
+                assert_eq!(rows(&wrapper)[20..30], rows(&full)[20..30], "{size} px");
+                assert!(wrapper.has_stale_rows());
+                if size == 15. {
+                    // The next font comes while the other lines still wait.
+                    continue;
+                }
+                wrapper.wrap_stale_rows(0..60, None, cx);
+                assert_eq!(rows(&wrapper), rows(&full), "{size} px");
             }
         });
     }
@@ -2722,6 +3185,119 @@ mod tests {
         assert_eq!(&*wrapper.font_spans, &[bold(4..5)]);
     }
 
+    /// Without wrapping no `LineItem` is kept, and the rows answered from the rope match the text
+    /// through edits that insert, delete and reshape lines around the longest one.
+    #[test]
+    fn unwrapped_rows_follow_edits_without_line_items() {
+        fn check(wrapper: &TextWrapper, text: &Rope) {
+            assert!(wrapper.lines.is_empty(), "no line items while not wrapped");
+            let lines: Vec<String> = text.to_string().split('\n').map(str::to_string).collect();
+            assert_eq!(wrapper.lines_count(), lines.len());
+            assert_eq!(wrapper.len(), lines.len());
+            let longest = lines.iter().map(String::len).max().unwrap_or(0);
+            let longest_row = lines.iter().position(|line| line.len() == longest).unwrap();
+            assert_eq!(wrapper.longest_row(), longest_row, "{:?}", text.to_string());
+            for (row, line) in lines.iter().enumerate() {
+                let item = wrapper.line(row).expect("line");
+                assert_eq!(item.len(), line.len());
+                assert_eq!(item.wrapped_lines.as_slice(), &[0..line.len()]);
+                assert_eq!(wrapper.buffer_line_to_wrap_row_range(row), row..row + 1);
+                assert_eq!(wrapper.wrap_row_to_buffer_line(row), row);
+                let start = text.line_start_offset(row);
+                let point = wrapper.offset_to_display_point(start + line.len());
+                assert_eq!((point.row, point.column), (row, line.len()));
+                assert_eq!(wrapper.display_point_to_offset(point), start + line.len());
+            }
+            assert!(wrapper.line(lines.len()).is_none());
+        }
+
+        let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
+        let mut text = Rope::from("a\nbb\nthe longest\nccc\n");
+        wrapper._update(&text, &(0..text.len()), &text, &mut |_, _, _| vec![]);
+        check(&wrapper, &text);
+
+        // (range in the current text, replacement)
+        let edits: &[(Range<usize>, &str)] = &[
+            (0..0, "new first\nline\n"), // rows before the longest shift it down
+            (0..1, ""),                  // a row before it changes
+            (16..16, "x\ny\nz\n"),       // more rows before it
+            (30..30, "this one is longer still"), // a later row becomes the longest
+            (2..20, ""),                 // delete across rows, touching the longest
+            (0..0, "tie!"),              // a tie keeps the first row
+        ];
+        for (range, new_text) in edits {
+            let range = range.start.min(text.len())..range.end.min(text.len());
+            text.replace(range.clone(), new_text);
+            wrapper._update(&text, &range, &Rope::from(*new_text), &mut |_, _, _| vec![]);
+            check(&wrapper, &text);
+        }
+
+        let all = 0..text.len();
+        text.replace(all.clone(), "");
+        wrapper._update(&text, &all, &Rope::new(), &mut |_, _, _| vec![]);
+        check(&wrapper, &text);
+    }
+    /// Across many blocks, rescanning only the touched blocks gives what a scan of the whole text
+    /// gives, through edits that shrink, grow, split and join lines, the longest one included.
+    #[test]
+    fn unwrapped_blocks_match_a_full_scan() {
+        let lines: Vec<String> = (0..5000).map(|i| "x".repeat((i * 7919) % 97)).collect();
+        let mut text = Rope::from(lines.join("\n").as_str());
+        let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
+        wrapper._update(&text, &(0..text.len()), &text, &mut |_, _, _| vec![]);
+        assert!(wrapper.plain.as_ref().unwrap().blocks.len() > 4);
+
+        let mut seed: u64 = 7;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % bound.max(1)
+        };
+        for step in 0..400 {
+            let (range, new_text) = match step % 4 {
+                // Shrink the longest line, so another one has to be found.
+                0 => {
+                    let row = wrapper.longest_row();
+                    let end = text.line_end_offset(row);
+                    let start = text.line_start_offset(row).max(end.saturating_sub(5));
+                    (start..end, String::new())
+                }
+                // Grow a line.
+                1 => {
+                    let at = text.line_end_offset(next(text.lines_len()));
+                    (at..at, "y".repeat(next(150)))
+                }
+                // Split lines, sometimes many at once.
+                2 => {
+                    let at = text.line_start_offset(next(text.lines_len()));
+                    (at..at, "a\n".repeat(1 + next(3000) * (step % 3)))
+                }
+                // Join lines across a range, sometimes across blocks.
+                _ => {
+                    let start = text.line_start_offset(next(text.lines_len()));
+                    let end = (start + next(20_000)).min(text.len());
+                    (start..end, String::new())
+                }
+            };
+            text.replace(range.clone(), &new_text);
+            wrapper._update(
+                &text,
+                &range,
+                &Rope::from(new_text.as_str()),
+                &mut |_, _, _| vec![],
+            );
+            let plain = wrapper.plain.as_ref().unwrap();
+            let fresh = PlainLines::scan(&text);
+            assert_eq!(
+                (plain.rows, plain.longest_row, plain.longest_len),
+                (fresh.rows, fresh.longest_row, fresh.longest_len),
+                "step {step}"
+            );
+            assert!(plain.blocks.iter().all(|block| block.rows > 0));
+        }
+    }
+
     /// The longest-row summary stays exact when the previously-longest line is shrunk.
     #[test]
     fn test_longest_row_after_shrink() {
@@ -2896,6 +3472,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            masked: false,
         }
     }
 
@@ -3246,6 +3823,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            masked: false,
         };
 
         assert_eq!(
@@ -3394,10 +3972,11 @@ mod tests {
         start.elapsed()
     }
 
-    /// Frames from a wrap width change until no line waits.
+    /// Frames from a wrap width or font change until no line waits.
     #[cfg(target_os = "linux")]
     pub(super) struct Frames {
         pub(super) first: std::time::Duration,
+        /// The slowest frame after the first.
         pub(super) slowest: std::time::Duration,
         pub(super) total: std::time::Duration,
         pub(super) count: usize,
@@ -3409,7 +3988,7 @@ mod tests {
             let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.;
             write!(
                 f,
-                "first frame {:.1} ms, slowest {:.1} ms, wrapped after {} frames, {:.0} ms of wrapping",
+                "first frame {:.1} ms, slowest after it {:.1} ms, wrapped after {} frames, {:.0} ms of wrapping",
                 ms(self.first),
                 ms(self.slowest),
                 self.count,
@@ -3429,7 +4008,7 @@ mod tests {
         let first = wrap_frame(wrapper, width, top_line, cx);
         let mut frames = Frames {
             first,
-            slowest: first,
+            slowest: std::time::Duration::ZERO,
             total: first,
             count: 1,
         };
@@ -3512,6 +4091,50 @@ mod tests {
                 println!(
                     "{family}: whole text at once {width} -> 769.44: {:.0} ms, {} rows",
                     ms(full),
+                    wrapper.len()
+                );
+            });
+        }
+    }
+
+    /// Wrapping time after a font size change, with the native shaper: see #5224.
+    ///
+    /// Run it in a release build:
+    /// `cargo test -p gpui-base --release --lib font_size_timing_on_long_prose -- --ignored --nocapture`
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "timing, about a minute in a release build"]
+    fn font_size_timing_on_long_prose() {
+        let long = long_prose();
+        let short = long.slice(0..long.clip_offset(1_400_000, Bias::Left));
+        // Prose with curly quotes and accents, which take the non-ASCII path of `CharWidths`.
+        let accented = short
+            .to_string()
+            .replace("evening", "soir\u{e9}e")
+            .replace("whispered", "\u{201c}whispered\u{201d}")
+            .replace("window", "fen\u{ea}tre");
+        let short = Rope::from(short.to_string());
+        let accented = Rope::from(accented);
+
+        let cx = shaping_test_context();
+        for (family, name, text) in [
+            ("Liberation Mono", "1.4 MB", &short),
+            ("Liberation Mono", "9 MB", &long),
+            ("Liberation Mono", "1.4 MB accented", &accented),
+            ("Liberation Sans", "1.4 MB", &short),
+            ("Liberation Sans", "9 MB", &long),
+        ] {
+            cx.update(|cx| {
+                let font = gpui::font(family);
+                let width = px(919.84);
+                let mut wrapper = TextWrapper::new(font.clone(), px(14.), Some(width));
+                wrapper.prepare_if_need(text, cx);
+                let middle = wrapper.lines_count() / 2;
+
+                wrapper.begin_font(font, px(15.), cx);
+                let frames = wrap_frames(&mut wrapper, width, middle, cx);
+                println!(
+                    "{family}, {name}: 14 -> 15 px: {frames}, {} rows",
                     wrapper.len()
                 );
             });

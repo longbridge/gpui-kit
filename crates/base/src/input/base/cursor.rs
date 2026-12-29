@@ -197,8 +197,9 @@ impl Selections {
         self.selections.truncate(1);
     }
 
-    /// Merges overlapping selections.
+    /// Merges overlapping selections, and a caret with the selection it touches.
     ///
+    /// Two selections that only touch stay apart: typing replaces each of them.
     /// Selections are sorted by start and folded together when they overlap.
     /// The active selection is preserved, propagated onto
     /// the merged result if it was absorbed, and re-fronted afterwards.
@@ -214,8 +215,9 @@ impl Selections {
         let mut merged: Vec<CursorSelection> = Vec::with_capacity(self.selections.len());
         for selection in &self.selections {
             if let Some(last) = merged.last_mut() {
-                if selection.start <= last.end {
-                    // Overlapping or adjacent, extend the last one.
+                let is_touching_caret =
+                    selection.start == last.end && (selection.is_empty() || last.is_empty());
+                if selection.start < last.end || is_touching_caret {
                     let did_merge = selection.start != last.start || selection.end != last.end;
                     last.end = last.end.max(selection.end);
                     if selection.id == active_id {
@@ -340,6 +342,30 @@ mod tests {
         let ranges: Vec<_> = selections.iter().map(|s| (s.start, s.end)).collect();
         assert!(ranges.contains(&(0, 15)));
         assert!(ranges.contains(&(20, 30)));
+    }
+
+    #[test]
+    fn selections_that_touch_stay_apart() {
+        let merged = |ranges: &[(usize, usize)]| -> Vec<_> {
+            let mut selections = Selections::new();
+            let ranges = ranges
+                .iter()
+                .map(|(start, end)| CursorSelection::new(selections.generate_id(), *start, *end))
+                .collect();
+            selections.replace_all(ranges);
+            selections.merge_overlapping();
+            let mut ranges: Vec<_> = selections.iter().map(|s| (s.start, s.end)).collect();
+            ranges.sort();
+            ranges
+        };
+
+        assert_eq!(merged(&[(0, 2), (2, 4), (4, 6)]), [(0, 2), (2, 4), (4, 6)]);
+        assert_eq!(merged(&[(0, 2), (0, 2)]), [(0, 2)]);
+        // A caret at the edge of a selection is in the same place.
+        assert_eq!(merged(&[(0, 2), (2, 2)]), [(0, 2)]);
+        assert_eq!(merged(&[(2, 2), (2, 4)]), [(2, 4)]);
+        assert_eq!(merged(&[(2, 4), (2, 2), (0, 2)]), [(0, 2), (2, 4)]);
+        assert_eq!(merged(&[(2, 2), (2, 2)]), [(2, 2)]);
     }
 
     #[test]

@@ -229,6 +229,12 @@ pub struct Theme {
     pub radius_lg: Pixels,
     /// Corner radius of client-decorated windows, default 0 (square).
     pub window_radius: Pixels,
+    /// Draw the shadow of custom buttons that ask for one, see
+    /// [`ButtonCustomVariant::shadow`](crate::button::ButtonCustomVariant::shadow),
+    /// default is true. Menus, notifications and other popups keep their own
+    /// shadow.
+    ///
+    /// When false, [`Theme::shadow_tokens`] is also empty.
     pub shadow: bool,
     /// Whether focused controls draw a ring outside their border, default true.
     ///
@@ -1076,6 +1082,32 @@ mod update_tests {
             assert_eq!(theme.primary, red);
             assert_eq!(theme.tokens.primary, red.into());
             assert_eq!(gpui_base::Theme::global(cx).tokens.colors.primary, red);
+        });
+    }
+
+    /// A theme file that leaves `highlight` out gets the default editor colors
+    /// of its mode, not the ones of the theme before it.
+    #[gpui::test]
+    fn a_config_without_highlight_uses_the_defaults_of_its_mode(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            for (mode, default) in [
+                ("dark", HighlightTheme::default_dark()),
+                ("light", HighlightTheme::default_light()),
+            ] {
+                let config: ThemeConfig = serde_json::from_value(serde_json::json!({
+                    "name": "Plain",
+                    "mode": mode,
+                    "colors": { "primary": "#4F46E5" }
+                }))
+                .unwrap();
+                let config = Rc::new(config);
+                Theme::update(cx, |theme| theme.apply_config(&config));
+
+                let theme = Theme::global(cx);
+                assert_eq!(theme.highlight_theme.appearance, config.mode);
+                assert_eq!(theme.highlight_theme.style, default.style);
+            }
         });
     }
 

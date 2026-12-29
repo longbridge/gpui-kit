@@ -1570,6 +1570,17 @@ pub(crate) struct ParsedContent {
     pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
 }
 
+impl ParsedContent {
+    /// Whether text appended to this content has to be parsed together with
+    /// all of it rather than from its last block: see
+    /// [`ParsedDocument::parses_whole`]. A link definition reaches the whole
+    /// source as well: `[text][id]` is a link only when parsed with the
+    /// definition of `id`, wherever that is.
+    fn parses_whole(&self) -> bool {
+        self.document.parses_whole() || self.link_refs.is_some()
+    }
+}
+
 struct UpdateFuture {
     format: TextViewFormat,
     content: ParsedContent,
@@ -1602,11 +1613,14 @@ impl Future for UpdateFuture {
                     let hit_coalesce_budget =
                         merge_pending_options(&mut options, self.rx.as_ref().get_ref());
 
+                    let extends_whole = self.content.parses_whole();
                     let res = parse_content(self.format, self.content.clone(), &options);
                     if let Ok(content) = &res {
                         self.content = content.clone();
                     }
-                    _ = self.tx_result.try_send(ParsedUpdate::new(&options, res));
+                    _ = self
+                        .tx_result
+                        .try_send(ParsedUpdate::new(&options, extends_whole, res));
                     if hit_coalesce_budget {
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
@@ -1647,7 +1661,7 @@ struct ParsedUpdate {
     revision: usize,
     full_parse: bool,
     /// Whether the text was only appended to, but parsed whole: see
-    /// [`ParsedDocument::parses_whole`]. Such an update is a full parse whose
+    /// [`ParsedContent::parses_whole`]. Such an update is a full parse whose
     /// blocks before the appended text are where they were.
     whole_append: bool,
     selection_compatible: bool,
@@ -1656,12 +1670,15 @@ struct ParsedUpdate {
 }
 
 impl ParsedUpdate {
-    /// The update `result` makes, the parse of `options`.
-    fn new(options: &UpdateOptions, result: Result<ParsedContent, SharedString>) -> Self {
-        let whole_append = options.append
-            && result
-                .as_ref()
-                .is_ok_and(|content| content.document.parses_whole());
+    /// The update `result` makes, the parse of `options`. `extends_whole` is
+    /// whether the content before it had to be parsed whole.
+    fn new(
+        options: &UpdateOptions,
+        extends_whole: bool,
+        result: Result<ParsedContent, SharedString>,
+    ) -> Self {
+        let whole_append =
+            options.append && (extends_whole || result.as_ref().is_ok_and(|c| c.parses_whole()));
         Self {
             revision: options.revision,
             full_parse: !options.append || whole_append,
@@ -1728,7 +1745,7 @@ fn parse_content(
         ..NodeContext::default()
     };
 
-    if options.append && content.document.parses_whole() {
+    if options.append && content.parses_whole() {
         return parse_whole_append(content, options);
     }
 
@@ -1766,9 +1783,9 @@ fn parse_content(
     }?;
 
     if options.append {
-        // The appended text defines a footnote, whose references may come
-        // before it.
-        if new_document.parses_whole() {
+        // The appended text defines a footnote or a link, whose references
+        // may come before it.
+        if new_document.parses_whole() || node_cx.link_refs.is_some() {
             return parse_whole_append(content, options);
         }
         let blocks = Arc::make_mut(&mut content.document.blocks);
@@ -1778,15 +1795,6 @@ fn parse_content(
         blocks.extend(Arc::unwrap_or_clone(new_document.blocks));
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
-        // Definitions in the appended text join the document's; the first
-        // definition of an identifier wins, as CommonMark specifies. Appended
-        // text that defines none leaves the map alone.
-        if let Some(appended) = node_cx.link_refs {
-            let refs = Arc::make_mut(content.link_refs.get_or_insert_default());
-            for (identifier, link) in Arc::unwrap_or_clone(appended) {
-                refs.entry(identifier).or_insert(link);
-            }
-        }
     } else {
         content.document = new_document;
         content.link_refs = node_cx.link_refs;
@@ -1797,7 +1805,7 @@ fn parse_content(
 
 /// Parses the Markdown of `content` together with the text `options` appends,
 /// for a source that has to be parsed whole (see
-/// [`ParsedDocument::parses_whole`]).
+/// [`ParsedContent::parses_whole`]).
 ///
 /// Each block that comes out as it was is kept, with its selection and the
 /// layout drawn for it, as an append keeps the blocks it does not parse
@@ -2360,8 +2368,9 @@ mod tests {
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         };
+        let extends_whole = baseline.parses_whole();
         let result = parse_content(TextViewFormat::Markdown, baseline, &options);
-        ParsedUpdate::new(&options, result)
+        ParsedUpdate::new(&options, extends_whole, result)
     }
 
     #[gpui::test]
@@ -2637,6 +2646,53 @@ mod tests {
             "Intro with a note1 and another2.\nA paragraph.\nAfter the notes1.\n\
              The first note. ↩ ↩2\nThe second note. ↩\n"
         );
+    }
+
+    #[gpui::test]
+    fn streaming_link_definitions_matches_a_full_parse(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+
+        for (first, chunks) in [
+            // The definition comes after the reference, split in its URL.
+            (
+                "See [the docs][d].\n\nMore",
+                &[" text.\n\n", "[d]: https://exa", "mple.com/guide"][..],
+            ),
+            // The definition comes before the reference.
+            (
+                "[d]: https://example.com/guide\n\nText",
+                &[" first.\n\nSee [the", " docs][d]."][..],
+            ),
+            // What looked like a definition turns out to be a paragraph.
+            (
+                "See [the docs][d].\n\n[d]: https://example.com",
+                &[" is where", " they are."][..],
+            ),
+        ] {
+            let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(first, cx)));
+            cx.run_until_parked();
+            let mut text = first.to_string();
+            for chunk in chunks {
+                text.push_str(chunk);
+                streamed.update(cx, |state, cx| state.push_str(chunk, cx));
+                cx.run_until_parked();
+            }
+
+            let parsed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+            cx.run_until_parked();
+            assert_eq!(
+                parsed_blocks(&streamed, cx),
+                parsed_blocks(&parsed, cx),
+                "{text}"
+            );
+            let link_refs = |state: &Entity<TextViewState>, cx: &mut TestAppContext| {
+                state.read_with(cx, |state, _| state.parsed_content.link_refs.clone())
+            };
+            assert!(
+                link_refs(&streamed, cx) == link_refs(&parsed, cx),
+                "{text}: the definitions differ"
+            );
+        }
     }
 
     #[gpui::test]

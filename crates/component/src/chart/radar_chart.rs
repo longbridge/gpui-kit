@@ -561,7 +561,12 @@ where
             let mut line = RadialLine::new()
                 .data(&self.data)
                 .angle(move |_, i| Some(i as f32 * angle_step))
-                .radius(move |d, _| scale.tick(&value_fn(d)).map(|r| r * appear))
+                // A NaN or infinite value has no place on the chart: its point is
+                // left out.
+                .radius(move |d, _| {
+                    let radius = scale.tick(&value_fn(d))?;
+                    radius.is_finite().then_some(radius * appear)
+                })
                 .closed()
                 .fill(fill)
                 .stroke(stroke)
@@ -841,5 +846,27 @@ mod tests {
         // Outside the radar.
         assert_eq!(chart.hovered_index(point(px(100.), px(5.)), bounds), None);
         assert_eq!(chart.hovered_index(point(px(5.), px(5.)), bounds), None);
+    }
+
+    /// A NaN or infinite value has no place on the chart: its point is left out,
+    /// and the others are drawn.
+    #[gpui::test]
+    fn test_values_that_are_not_finite_are_left_out(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, div};
+
+        struct View;
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(100.)).h(px(100.)).child(
+                    RadarChart::new([1., f64::NAN, 3., f64::INFINITY, 2.])
+                        .value(|v| *v)
+                        .dot(),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }

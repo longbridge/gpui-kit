@@ -135,6 +135,9 @@ pub enum DiffHunkSeparator {
     LineInfo,
     /// A thin divider.
     Simple,
+    /// No marker: hunks follow each other directly, for callers that mark
+    /// them in their own content, such as annotations.
+    None,
 }
 
 /// How changed lines are marked beside the code.
@@ -160,6 +163,7 @@ pub struct DiffAnnotation {
     id: ElementId,
     path: SharedString,
     position: Option<DiffLinePosition>,
+    full_width: bool,
 }
 
 impl DiffAnnotation {
@@ -169,6 +173,7 @@ impl DiffAnnotation {
             id: id.into(),
             path: position.path().clone(),
             position: Some(position),
+            full_width: false,
         }
     }
     /// Attaches content beneath the header of the file at `path`.
@@ -177,7 +182,20 @@ impl DiffAnnotation {
             id: id.into(),
             path: path.into(),
             position: None,
+            full_width: false,
         }
+    }
+    /// In split mode, spans both columns beneath the line's row instead of
+    /// only the column of its side, as for content about the change as a
+    /// whole rather than one side. Unified mode and file annotations always
+    /// span the full width.
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+    /// Whether [`Self::full_width`] was set.
+    pub fn is_full_width(&self) -> bool {
+        self.full_width
     }
     pub fn id(&self) -> &ElementId {
         &self.id
@@ -669,6 +687,7 @@ fn render_diff(
         state.set_content_width(width);
     }
     state.sync_annotations(&props.annotations.items);
+    let waiting = state.lower_revealed_top(props.sticky_header && props.header_visible);
     let viewport_width = state.viewport().width;
     let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
         let original = viewport_width * props.split_ratio;
@@ -745,7 +764,9 @@ fn render_diff(
         .map(|file| {
             let next_header = state.header_rows().get(file + 1).copied();
             let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
-            let placement = HeaderPlacement::resolve(state, code.files[file].path());
+            // The same placement as the header row: the pinned copy keeps its
+            // borders and so its height, and the title does not move as it pins.
+            let placement = HeaderPlacement::resolve(state, &code.files, file);
             // The bar must be opaque over the rows it covers, with whatever
             // background the application gave the Diff itself.
             let background = props
@@ -895,7 +916,7 @@ fn render_diff(
             if !body_focused(this, window, cx) {
                 return;
             }
-            this.list().scroll_to(ListOffset::default());
+            this.scroll_to(ListOffset::default());
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &Last, window, cx| {
@@ -937,7 +958,6 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    let sticky = props.sticky_header && props.header_visible;
                     move |bounds, _, cx| {
                         state.update(cx, |state, cx| {
                             // Runs after the list's prepaint, which drops
@@ -951,7 +971,8 @@ fn render_diff(
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            if state.record_paint(bounds.size, painted, sticky) || rehinted {
+                            let settled = state.settle_lowered_top(waiting);
+                            if state.record_paint(bounds.size, painted) || rehinted || settled {
                                 cx.notify();
                             }
                         });
@@ -1175,12 +1196,22 @@ fn render_row(
             changed,
         } => {
             if code.mode == DiffMode::Split && !code.files[*file].is_single_column() {
-                h_flex()
+                // Full-width cards of either side go beneath both cells.
+                let sides = [
+                    (DiffSide::Original, *original),
+                    (DiffSide::Modified, *modified),
+                ];
+                let row_cards: Vec<AnyElement> = sides
+                    .into_iter()
+                    .filter_map(|(side, ix)| Some((side, ix?)))
+                    .flat_map(|(side, ix)| {
+                        line_annotations(*file, side, ix, Cards::FullWidth, &code, window, cx)
+                    })
+                    .collect();
+                let width = code.column_width + code.modified_width;
+                let cells = h_flex()
                     .items_stretch()
                     .w_full()
-                    .when_some(code.split_offset, |this, offset| {
-                        this.relative().left(offset)
-                    })
                     .child(render_cell(
                         *file,
                         DiffSide::Original,
@@ -1197,10 +1228,17 @@ fn render_row(
                         *modified,
                         *original,
                         *changed,
-                        code,
+                        code.clone(),
                         window,
                         cx,
-                    ))
+                    ));
+                v_flex()
+                    .w_full()
+                    .when_some(code.split_offset, |this, offset| {
+                        this.relative().left(offset)
+                    })
+                    .child(cells)
+                    .children(row_cards.into_iter().map(|card| div().w(width).child(card)))
                     .into_any_element()
             } else {
                 let (side, ix) = match (original, modified) {
@@ -1251,6 +1289,7 @@ fn render_hunk_separator(
                 .into_any_element()
         }
         DiffHunkSeparator::Simple => row.h_1().into_any_element(),
+        DiffHunkSeparator::None => div().into_any_element(),
     }
 }
 
@@ -1415,7 +1454,7 @@ fn render_file_header(
             .children(file_annotations(file, code, window, cx))
             .into_any_element();
     }
-    let placement = HeaderPlacement::resolve(code.state.read(cx), code.files[file].path());
+    let placement = HeaderPlacement::resolve(code.state.read(cx), &code.files, file);
     // Only the row is observed; the pinned copy shares its id and would
     // make the header ambiguous to test queries.
     file_header_bar(file, code, placement, window, cx)
@@ -1433,14 +1472,22 @@ struct HeaderPlacement {
     pin: Pixels,
     viewport: Pixels,
     collapsed: bool,
+    /// The file before is collapsed: its header's bottom border is the line
+    /// above this one, which then draws no top border of its own.
+    after_collapsed: bool,
 }
 
 impl HeaderPlacement {
-    fn resolve(state: &DiffState, path: &str) -> Self {
+    fn resolve(state: &DiffState, files: &[DiffFile], file: usize) -> Self {
+        let collapsed = |file: &DiffFile| state.is_file_collapsed(file.path());
         Self {
             pin: -state.horizontal_scroll().offset().x,
             viewport: state.viewport().width,
-            collapsed: state.is_file_collapsed(path),
+            collapsed: files.get(file).is_some_and(collapsed),
+            after_collapsed: file
+                .checked_sub(1)
+                .and_then(|before| files.get(before))
+                .is_some_and(collapsed),
         }
     }
 }
@@ -1602,7 +1649,9 @@ fn file_header_bar(
                 this.w_full()
             }
         })
-        .when(file > 0, |this| this.border_t_1())
+        .when(file > 0 && !placement.after_collapsed, |this| {
+            this.border_t_1()
+        })
         .border_b_1()
         .border_color(border)
         .child(
@@ -1652,8 +1701,9 @@ fn file_annotations(
         .cloned()
         .unwrap_or_default();
     // No placement: file cards already sit inside the pinned header bar,
-    // which takes the viewport's width and cancels the offset itself.
-    annotation_elements(&ixs, code, None, window, cx)
+    // which takes the viewport's width and cancels the offset itself. The
+    // bar's bottom border also closes the last card.
+    annotation_elements(&ixs, code, None, code.header_visible, window, cx)
 }
 
 /// The change statistics shown in a file header, or `None` when there is
@@ -1856,6 +1906,7 @@ fn render_unified_cell(
             file,
             side.other(),
             other_ix,
+            Cards::All,
             &code,
             window,
             cx,
@@ -2335,26 +2386,54 @@ fn line_extras(
                 .into_any_element(),
         );
     }
-    extras.extend(line_annotations(file, side, ix, code, window, cx));
+    // Two columns: full-width cards go beneath the row (`render_row`).
+    let cards = match code.mode == DiffMode::Split && !document.is_single_column() {
+        true => Cards::Column,
+        false => Cards::All,
+    };
+    extras.extend(line_annotations(file, side, ix, cards, code, window, cx));
     extras
+}
+
+/// Which of a line's annotation cards to render.
+#[derive(Clone, Copy, PartialEq)]
+enum Cards {
+    All,
+    /// Those in their side's column (split mode).
+    Column,
+    /// Those spanning both columns ([`DiffAnnotation::full_width`]).
+    FullWidth,
 }
 
 fn line_annotations(
     file: usize,
     side: DiffSide,
     ix: usize,
+    cards: Cards,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let position = code.position(file, side, ix);
-    let ixs = code
+    let mut ixs = code
         .annotations
         .lines
         .get(&position)
         .cloned()
         .unwrap_or_default();
-    annotation_elements(&ixs, code, CardPlacement::resolve(code, cx), window, cx)
+    ixs.retain(|ix| match cards {
+        Cards::All => true,
+        Cards::Column => !code.annotations.items[*ix].full_width,
+        Cards::FullWidth => code.annotations.items[*ix].full_width,
+    });
+    annotation_elements(
+        &ixs,
+        code,
+        CardPlacement::resolve(code, cx),
+        false,
+        window,
+        cx,
+    )
 }
 
 /// Keeps a line's annotation cards in the viewport, as [`HeaderPlacement`]
@@ -2383,18 +2462,25 @@ impl CardPlacement {
     }
 }
 
+/// The annotation cards for `ixs`, stacked. Like the items of an accordion,
+/// each card draws its bottom border and the first also its top one, so
+/// neighbors share one line; the last card leaves its bottom border out when
+/// `closed_below`, as the element around the cards already draws it.
 fn annotation_elements(
     ixs: &[usize],
     code: &CodePresentation,
     placement: Option<CardPlacement>,
+    closed_below: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let Some(render) = &code.annotation_content else {
         return Vec::new();
     };
+    let last = ixs.len().saturating_sub(1);
     ixs.iter()
-        .map(|ix| {
+        .enumerate()
+        .map(|(position, ix)| {
             let annotation = &code.annotations.items[*ix];
             div()
                 .id(annotation.id.clone())
@@ -2404,8 +2490,8 @@ fn annotation_elements(
                 })
                 .px_3()
                 .py_3()
-                .border_t_1()
-                .border_b_1()
+                .when(position == 0, |this| this.border_t_1())
+                .when(position != last || !closed_below, |this| this.border_b_1())
                 .border_color(cx.theme().border)
                 .bg(cx.theme().muted.opacity(0.18))
                 .child(render(annotation, window, cx))

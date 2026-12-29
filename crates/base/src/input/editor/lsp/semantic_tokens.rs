@@ -112,6 +112,7 @@ impl Lsp {
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) {
         let Some(provider) = self.semantic_tokens_provider.as_ref() else {
+            self._semantic_tokens_task = Task::ready(());
             return;
         };
 

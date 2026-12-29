@@ -1,9 +1,14 @@
 //! Styled editor workflows driven through the production window and native events.
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::{
-    AppContext, ClipboardItem, Context, Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollDelta, TestAppContext, Window, WindowHandle,
-    component::input::{Editor, EditorState, FoldRange},
+    App, AppContext, Background, ClipboardItem, Context, Entity, InputEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, TestAppContext, Window,
+    WindowHandle,
+    component::{
+        ActiveTheme as _,
+        input::{Editor, EditorState, FoldRange},
+    },
     div, point,
     prelude::*,
     px, size,
@@ -120,6 +125,36 @@ fn nested_json_pairs_skip_their_generated_closers(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn toggle_comment_uses_the_syntax_of_the_language(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyBinding, component::input::ToggleComments};
+
+    for (language, value, commented) in [
+        ("rust", "  a();\n", "  // a();\n"),
+        ("jsonc", "  1\n", "  // 1\n"),
+        ("py", "  a()\n", "  # a()\n"),
+        ("sql", "  a\n", "  -- a\n"),
+        ("css", "  a {}\n", "  /* a {} */\n"),
+        ("html", "  <a>\n", "  <!-- <a> -->\n"),
+        ("md", "  a\n", "  <!-- a -->\n"),
+        ("text", "  a\n", "  a\n"),
+    ] {
+        let (handle, state) = editor(cx, language, value);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let context = Some("Input && mode == editor");
+            let shortcut = platform_shortcut("cmd-/", "ctrl-/");
+            cx.bind_keys([KeyBinding::new(shortcut, ToggleComments, context)]);
+            window.click(("input", state.entity_id()), cx);
+            window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+            window.press(shortcut, cx);
+            assert_eq!(state.read(cx).value(), commented, "{language}");
+            window.press(shortcut, cx);
+            assert_eq!(state.read(cx).value(), value, "{language}");
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
@@ -845,6 +880,128 @@ fn gutter_fold_and_unfold_change_vertical_navigation_without_editing(cx: &mut Te
     .unwrap();
 }
 
+/// Assert that the brackets at `offsets`, and nothing else, have an outline in half
+/// the text color that leaves the middle free.
+fn assert_outlined(state: &Entity<EditorState>, offsets: &[usize], window: &Window, cx: &App) {
+    let color: Background = cx.theme().foreground.opacity(0.5).into();
+    let mut painted = window.painted_quads();
+    painted.retain(|quad| quad.background == color);
+    let mut painted = painted
+        .iter()
+        .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+        .map(|bounds| bounds.map(|value| px(value.0 / window.scale_factor())))
+        .collect::<Vec<_>>();
+    for &offset in offsets {
+        let bracket = state.read(cx).range_to_bounds(&(offset..offset + 1));
+        let bracket = bracket.unwrap();
+        let parts = painted
+            .extract_if(.., |part| bracket.dilate(px(0.5)).contains(&part.center()))
+            .collect::<Vec<_>>();
+        let outline = parts.iter().copied().reduce(|all, part| all.union(&part));
+        let outline = outline.unwrap_or_else(|| panic!("no outline at {offset}"));
+        let is_painted = |at| parts.iter().any(|part| part.contains(&at));
+        assert!(!is_painted(bracket.center()), "filled at {offset}");
+        let sides = outline.inset(px(0.5));
+        for side in [
+            sides.top_center(),
+            sides.right_center(),
+            sides.bottom_center(),
+            sides.left_center(),
+        ] {
+            assert!(is_painted(side), "open at {offset}: {parts:?}");
+        }
+        // An outline is aligned to device pixels.
+        for off in [
+            outline.origin - bracket.origin,
+            outline.bottom_right() - bracket.bottom_right(),
+        ] {
+            let is_near = off.x.abs() <= px(1.) && off.y.abs() <= px(1.);
+            assert!(is_near, "{outline:?} is not around {bracket:?}");
+        }
+    }
+    assert!(
+        painted.is_empty(),
+        "outlined besides {offsets:?}: {painted:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_bracket_at_the_caret_and_its_partner_are_outlined(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "json", r#"{"a": {}, "b": [1]}"#);
+    // The outlines, like a selection, show only in the active window.
+    cx.update_window(handle.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+    })
+    .unwrap();
+    for (keys, brackets) in [
+        (vec![platform_shortcut("cmd-up", "ctrl-home")], vec![0, 18]),
+        (vec!["right"; 2], vec![]),
+        (
+            vec![platform_shortcut("cmd-down", "ctrl-end"), "left", "left"],
+            vec![15, 17],
+        ),
+        (vec!["2"], vec![15, 18]),
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            for key in keys {
+                window.press(key, cx);
+            }
+        })
+        .unwrap();
+        // The outlines wait until the caret rests.
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert_outlined(&state, &brackets, window, cx);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn line_commands_run_from_the_keyboard_at_every_cursor(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        KeyBinding,
+        component::input::{CopyLineDown, CopyLineUp, DeleteLine, MoveLineDown, MoveLineUp},
+    };
+
+    let (handle, state) = editor(cx, "plaintext", "a\nb\nc\nd");
+    cx.update_window(handle.into(), |_, window, cx| {
+        let context = Some("Input && mode == editor");
+        cx.bind_keys([
+            KeyBinding::new("alt-up", MoveLineUp, context),
+            KeyBinding::new("alt-down", MoveLineDown, context),
+            KeyBinding::new("f5", CopyLineUp, context),
+            KeyBinding::new("f6", CopyLineDown, context),
+            KeyBinding::new("f7", DeleteLine, context),
+        ]);
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press(add_cursor_below(), cx);
+
+        window.press("alt-down", cx);
+        assert_eq!(state.read(cx).value(), "c\na\nb\nd");
+        window.press("alt-up", cx);
+        assert_eq!(state.read(cx).value(), "a\nb\nc\nd");
+        window.press("f6", cx);
+        assert_eq!(state.read(cx).value(), "a\na\nb\nb\nc\nd");
+        // The carets are in the lower copies, and stay above the next ones.
+        window.press("f5", cx);
+        window.input("!", cx);
+        assert_eq!(state.read(cx).value(), "a\n!a\na\nb\n!b\nb\nc\nd");
+        window.press("f7", cx);
+        assert_eq!(state.read(cx).value(), "a\na\nb\nb\nc\nd");
+        window.input("?", cx);
+        assert_eq!(state.read(cx).value(), "a\na?\nb\nb?\nc\nd");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn multicursor_copy_cut_paste_and_redo_restore_every_selection(cx: &mut TestAppContext) {
     let value = "ab\ncd\nef";
@@ -1130,6 +1287,198 @@ fn search_whole_word_replace_all_uses_only_filtered_matches(cx: &mut TestAppCont
         window.within("search-panel").click("replace-all", cx);
         assert_eq!(state.read(cx).value(), "fox catalog fox cat_2 fox");
         assert!(state.read(cx).search_session().matcher.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_regex_key_keeps_the_field_focused_while_a_pattern_is_typed(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "a.b axb a.b");
+    // The field is the bordered box around the toggle that leaves out the
+    // buttons beside it.
+    let field_is_invalid = |window: &mut Window, cx: &App| {
+        let scale = window.scale_factor();
+        let panel = window.within("search-panel");
+        let toggle = panel.find("regex").bounds().scale(scale);
+        let next = panel.find("next").bounds().scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == cx.theme().danger
+                && quad.bounds.contains(&toggle.origin)
+                && !quad.bounds.contains(&next.origin)
+        })
+    };
+    let says = |window: &Window, status: &str| {
+        texts(window)
+            .iter()
+            .any(|text| text.path().contains(&"search-panel".into()) && text.text() == status)
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    // What is typed, the counter it leaves, and whether it is a pattern.
+    for (typed, status, invalid) in [
+        ("a.b", "1/2", false),
+        ("[", "Invalid", true),
+        ("[z]", "0/0", false),
+        ("a.b", "1/3", false),
+    ] {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("secondary-a", cx);
+            window.input(typed, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(state.read(cx).search_session().query, typed);
+            assert!(says(window, status), "{typed}");
+            assert_eq!(field_is_invalid(window, cx), invalid, "{typed}");
+            if !state.read(cx).search_session().is_regex() {
+                window.press(platform_shortcut("cmd-alt-r", "alt-r"), cx);
+                assert!(state.read(cx).search_session().is_regex());
+            }
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.within("search-panel").click("next", cx);
+        assert_eq!(state.read(cx).search_session().matcher.current(), Some(1));
+
+        // The button changes the same option, and follows the application.
+        window.within("search-panel").click("regex", cx);
+        for regex in [false, true] {
+            state.update(cx, |state, cx| {
+                assert!(!state.search_session().is_regex());
+                state.set_search_regex(regex, cx);
+            });
+            window.render_frame(cx);
+            let button = window.within("search-panel").find("regex");
+            assert_eq!(button.checked(), Some(regex));
+        }
+        assert_eq!(state.read(cx).value(), "a.b axb a.b");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_regex_replacement_expands_groups_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let value = "a=1 b=2 c=3";
+    let (handle, state) = editor(cx, "plaintext", value);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(platform_shortcut("cmd-alt-r", "alt-r"), cx);
+        window.input(r"(\w)=(\d)", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(state.read(cx).search_session().matcher.len(), 3);
+        window.press("tab", cx);
+        window.input("$2:$1", cx);
+        window.within("search-panel").click("replace-one", cx);
+        assert_eq!(state.read(cx).value(), "1:a b=2 c=3");
+        window.within("search-panel").click("replace-all", cx);
+        assert_eq!(state.read(cx).value(), "1:a 2:b 3:c");
+        window.within("search-panel").click("close", cx);
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), "1:a b=2 c=3");
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), value);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_regex_panel_keeps_a_pattern_of_several_lines(cx: &mut TestAppContext) {
+    let (handle, state) = editor(cx, "plaintext", "foo foobar foobar");
+    let pattern = "(?x)foo # comment\nbar";
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        state.update(cx, |state, cx| {
+            state.set_search_regex(true, cx);
+            state.set_search_query(pattern, true, cx);
+            state.next_search_match(cx);
+        });
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).search_session().query, pattern);
+        window.press("tab", cx);
+        window.input("-", cx);
+        window.within("search-panel").click("replace-one", cx);
+        assert_eq!(state.read(cx).value(), "foo foobar -");
+
+        // Without its line break, the comment would hide what is not valid.
+        state.update(cx, |state, cx| {
+            state.set_search_query("(?x)foo # comment\n[", true, cx);
+        });
+        window.render_frame(cx);
+        assert!(state.read(cx).search_session().matcher.is_invalid());
+        for button in ["prev", "next", "replace-one", "replace-all"] {
+            let button = window.within("search-panel").find(button);
+            assert_eq!(button.disabled(), Some(true));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_panel_finds_a_selection_of_several_lines_until_its_field_is_edited(
+    cx: &mut TestAppContext,
+) {
+    let (handle, state) = editor(cx, "plaintext", "a\n\tb ab");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| state.set_selected_range(0..4, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let matcher = &state.read(cx).search_session().matcher;
+        assert_eq!(matcher.matched_ranges().as_ref(), &[0..4]);
+        // The one-line field already shows this text.
+        window.input("ab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, _, cx| {
+        let matcher = &state.read(cx).search_session().matcher;
+        assert_eq!(matcher.matched_ranges().as_ref(), &[5..7]);
+    })
+    .unwrap();
+
+    // The field would look empty with a line break and a tab alone.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("escape", cx);
+        state.update(cx, |state, cx| state.set_selected_range(1..3, cx));
+        window.press("secondary-f", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let session = state.read(cx).search_session();
+        assert!(session.open);
+        assert_eq!(session.query, "");
+        assert!(session.matcher.matched_ranges().is_empty());
     })
     .unwrap();
 }
@@ -1535,6 +1884,45 @@ fn visual_end_does_not_scroll_a_fully_visible_wrapped_editor_row(cx: &mut TestAp
         assert!(caret.top() + before.y >= viewport.top());
         assert!(caret.bottom() + before.y <= viewport.bottom());
         assert_eq!(state.read(cx).value(), value);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn typing_replaces_the_selected_occurrences(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        KeyBinding,
+        component::input::{SelectAllOccurrences, SelectNextOccurrence},
+    };
+
+    let value = "id ids\nid id";
+    let (handle, state) = editor(cx, "plaintext", value);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let context = Some("Input && mode == editor");
+        cx.bind_keys([
+            KeyBinding::new("f5", SelectNextOccurrence, context),
+            KeyBinding::new("f6", SelectAllOccurrences, context),
+        ]);
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+
+        window.press("f5", cx);
+        window.press("f5", cx);
+        window.input("x", cx);
+        assert_eq!(state.read(cx).value(), "x ids\nx id");
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), value);
+
+        // The selections are the two again, and the next one follows them.
+        window.press("f5", cx);
+        window.input("x", cx);
+        assert_eq!(state.read(cx).value(), "x ids\nx x");
+        window.press("secondary-z", cx);
+        window.press("escape", cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press("f6", cx);
+        window.input("a", cx);
+        assert_eq!(state.read(cx).value(), "a ids\na a");
     })
     .unwrap();
 }

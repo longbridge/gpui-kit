@@ -31,6 +31,9 @@ export default class FluentContracts extends View {
     const caret: InputRange = this.query.selected_range();
     if (caret.start !== caret.end) throw new Error('a fresh input has a caret, not a selection');
     const baseCaret: InputRange = BaseInputState.new({}).selected_range();
+    BaseInputState.new({}).focus();
+    this.query.focus();
+    this.message.focus();
     if (baseCaret.start !== 0) throw new Error('an empty input has its caret at the start');
   }
 

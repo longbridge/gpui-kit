@@ -3,7 +3,7 @@
 //! Value fields and reset callbacks are deferred: native getters accept only
 //! `&App`, while shell callbacks currently require live `Window` + `App` authority.
 
-use super::support::{Empty, bool_method, reject_style, require_child};
+use super::support::{Empty, bool_method, disabled_method, reject_style, require_child};
 
 use super::typed_child::{Carrier, take};
 use gpui_component::{
@@ -35,7 +35,6 @@ enum ItemOp {
     Description(String),
     Layout(Axis),
     Keywords(Vec<String>),
-    Disabled(bool),
 }
 #[derive(Clone, Copy)]
 enum SettingsOp {
@@ -74,7 +73,7 @@ impl ComponentMaterializer for ItemMaterializer {
                 .into_any_element(),
         });
         sf.style().refine(&request.take_style());
-        let mut item = SettingItem::new(title, sf);
+        let mut item = SettingItem::new(title, sf).disabled(request.disabled());
         for op in request
             .methods()
             .filter_map(|m| m.payload().downcast_ref::<ItemOp>())
@@ -83,7 +82,6 @@ impl ComponentMaterializer for ItemMaterializer {
                 ItemOp::Description(value) => item.description(value.clone()),
                 ItemOp::Layout(value) => item.layout(*value),
                 ItemOp::Keywords(value) => item.keywords(value.clone()),
-                ItemOp::Disabled(value) => item.disabled(*value),
             }
         }
         Ok(Carrier::new(item).into_any_element())
@@ -206,7 +204,7 @@ fn text_method(
 pub(super) fn register(reg: &mut ComponentRegistry) -> Result<(), RegistryError> {
     reg.register(ComponentDescriptor::new("SettingItem", Arc::new(ItemMaterializer))
 .with_constructors(vec![ConstructorDescriptor::new("SettingItem",vec![ArgumentDescriptor::new("title",ArgumentSchema::String)],|a|match a{[ComponentArgument::String(value)]if !value.trim().is_empty()=>Ok(ComponentPayload::new(Text(value.clone()))),_=>Err("SettingItem expects non-empty title".into())})])
-.with_methods(vec![MethodDescriptor::new("description",vec![ArgumentDescriptor::new("text",ArgumentSchema::String)],|a|match a{[ComponentArgument::String(value)]=>Ok(ComponentPayload::new(ItemOp::Description(value.clone()))),_=>Err("description expects text".into())}).with_documentation("Sets the supporting description shown under the title."),MethodDescriptor::new("layout",vec![ArgumentDescriptor::new("axis",ArgumentSchema::Enum(&["horizontal","vertical"]))],|a|match a{[ComponentArgument::Enum(value)]if value=="horizontal"=>Ok(ComponentPayload::new(ItemOp::Layout(Axis::Horizontal))),[ComponentArgument::Enum(value)]if value=="vertical"=>Ok(ComponentPayload::new(ItemOp::Layout(Axis::Vertical))),_=>Err("layout expects horizontal or vertical".into())}).with_documentation("Lays the item's label and field out along the given axis."),MethodDescriptor::new("keywords",vec![ArgumentDescriptor::new("keywords",ArgumentSchema::Array(Box::new(ArgumentSchema::String)))],|a|match a{[ComponentArgument::Array(value)]=>value.iter().map(|value|match value{ComponentArgument::String(s)=>Ok(s.clone()),_=>Err("keywords expects strings".into())}).collect::<Result<Vec<_>,String>>().map(ItemOp::Keywords).map(ComponentPayload::new),_=>Err("keywords expects string array".into())}).with_documentation("Adds search keywords that match this item."),MethodDescriptor::new("disabled",vec![ArgumentDescriptor::new("disabled",ArgumentSchema::Boolean)],|a|match a{[ComponentArgument::Boolean(value)]=>Ok(ComponentPayload::new(ItemOp::Disabled(*value))),_=>Err("disabled expects boolean".into())}).with_documentation("Disables the item's field.")])
+.with_methods(vec![MethodDescriptor::new("description",vec![ArgumentDescriptor::new("text",ArgumentSchema::String)],|a|match a{[ComponentArgument::String(value)]=>Ok(ComponentPayload::new(ItemOp::Description(value.clone()))),_=>Err("description expects text".into())}).with_documentation("Sets the supporting description shown under the title."),MethodDescriptor::new("layout",vec![ArgumentDescriptor::new("axis",ArgumentSchema::Enum(&["horizontal","vertical"]))],|a|match a{[ComponentArgument::Enum(value)]if value=="horizontal"=>Ok(ComponentPayload::new(ItemOp::Layout(Axis::Horizontal))),[ComponentArgument::Enum(value)]if value=="vertical"=>Ok(ComponentPayload::new(ItemOp::Layout(Axis::Vertical))),_=>Err("layout expects horizontal or vertical".into())}).with_documentation("Lays the item's label and field out along the given axis."),MethodDescriptor::new("keywords",vec![ArgumentDescriptor::new("keywords",ArgumentSchema::Array(Box::new(ArgumentSchema::String)))],|a|match a{[ComponentArgument::Array(value)]=>value.iter().map(|value|match value{ComponentArgument::String(s)=>Ok(s.clone()),_=>Err("keywords expects strings".into())}).collect::<Result<Vec<_>,String>>().map(ItemOp::Keywords).map(ComponentPayload::new),_=>Err("keywords expects string array".into())}).with_documentation("Adds search keywords that match this item."),disabled_method("SettingItem").with_documentation("Disables the item's field.")])
 .with_documentation("A typed native setting item requiring lazy content(element); style applies to the field."))?;
     reg.register(
         ComponentDescriptor::new("SettingGroup", Arc::new(GroupMaterializer))

@@ -720,7 +720,7 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -732,7 +732,7 @@ impl BlockNode {
                 }
             }
             BlockNode::Surface { name, children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Quoted under its marker, as a blockquote's selection is
                     // quoted, so that it round-trips as the same surface.
@@ -820,6 +820,21 @@ impl BlockNode {
         }
 
         text
+    }
+
+    /// The text of the blocks inside a quote. Selected source keeps the blank
+    /// line between blocks, without which Markdown joins two paragraphs.
+    fn quoted_children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
+        if !matches!(kind, BlockTextKind::SelectedSource) {
+            return Self::children_text(children, kind);
+        }
+        children
+            .iter()
+            .map(|child| child.text_by_kind(kind))
+            .map(|text| text.trim_end_matches('\n').to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Synchronously clear the selection stored in every inline state.
@@ -1222,6 +1237,30 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
     *state = Arc::new(Mutex::new(fresh));
 }
 
+/// The length of the longest run of backticks in `code`.
+fn longest_backtick_run(code: &str) -> usize {
+    code.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// `code` between backticks: more of them than any run inside it, which would
+/// end the span early, and padded when it starts or ends with one.
+fn code_span(code: &str) -> String {
+    let delimiter = "`".repeat(longest_backtick_run(code) + 1);
+    let padding = if code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{delimiter}{padding}{code}{padding}{delimiter}")
+}
+
+/// `code` in a fenced block, with a fence longer than any run of backticks
+/// inside it.
+fn fenced_code(lang: &str, code: &str) -> String {
+    let fence = "`".repeat((longest_backtick_run(code) + 1).max(3));
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
 /// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
@@ -1235,7 +1274,7 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
 
     let mut out = text.to_string();
     if mark.code {
-        out = format!("`{}`", out);
+        out = code_span(&out);
     }
     if mark.italic {
         out = format!("*{}*", out);
@@ -1561,7 +1600,7 @@ fn table_selected_source(table: &Table) -> String {
         let cells: Vec<String> = row
             .children
             .iter()
-            .map(|cell| cell_source(cell).trim().to_string())
+            .map(|cell| cell_source(cell).trim().replace('|', "\\|"))
             .collect();
         lines.push(format!("| {} |", cells.join(" | ")));
 
@@ -2464,7 +2503,7 @@ impl Table {
                         .into_iter()
                         .map(|children| TableCell {
                             children,
-                            width: None,
+                            align: ColumnumnAlign::None,
                         })
                         .collect(),
                 })
@@ -2600,7 +2639,8 @@ pub(crate) struct TableRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableCell {
     pub children: Paragraph,
-    pub width: Option<DefiniteLength>,
+    /// The cell's own alignment, which only HTML has. `None` follows the column.
+    pub align: ColumnumnAlign,
 }
 
 impl Paragraph {
@@ -2667,14 +2707,6 @@ impl Paragraph {
                 .children
                 .iter()
                 .all(|node| node.text.is_empty() && node.image.is_none())
-    }
-
-    /// Return length of children text.
-    pub(crate) fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| node.text.len())
-            .sum::<usize>()
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -2864,7 +2896,7 @@ impl CodeBlock {
         // Trim trailing newlines so the closing fence sits on its own line
         // directly after the last code line (no blank line before it).
         let code = code.trim_end_matches('\n');
-        format!("```{}\n{}\n```", lang, code)
+        fenced_code(&lang, code)
     }
 
     pub(super) fn text(&self) -> String {
@@ -3148,9 +3180,15 @@ impl NodeContext {
     }
 
     fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.render.image_source {
-            Some(resolve) => resolve(&image.url),
-            None => image.source(),
+        let Some(resolve) = &self.render.image_source else {
+            return image.source();
+        };
+        match resolve(&image.url) {
+            // The document's own URL, returned as it came, is the default
+            // source: a `data:` URL is still decoded in place, which GPUI's
+            // resource loader cannot do.
+            ImageSource::Resource(gpui::Resource::Uri(uri)) if uri == image.url => image.source(),
+            source => source,
         }
     }
 
@@ -3938,66 +3976,18 @@ fn measure_table_text_columns(
 
 impl Paragraph {
     fn to_markdown(&self) -> String {
-        if self.children.iter().any(|node| node.custom.is_some()) {
-            let mut source = MarkdownSource::default();
-            for node in &self.children {
-                if node.custom.is_some() {
-                    source.push_object(node);
-                } else {
-                    source.push_text(&node.text, &node.marks, 0..node.text.len());
-                    if let Some(image) = &node.image {
-                        source.push_str(&image_markdown(image));
-                    }
+        let mut source = MarkdownSource::default();
+        for node in &self.children {
+            if node.custom.is_some() {
+                source.push_object(node);
+            } else {
+                source.push_text(&node.text, &node.marks, 0..node.text.len());
+                if let Some(image) = &node.image {
+                    source.push_str(&image_markdown(image));
                 }
             }
-            let mut text = source.finish();
-            text.push_str("\n\n");
-            return text;
         }
-        let mut text = self
-            .children
-            .iter()
-            .map(|text_node| {
-                let mut text = text_node.text.to_string();
-                for (range, style) in &text_node.marks {
-                    if style.bold {
-                        text = format!("**{}**", &text_node.text[range.clone()]);
-                    }
-                    if style.italic {
-                        text = format!("*{}*", &text_node.text[range.clone()]);
-                    }
-                    if style.strikethrough {
-                        text = format!("~~{}~~", &text_node.text[range.clone()]);
-                    }
-                    if style.code {
-                        text = format!("`{}`", &text_node.text[range.clone()]);
-                    }
-                    if style.highlight.is_some() {
-                        text = format!("=={}==", &text_node.text[range.clone()]);
-                    }
-                    if style.script.is_some() {
-                        text = wrap_with_mark(&text_node.text[range.clone()], style);
-                        continue;
-                    }
-                    if let Some(link) = &style.link {
-                        text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
-                    }
-                }
-
-                if let Some(image) = &text_node.image {
-                    let alt = image.alt.clone().unwrap_or_default();
-                    let title = image
-                        .title
-                        .clone()
-                        .map_or(String::new(), |t| format!(" \"{}\"", t));
-                    text.push_str(&format!("![{}]({}{})", alt, image.url, title))
-                }
-
-                text
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
+        let mut text = source.finish();
         text.push_str("\n\n");
         text
     }
@@ -4080,11 +4070,8 @@ impl BlockNode {
                 )
             }
             BlockNode::CodeBlock(code_block) => {
-                format!(
-                    "```{}\n{}\n```",
-                    code_block.lang.clone().unwrap_or_default(),
-                    code_block.code()
-                )
+                let lang = code_block.lang.clone().unwrap_or_default();
+                fenced_code(&lang, &code_block.code())
             }
             BlockNode::Table(table) => table.to_markdown(),
             BlockNode::Break { html, .. } => {
@@ -4264,6 +4251,20 @@ impl BlockNode {
                     .when(*spread, |this| this.child(div()))
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
+
+                        // An item without content still shows its marker.
+                        if children.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle.clone(),
+                                &node_cx.render.style,
+                                window.line_height(),
+                                indent,
+                            ));
+                        }
 
                         for (child_ix, child) in children.iter().enumerate() {
                             match child {
@@ -4601,7 +4602,7 @@ impl BlockNode {
     /// widest ones share what is left. The slack grows only after every cell
     /// is frozen, so a frame wider than the content spreads the extra width
     /// in proportion to the columns, placed after, around or before the cell
-    /// to follow the column alignment.
+    /// to follow the cell's alignment.
     ///
     /// A row with fewer cells than the table keeps empty cells in their
     /// place, so its columns line up with the other rows.
@@ -4646,8 +4647,13 @@ impl BlockNode {
             let mut cells = Vec::with_capacity(col_count * 2);
             for (ix, column) in columns.iter().enumerate() {
                 let is_last_col = ix + 1 == col_count;
-                let align = table.column_align(ix);
-                let content = row.children.get(ix).map(|cell| {
+                let cell = row.children.get(ix);
+                let align = match cell {
+                    Some(cell) if cell.align != ColumnumnAlign::None => cell.align,
+                    _ => table.column_align(ix),
+                };
+                let is_flow = || cell.is_some_and(|cell| cell.children.should_render_inline_flow());
+                let content = cell.map(|cell| {
                     let fade_key = table
                         .span
                         .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
@@ -4681,9 +4687,16 @@ impl BlockNode {
                             // paints `text_align` with an offset that
                             // `TextLayout` hit-testing leaves out, so
                             // aligned text could not be selected where it
-                            // shows.
-                            .when(align == ColumnumnAlign::Center, |this| this.items_center())
-                            .when(align == ColumnumnAlign::Right, |this| this.items_end())
+                            // shows. An inline flow places its own lines, and
+                            // its box must keep the cell's width, which an
+                            // image's width in percent is taken from.
+                            .map(|this| match align {
+                                ColumnumnAlign::None | ColumnumnAlign::Left => this,
+                                ColumnumnAlign::Center if is_flow() => this.text_center(),
+                                ColumnumnAlign::Center => this.items_center(),
+                                ColumnumnAlign::Right if is_flow() => this.text_right(),
+                                ColumnumnAlign::Right => this.items_end(),
+                            })
                             .px_3()
                             .py(px(7.))
                             .refine_style(&style.table_cell())
@@ -6024,7 +6037,7 @@ mod tests {
                         children: vec![InlineNode::custom(MarkdownNode::new("test", ()).text("x"))],
                         ..Default::default()
                     },
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             ],
             vec![],
@@ -6257,7 +6270,7 @@ mod tests {
                 plain_cell(code),
                 TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 },
             ]],
             vec![],
@@ -6376,7 +6389,7 @@ mod tests {
             children: vec![TableRow {
                 children: vec![TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             }],
             column_aligns: vec![],
@@ -6433,7 +6446,7 @@ mod tests {
             children: vec![TableRow {
                 children: vec![TableCell {
                     children: paragraph,
-                    width: None,
+                    align: ColumnumnAlign::None,
                 }],
             }],
             column_aligns: vec![],
@@ -7016,10 +7029,25 @@ mod tests {
     }
 
     #[test]
+    fn blockquote_selected_source_keeps_paragraphs_apart() {
+        let quote = BlockNode::Blockquote {
+            span: None,
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("first paragraph")),
+                BlockNode::Paragraph(selected_paragraph("second paragraph")),
+            ],
+        };
+        assert_eq!(
+            quote.selected_text(SelectionFormat::Source),
+            "> first paragraph\n>\n> second paragraph\n"
+        );
+    }
+
+    #[test]
     fn table_selected_source_pipes_cells_with_alignment_row() {
         let cell = |text: &str| TableCell {
             children: selected_paragraph(text),
-            width: None,
+            align: ColumnumnAlign::None,
         };
         let table = Table {
             children: vec![
@@ -7042,6 +7070,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_copied_table_keeps_a_pipe_inside_its_cell() {
+        let cell = |text: &str| TableCell {
+            children: selected_paragraph(text),
+            align: ColumnumnAlign::None,
+        };
+        let block = BlockNode::Table(table_of(
+            vec![
+                vec![cell("Type"), cell("Means")],
+                vec![cell("A | B"), cell("either")],
+            ],
+            vec![ColumnumnAlign::Left, ColumnumnAlign::Left],
+        ));
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            "| Type | Means |\n| :-- | :-- |\n| A \\| B | either |\n"
+        );
+    }
+
     /// A drag that starts in a table cell stays in it, so the copy is the
     /// cell's text alone: no pipes, no delimiter row, no other cells or rows.
     #[test]
@@ -7052,7 +7099,7 @@ mod tests {
                 vec![
                     TableCell {
                         children: selected_paragraph("Alice"),
-                        width: None,
+                        align: ColumnumnAlign::None,
                     },
                     plain_cell("30"),
                 ],
@@ -7069,7 +7116,7 @@ mod tests {
     fn plain_cell(text: &str) -> TableCell {
         TableCell {
             children: Paragraph::new(text.to_string()),
-            width: None,
+            align: ColumnumnAlign::None,
         }
     }
 
@@ -7127,7 +7174,7 @@ mod tests {
             children: paragraph_with_children(vec![
                 InlineNode::new("bold").marks(vec![(0..4, TextMark::default().bold())]),
             ]),
-            width: None,
+            align: ColumnumnAlign::None,
         };
         let table = table_of(
             vec![
@@ -7141,6 +7188,22 @@ mod tests {
             table.to_markdown(),
             "| a \\| b | plain |\n| :-- | :-- |\n| c | **bold** |"
         );
+    }
+
+    #[test]
+    fn table_to_markdown_keeps_every_style_of_a_cell() {
+        for cell in [
+            "[**bold link**](https://example.com)",
+            "***bold italic***",
+            "~~**gone**~~",
+            "see **bold with `code`** and *more*",
+            "[link](https://example.com \"Title\")",
+        ] {
+            let source = format!("| {cell} | b |\n| :-- | :-- |\n| c | d |");
+            let document =
+                crate::text::format::markdown::parse(&source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), source);
+        }
     }
 
     #[test]
@@ -7623,6 +7686,34 @@ mod tests {
             block.selected_text(SelectionFormat::Source),
             format!("```\n{}\n```\n", code_trimmed)
         );
+    }
+
+    /// A fence or a code span must be longer than any run of backticks in the
+    /// code, or the code ends early where the copied Markdown is rendered.
+    #[test]
+    fn code_with_backticks_is_copied_as_the_same_code() {
+        let code = "Run it:\n\n```sh\nls\n```";
+        let block = selected_code_block(code, Some("md"));
+        let expected = format!("````md\n{code}\n````");
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            format!("{expected}\n")
+        );
+        assert_eq!(block.to_markdown(), expected);
+
+        let copied = |text: &str| {
+            let marks = [(0..text.len(), TextMark::default().code())];
+            reconstruct_markdown(text, &marks, 0..text.len())
+        };
+        assert_eq!(copied("a`b"), "``a`b``");
+        assert_eq!(copied("a``b`c"), "```a``b`c```");
+        assert_eq!(copied("`ls`"), "`` `ls` ``");
+
+        for source in [&expected, &copied("a`b"), &copied("`ls`")] {
+            let document =
+                crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(&document.to_markdown(), source);
+        }
     }
 
     #[test]

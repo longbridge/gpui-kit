@@ -388,6 +388,7 @@ impl RenderOnce for CarouselContent {
         let handle = snapshot.scroll_handle().clone();
         let interacting = snapshot.is_interacting();
         let motion_revision = snapshot.motion_revision();
+        let motion_shift = snapshot.loop_motion_shift();
         let loop_runway = snapshot.loop_runway();
         let loop_layout_transitioning = snapshot.is_loop_layout_transitioning();
         let state_snap_target = selected_ix.and_then(|ix| snapshot.motion_target_for(ix));
@@ -401,8 +402,15 @@ impl RenderOnce for CarouselContent {
             |_, _| CarouselGeometry::default(),
         );
         let geometry_revision = geometry.read(cx).revision;
+        let spring_id = |motion_revision: usize| {
+            (
+                ("carousel-content", entity_id),
+                SharedString::from(format!("offset-{motion_revision}-{geometry_revision}")),
+            )
+        };
 
-        let current = axis_value(handle.offset(), axis);
+        // The spring's own coordinate, which a loop rebase does not move.
+        let current = axis_value(handle.offset(), axis) - motion_shift;
         let target = if loop_layout_transitioning {
             current
         } else {
@@ -413,22 +421,20 @@ impl RenderOnce for CarouselContent {
                         snap_offset(&handle, axis, ix + usize::from(loop_runway.is_some()))
                     })
                 })
+                .map(|target| target - motion_shift)
                 .unwrap_or(current)
         };
         let target = if interacting { current } else { target };
         let snap_spring = cx.theme().motion_tokens().spring_move.with_epsilon(0.5);
         let animated = spring(
-            (
-                ("carousel-content", entity_id),
-                SharedString::from(format!("offset-{motion_revision}-{geometry_revision}")),
-            ),
+            spring_id(motion_revision),
             target.as_f32(),
             snap_spring.with_travel(!interacting),
             window,
             cx,
         );
         let mut offset = handle.offset();
-        set_axis_value(&mut offset, axis, px(animated));
+        set_axis_value(&mut offset, axis, px(animated) + motion_shift);
         set_axis_value(
             &mut offset,
             if axis.is_horizontal() {
@@ -447,6 +453,16 @@ impl RenderOnce for CarouselContent {
             {
                 offset = rebased;
                 handle.set_offset(offset);
+                // Start the fresh spring at rest here. The next frame may be the
+                // one that already has a new target.
+                let motion_revision = self.state.read(cx).motion_revision();
+                spring(
+                    spring_id(motion_revision),
+                    axis_value(offset, axis).as_f32(),
+                    snap_spring,
+                    window,
+                    cx,
+                );
             }
         }
 
@@ -604,7 +620,7 @@ impl RenderOnce for CarouselItem {
             .role(Role::Group)
             .aria_label(label)
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
-            .aria_position_in_set(self.index.saturating_add(1))
+            .aria_position_in_set(self.index)
             .aria_size_of_set(count)
             .min_w_0()
             .min_h_0()
@@ -1043,7 +1059,7 @@ fn snap_offset(handle: &gpui::ScrollHandle, axis: Axis, index: usize) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use super::*;
     use gpui::{AppContext as _, Context, Render, VisualTestContext, point};
@@ -1072,6 +1088,23 @@ mod tests {
                 .size,
             Size::Small
         );
+    }
+
+    #[gpui::test]
+    fn a_slide_reports_its_position_from_zero(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|_| CarouselState::new(3)));
+        cx.add_empty_window().update(|window, cx| {
+            for index in 0..3 {
+                let slide = CarouselItem::new(("slide", index), index, &state)
+                    .render(window, cx)
+                    .into_element();
+                let mut node = gpui::accesskit::Node::new(Role::Group);
+                gpui::Element::write_a11y_info(&slide, &mut node);
+                assert_eq!(node.position_in_set(), Some(index));
+                assert_eq!(node.size_of_set(), Some(3));
+            }
+        });
     }
 
     #[gpui::test]
@@ -1271,6 +1304,128 @@ mod tests {
             state.read_with(cx, |state, _| state.selected_index()),
             Some(1)
         );
+    }
+
+    /// Draws a looping three-item carousel until it rests on `selected`. The
+    /// returned closure advances the clock, draws, and reads the track offset.
+    fn resting_loop(
+        cx: &mut gpui::TestAppContext,
+        selected: usize,
+    ) -> (
+        Entity<CarouselState>,
+        impl Fn(&mut VisualTestContext, u64) -> Pixels,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| {
+            cx.new(|_| {
+                CarouselState::new(3)
+                    .with_looping(true)
+                    .with_selected_index(selected)
+            })
+        });
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| KeyboardHarness { state }
+        });
+        let frame = {
+            let state = state.clone();
+            move |cx: &mut VisualTestContext, elapsed| {
+                cx.executor().advance_clock(Duration::from_millis(elapsed));
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                state.read_with(cx, |state, _| state.scroll_handle().offset().x)
+            }
+        };
+        for _ in 0..4 {
+            frame(cx, 1000);
+        }
+        (state, frame, cx)
+    }
+
+    #[gpui::test]
+    fn navigating_during_a_loop_wrap_continues_the_slide(cx: &mut gpui::TestAppContext) {
+        for forward in [true, false] {
+            let (state, frame, cx) = resting_loop(cx, if forward { 2 } else { 0 });
+            let cycle = state.read_with(cx, |state, _| state.loop_runway().unwrap());
+            let navigate = |cx: &mut VisualTestContext| {
+                state.update(cx, |state, cx| {
+                    if forward {
+                        state.select_next(cx)
+                    } else {
+                        state.select_previous(cx)
+                    }
+                })
+            };
+            let direction = if forward { -1. } else { 1. };
+
+            assert!(navigate(cx));
+            frame(cx, 0);
+            let earlier = frame(cx, 84);
+            let interrupted = frame(cx, 16);
+            let speed = (interrupted - earlier) * direction;
+            assert!(speed > px(0.));
+
+            // The second step starts one cycle over, at the same visual place,
+            // and does not slow down first.
+            assert!(navigate(cx));
+            let resumed = frame(cx, 0);
+            assert!((resumed - (interrupted - cycle * direction)).abs() < px(0.01));
+            let next = frame(cx, 16);
+            assert!((next - resumed) * direction > speed * 0.9);
+
+            let target = state.read_with(cx, |state, _| state.snap_target_for(1).unwrap().x);
+            assert_eq!(frame(cx, 5000), target);
+        }
+    }
+
+    #[gpui::test]
+    fn navigating_after_a_loop_wrap_slides(cx: &mut gpui::TestAppContext) {
+        let (state, frame, cx) = resting_loop(cx, 2);
+
+        // No frame is drawn between the one that settles the wrap and the next
+        // step, as in an idle window.
+        assert!(state.update(cx, |state, cx| state.select_next(cx)));
+        frame(cx, 0);
+        let settled = frame(cx, 5000);
+        let target = state.read_with(cx, |state, _| state.snap_target_for(0).unwrap().x);
+        assert_eq!(settled, target);
+
+        assert!(state.update(cx, |state, cx| state.select_next(cx)));
+        assert_eq!(frame(cx, 0), settled);
+        let next = state.read_with(cx, |state, _| state.snap_target_for(1).unwrap().x);
+        let midway = frame(cx, 50);
+        assert!(next < midway && midway < settled);
+        assert_eq!(frame(cx, 5000), next);
+    }
+
+    #[gpui::test]
+    fn rapid_loop_navigation_never_jumps(cx: &mut gpui::TestAppContext) {
+        let (state, frame, cx) = resting_loop(cx, 0);
+        let cycle = state.read_with(cx, |state, _| state.loop_runway().unwrap());
+
+        // One item per frame outruns the spring by more than a cycle.
+        assert!(state.update(cx, |state, cx| state.select_next(cx)));
+        let item = cycle / 3.;
+        let mut previous = frame(cx, 0);
+        let mut travelled = px(0.);
+        for _ in 0..29 {
+            assert!(state.update(cx, |state, cx| state.select_next(cx)));
+            let offset = frame(cx, 16);
+            let step = px((previous - offset).as_f32().rem_euclid(cycle.as_f32()));
+            assert!(
+                px(0.) < step && step < item,
+                "stopped or jumped from {previous} to {offset}"
+            );
+            travelled += step;
+            previous = offset;
+        }
+        assert!(travelled > cycle * 2.);
+
+        let target = state.read_with(cx, |state, _| state.snap_target_for(0).unwrap().x);
+        assert_eq!(frame(cx, 5000), target);
     }
 
     struct ControlsHarness {

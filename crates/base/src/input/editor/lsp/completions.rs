@@ -483,6 +483,12 @@ impl InputBaseState<EditorMode> {
         // Clear any existing inline completion on text change
         self.clear_inline_completion(cx);
 
+        // Tab goes to the next stop of a snippet, so a suggestion that would
+        // take it waits until the snippet is over.
+        if self.is_in_snippet() {
+            return;
+        }
+
         let Some(provider) = self.extras.lsp.completion_provider.clone() else {
             return;
         };

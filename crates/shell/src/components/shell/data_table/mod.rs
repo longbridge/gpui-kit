@@ -44,6 +44,16 @@ impl TableDelegate for Delegate {
     fn column(&self, col_ix: usize, _: &gpui::App) -> Column {
         self.columns[col_ix].clone()
     }
+    fn move_column(
+        &mut self,
+        col_ix: usize,
+        to_ix: usize,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<TableState<Self>>,
+    ) {
+        let column = self.columns.remove(col_ix);
+        self.columns.insert(to_ix, column);
+    }
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -189,6 +199,13 @@ impl RenderOnce for DataTableHost {
                     Op::ColResizable(value) => state.col_resizable = *value,
                     Op::ColMovable(value) => state.col_movable = *value,
                     _ => {}
+                }
+            }
+            // The refresh reads the widths from the delegate, so hand it the
+            // ones the user dragged the columns to.
+            for col_ix in 0..state.delegate().columns.len() {
+                if let Some(width) = state.col_width(col_ix) {
+                    state.delegate_mut().columns[col_ix].width = width;
                 }
             }
             state.refresh(cx);

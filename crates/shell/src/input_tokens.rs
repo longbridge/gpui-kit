@@ -233,6 +233,7 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
     ("set_selected_range", "(range: InputRange): void", false),
     ("selected_range", "(): InputRange", true),
     ("replace", "(text: string): void", false),
+    ("focus", "(): void", false),
 ];
 
 macro_rules! state_binding {
@@ -283,6 +284,10 @@ macro_rules! state_binding {
                 ("replace", [text]) => {
                     let text = string(text)?;
                     entity.update(cx, |state, cx| state.replace(text, window, cx));
+                    Ok(Data::Null)
+                }
+                ("focus", []) => {
+                    entity.update(cx, |state, cx| state.focus(window, cx));
                     Ok(Data::Null)
                 }
                 _ => bail!("invalid arguments for input state operation `{name}`"),

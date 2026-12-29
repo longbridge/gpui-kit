@@ -25,7 +25,7 @@ use gpui_shell::{
     },
 };
 
-use super::support::{bool_method, require_child, string_method};
+use super::support::{bool_method, disabled_method, require_child, string_method};
 use super::typed_child::{Carrier, take};
 
 #[derive(Clone)]
@@ -37,7 +37,6 @@ struct ChoicePayload {
 #[derive(Clone)]
 enum ChoiceOp {
     Description(String),
-    Disabled(bool),
     DefaultSelected(bool),
 }
 
@@ -52,7 +51,6 @@ enum ItemOp {
     Description(String),
     Required(bool),
     Multiple(bool),
-    Disabled(bool),
 }
 
 #[derive(Clone)]
@@ -94,7 +92,8 @@ impl ComponentMaterializer for ChoiceMaterializer {
             .downcast_ref::<ChoicePayload>()
             .ok_or_else(|| anyhow::anyhow!("QuestionnaireChoice received an incompatible payload"))?
             .clone();
-        let mut choice = QuestionnaireChoiceDefinition::new(payload.value, payload.label);
+        let mut choice = QuestionnaireChoiceDefinition::new(payload.value, payload.label)
+            .with_disabled(request.disabled());
         for operation in request
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<ChoiceOp>().cloned())
@@ -102,7 +101,6 @@ impl ComponentMaterializer for ChoiceMaterializer {
         {
             choice = match operation {
                 ChoiceOp::Description(text) => choice.with_description(text),
-                ChoiceOp::Disabled(value) => choice.with_disabled(value),
                 ChoiceOp::DefaultSelected(value) => choice.with_default_selected(value),
             };
         }
@@ -124,14 +122,8 @@ impl ComponentMaterializer for InputMaterializer {
             &payload.state,
             Clone::clone,
         )?;
-        let mut input = QuestionnaireInputDefinition::new(state, payload.label);
-        for operation in request
-            .methods()
-            .filter_map(|method| method.payload().downcast_ref::<bool>().copied())
-            .collect::<Vec<_>>()
-        {
-            input = input.with_disabled(operation);
-        }
+        let input = QuestionnaireInputDefinition::new(state, payload.label)
+            .with_disabled(request.disabled());
         super::support::reject_style(request.take_style(), "QuestionnaireInput")?;
         Ok(Carrier::new(input).into_any_element())
     }
@@ -150,13 +142,13 @@ impl ComponentMaterializer for ItemMaterializer {
             .methods()
             .filter_map(|method| method.payload().downcast_ref::<ItemOp>().cloned())
             .collect::<Vec<_>>();
-        let mut item = QuestionnaireItemDefinition::new(payload.name, payload.label);
+        let mut item = QuestionnaireItemDefinition::new(payload.name, payload.label)
+            .with_disabled(request.disabled());
         for operation in operations {
             item = match operation {
                 ItemOp::Description(text) => item.with_description(text),
                 ItemOp::Required(value) => item.with_required(value),
                 ItemOp::Multiple(value) => item.with_multiple(value),
-                ItemOp::Disabled(value) => item.with_disabled(value),
             };
         }
         super::support::reject_style(request.take_style(), "QuestionnaireItem")?;
@@ -365,12 +357,8 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     "Adds secondary text under the choice label.",
                     ChoiceOp::Description,
                 ),
-                bool_method(
-                    "QuestionnaireChoice",
-                    "disabled",
-                    "Keeps the choice visible but unselectable.",
-                    ChoiceOp::Disabled,
-                ),
+                disabled_method("QuestionnaireChoice")
+                    .with_documentation("Keeps the choice visible but unselectable."),
                 bool_method(
                     "QuestionnaireChoice",
                     "default_selected",
@@ -422,11 +410,8 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     "Accepts more than one choice for this question.",
                     ItemOp::Multiple,
                 ),
-                bool_method(
-                    "QuestionnaireItem",
-                    "disabled",
+                disabled_method("QuestionnaireItem").with_documentation(
                     "Removes the question from progress, navigation and submission.",
-                    ItemOp::Disabled,
                 ),
             ])
             .with_documentation(
@@ -455,12 +440,10 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     ),
                 },
             )])
-            .with_methods(vec![bool_method(
-                "QuestionnaireInput",
-                "disabled",
-                "Keeps the freeform answer visible but not editable.",
-                |value| value,
-            )])
+            .with_methods(vec![
+                disabled_method("QuestionnaireInput")
+                    .with_documentation("Keeps the freeform answer visible but not editable."),
+            ])
             .with_documentation(
                 "Typed freeform-answer data for a question, backed by a retained InputState; style is rejected.",
             ),

@@ -27,7 +27,6 @@ enum Op {
     Placeholder(String),
     SearchPlaceholder(String),
     Searchable(bool),
-    Disabled(bool),
     MenuWidth(f32),
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -139,6 +138,7 @@ struct Bound {
     rows: ComponentDataCallback,
     change: ComponentCallback,
     confirm: ComponentCallback,
+    disabled: bool,
     ops: Vec<Op>,
     style: gpui::StyleRefinement,
 }
@@ -248,13 +248,12 @@ impl RenderOnce for Bound {
                 }
             });
         }
-        let mut combobox = Combobox::new(&state);
+        let mut combobox = Combobox::new(&state).disabled(self.disabled);
         for op in self.ops {
             combobox = match op {
                 Op::Placeholder(value) => combobox.placeholder(value),
                 Op::SearchPlaceholder(value) => combobox.search_placeholder(value),
                 Op::Searchable(_) => combobox,
-                Op::Disabled(value) => combobox.disabled(value),
                 Op::MenuWidth(value) => combobox.menu_width(gpui::px(value)),
             };
         }
@@ -287,6 +286,7 @@ impl ComponentMaterializer for ComboboxMaterializer {
             rows,
             change,
             confirm,
+            disabled: request.disabled(),
             ops,
             style: request.take_style(),
         }
@@ -326,7 +326,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
             method("placeholder", "Sets the text shown while nothing is selected.", ArgumentSchema::String, |arg| match arg { ComponentArgument::String(value) => Some(Op::Placeholder(value.clone())), _ => None }),
             method("search_placeholder", "Sets the text shown in the empty search field.", ArgumentSchema::String, |arg| match arg { ComponentArgument::String(value) => Some(Op::SearchPlaceholder(value.clone())), _ => None }),
             method("searchable", "Shows the search field above the item list.", ArgumentSchema::Boolean, |arg| match arg { ComponentArgument::Boolean(value) => Some(Op::Searchable(*value)), _ => None }),
-            method("disabled", "Disables the combobox.", ArgumentSchema::Boolean, |arg| match arg { ComponentArgument::Boolean(value) => Some(Op::Disabled(*value)), _ => None }),
+            super::support::disabled_method("Combobox").with_documentation("Disables the combobox."),
             method("menu_width", "Sets the popup menu width in pixels.", ArgumentSchema::Number, |arg| match arg { ComponentArgument::Number(value) if value.is_finite() && *value > 0.0 && *value <= f32::MAX as f64 => Some(Op::MenuWidth(*value as f32)), _ => None }),
         ])
 .with_documentation("Native retained single-select searchable Combobox backed by immutable `{id,label,disabled?}` snapshots."))?;

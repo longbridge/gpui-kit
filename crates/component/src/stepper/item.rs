@@ -7,7 +7,7 @@ use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _
 
 use crate::{
     ActiveTheme as _, AxisExt, Icon, Sizable, Size, StyledExt as _,
-    stepper::trigger::StepperTrigger,
+    stepper::trigger::StepperTrigger, styled::DISABLED_OPACITY,
 };
 
 /// A step item within a [`Stepper`].
@@ -133,7 +133,7 @@ impl RenderOnce for StepperItem {
             .id(("stepper-item", self.step))
             .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(self.step + 1)
+            .aria_position_in_set(self.step)
             .when(self.total_items > 0, |this| {
                 this.aria_size_of_set(self.total_items)
             })
@@ -171,7 +171,8 @@ impl RenderOnce for StepperItem {
                         .layout(self.layout)
                         .text_center(self.text_center)
                         .icon_size(icon_size)
-                        .checked(is_passed),
+                        .checked(is_passed)
+                        .disabled(self.disabled),
                 )
             })
             .a11y_disabled(self.disabled)
@@ -185,6 +186,7 @@ impl RenderOnce for StepperItem {
 struct StepperSeparator {
     size: Size,
     checked: bool,
+    disabled: bool,
     icon_size: Pixels,
     layout: Axis,
     style: StyleRefinement,
@@ -196,6 +198,7 @@ impl StepperSeparator {
         Self {
             size: Size::default(),
             checked: false,
+            disabled: false,
             icon_size: px(24.),
             layout: Axis::Horizontal,
             style: StyleRefinement::default(),
@@ -225,6 +228,11 @@ impl StepperSeparator {
 
     fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -275,6 +283,7 @@ impl RenderOnce for StepperSeparator {
             .refine_style(&self.style)
             .bg(cx.theme().border)
             .when(self.checked, |this| this.bg(cx.theme().tokens.primary))
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
     }
 }
 
@@ -343,7 +352,7 @@ mod tests {
         let nodes = nodes.borrow();
         let (_, node) = &nodes[0];
         assert_eq!(node.role(), Role::ListItem);
-        assert_eq!(node.position_in_set(), Some(2));
+        assert_eq!(node.position_in_set(), Some(1));
         assert_eq!(node.size_of_set(), Some(3));
     }
 }

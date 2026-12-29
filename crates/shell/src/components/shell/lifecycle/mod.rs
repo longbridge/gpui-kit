@@ -1,6 +1,6 @@
 //! Concrete lifecycle-adjacent surfaces that can be mounted as ordinary elements.
 
-pub(super) use super::support::{bool_method, reject_style};
+pub(super) use super::support::{bool_method, disabled_method, reject_style};
 
 pub(super) use super::typed_child::{Carrier, take};
 
