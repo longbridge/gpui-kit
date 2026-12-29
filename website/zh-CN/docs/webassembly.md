@@ -1,19 +1,14 @@
 ---
 title: WebAssembly
-description: 使用仓库中的 WebAssembly 示例，在浏览器中构建和运行 GPUI Kit 应用。
+description: 用与桌面端相同的 Rust 代码，以 WebAssembly 在浏览器中运行 GPUI Kit 应用。
 order: -3.5
-maturity: [showcase-only]
 ---
 
 # WebAssembly
 
-:::warning 当前适用范围
-GPUI 和 GPUI Kit 的 WebAssembly 支持目前主要用于**在浏览器中展示、体验组件**。组件画廊与 Base 示例可以构建和运行，但本仓库尚未验证它是成熟的完整应用分发路径。浏览器兼容性、无障碍、输入、启动成本和部署方式，都需要针对具体产品逐项验证。
-:::
+GPUI Kit 应用以 WebAssembly 的形式在浏览器中运行，与桌面端共用同一套 Rust 视图和组件。请使用支持 **WebGPU 或 WebGL2** 的浏览器：GPUI 优先使用 WebGPU，不可用时改用 WebGL2。
 
-GPUI Kit 可以在浏览器中渲染与桌面端共用的 Rust 视图和组件。Web 目标是 `wasm32-unknown-unknown`：Rust 生成 WebAssembly 模块，`wasm-bindgen` 生成 JavaScript 绑定，网页负责加载并启动应用。浏览器提供 canvas、输入和网络环境，因此只有桌面端的 `main` 函数还不足以作为 Web 入口。
-
-在当前工作区中，[`gpui_web` 是 Cargo 包 `gpui-pre-web` {{gpui_pre_version}} 的别名](https://github.com/longbridge/gpui-kit/blob/main/Cargo.toml)。[`gpui-kit` 将它作为仅用于 WASM 的依赖](https://github.com/longbridge/gpui-kit/blob/main/crates/kit/Cargo.toml)，并以 `gpui_kit::web` 重新导出；[画廊 crate](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/Cargo.toml)直接依赖的是 `gpui-kit`，并没有另行直接依赖 `gpui-pre-web`。画廊的 `cdylib`、导出的 `run(...)`、Web 平台初始化和 JavaScript 加载器，共同提供桌面端 `main` 所没有的浏览器入口。
+构建目标是 `wasm32-unknown-unknown`：Rust 生成 WebAssembly 模块，`wasm-bindgen` 生成 JavaScript 绑定，网页负责加载并启动应用。`gpui-kit` 已包含 GPUI 的 Web 平台，并以 `gpui_kit::web` 导出，应用无需为浏览器另加 GPUI 依赖。
 
 [组件画廊](https://gpui-kit.com/gallery/)是最快可运行的示例。它的 [Rust 入口](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/src/lib.rs)、[构建脚本](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/scripts/build-wasm.sh)和 [JavaScript 加载器](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/www/src/main.js)展示了从 GPUI Kit 视图到浏览器页面的完整路径。
 
@@ -24,11 +19,11 @@ GPUI Kit 可以在浏览器中渲染与桌面端共用的 Rust 视图和组件�
 ```sh
 cd crates/story-web
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.121
+cargo install wasm-bindgen-cli --version 0.2.127
 make dev
 ```
 
-保持 `make dev` 运行，打开 **http://localhost:3000/gallery/**。成功后应看到画廊的组件列表和渲染视图；仅看到加载提示并不能说明图形初始化已经完成。首次 Rust 构建可能比后续构建慢。`make dev` 以 debug 模式构建 WASM，在 `www/src/wasm/` 生成绑定，安装 Web 依赖并启动 Vite。
+保持 `make dev` 运行，打开 <http://localhost:3000/gallery/>。成功后应看到画廊的组件列表和渲染视图；仅看到加载提示并不能说明图形初始化已经完成。首次 Rust 构建可能比后续构建慢。`make dev` 以 debug 模式构建 WASM，在 `www/src/wasm/` 生成绑定，安装 Web 依赖并启动 Vite。
 
 按下面的顺序验收：
 
@@ -38,9 +33,113 @@ make dev
 
 修改 Rust 视图时，可在一个终端保持 Vite 运行，另一个终端进入 `crates/story-web` 执行 `make build-wasm-dev`，再刷新页面。修改加载器或其他 `www/` 文件由 Vite 处理。Vite 不会自行重新编译 Rust crate，这两种修改不能混为一谈。
 
-[本地工具链文件](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/rust-toolchain.toml)选用 nightly；上述 `wasm-bindgen-cli` 版本与当前检出的 [`Cargo.lock`](https://github.com/longbridge/gpui-kit/blob/main/Cargo.lock) 一致。如果锁文件更新，请让 CLI 版本与锁定的 `wasm-bindgen` crate 版本保持一致。如果已安装其他版本，可运行 `wasm-bindgen --version` 检查，再用 `cargo install -f wasm-bindgen-cli --version 0.2.121` 安装锁定的版本。[构建脚本](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/scripts/build-wasm.sh)为画廊较大的渲染树设置 8 MiB 链接栈，debug 构建也会使用该设置。
+[本地工具链文件](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/rust-toolchain.toml)选用 nightly；上述 `wasm-bindgen-cli` 版本与当前检出的 [`Cargo.lock`](https://github.com/longbridge/gpui-kit/blob/main/Cargo.lock) 一致。如果锁文件更新，请让 CLI 版本与锁定的 `wasm-bindgen` crate 版本保持一致。如果已安装其他版本，可运行 `wasm-bindgen --version` 检查，再用 `cargo install -f wasm-bindgen-cli --version 0.2.127` 安装锁定的版本。[构建脚本](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/scripts/build-wasm.sh)为画廊较大的渲染树设置 8 MiB 链接栈，debug 构建也会使用该设置。
 
 要构建生产版画廊，在同一目录运行 `make build-prod`。网页产物位于 `www/dist/`，基础路径为 `/gallery/`。请部署到这个路径；如果部署在其他路径，需要同时调整 [Vite 基础路径](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/www/vite.config.js)和 [Rust 资源端点](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/src/lib.rs)。
+
+## 将自己的应用构建到 Web
+
+网页不会执行桌面端的 `main`，因此 Web 构建从 `cdylib` 导出的函数启动。下面的配置使用 stable Rust 即可构建：
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["gpui-pre", "component", "assets"] }
+wasm-bindgen = "0.2"
+```
+
+在 `src/lib.rs` 中注册初始字体、初始化 Kit 并打开窗口。请把 [IBM Plex Sans](https://github.com/longbridge/gpui-kit/blob/main/crates/story-web/fonts/IBMPlexSans-Regular.source.ttf) 以 `IBMPlexSans-Regular.ttf` 为文件名保存在源文件旁边：GPUI 在浏览器中用这个字体对应 `.SystemUIFont`。它覆盖拉丁文字；其他文字见[字体与中日韩文本](#字体与中日韩文本)。
+
+```rust
+use std::{borrow::Cow, cell::RefCell};
+
+use gpui_kit::component::button::*;
+use gpui_kit::{prelude::*, *};
+use wasm_bindgen::prelude::*;
+
+thread_local! {
+    static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
+}
+
+struct Hello {
+    count: usize,
+}
+
+impl Render for Hello {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .items_center()
+            .justify_center()
+            .child(format!("Clicked {} times", self.count))
+            .child(Button::new("ok").primary().label("Let's Go!").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.count += 1;
+                    cx.notify();
+                }),
+            ))
+    }
+}
+
+#[wasm_bindgen]
+pub fn run() {
+    gpui_kit::platform::web_init();
+
+    let app = gpui_kit::platform::single_threaded_web()
+        .with_assets(gpui_kit::assets::Assets::new("https://example.com/my-app"));
+    let handle = app.run_embedded(|cx| {
+        cx.text_system()
+            .add_fonts(vec![Cow::Borrowed(include_bytes!("IBMPlexSans-Regular.ttf"))])
+            .expect("failed to load fonts");
+        gpui_kit::init(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| Hello { count: 0 })
+        })
+        .detach_and_log_err(cx);
+    });
+    APPLICATION.with(|application| *application.borrow_mut() = Some(handle));
+}
+```
+
+构建模块，用与 `Cargo.lock` 版本一致的 `wasm-bindgen-cli` 生成绑定，再从页面启动：
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --target wasm32-unknown-unknown --release
+wasm-bindgen target/wasm32-unknown-unknown/release/my_app.wasm --out-dir web --target web
+```
+
+```html
+<script type="module">
+  import init, { run } from "./my_app.js";
+  await init();
+  run();
+</script>
+```
+
+将 `Assets::new` 的 endpoint 设为提供[图标](./assets.md#打包与-webassembly)的地址，末尾不加斜杠。
+
+## 单线程与多线程构建
+
+**单线程**构建使用 stable Rust，可以部署到任意静态托管服务。关闭 `gpui-kit` 的默认 feature，只列出需要的 feature（不含 `web-threads`），并像上面那样用 `gpui_kit::platform::single_threaded_web()` 启动。此时后台任务与界面共用浏览器主线程，耗时计算应拆成小步执行。已发布的画廊同样以单线程运行。
+
+**多线程**构建在 Web Worker 中运行后台任务。默认开启的 `web-threads` feature 提供这项能力，需要 nightly Rust。标准库也要以共享内存方式重新构建：请复制 GPUI [`.cargo/config.toml`](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_web/examples/hello_web/.cargo/config.toml) 中的参数，并按它的 [`rust-toolchain.toml`](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_web/examples/hello_web/rust-toolchain.toml) 添加 `rust-src` 组件。应用用 `gpui_kit::application()` 启动。
+
+### 部署多线程构建
+
+Worker 之间通过 `SharedArrayBuffer` 共享 WebAssembly 内存，浏览器只在安全上下文且启用跨源隔离时允许使用它。请通过 HTTPS 提供页面（`localhost` 也属于安全上下文），并发送以下响应头：
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+如果 Worker 没有启动，先在浏览器控制台查看 `window.crossOriginIsolated`，它应为 `true`；否则先检查页面的响应头。没有共享内存或 `Atomics.waitAsync` 时，GPUI 会输出警告并以单线程继续运行。
 
 ## Web 入口的工作方式
 
@@ -57,7 +156,7 @@ make dev
 | 启动 | `src/lib.rs` 中的 `run(...)` | Rust 创建 Web 平台，提供资源并保留 `ApplicationHandle`；`run_embedded` 异步启动图形初始化。 |
 | 开窗 | `src/lib.rs` 中的启动闭包 | 图形初始化成功后才初始化 Kit、注册字体、应用主题并打开唯一的 GPUI 窗口；之后首个视图才能绘制。 |
 
-将桌面应用移到浏览器时，可保留目标平台支持的 GPUI 视图与状态代码，但还需提供 Web 入口、页面加载器和浏览器专用资源。Rust 目标编译成功并不等于页面加载器或图形初始化已通过测试。
+将桌面应用带到浏览器时，可按这个顺序进行：保留 GPUI 视图与状态代码，再添加 Web 入口、页面加载器，以及字体、图标等浏览器资源。
 
 ## 字体与中日韩文本
 
@@ -67,7 +166,7 @@ GPUI Web 平台启动时的字体数据库是**空的**。画廊使用 `include_
 
 对于符合条件、打包字体缺少的 emoji，以及横排汉字、假名和现代谚文字素，`CanvasFontFallback::EmojiAndCjk` 可让浏览器用本机字体测量并绘制。GPUI 已加载的字体仍优先。回退按单个字素工作，因此字形覆盖、字距和排版特性取决于浏览器，不能代替完整的中日韩字体。默认策略仅覆盖 emoji，`Disabled` 则只使用已加载字体。策略在构造 `WebPlatform` 时确定，之后不能更改。
 
-GPUI 也支持**启动后加载字体**。在本仓库固定的 GPUI 版本（`gpui-pre` {{gpui_pre_version}}）中，`TextSystem::add_fonts` 可以通过 `Cow::Owned` 接收下载的字体字节，并使字体解析及行布局缓存失效。异步请求得到并检查过有效的原始字体文件后，在应用上下文注册并刷新窗口：
+GPUI 也支持**启动后加载字体**。`TextSystem::add_fonts` 可以通过 `Cow::Owned` 接收下载的字体字节，并使字体解析及行布局缓存失效。异步请求得到并检查过有效的原始字体文件后，在应用上下文注册并刷新窗口：
 
 ```rust
 use std::borrow::Cow;
@@ -77,7 +176,7 @@ cx.text_system().add_fonts(vec![Cow::Owned(font_bytes)])?;
 cx.refresh_windows();
 ```
 
-使用 GPUI Web `examples/hello_web/dynamic_fonts.rs` 所示的原始 TTF 等受支持字体文件，不要把字体服务的 CSS 响应直接传给文本系统；CSS 可能引用 WOFF2 子集。该示例通过 `cx.on_missing_glyphs(...) -> Subscription` 在缺字时请求字体，保留订阅与下载 task，检查 HTTP 状态是否成功、响应体是否非空，再调用 `add_fonts` 与 `refresh_windows`。字体是否能解析由 `add_fonts` 检查；仅有 HTTP 200 不能证明响应是可用字体。缺字报告会去重，队列有长度限制；报告丢弃后不会自动安排重试。当前画廊**没有**按需下载字体，而是打包子集并使用 Canvas 回退。GPUI Web 先应用 Canvas 回退，再报告缺字；成功由 Canvas 绘制的中日韩文字**不会**触发 `on_missing_glyphs`。如果需要准确的中日韩排版，应根据内容或语言选择决定要下载哪种字体，提供加载和失败状态，并在安装后检查布局。跨域字体下载还必须符合对方服务器的 CORS 策略。
+使用 GPUI [`dynamic_fonts.rs`](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_web/examples/hello_web/dynamic_fonts.rs) 示例所示的原始 TTF 等受支持字体文件，不要把字体服务的 CSS 响应直接传给文本系统；CSS 可能引用 WOFF2 子集。该示例通过 `cx.on_missing_glyphs(...) -> Subscription` 在缺字时请求字体，保留订阅与下载 task，检查 HTTP 状态是否成功、响应体是否非空，再调用 `add_fonts` 与 `refresh_windows`。字体是否能解析由 `add_fonts` 检查；仅有 HTTP 200 不能证明响应是可用字体。缺字报告会去重，队列有长度限制；报告丢弃后不会自动安排重试。当前画廊**没有**按需下载字体，而是打包子集并使用 Canvas 回退。GPUI Web 先应用 Canvas 回退，再报告缺字；成功由 Canvas 绘制的中日韩文字**不会**触发 `on_missing_glyphs`。如果需要准确的中日韩排版，应根据内容或语言选择决定要下载哪种字体，提供加载和失败状态，并在安装后检查布局。跨域字体下载还必须符合对方服务器的 CORS 策略。
 
 ## 语法高亮
 
@@ -115,11 +214,11 @@ cargo build --target wasm32-unknown-unknown --release
 ```sh
 cd crates/base/examples/wasm
 rustup target add wasm32-unknown-unknown --toolchain nightly
-cargo install wasm-bindgen-cli --version 0.2.121
+cargo install wasm-bindgen-cli --version 0.2.127
 make dev
 ```
 
-保持服务器运行，打开 **http://localhost:3001/examples/base/**。它使用 `gpui_platform::single_threaded_web()`，通过 `wasm-bindgen` 生成绑定，并由 Vite 提供示例。导出的 `run(component)` 选择展示视图；JavaScript 加载器从 URL 读取 `?component=...`。CLI 版本同样以工作区 `Cargo.lock` 为准。详见[构建脚本](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/wasm/scripts/build.sh)和[加载器](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/wasm/www/src/main.js)。要从有主题的 GPUI Kit 组件入手，请使用画廊；此示例主要用于了解 Base 原语。
+保持服务器运行，打开 <http://localhost:3001/examples/base/>。它使用 `gpui_platform::single_threaded_web()`，通过 `wasm-bindgen` 生成绑定，并由 Vite 提供示例。导出的 `run(component)` 选择展示视图；JavaScript 加载器从 URL 读取 `?component=...`。CLI 版本同样以工作区 `Cargo.lock` 为准。详见[构建脚本](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/wasm/scripts/build.sh)和[加载器](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/wasm/www/src/main.js)。要从有主题的 GPUI Kit 组件入手，请使用画廊；此示例主要用于了解 Base 原语。
 
 ## 加载失败或画布空白时如何排查
 
@@ -141,16 +240,19 @@ make dev
 
 发布画廊副本前，应从目标 `/gallery/` 路径提供 `www/dist/`，对部署后的页面重新执行上面的三步浏览器验收。确认生成的 `.wasm` 和 JS 地址指向部署主机，而图标、主题、字体请求指向预期主机。示例将资源端点固定为已发布的 GPUI Kit 网站，因此本地画廊运行成功**不能**证明另外托管的副本会提供自己的图标。分别记录首次加载与缓存后的加载结果，浏览器缓存会改变测量值。仓库的[发布流程](https://github.com/longbridge/gpui-kit/blob/main/.github/workflows/release-website.yml)构建两套 WASM 示例并将其 `dist/` 文件复制到网站对应路径，但仍需在最终主机上做浏览器验证。
 
-例如，**如果**把类似长桥 Pro / Longbridge Pro 的完整应用及全部功能和字体覆盖一并编进单个 WASM 模块，首次下载和启动成本可能显著增加。这是需要测量的分发风险，并非该应用的实测包体，也不表示它目前在 Web 上发布。把字体或功能放到后续请求中可以降低首次传输量，但也会增加网络、缓存、CORS 和加载状态处理。画廊的字体子集与按需图标体现了这些取舍，不能直接作为完整应用的包体预算。
+要减少首次下载量，可以只启用应用用到的组件与 grammar feature、为打包的字体做子集，并按需加载其他字体。
 
-## 需要规划的 Web 能力
+## 平台差异
 
-| 方面 | 示例中的做法 | 在自己的应用中需要检查 |
-| --- | --- | --- |
-| 资源 | WASM 上的 `Assets::new(endpoint)` 通过拼接 endpoint 和 `/assets/icons/...` 按需下载 SVG。画廊的 endpoint 指向已发布站点，Vite 构建则把图标复制到 `/gallery/assets/`。 | 托管对应路径，并让 endpoint 与部署路径一致，且不要在末尾加斜杠。如果不修改 endpoint，本地画廊也会从已发布站点请求图标。文件缺失或请求失败会使图标无法显示。详见[图标与资源](./assets.md)。 |
-| 字体 | 画廊在首帧前嵌入 Inter、JetBrains Mono、Noto Sans SC 子集和 IBM Plex Sans，应用主题时重新设置字体。 | 打包初始字体；对于更大的文字集合，可考虑运行时下载字体，并验证回退与布局。详见[字体](./fonts.md)。 |
-| 键盘与输入法 | Web 平台通过一个很小的隐藏 HTML input 接收键盘与组合输入事件。画廊加载器在嵌入页面时管理焦点，并在纯触屏设备上禁用文字输入，避免 canvas 交互意外弹出键盘。 | 在目标浏览器和设备上检查焦点、Tab 顺序、组合输入和屏幕键盘。画廊的纯触屏策略只适合展示用途，不能当作通用文本输入方案。 |
-| [无障碍](./accessibility.md) | 组件可以在 GPUI 中声明 role 和 label，而此 Web 示例最终绘制在 canvas 中。 | 在浏览器中实际验证屏幕阅读器与键盘操作。不要推断原生无障碍桥接或 GPUI 属性在 Web 上有等价语义。对于目标浏览器无法暴露的内容或操作，提供可访问的 HTML 替代界面。 |
-| 原生服务 | 浏览器提供 fetch 及自身的输入、渲染 API；桌面设施的可用性和权限不同。 | 将文件对话框、剪贴板、通知等功能放在按目标平台区分的能力接口后面，并测试浏览器路径。详见[编码指南](./coding-guides.md#平台与能力边界)。 |
+视图、布局、样式、主题和组件与桌面端共用。浏览器在以下方面有所不同：
 
-发布流程会[构建两套 WASM 示例](https://github.com/longbridge/gpui-kit/blob/main/.github/workflows/release-website.yml)，因此这些入口也是持续维护的构建参考。WASM 构建成功只说明能够编译；交互、字形覆盖和无障碍仍需在浏览器里验证。
+| 方面 | 在浏览器中 |
+| --- | --- |
+| 窗口 | 一个顶层窗口占满一个 canvas。Dialog 和 Sheet 通过 Kit 的 `Root` 在窗口内渲染，菜单和 Popover 也显示在窗口内。打开第二个顶层窗口，或关闭后重新打开，会返回错误。 |
+| 资源 | `Assets::new(endpoint)` 按需从 `endpoint` + `/assets/icons/...` 下载图标 SVG。详见[图标与资源](./assets.md)。 |
+| 字体 | 没有预装字体。请打包初始字体，按需在运行时加载更多字体，并可让浏览器绘制缺少的 emoji 和中日韩文字。详见[字体](./fonts.md)。 |
+| 键盘与输入法 | 由隐藏的 `<textarea>` 接收键盘与组合输入事件。浏览器和系统快捷键可能优先于应用的按键绑定。 |
+| 网络 | `WebPlatform::fetch_http_client()` 提供基于浏览器 `fetch` 的 `HttpClient`。请像[字体](./fonts.md#浏览器-canvas-回退)中那样用 `Application::with_http_client` 安装，URL 图片需要它。跨域请求遵循 CORS。 |
+| 剪贴板 | 复制文本、粘贴事件和异步的 `read_from_clipboard_async` 通过浏览器工作，并遵循其权限规则。同步的 `read_from_clipboard` 返回 `None`。 |
+| 文件与系统服务 | GPUI 的文件对话框、原生菜单、凭据存储和退出应用不可用。请把它们放在按目标平台区分的代码后面，详见[编码指南](./coding-guides.md#平台与能力边界)。 |
+| [无障碍](./accessibility.md) | 界面绘制在 canvas 上，GPUI 中声明的 role 和 label 不会进入浏览器的无障碍树。必须供屏幕阅读器读取的内容，请提供 HTML 替代界面。 |
