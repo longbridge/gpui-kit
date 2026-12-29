@@ -621,6 +621,79 @@ mod tests {
         )
     }
 
+    /// What is around a popup is not in it: beside one popup in another, after
+    /// a popup with nothing in it, whose prepaint returns early, and after both.
+    #[gpui::test]
+    fn only_what_a_positioner_places_is_in_a_popup(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            AnyView, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement,
+            Styled as _, div,
+        };
+
+        struct Probe {
+            in_popup: Rc<Cell<Option<bool>>>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.in_popup.set(Some(in_popup(window)));
+                div().size(px(10.))
+            }
+        }
+
+        /// Six probes, drawn as cached views, which render in prepaint, or not.
+        struct Host {
+            probes: Vec<Entity<Probe>>,
+            cached: bool,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let probe = |ix: usize| {
+                    let probe = self.probes[ix].clone();
+                    if self.cached {
+                        AnyView::from(probe)
+                            .cached(StyleRefinement::default().size(px(10.)))
+                            .into_any_element()
+                    } else {
+                        probe.into_any_element()
+                    }
+                };
+                let popup = || Positioner::corner(Anchor::TopLeft, Point::default());
+                div()
+                    .child(probe(0))
+                    .child(
+                        popup()
+                            .child(probe(1))
+                            .child(popup().child(probe(2)))
+                            .child(popup())
+                            .child(probe(3)),
+                    )
+                    .child(probe(4))
+                    .child(popup())
+                    .child(probe(5))
+            }
+        }
+
+        for cached in [false, true] {
+            let seen: Vec<_> = (0..6).map(|_| Rc::new(Cell::new(None))).collect();
+            let (_, cx) = cx.add_window_view(|_, cx| Host {
+                probes: seen
+                    .iter()
+                    .map(|in_popup| {
+                        let in_popup = in_popup.clone();
+                        cx.new(|_| Probe { in_popup })
+                    })
+                    .collect(),
+                cached,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                seen.iter().map(|seen| seen.get()).collect::<Vec<_>>(),
+                [false, true, true, true, false, false].map(Some),
+                "cached: {cached}"
+            );
+        }
+    }
+
     #[test]
     fn prefers_the_requested_side_when_it_fits() {
         let position = side(
