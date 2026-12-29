@@ -128,6 +128,20 @@ pub(crate) fn reveal_mask(
     })
 }
 
+/// Default series colors start at `chart_2`, the color of a single series.
+/// Alternate light and dark steps when the theme uses shades of one color.
+pub(crate) fn series_color(ix: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let colors = [
+        theme.chart_2,
+        theme.chart_4,
+        theme.chart_1,
+        theme.chart_5,
+        theme.chart_3,
+    ];
+    colors[ix % colors.len()]
+}
+
 /// The size of the dot marking the hovered data point.
 pub(crate) const HOVER_DOT_SIZE: Pixels = px(8.);
 
