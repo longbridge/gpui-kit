@@ -4,6 +4,7 @@ Attachment:
     en: Remove
     ar: "إزالة"
     da: "Fjern"
+    de: "Entfernen"
     es: "Quitar"
     fr: "Retirer"
     ja: "削除"
@@ -18,6 +19,7 @@ Attachment:
     en: Retry
     ar: "إعادة المحاولة"
     da: "Prøv igen"
+    de: "Erneut versuchen"
     es: "Reintentar"
     fr: "Réessayer"
     ja: "再試行"
@@ -33,6 +35,7 @@ Calendar:
     en: Su
     ar: "ح"
     da: "Sø"
+    de: "So"
     es: "Do"
     fr: "Di"
     ja: "日"
@@ -48,6 +51,7 @@ Calendar:
     en: Mo
     ar: "ن"
     da: "Ma"
+    de: "Mo"
     es: "Lu"
     fr: "Lu"
     ja: "月"
@@ -63,6 +67,7 @@ Calendar:
     en: Tu
     ar: "ث"
     da: "Ti"
+    de: "Di"
     es: "Ma"
     fr: "Ma"
     ja: "火"
@@ -78,6 +83,7 @@ Calendar:
     en: We
     ar: "ر"
     da: "On"
+    de: "Mi"
     es: "Mi"
     fr: "Me"
     ja: "水"
@@ -93,6 +99,7 @@ Calendar:
     en: Th
     ar: "خ"
     da: "To"
+    de: "Do"
     es: "Ju"
     fr: "Je"
     ja: "木"
@@ -108,6 +115,7 @@ Calendar:
     en: Fr
     ar: "ج"
     da: "Fr"
+    de: "Fr"
     es: "Vi"
     fr: "Ve"
     ja: "金"
@@ -123,6 +131,7 @@ Calendar:
     en: Sa
     ar: "س"
     da: "Lø"
+    de: "Sa"
     es: "Sá"
     fr: "Sa"
     ja: "土"
@@ -138,6 +147,7 @@ Calendar:
     en: January
     ar: "يناير"
     da: "Januar"
+    de: "Januar"
     es: "Enero"
     fr: "Janvier"
     ja: "1月"
@@ -153,6 +163,7 @@ Calendar:
     en: February
     ar: "فبراير"
     da: "Februar"
+    de: "Februar"
     es: "Febrero"
     fr: "Février"
     ja: "2月"
@@ -168,6 +179,7 @@ Calendar:
     en: March
     ar: "مارس"
     da: "Marts"
+    de: "März"
     es: "Marzo"
     fr: "Mars"
     ja: "3月"
@@ -183,6 +195,7 @@ Calendar:
     en: April
     ar: "أبريل"
     da: "April"
+    de: "April"
     es: "Abril"
     fr: "Avril"
     ja: "4月"
@@ -198,6 +211,7 @@ Calendar:
     en: May
     ar: "مايو"
     da: "Maj"
+    de: "Mai"
     es: "Mayo"
     fr: "Mai"
     ja: "5月"
@@ -213,6 +227,7 @@ Calendar:
     en: June
     ar: "يونيو"
     da: "Juni"
+    de: "Juni"
     es: "Junio"
     fr: "Juin"
     ja: "6月"
@@ -228,6 +243,7 @@ Calendar:
     en: July
     ar: "يوليو"
     da: "Juli"
+    de: "Juli"
     es: "Julio"
     fr: "Juillet"
     ja: "7月"
@@ -243,6 +259,7 @@ Calendar:
     en: August
     ar: "أغسطس"
     da: "August"
+    de: "August"
     es: "Agosto"
     fr: "Août"
     ja: "8月"
@@ -258,6 +275,7 @@ Calendar:
     en: September
     ar: "سبتمبر"
     da: "September"
+    de: "September"
     es: "Septiembre"
     fr: "Septembre"
     ja: "9月"
@@ -273,6 +291,7 @@ Calendar:
     en: October
     ar: "أكتوبر"
     da: "Oktober"
+    de: "Oktober"
     es: "Octubre"
     fr: "Octobre"
     ja: "10月"
@@ -288,6 +307,7 @@ Calendar:
     en: November
     ar: "نوفمبر"
     da: "November"
+    de: "November"
     es: "Noviembre"
     fr: "Novembre"
     ja: "11月"
@@ -303,6 +323,7 @@ Calendar:
     en: December
     ar: "ديسمبر"
     da: "December"
+    de: "Dezember"
     es: "Diciembre"
     fr: "Décembre"
     ja: "12月"
@@ -316,6 +337,7 @@ Calendar:
     it: Dicembre
   year_first:
     en: "false"
+    de: "false"
     ja: "true"
     ko: "true"
     zh-CN: "true"
@@ -326,6 +348,7 @@ DatePicker:
     en: "Select date"
     ar: "حدد تاريخًا"
     da: "Vælg dato"
+    de: "Datum auswählen"
     es: "Seleccionar fecha"
     fr: "Sélectionner une date"
     ja: "日付を選択"
@@ -341,6 +364,7 @@ DatePicker:
     en: Time
     ar: "الوقت"
     da: "Tid"
+    de: "Uhrzeit"
     es: "Hora"
     fr: "Heure"
     ja: "時刻"
@@ -356,6 +380,7 @@ Select:
     en: "Please select"
     ar: "حدد خيارًا"
     da: "Vælg"
+    de: "Bitte auswählen"
     es: "Selecciona una opción"
     fr: "Sélectionner"
     ja: "選択してください"
@@ -372,6 +397,7 @@ ComboBox:
     en: "Please select"
     ar: "حدد خيارًا"
     da: "Vælg"
+    de: "Bitte auswählen"
     es: "Selecciona una opción"
     fr: "Sélectionner"
     ja: "選択してください"
@@ -387,6 +413,7 @@ ComboBox:
     en: "Search..."
     ar: "بحث..."
     da: "Søg …"
+    de: "Suchen …"
     es: "Buscar…"
     fr: "Rechercher…"
     ja: "検索..."
@@ -402,6 +429,7 @@ ComboBox:
     en: "No results"
     ar: "لا توجد نتائج"
     da: "Ingen resultater"
+    de: "Keine Ergebnisse"
     es: "Sin resultados"
     fr: "Aucun résultat"
     ja: "結果はありません"
@@ -418,6 +446,7 @@ DropdownButton:
     en: More options
     ar: "مزيد من الخيارات"
     da: "Flere valg"
+    de: "Weitere Optionen"
     es: "Más opciones"
     fr: "Plus d’options"
     ja: "その他のオプション"
@@ -433,6 +462,7 @@ Dock:
     en: Unnamed
     ar: "بلا اسم"
     da: "Uden navn"
+    de: "Ohne Namen"
     es: "Sin nombre"
     fr: "Sans nom"
     ja: "名前なし"
@@ -448,6 +478,7 @@ Dock:
     en: Close
     ar: "إغلاق"
     da: "Luk"
+    de: "Schließen"
     es: "Cerrar"
     fr: "Fermer"
     ja: "閉じる"
@@ -463,6 +494,7 @@ Dock:
     en: Zoom In
     ar: "تكبير اللوحة"
     da: "Zoom ind"
+    de: "Vergrößern"
     es: "Ampliar"
     fr: "Agrandir"
     ja: "最大化"
@@ -478,6 +510,7 @@ Dock:
     en: Zoom Out
     ar: "استعادة حجم اللوحة"
     da: "Zoom ud"
+    de: "Verkleinern"
     es: "Reducir"
     fr: "Réduire"
     ja: "最大化解除"
@@ -493,6 +526,7 @@ Dock:
     en: Collapse
     ar: "طي"
     da: "Fold sammen"
+    de: "Einklappen"
     es: "Contraer"
     fr: "Replier"
     ja: "折りたたむ"
@@ -508,6 +542,7 @@ Dock:
     en: Expand
     ar: "توسيع"
     da: "Fold ud"
+    de: "Ausklappen"
     es: "Expandir"
     fr: "Déplier"
     ja: "展開"
@@ -523,6 +558,7 @@ Dock:
     en: This panel isn’t available in this version.
     ar: "هذه اللوحة غير متاحة في هذا الإصدار."
     da: "Panelet findes ikke i denne version."
+    de: "Dieser Bereich ist in dieser Version nicht verfügbar."
     es: "Este panel no está disponible en esta versión."
     fr: "Ce panneau n’est pas disponible dans cette version."
     ja: "このパネルはこのバージョンでは利用できません。"
@@ -539,6 +575,7 @@ ColorPicker:
     en: Palette
     ar: "لوحة الألوان"
     da: "Palet"
+    de: "Palette"
     es: "Paleta"
     fr: "Palette"
     ja: "パレット"
@@ -554,6 +591,7 @@ ColorPicker:
     en: HSLA
     ar: "HSLA"
     da: "HSLA"
+    de: "HSLA"
     es: "HSLA"
     fr: "HSLA"
     ja: "HSLA"
@@ -569,6 +607,7 @@ ColorPicker:
     en: Hue
     ar: "درجة اللون"
     da: "Farvetone"
+    de: "Farbton"
     es: "Tono"
     fr: "Teinte"
     ja: "色相"
@@ -584,6 +623,7 @@ ColorPicker:
     en: Saturation
     ar: "التشبع"
     da: "Mætning"
+    de: "Sättigung"
     es: "Saturación"
     fr: "Saturation"
     ja: "彩度"
@@ -599,6 +639,7 @@ ColorPicker:
     en: Lightness
     ar: "الإضاءة"
     da: "Lyshed"
+    de: "Helligkeit"
     es: "Luminosidad"
     fr: "Luminosité"
     ja: "明度"
@@ -614,6 +655,7 @@ ColorPicker:
     en: Alpha
     ar: "العتامة"
     da: "Gennemsigtighed"
+    de: "Alpha"
     es: "Opacidad"
     fr: "Opacité"
     ja: "アルファ"
@@ -630,6 +672,7 @@ Dialog:
     en: OK
     ar: "موافق"
     da: "OK"
+    de: "OK"
     es: "Aceptar"
     fr: "OK"
     ja: "OK"
@@ -645,6 +688,7 @@ Dialog:
     en: Cancel
     ar: "إلغاء"
     da: "Annullér"
+    de: "Abbrechen"
     es: "Cancelar"
     fr: "Annuler"
     ja: "キャンセル"
@@ -661,6 +705,7 @@ Command:
     en: Type a command or search...
     ar: "اكتب أمرًا أو ابحث..."
     da: "Skriv en kommando, eller søg …"
+    de: "Befehl eingeben oder suchen …"
     es: "Escribe un comando o busca…"
     fr: "Saisissez une commande ou recherchez…"
     ja: "コマンドを入力、または検索..."
@@ -676,6 +721,7 @@ Command:
     en: No results found.
     ar: "لا توجد نتائج."
     da: "Ingen resultater."
+    de: "Keine Ergebnisse gefunden."
     es: "No se encontraron resultados."
     fr: "Aucun résultat trouvé."
     ja: "結果はありません。"
@@ -692,6 +738,7 @@ List:
     en: Search...
     ar: "بحث..."
     da: "Søg …"
+    de: "Suchen …"
     es: "Buscar…"
     fr: "Rechercher…"
     ja: "検索..."
@@ -707,6 +754,7 @@ Copy:
   en: Copy
   ar: "نسخ"
   da: "Kopiér"
+  de: "Kopieren"
   es: "Copiar"
   fr: "Copier"
   it: Copia
@@ -723,6 +771,7 @@ Input:
     en: Decrement
     ar: "إنقاص"
     da: "Mindre"
+    de: "Verringern"
     es: "Disminuir"
     fr: "Diminuer"
     ja: "減らす"
@@ -737,6 +786,7 @@ Input:
     en: Increment
     ar: "زيادة"
     da: "Mere"
+    de: "Erhöhen"
     es: "Aumentar"
     fr: "Augmenter"
     ja: "増やす"
@@ -751,6 +801,7 @@ Input:
     en: Replace
     ar: "استبدال"
     da: "Erstat"
+    de: "Ersetzen"
     es: "Reemplazar"
     fr: "Remplacer"
     ja: "置換"
@@ -765,6 +816,7 @@ Input:
     en: Replace All
     ar: "استبدال الكل"
     da: "Erstat alle"
+    de: "Alle ersetzen"
     es: "Reemplazar todo"
     fr: "Tout remplacer"
     ja: "すべて置換"
@@ -778,6 +830,7 @@ Input:
   Whole Word:
     en: Whole Word
     ar: "مطابقة الكلمة كاملة"
+    de: "Ganzes Wort"
     fr: "Mot entier"
     ko: "단어 단위로 일치"
     pt-BR: "Palavra inteira"
@@ -787,11 +840,13 @@ Input:
     zh-TW: 全字相符
   Regular Expression:
     en: Regular Expression
+    de: "Regulärer Ausdruck"
     zh-CN: 正则表达式
     zh-HK: 正則表達式
     zh-TW: 正規表示式
   Invalid:
     en: Invalid
+    de: "Ungültig"
     zh-CN: 无效
     zh-HK: 無效
     zh-TW: 無效
@@ -799,6 +854,7 @@ Input:
     en: Clear
     ar: "مسح"
     da: "Ryd"
+    de: "Löschen"
     es: "Borrar"
     fr: "Effacer"
     ja: "クリア"
@@ -813,6 +869,7 @@ Input:
     en: Cut
     ar: "قص"
     da: "Klip"
+    de: "Ausschneiden"
     es: "Cortar"
     fr: "Couper"
     ja: "切り取り"
@@ -827,6 +884,7 @@ Input:
     en: Copy
     ar: "نسخ"
     da: "Kopiér"
+    de: "Kopieren"
     es: "Copiar"
     fr: "Copier"
     ja: "コピー"
@@ -841,6 +899,7 @@ Input:
     en: Paste
     ar: "لصق"
     da: "Sæt ind"
+    de: "Einfügen"
     es: "Pegar"
     fr: "Coller"
     ja: "貼り付け"
@@ -855,6 +914,7 @@ Input:
     en: Select All
     ar: "تحديد الكل"
     da: "Markér alt"
+    de: "Alles auswählen"
     es: "Seleccionar todo"
     fr: "Tout sélectionner"
     ja: "すべて選択"
@@ -869,6 +929,7 @@ Input:
     en: No Guesses Found
     ar: "لا توجد اقتراحات"
     da: "Ingen forslag"
+    de: "Keine Vorschläge gefunden"
     es: "No hay sugerencias"
     fr: "Aucune suggestion"
     ja: "候補が見つかりません"
@@ -883,6 +944,7 @@ Input:
     en: Learn Spelling
     ar: "تعلُّم التهجئة"
     da: "Lær stavemåden"
+    de: "Schreibweise lernen"
     es: "Aprender ortografía"
     fr: "Mémoriser l’orthographe"
     ja: "スペルを学習"
@@ -897,6 +959,7 @@ Input:
     en: Go to Definition
     ar: "الانتقال إلى التعريف"
     da: "Gå til definition"
+    de: "Zur Definition"
     es: "Ir a la definición"
     fr: "Aller à la définition"
     ja: "定義へ移動"
@@ -911,6 +974,7 @@ Input:
     en: Show Code Actions
     ar: "إظهار إجراءات الكود"
     da: "Vis kodehandlinger"
+    de: "Codeaktionen anzeigen"
     es: "Mostrar acciones de código"
     fr: "Afficher les actions de code"
     ja: "コード アクションの表示"
@@ -925,6 +989,7 @@ Input:
     en: Show password
     ar: "إظهار كلمة المرور"
     da: "Vis adgangskode"
+    de: "Passwort anzeigen"
     es: "Mostrar contraseña"
     fr: "Afficher le mot de passe"
     ja: "パスワードを表示"
@@ -939,6 +1004,7 @@ Input:
     en: Hide password
     ar: "إخفاء كلمة المرور"
     da: "Skjul adgangskode"
+    de: "Passwort ausblenden"
     es: "Ocultar contraseña"
     fr: "Masquer le mot de passe"
     ja: "パスワードを非表示"
@@ -953,6 +1019,7 @@ Input:
     en: Fold
     ar: "طي"
     da: "Fold sammen"
+    de: "Einklappen"
     es: "Contraer"
     fr: "Replier"
     ja: "折りたたむ"
@@ -967,6 +1034,7 @@ Input:
     en: Unfold
     ar: "توسيع"
     da: "Fold ud"
+    de: "Ausklappen"
     es: "Expandir"
     fr: "Déplier"
     ja: "展開"
@@ -982,6 +1050,7 @@ Settings:
     en: Search...
     ar: "بحث..."
     da: "Søg …"
+    de: "Suchen …"
     es: "Buscar…"
     fr: "Rechercher…"
     ja: "検索..."
@@ -997,6 +1066,7 @@ Settings:
     en: No matching settings
     ar: "لا توجد إعدادات مطابقة"
     da: "Ingen indstillinger passer"
+    de: "Keine passenden Einstellungen"
     es: "Ningún ajuste coincide"
     fr: "Aucun paramètre correspondant"
     ja: "一致する設定がありません"
@@ -1012,6 +1082,7 @@ Settings:
     en: Try a different keyword.
     ar: "جرب كلمة أخرى."
     da: "Prøv et andet søgeord."
+    de: "Versuche es mit einem anderen Suchbegriff."
     es: "Prueba con otra palabra."
     fr: "Essayez un autre mot-clé."
     ja: "別のキーワードをお試しください。"
@@ -1027,6 +1098,7 @@ Settings:
     en: Reset All
     ar: "إعادة تعيين الكل"
     da: "Nulstil alle"
+    de: "Alle zurücksetzen"
     es: "Restablecer todo"
     fr: "Tout réinitialiser"
     ja: "すべてリセット"
@@ -1043,6 +1115,7 @@ Pagination:
     en: Previous
     ar: "السابق"
     da: "Forrige"
+    de: "Zurück"
     es: "Anterior"
     fr: "Précédent"
     ja: "前へ"
@@ -1057,6 +1130,7 @@ Pagination:
     en: Next
     ar: "التالي"
     da: "Næste"
+    de: "Weiter"
     es: "Siguiente"
     fr: "Suivant"
     ja: "次へ"
@@ -1070,6 +1144,7 @@ Pagination:
   more_pages:
     en: More pages
     ar: "مزيد من الصفحات"
+    de: "Weitere Seiten"
     es: "Más páginas"
     fr: "Plus de pages"
     ja: "その他のページ"
@@ -1085,6 +1160,7 @@ Rating:
     en: "Rate %{value} out of %{max}"
     ar: "تقييم %{value} من %{max}"
     da: "Giv %{value} ud af %{max}"
+    de: "Mit %{value} von %{max} bewerten"
     es: "Calificar %{value} de %{max}"
     fr: "Noter %{value} sur %{max}"
     ja: "%{max} 段階中 %{value} を評価"
@@ -1100,6 +1176,7 @@ Carousel:
     en: Carousel
     ar: "عرض الشرائح"
     da: "Karrusel"
+    de: "Karussell"
     es: "Carrusel"
     fr: "Carrousel"
     ja: "カルーセル"
@@ -1114,6 +1191,7 @@ Carousel:
     en: Previous slide
     ar: "الشريحة السابقة"
     da: "Forrige billede"
+    de: "Vorherige Folie"
     es: "Diapositiva anterior"
     fr: "Diapositive précédente"
     ja: "前のスライド"
@@ -1128,6 +1206,7 @@ Carousel:
     en: Next slide
     ar: "الشريحة التالية"
     da: "Næste billede"
+    de: "Nächste Folie"
     es: "Diapositiva siguiente"
     fr: "Diapositive suivante"
     ja: "次のスライド"
@@ -1142,6 +1221,7 @@ Carousel:
     en: Slide %{current} of %{total}
     ar: "الشريحة %{current} من %{total}"
     da: "Billede %{current} af %{total}"
+    de: "Folie %{current} von %{total}"
     es: "Diapositiva %{current} de %{total}"
     fr: "Diapositive %{current} sur %{total}"
     ja: "スライド %{current}/%{total}"
@@ -1156,6 +1236,7 @@ Carousel:
     en: Carousel pagination
     ar: "التنقل بين الشرائح"
     da: "Billeder i karrusellen"
+    de: "Folienauswahl"
     es: "Paginación del carrusel"
     fr: "Pagination du carrousel"
     ja: "カルーセルのページネーション"
@@ -1170,6 +1251,7 @@ Carousel:
     en: Go to slide %{current}
     ar: "الانتقال إلى الشريحة %{current}"
     da: "Gå til billede %{current}"
+    de: "Zu Folie %{current}"
     es: "Ir a la diapositiva %{current}"
     fr: "Aller à la diapositive %{current}"
     ja: "スライド %{current} へ移動"
@@ -1185,6 +1267,7 @@ Table:
     en: Sort by %{column}
     ar: "الفرز حسب %{column}"
     da: "Sortér efter %{column}"
+    de: "Nach %{column} sortieren"
     es: "Ordenar por %{column}"
     fr: "Trier par %{column}"
     ja: "%{column} で並べ替え"
@@ -1199,6 +1282,7 @@ Table:
     en: "Sort by %{column}, priority %{priority}"
     ar: "الفرز حسب %{column}، الأولوية %{priority}"
     da: "Sortér efter %{column}, prioritet %{priority}"
+    de: "Nach %{column} sortieren, Priorität %{priority}"
     es: "Ordenar por %{column}, prioridad %{priority}"
     fr: "Trier par %{column}, priorité %{priority}"
     ko: "%{column} 기준으로 정렬, 우선순위 %{priority}"
@@ -1212,6 +1296,7 @@ Chart:
     en: Open
     ar: "الافتتاح"
     da: "Åbning"
+    de: "Eröffnung"
     es: "Apertura"
     fr: "Ouverture"
     ja: "始値"
@@ -1226,6 +1311,7 @@ Chart:
     en: High
     ar: "الأعلى"
     da: "Højeste"
+    de: "Hoch"
     es: "Máximo"
     fr: "Plus haut"
     ja: "高値"
@@ -1240,6 +1326,7 @@ Chart:
     en: Low
     ar: "الأدنى"
     da: "Laveste"
+    de: "Tief"
     es: "Mínimo"
     fr: "Plus bas"
     ja: "安値"
@@ -1254,6 +1341,7 @@ Chart:
     en: Close
     ar: "الإغلاق"
     da: "Lukning"
+    de: "Schluss"
     es: "Cierre"
     fr: "Clôture"
     ja: "終値"
@@ -1269,6 +1357,7 @@ Questionnaire:
     en: Question %{current} of %{total}
     ar: "السؤال %{current} من %{total}"
     da: "Spørgsmål %{current} af %{total}"
+    de: "Frage %{current} von %{total}"
     es: "Pregunta %{current} de %{total}"
     fr: "Question %{current} sur %{total}"
     ja: "質問 %{current}/%{total}"
@@ -1283,6 +1372,7 @@ Questionnaire:
     en: Previous
     ar: "السابق"
     da: "Forrige"
+    de: "Zurück"
     es: "Anterior"
     fr: "Précédent"
     ja: "前へ"
@@ -1297,6 +1387,7 @@ Questionnaire:
     en: Next
     ar: "التالي"
     da: "Næste"
+    de: "Weiter"
     es: "Siguiente"
     fr: "Suivant"
     ja: "次へ"
@@ -1311,6 +1402,7 @@ Questionnaire:
     en: Skip
     ar: "تخطٍّ"
     da: "Spring over"
+    de: "Überspringen"
     es: "Omitir"
     fr: "Passer"
     ja: "スキップ"
@@ -1325,6 +1417,7 @@ Questionnaire:
     en: Submit
     ar: "إرسال"
     da: "Send"
+    de: "Absenden"
     es: "Enviar"
     fr: "Envoyer"
     ja: "送信"
@@ -1339,6 +1432,7 @@ Questionnaire:
     en: Choose an answer to continue.
     ar: "اختر إجابة للمتابعة."
     da: "Vælg et svar for at fortsætte."
+    de: "Wähle eine Antwort aus, um fortzufahren."
     es: "Elige una respuesta para continuar."
     fr: "Choisissez une réponse pour continuer."
     ja: "続行するには回答を選択してください。"
@@ -1353,6 +1447,7 @@ Questionnaire:
     en: Choose an answer or skip this question.
     ar: "اختر إجابة أو تخط هذا السؤال."
     da: "Vælg et svar, eller spring spørgsmålet over."
+    de: "Wähle eine Antwort aus oder überspringe diese Frage."
     es: "Elige una respuesta u omite esta pregunta."
     fr: "Choisissez une réponse ou passez cette question."
     ja: "回答を選択するか、この質問をスキップしてください。"
@@ -1368,6 +1463,7 @@ Speech:
     en: Dictate
     ar: "بدء الإملاء"
     da: "Indtal"
+    de: "Spracheingabe starten"
     es: "Dictar"
     fr: "Dicter"
     ja: "音声入力"
@@ -1382,6 +1478,7 @@ Speech:
     en: Stop dictation
     ar: "إيقاف الإملاء"
     da: "Stop indtaling"
+    de: "Spracheingabe beenden"
     es: "Detener dictado"
     fr: "Arrêter la dictée"
     ja: "音声入力を停止"
@@ -1396,6 +1493,7 @@ Speech:
     en: Dictation unavailable
     ar: "الإملاء غير متاح"
     da: "Indtaling er ikke tilgængelig"
+    de: "Spracheingabe nicht verfügbar"
     es: "Dictado no disponible"
     fr: "Dictée indisponible"
     ja: "音声入力は利用できません"
@@ -1411,6 +1509,7 @@ Diff:
     en: Binary file changed
     ar: "تم تغيير ملف ثنائي"
     da: "Binær fil ændret"
+    de: "Binärdatei geändert"
     es: "Archivo binario modificado"
     fr: "Fichier binaire modifié"
     ja: "バイナリ ファイルが変更されました"
@@ -1425,6 +1524,7 @@ Diff:
     en: No text changes in this patch
     ar: "لا توجد تغييرات نصية في هذا الفرق"
     da: "Ingen tekstændringer i denne patch"
+    de: "Keine Textänderungen"
     es: "Este parche no cambia texto"
     fr: "Aucune modification de texte dans ce patch"
     ja: "このパッチにはテキストの変更がありません"
@@ -1439,6 +1539,7 @@ Diff:
     en: No changes
     ar: "لا توجد تغييرات"
     da: "Ingen ændringer"
+    de: "Keine Änderungen"
     es: "Sin cambios"
     fr: "Aucune modification"
     ja: "変更なし"
@@ -1453,6 +1554,7 @@ Diff:
     en: Empty file
     ar: "ملف فارغ"
     da: "Tom fil"
+    de: "Leere Datei"
     es: "Archivo vacío"
     fr: "Fichier vide"
     ja: "空のファイル"
@@ -1467,6 +1569,7 @@ Diff:
     en: Added file
     ar: "ملف مضاف"
     da: "Fil tilføjet"
+    de: "Hinzugefügte Datei"
     es: "Archivo añadido"
     fr: "Fichier ajouté"
     ja: "追加されたファイル"
@@ -1481,6 +1584,7 @@ Diff:
     en: Deleted file
     ar: "ملف محذوف"
     da: "Fil slettet"
+    de: "Gelöschte Datei"
     es: "Archivo eliminado"
     fr: "Fichier supprimé"
     ja: "削除されたファイル"
@@ -1495,6 +1599,7 @@ Diff:
     en: Renamed
     ar: "معاد تسميته"
     da: "Omdøbt"
+    de: "Umbenannt"
     es: "Renombrado"
     fr: "Renommé"
     ja: "名前変更済み"
@@ -1509,6 +1614,7 @@ Diff:
     en: Copied
     ar: "منسوخ"
     da: "Kopieret"
+    de: "Kopiert"
     es: "Copiado"
     fr: "Copié"
     ja: "コピー済み"
@@ -1523,6 +1629,7 @@ Diff:
     en: "%{count} lines not in patch"
     ar: "أسطر خارج الفرق: %{count}"
     da: "%{count} linjer er ikke med i patchen"
+    de: "Ausgelassene Zeilen: %{count}"
     es: "%{count} líneas fuera del parche"
     fr: "%{count} lignes hors du patch"
     ja: "パッチに含まれない %{count} 行"
@@ -1537,6 +1644,7 @@ Diff:
     en: Show %{count} lines above
     ar: "إظهار الأسطر أعلاه (%{count})"
     da: "Vis %{count} linjer over"
+    de: "Zeilen darüber anzeigen (%{count})"
     es: "Mostrar %{count} líneas encima"
     fr: "Afficher %{count} lignes au-dessus"
     ja: "上の %{count} 行を表示"
@@ -1551,6 +1659,7 @@ Diff:
     en: Show %{count} lines below
     ar: "إظهار الأسطر أدناه (%{count})"
     da: "Vis %{count} linjer under"
+    de: "Zeilen darunter anzeigen (%{count})"
     es: "Mostrar %{count} líneas debajo"
     fr: "Afficher %{count} lignes en dessous"
     ja: "下の %{count} 行を表示"
@@ -1565,6 +1674,7 @@ Diff:
     en: Collapse %{name}
     ar: "طي %{name}"
     da: "Fold %{name} sammen"
+    de: "%{name} einklappen"
     es: "Contraer %{name}"
     fr: "Replier %{name}"
     ja: "%{name} を折りたたむ"
@@ -1579,6 +1689,7 @@ Diff:
     en: Expand %{name}
     ar: "توسيع %{name}"
     da: "Fold %{name} ud"
+    de: "%{name} ausklappen"
     es: "Expandir %{name}"
     fr: "Déplier %{name}"
     ja: "%{name} を展開"
@@ -1593,6 +1704,7 @@ Diff:
     en: Add annotation to line %{line}
     ar: "إضافة ملاحظة إلى السطر %{line}"
     da: "Tilføj kommentar til linje %{line}"
+    de: "Anmerkung zu Zeile %{line} hinzufügen"
     es: "Añadir una nota a la línea %{line}"
     fr: "Ajouter une annotation à la ligne %{line}"
     ja: "%{line} 行目に注釈を追加"
@@ -1607,6 +1719,7 @@ Diff:
     en: Conflicts
     ar: "تعارضات"
     da: "Konflikter"
+    de: "Konflikte"
     es: "Conflictos"
     fr: "Conflits"
     ja: "競合"
@@ -1621,6 +1734,7 @@ Diff:
     en: Current change
     ar: "التغيير الحالي"
     da: "Nuværende ændring"
+    de: "Aktuelle Änderung"
     es: "Cambio actual"
     fr: "Modification actuelle"
     ja: "現在の変更"
@@ -1635,6 +1749,7 @@ Diff:
     en: Incoming change
     ar: "التغيير الوارد"
     da: "Indkommende ændring"
+    de: "Eingehende Änderung"
     es: "Cambio entrante"
     fr: "Modification entrante"
     ja: "入力側の変更"
@@ -1649,6 +1764,7 @@ Diff:
     en: Common ancestor
     ar: "السلف المشترك"
     da: "Fælles udgangspunkt"
+    de: "Gemeinsamer Vorgänger"
     es: "Antecesor común"
     fr: "Ancêtre commun"
     ja: "共通の祖先"
@@ -1663,6 +1779,7 @@ Diff:
     en: Accept Current
     ar: "قبول الحالي"
     da: "Behold nuværende"
+    de: "Aktuelle Änderung übernehmen"
     es: "Aceptar el actual"
     fr: "Accepter l’actuelle"
     ja: "現在の変更を取り込む"
@@ -1677,6 +1794,7 @@ Diff:
     en: Accept Incoming
     ar: "قبول الوارد"
     da: "Brug indkommende"
+    de: "Eingehende Änderung übernehmen"
     es: "Aceptar el entrante"
     fr: "Accepter l’entrante"
     ja: "入力側の変更を取り込む"
@@ -1691,6 +1809,7 @@ Diff:
     en: Accept Both
     ar: "قبول كليهما"
     da: "Behold begge"
+    de: "Beide Änderungen übernehmen"
     es: "Aceptar ambos"
     fr: "Accepter les deux"
     ja: "両方の変更を取り込む"
@@ -1705,6 +1824,7 @@ Diff:
     en: Accepted current change
     ar: "تم قبول التغيير الحالي"
     da: "Nuværende ændring beholdt"
+    de: "Aktuelle Änderung übernommen"
     es: "Cambio actual aceptado"
     fr: "Modification actuelle acceptée"
     ja: "現在の変更を取り込みました"
@@ -1719,6 +1839,7 @@ Diff:
     en: Accepted incoming change
     ar: "تم قبول التغيير الوارد"
     da: "Indkommende ændring brugt"
+    de: "Eingehende Änderung übernommen"
     es: "Cambio entrante aceptado"
     fr: "Modification entrante acceptée"
     ja: "入力側の変更を取り込みました"
@@ -1733,6 +1854,7 @@ Diff:
     en: Accepted both changes
     ar: "تم قبول التغييرين"
     da: "Begge ændringer beholdt"
+    de: "Beide Änderungen übernommen"
     es: "Ambos cambios aceptados"
     fr: "Les deux modifications acceptées"
     ja: "両方の変更を取り込みました"
@@ -1747,6 +1869,7 @@ Diff:
     en: Undo
     ar: "تراجع"
     da: "Fortryd"
+    de: "Rückgängig"
     es: "Deshacer"
     fr: "Annuler"
     ja: "元に戻す"
@@ -1761,6 +1884,7 @@ Diff:
     en: Original
     ar: "الأصلي"
     da: "Original"
+    de: "Original"
     es: "Original"
     fr: "Original"
     ja: "オリジナル"
@@ -1775,6 +1899,7 @@ Diff:
     en: Modified
     ar: "المعدل"
     da: "Ændret"
+    de: "Geändert"
     es: "Modificado"
     fr: "Modifié"
     ja: "変更済み"
@@ -1789,6 +1914,7 @@ Diff:
     en: Expand %{count} unchanged lines
     ar: "توسيع الأسطر غير المتغيرة (%{count})"
     da: "Vis %{count} uændrede linjer"
+    de: "Unveränderte Zeilen anzeigen (%{count})"
     es: "Expandir %{count} líneas sin cambios"
     fr: "Déplier %{count} lignes inchangées"
     ja: "変更されていない %{count} 行を展開"
@@ -1803,6 +1929,7 @@ Diff:
     en: "%{side} line %{line}"
     ar: "السطر %{line} (%{side})"
     da: "%{side} linje %{line}"
+    de: "%{side}, Zeile %{line}"
     es: "%{side}, línea %{line}"
     fr: "Ligne %{line} (%{side})"
     ja: "%{side} %{line} 行目"
@@ -1817,6 +1944,7 @@ Diff:
     en: "%{side} line %{line}, added"
     ar: "السطر %{line} (%{side})، مضاف"
     da: "%{side} linje %{line}, tilføjet"
+    de: "%{side}, Zeile %{line}, hinzugefügt"
     es: "%{side}, línea %{line}, añadida"
     fr: "Ligne %{line} (%{side}), ajoutée"
     ja: "%{side} %{line} 行目、追加"
@@ -1831,6 +1959,7 @@ Diff:
     en: "%{side} line %{line}, removed"
     ar: "السطر %{line} (%{side})، محذوف"
     da: "%{side} linje %{line}, fjernet"
+    de: "%{side}, Zeile %{line}, entfernt"
     es: "%{side}, línea %{line}, eliminada"
     fr: "Ligne %{line} (%{side}), supprimée"
     ja: "%{side} %{line} 行目、削除"
@@ -1845,6 +1974,7 @@ Diff:
     en: "%{count} unchanged lines"
     ar: "أسطر غير متغيرة: %{count}"
     da: "%{count} uændrede linjer"
+    de: "Unveränderte Zeilen: %{count}"
     es: "%{count} líneas sin cambios"
     fr: "%{count} lignes inchangées"
     ja: "変更されていない %{count} 行"
@@ -1859,6 +1989,7 @@ Diff:
     en: Select %{side} line %{line}
     ar: "تحديد السطر %{line} (%{side})"
     da: "Vælg %{side} linje %{line}"
+    de: "%{side}, Zeile %{line} auswählen"
     es: "Seleccionar %{side}, línea %{line}"
     fr: "Sélectionner la ligne %{line} (%{side})"
     ja: "%{side} %{line} 行目を選択"
@@ -1873,6 +2004,7 @@ Diff:
     en: No newline at end of file
     ar: "لا يوجد سطر جديد في نهاية الملف"
     da: "Intet linjeskift i slutningen af filen"
+    de: "Kein Zeilenumbruch am Dateiende"
     es: "Sin salto de línea al final del archivo"
     fr: "Aucun saut de ligne en fin de fichier"
     ja: "ファイル末尾に改行がありません"
@@ -1887,6 +2019,7 @@ Diff:
     en: Diff for %{name}
     ar: "الفروق في %{name}"
     da: "Ændringer i %{name}"
+    de: "Änderungen in %{name}"
     es: "Diferencias de %{name}"
     fr: "Différences pour %{name}"
     ja: "%{name} の差分"
@@ -1901,6 +2034,7 @@ Diff:
     en: Diff for %{count} files
     ar: "الفروق في الملفات (%{count})"
     da: "Ændringer i %{count} filer"
+    de: "Änderungen in %{count} Dateien"
     es: "Diferencias de %{count} archivos"
     fr: "Différences pour %{count} fichiers"
     ja: "%{count} 個のファイルの差分"
@@ -1916,6 +2050,7 @@ TitleBar:
     en: Minimize
     ar: "تصغير"
     da: "Minimer"
+    de: "Minimieren"
     es: "Minimizar"
     fr: "Réduire"
     ja: "最小化"
@@ -1930,6 +2065,7 @@ TitleBar:
     en: Maximize
     ar: "تكبير"
     da: "Maksimer"
+    de: "Maximieren"
     es: "Maximizar"
     fr: "Agrandir"
     ja: "最大化"
@@ -1944,6 +2080,7 @@ TitleBar:
     en: Restore
     ar: "استعادة"
     da: "Gendan"
+    de: "Wiederherstellen"
     es: "Restaurar"
     fr: "Restaurer"
     ja: "元に戻す"
@@ -1958,6 +2095,7 @@ TitleBar:
     en: Close
     ar: "إغلاق"
     da: "Luk"
+    de: "Schließen"
     es: "Cerrar"
     fr: "Fermer"
     ja: "閉じる"
@@ -1972,6 +2110,7 @@ Inspector:
   styles:
     en: Styles
     ar: "الأنماط"
+    de: "Stile"
     fr: "Styles"
     pt-BR: "Estilos"
     uk: "Стилі"
@@ -1981,6 +2120,7 @@ Inspector:
   accessibility:
     en: Accessibility
     ar: "إمكانية الوصول"
+    de: "Barrierefreiheit"
     fr: "Accessibilité"
     pt-BR: "Acessibilidade"
     uk: "Доступність"
@@ -1990,6 +2130,7 @@ Inspector:
   role:
     en: Role
     ar: "الدور"
+    de: "Rolle"
     fr: "Rôle"
     pt-BR: "Função"
     uk: "Роль"
@@ -1999,6 +2140,7 @@ Inspector:
   name:
     en: Name
     ar: "الاسم"
+    de: "Name"
     fr: "Nom"
     pt-BR: "Nome"
     uk: "Назва"
@@ -2008,6 +2150,7 @@ Inspector:
   unlabeled:
     en: No explicit label
     ar: "بلا تسمية صريحة"
+    de: "Keine explizite Beschriftung"
     fr: "Aucun libellé explicite"
     pt-BR: "Sem rótulo explícito"
     uk: "Без явної мітки"
@@ -2017,6 +2160,7 @@ Inspector:
   focusable:
     en: Focusable
     ar: "قابل للتركيز"
+    de: "Fokussierbar"
     fr: "Peut recevoir le focus"
     pt-BR: "Pode receber foco"
     uk: "Може отримати фокус"
@@ -2026,6 +2170,7 @@ Inspector:
   focused:
     en: Focused
     ar: "مركّز عليه"
+    de: "Fokussiert"
     fr: "A le focus"
     pt-BR: "Com foco"
     uk: "У фокусі"
@@ -2035,6 +2180,7 @@ Inspector:
   "yes":
     en: "Yes"
     ar: "نعم"
+    de: "Ja"
     fr: "Oui"
     pt-BR: "Sim"
     uk: "Так"
@@ -2044,6 +2190,7 @@ Inspector:
   "no":
     en: "No"
     ar: "لا"
+    de: "Nein"
     fr: "Non"
     pt-BR: "Não"
     uk: "Ні"
@@ -2053,6 +2200,7 @@ Inspector:
   inactive:
     en: Connect assistive technology to inspect the accessibility tree.
     ar: "وصّل تقنية مساعدة لفحص شجرة إمكانية الوصول."
+    de: "Aktiviere eine Bedienungshilfe, um den Barrierefreiheitsbaum zu untersuchen."
     fr: "Activez une technologie d’assistance pour inspecter l’arbre d’accessibilité."
     pt-BR: "Ative uma tecnologia assistiva para inspecionar a árvore de acessibilidade."
     uk: "Підключіть допоміжну технологію, щоб переглянути дерево доступності."
@@ -2062,6 +2210,7 @@ Inspector:
   unmatched:
     en: No accessibility node matches this element.
     ar: "لا توجد عقدة في شجرة إمكانية الوصول تطابق هذا العنصر."
+    de: "Kein Barrierefreiheitsknoten passt zu diesem Element."
     fr: "Aucun nœud de l’arbre d’accessibilité ne correspond à cet élément."
     pt-BR: "Nenhum nó da árvore de acessibilidade corresponde a este elemento."
     uk: "Цьому елементу не відповідає жоден вузол доступності."
@@ -2071,6 +2220,7 @@ Inspector:
   tree:
     en: Tree
     ar: "الشجرة"
+    de: "Baum"
     uk: "Дерево"
     zh-CN: 节点树
     zh-HK: 節點樹
@@ -2078,6 +2228,7 @@ Inspector:
   focus_order:
     en: Focus order
     ar: "ترتيب التركيز"
+    de: "Fokusreihenfolge"
     uk: "Порядок фокусування"
     zh-CN: 焦点顺序
     zh-HK: 焦點順序
@@ -2085,6 +2236,7 @@ Inspector:
   active_descendant:
     en: Active descendant
     ar: "سليل نشط"
+    de: "Aktives Unterelement"
     uk: "Активний нащадок"
     zh-CN: 活动后代
     zh-HK: 活動後代
@@ -2092,6 +2244,7 @@ Inspector:
   active:
     en: Active
     ar: "نشط"
+    de: "Aktiv"
     uk: "Активний"
     zh-CN: 活动
     zh-HK: 活動
@@ -2099,6 +2252,7 @@ Inspector:
   picked:
     en: Picked
     ar: "منتقى"
+    de: "Ausgewählt"
     uk: "Вибраний"
     zh-CN: 已选取
     zh-HK: 已選取
@@ -2106,6 +2260,7 @@ Inspector:
   empty_selection:
     en: Pick an element or select a node below.
     ar: "انتقِ عنصرًا أو حدد عقدة أدناه."
+    de: "Wähle ein Element oder unten einen Knoten aus."
     uk: "Виберіть елемент або вузол нижче."
     zh-CN: 请选取一个元素或在下方选择一个节点。
     zh-HK: 請選取一個元素或在下方選擇一個節點。
@@ -2113,6 +2268,7 @@ Inspector:
   no_nodes:
     en: No accessibility nodes in this window.
     ar: "لا توجد عُقد في شجرة إمكانية الوصول لهذه النافذة."
+    de: "Keine Barrierefreiheitsknoten in diesem Fenster."
     uk: "У цьому вікні немає вузлів доступності."
     zh-CN: 此窗口中没有无障碍节点。
     zh-HK: 此視窗中沒有無障礙節點。
@@ -2120,6 +2276,7 @@ Inspector:
   no_focusable_nodes:
     en: No focusable nodes in this window.
     ar: "لا توجد عُقد قابلة للتركيز في هذه النافذة."
+    de: "Keine fokussierbaren Knoten in diesem Fenster."
     uk: "У цьому вікні немає вузлів, які можуть отримати фокус."
     zh-CN: 此窗口中没有可获取焦点的节点。
     zh-HK: 此視窗中沒有可取得焦點的節點。
@@ -2127,6 +2284,7 @@ Inspector:
   nodes_summary:
     en: "%{count} nodes · %{focusable} focusable"
     ar: "العُقد: %{count} · القابلة للتركيز: %{focusable}"
+    de: "%{count} Knoten · %{focusable} fokussierbar"
     uk: "Вузлів: %{count} · можуть отримати фокус: %{focusable}"
     zh-CN: "%{count} 个节点 · %{focusable} 个可聚焦"
     zh-HK: "%{count} 個節點 · %{focusable} 個可聚焦"
@@ -2134,6 +2292,7 @@ Inspector:
   unlabeled_count:
     en: "%{count} unlabeled"
     ar: "بلا تسمية: %{count}"
+    de: "%{count} ohne Beschriftung"
     uk: "Без мітки: %{count}"
     zh-CN: "%{count} 个未标注"
     zh-HK: "%{count} 個未標註"
@@ -2141,6 +2300,7 @@ Inspector:
   value:
     en: Value
     ar: "القيمة"
+    de: "Wert"
     uk: "Значення"
     zh-CN: 值
     zh-HK: 值
@@ -2148,6 +2308,7 @@ Inspector:
   description:
     en: Description
     ar: "الوصف"
+    de: "Beschreibung"
     uk: "Опис"
     zh-CN: 描述
     zh-HK: 描述
@@ -2155,6 +2316,7 @@ Inspector:
   placeholder:
     en: Placeholder
     ar: "النص الإرشادي"
+    de: "Platzhalter"
     uk: "Заповнювач"
     zh-CN: 占位符
     zh-HK: 佔位符
@@ -2162,6 +2324,7 @@ Inspector:
   shortcut:
     en: Shortcut
     ar: "الاختصار"
+    de: "Kurzbefehl"
     uk: "Комбінація клавіш"
     zh-CN: 快捷键
     zh-HK: 快速鍵
@@ -2169,6 +2332,7 @@ Inspector:
   expanded:
     en: Expanded
     ar: "موسّع"
+    de: "Ausgeklappt"
     uk: "Розгорнуто"
     zh-CN: 已展开
     zh-HK: 已展開
@@ -2176,6 +2340,7 @@ Inspector:
   selected:
     en: Selected
     ar: "محدد"
+    de: "Ausgewählt"
     uk: "Вибрано"
     zh-CN: 已选中
     zh-HK: 已選取
@@ -2183,6 +2348,7 @@ Inspector:
   toggled:
     en: Toggled
     ar: "حالة التبديل"
+    de: "Umgeschaltet"
     uk: "Увімкнено"
     zh-CN: 切换状态
     zh-HK: 切換狀態
@@ -2190,6 +2356,7 @@ Inspector:
   actions:
     en: Actions
     ar: "الإجراءات"
+    de: "Aktionen"
     uk: "Дії"
     zh-CN: 操作
     zh-HK: 操作
@@ -2197,6 +2364,7 @@ Inspector:
   element_id:
     en: Element ID
     ar: "معرّف العنصر"
+    de: "Element-ID"
     uk: "ID елемента"
     zh-CN: 元素 ID
     zh-HK: 元素 ID
@@ -2205,6 +2373,7 @@ SignatureHelp:
   Previous:
     en: Previous signature
     ar: "التوقيع السابق"
+    de: "Vorherige Signatur"
     uk: "Попередня сигнатура"
     zh-CN: 上一个签名
     zh-HK: 上一個簽名
@@ -2212,6 +2381,7 @@ SignatureHelp:
   Next:
     en: Next signature
     ar: "التوقيع التالي"
+    de: "Nächste Signatur"
     uk: "Наступна сигнатура"
     zh-CN: 下一个签名
     zh-HK: 下一個簽名
@@ -2220,6 +2390,7 @@ Rename:
   New name:
     en: New name
     ar: "الاسم الجديد"
+    de: "Neuer Name"
     uk: "Нова назва"
     zh-CN: 新名称
     zh-HK: 新名稱
@@ -2227,6 +2398,7 @@ Rename:
   Refused:
     en: This can’t be renamed.
     ar: "لا يمكن إعادة تسمية هذا."
+    de: "Das kann nicht umbenannt werden."
     uk: "Це не можна перейменувати."
     zh-CN: 此处无法重命名。
     zh-HK: 此處無法重新命名。
@@ -2234,6 +2406,7 @@ Rename:
   Unchanged:
     en: Nothing was renamed here.
     ar: "لم تتم إعادة تسمية أي شيء هنا."
+    de: "Hier wurde nichts umbenannt."
     uk: "Тут нічого не перейменовано."
     zh-CN: 此处未重命名任何内容。
     zh-HK: 此處未重新命名任何內容。

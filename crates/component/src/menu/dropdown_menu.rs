@@ -132,6 +132,7 @@ where
                             builder(menu, window, cx)
                         });
                         menu.update(cx, |menu, cx| {
+                            menu.set_picker();
                             menu.set_trigger_focus(Some(trigger_focus.clone()), cx)
                         });
                         menu_state.update(cx, |state, _| {
@@ -278,6 +279,7 @@ impl Element for TriggerFocus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu::PopupMenuItem;
     use gpui::{
         KeyBinding, MouseButton, ParentElement as _, Render, TestAppContext, WeakEntity, actions,
         div, point, px,
@@ -422,5 +424,56 @@ mod tests {
             cx.debug_bounds("kbd:ctrl-c").is_some(),
             "the shortcut hint must be painted on the same frame as its item"
         );
+    }
+
+    /// A dropdown whose second item is checked, as the current value.
+    struct PickerRoot {
+        picked: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for PickerRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let picked = self.picked.clone();
+            div().size_full().child(
+                Button::new("trigger")
+                    .label("Size")
+                    .w(px(100.))
+                    .h(px(30.))
+                    .dropdown_menu(move |menu, _, _| {
+                        ["Small", "Medium", "Large"]
+                            .into_iter()
+                            .fold(menu, |menu, size| {
+                                let picked = picked.clone();
+                                menu.item(
+                                    PopupMenuItem::new(size)
+                                        .checked(size == "Medium")
+                                        .on_click(move |_, _, _| picked.borrow_mut().push(size)),
+                                )
+                            })
+                    }),
+            )
+        }
+    }
+
+    /// A dropdown is a picker: the arrow keys move from its current value.
+    #[gpui::test]
+    fn a_dropdown_opens_with_its_checked_item_highlighted(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| PickerRoot {
+            picked: picked.clone(),
+        });
+        for keys in ["enter", "down enter"] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_down(
+                point(px(10.), px(10.)),
+                MouseButton::Left,
+                Default::default(),
+            );
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(*picked.borrow(), ["Medium", "Large"]);
     }
 }

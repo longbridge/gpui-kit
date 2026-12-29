@@ -639,6 +639,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) accessibility: Option<InputAccessibility>,
     /// The multi-line text runs of the last frame, reused while their lines are unchanged.
     pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
+    pub(super) a11y_folds: Option<Box<super::a11y_text::A11yFolds>>,
     /// The text runs each render gave to an assistive client.
     #[cfg(test)]
     pub(super) a11y_given_runs:
@@ -1058,6 +1059,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.last_selected_range = None;
         }
         self.masked = masked;
+        if masked {
+            self.a11y_text_cache = None;
+        }
         cx.notify();
     }
 
@@ -1223,6 +1227,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             a11y_text_cache: None,
+            a11y_folds: None,
             #[cfg(test)]
             a11y_given_runs: Default::default(),
             scrollbar_renderer: None,
@@ -1394,8 +1399,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(gpui::accesskit::ActionData::Value(value)) = data else {
             return;
         };
-        // The action may have been queued before editability or text size changed.
-        if self.is_editable() && self.exposes_full_accessibility_text() {
+        // A fold may have closed or the field changed since the action was queued.
+        if self.allows_accessibility_set_value() {
             self.replace_all(value.to_string(), window, cx);
         }
     }
@@ -6545,25 +6550,6 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .accessibility
                 .as_ref()
                 .is_some_and(|accessibility| accessibility.role.is_some());
-        let expose_full_text = self.exposes_full_accessibility_text();
-        let exposed_text = self
-            .accessibility
-            .as_ref()
-            .is_some_and(|accessibility| {
-                has_node
-                    && expose_full_text
-                    && accessibility.value_exposed
-                    && !self.masked
-                    && (window.is_a11y_active() || cfg!(feature = "test-support"))
-            })
-            .then(|| self.text.to_string());
-        let text_runs = if has_node {
-            self.accessibility_text_runs(exposed_text.as_deref(), window)
-        } else {
-            // Nor one to hold the runs an earlier role left.
-            self.a11y_text_cache = None;
-            None
-        };
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6583,6 +6569,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
+        let (exposed_text, text_runs) = if has_node {
+            self.accessibility_text(window)
+        } else {
+            // Drop the runs and folded ranges an earlier role left.
+            self.a11y_text_cache = None;
+            self.a11y_folds = None;
+            (None, None)
+        };
         let has_label = self
             .accessibility
             .as_ref()
@@ -6646,7 +6640,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             });
                         }
                     })
-                    .when(self.is_editable() && expose_full_text, |this| {
+                    .when(has_node && self.allows_accessibility_set_value(), |this| {
                         this.on_a11y_action(gpui::AccessibleAction::SetValue, {
                             let entity = entity.clone();
                             move |data, window, cx| {
@@ -7017,6 +7011,55 @@ mod tests {
             });
         });
         assert_eq!(editor.read_with(cx, |editor, _| editor.value()), "(");
+    }
+
+    #[gpui::test]
+    fn accessibility_set_value_cannot_replace_folded_text(cx: &mut TestAppContext) {
+        use crate::input::{EditorState, FoldRange};
+
+        cx.update(crate::init);
+        let text = "start\nhidden\nend";
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut state = EditorState::new(window, cx)
+                .folding(true)
+                .default_value(text);
+            state.set_accessibility(InputAccessibility::new(Some(
+                gpui::Role::MultilineTextInput,
+            )));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+
+            let action = gpui::accesskit::ActionData::Value("updated\nend".into());
+            editor.update(cx, |state, cx| {
+                state.fold_all(cx);
+                // An action queued against the previous tree can arrive before the next draw.
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+            });
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("SetValue"), "{tree}");
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+                state.unfold_all(cx);
+            });
+
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), "updated\nend");
+            });
+        });
     }
 
     #[gpui::test]
@@ -9641,6 +9684,47 @@ mod tests {
         editor.read_with(cx, |state, _| {
             assert!(state.search_session().open);
             assert!(state.search_session().is_active());
+        });
+    }
+
+    #[gpui::test]
+    fn replace_in_one_line_moves_past_only_the_text_inserted(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                for (regex, query, replacement) in [(false, "a", "A\r\n"), (true, "(a)", "$1\t\n")]
+                {
+                    state.set_value("a a a", window, cx);
+                    state.set_search_regex(regex, cx);
+                    state.set_search_query(query, true, cx);
+                    for next in [1, 2, 0] {
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.search_session().matcher.current(), Some(next));
+                    }
+                    assert_eq!(
+                        state.text().to_string(),
+                        if regex { "a a a" } else { "A A A" }
+                    );
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn replace_moves_on_when_the_field_refuses_an_edit(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.validate(|text, _| !text.contains('x')));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a a a", window, cx);
+                state.set_search_query("a", false, cx);
+                for next in [1, 2, 0] {
+                    assert!(state.replace_current_search_match("x", window, cx));
+                    assert_eq!(state.text().to_string(), "a a a");
+                    assert_eq!(state.search_session().matcher.current(), Some(next));
+                }
+            });
         });
     }
 

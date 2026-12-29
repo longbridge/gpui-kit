@@ -3,7 +3,7 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::actions::{
     Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectFirst, SelectLast,
-    SelectUp,
+    SelectPageDown, SelectPageUp, SelectUp,
 };
 use crate::input::{InputState, SelectAll};
 use crate::list::cache::{ItemHeights, MeasuredEntrySize, RowEntry, RowsCache};
@@ -45,6 +45,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, context),
         KeyBinding::new("home", SelectFirst, context),
         KeyBinding::new("end", SelectLast, context),
+        KeyBinding::new("pageup", SelectPageUp, context),
+        KeyBinding::new("pagedown", SelectPageDown, context),
         KeyBinding::new("shift-up", ExtendSelectionUp, context),
         KeyBinding::new("shift-down", ExtendSelectionDown, context),
         KeyBinding::new(
@@ -1031,6 +1033,69 @@ where
         }
     }
 
+    pub(crate) fn on_action_select_page_up(
+        &mut self,
+        _: &SelectPageUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.page_enabled_item(false, window, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    pub(crate) fn on_action_select_page_down(
+        &mut self,
+        _: &SelectPageDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.page_enabled_item(true, window, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    fn page_enabled_item(&self, forward: bool, window: &Window, cx: &App) -> Option<IndexPath> {
+        let Some(selected) = self
+            .selected_index
+            .and_then(|ix| self.rows_cache.position_of(&ix))
+        else {
+            return self.end_enabled_item(false, cx);
+        };
+
+        let view_height = self.scroll_handle.base_handle().bounds().size.height;
+        let padding = |edge: Option<DefiniteLength>| {
+            edge.map_or(px(0.), |edge| {
+                edge.to_pixels(view_height.into(), window.rem_size())
+            })
+        };
+        let paddings = &self.options.paddings;
+        let page_height = view_height - padding(paddings.top) - padding(paddings.bottom);
+
+        let rows_count = match forward {
+            true => self.rows_cache.len() - selected - 1,
+            false => selected,
+        };
+        let mut height = px(0.);
+        let mut item = None;
+        for distance in 1..=rows_count {
+            let row = match forward {
+                true => selected + distance,
+                false => selected - distance,
+            };
+            height += self.rows_cache.entries_sizes[row].height;
+            if height > page_height && item.is_some() {
+                break;
+            }
+            if let Some(RowEntry::Entry(ix)) = self.rows_cache.get(row)
+                && !self.delegate.is_item_disabled(ix, cx)
+            {
+                item = Some(ix);
+            }
+        }
+        item
+    }
+
     /// The first item that is not disabled, or the last one when `last`, or
     /// `None` when every item is disabled.
     fn end_enabled_item(&self, last: bool, cx: &App) -> Option<IndexPath> {
@@ -1616,6 +1681,8 @@ where
                     .on_action(cx.listener(Self::on_action_select_prev))
                     .on_action(cx.listener(Self::on_action_select_first))
                     .on_action(cx.listener(Self::on_action_select_last))
+                    .on_action(cx.listener(Self::on_action_select_page_up))
+                    .on_action(cx.listener(Self::on_action_select_page_down))
                     // Registered only for a multiple selection, so these keys
                     // keep propagating from a single-selection list.
                     .when(multiple, |this| {
@@ -1830,6 +1897,38 @@ mod measurement_tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         wheel(cx, 2.);
         assert!(state.read_with(cx, |state, _| state.scroll_handle.offset().y) > end);
+    }
+
+    #[gpui::test]
+    fn a_wheel_scroll_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            crate::Theme::set_scrollbar_mode(crate::scroll::ScrollbarMode::Scrolling, cx)
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            BounceList(cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx)))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(cx, |view, _| view.0.clone());
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| state.scroll_handle.offset().y)
+        };
+        // A hidden scrollbar leaves a press on its track to the list.
+        let press_track = |cx: &mut gpui::VisualTestContext| {
+            let before = offset(cx);
+            cx.simulate_click(gpui::point(px(235.), px(190.)), gpui::Modifiers::default());
+            offset(cx) != before
+        };
+        assert!(!press_track(cx));
+
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(100.), px(100.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(offset(cx) < px(0.));
+        assert!(press_track(cx));
     }
 
     #[gpui::test]
@@ -2472,6 +2571,30 @@ mod variable_item_height_tests {
                 list.on_action_select_prev(&SelectUp, window, cx)
             });
             assert_in_view(&drawn, row, 200.);
+        }
+    }
+
+    #[gpui::test]
+    fn page_keys_move_by_the_items_that_fit(cx: &mut TestAppContext) {
+        let rows = Rows::new(vec![mixed(9), vec![], mixed(9)], true);
+        let (view, list, cx) = open(rows, 220., cx, |_, _, _| {});
+        view.update(cx, |view, cx| {
+            view.padding_y = 10.;
+            cx.notify();
+        });
+        settle(2, &list, cx);
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            let ix = list.read_with(cx, |list, _| list.selected_index());
+            ix.map(|ix| (ix.section, ix.row))
+        };
+
+        for ix in [(0, 0), (0, 4), (0, 8), (2, 3), (2, 7), (2, 8), (2, 8)] {
+            assert_eq!(press("pagedown"), Some(ix));
+        }
+        for ix in [(2, 3), (2, 0), (0, 6), (0, 2), (0, 0), (0, 0)] {
+            assert_eq!(press("pageup"), Some(ix));
         }
     }
 
@@ -3186,6 +3309,54 @@ mod multiple_selection_tests {
         assert_eq!(selected(cx, &list), vec![item(0, 1)]);
         cx.simulate_keystrokes("down end");
         assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+    }
+
+    #[gpui::test]
+    fn page_keys_select_an_enabled_item_a_page_away(cx: &mut TestAppContext) {
+        let mut disabled = vec![1, 18, 80];
+        disabled.extend(35..=52);
+        let delegate = SelectDelegate::new(&[2, 0, 78], false).disabled(&disabled);
+        let (list, _, cx) = open_list(cx, delegate, false);
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            let id = |ix: IndexPath| ix.row + if ix.section == 0 { 1 } else { 3 };
+            selected(cx, &list).into_iter().map(id).collect::<Vec<_>>()
+        };
+
+        for id in [2, 17, 33, 34, 53, 69, 79, 79] {
+            assert_eq!(press("pagedown"), [id]);
+        }
+        for id in [63, 53, 34, 19, 3, 2, 2] {
+            assert_eq!(press("pageup"), [id]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_key_selects_only_one_item(cx: &mut TestAppContext) {
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[40], false), true);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+        click(cx, item(0, 1), Modifiers::default(), 1);
+        click(cx, item(0, 3), secondary, 1);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(selected(cx, &list), vec![item(0, 19)]);
+    }
+
+    #[gpui::test]
+    fn page_keys_work_from_the_search_box(cx: &mut TestAppContext) {
+        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[40], false), false);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.set_searchable(true, cx);
+                list.focus(window, cx);
+            })
+        });
+
+        cx.simulate_keystrokes("home down pagedown");
+        assert_eq!(selected(cx, &list), vec![item(0, 15)]);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(selected(cx, &list), vec![item(0, 0)]);
     }
 
     #[gpui::test]

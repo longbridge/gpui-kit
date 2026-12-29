@@ -76,6 +76,19 @@ pub struct DailyDevice {
     pub watch: f64,
 }
 
+fn device_changes(days: &[DailyDevice], count: usize) -> Vec<DailyDevice> {
+    days.windows(2)
+        .take(count)
+        .map(|pair| DailyDevice {
+            date: pair[1].date.clone(),
+            desktop: pair[1].desktop - pair[0].desktop,
+            mobile: pair[1].mobile - pair[0].mobile,
+            tablet: pair[1].tablet - pair[0].tablet,
+            watch: pair[1].watch - pair[0].watch,
+        })
+        .collect()
+}
+
 #[derive(Clone, Deserialize)]
 struct TrafficSource {
     source: SharedString,
@@ -433,6 +446,8 @@ enum ChartCard {
     RadialBarGauge,
     Bar,
     BarMixed,
+    BarMultiple,
+    BarMultipleStacked,
     BarStacked,
     BarRounded,
     BarBottomAligned,
@@ -446,6 +461,7 @@ enum ChartCard {
     BarGradientRight,
     BarGradientPerBar,
     BarGradientDiagonal,
+    LineMultiple,
     Line,
     LineLinear,
     LineStepAfter,
@@ -518,6 +534,7 @@ fn rounded_tip() -> Corners<Pixels> {
 
 impl ChartCard {
     fn render(self, data: &ChartData, cx: &App) -> AnyElement {
+        let light = cx.theme().chart_1;
         let accent = cx.theme().chart_2;
         let mid = cx.theme().chart_3;
         let deep = cx.theme().chart_4;
@@ -932,6 +949,62 @@ impl ChartCard {
                 }
                 card
             }
+            Self::BarMultiple => {
+                let days = device_changes(&data.daily_devices, 6);
+                Card::new("Change in Visits", "April 2–7")
+                    .legend(accent, "Desktop")
+                    .legend(deep, "Mobile")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
+                            .fill(move |_, _, _, _| accent)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
+                            .fill(move |_, _, _, _| deep)
+                            .name("Mobile")
+                            .alignment(BarAlignment::Left)
+                            .corner_radii(px(4.))
+                            .id("bar-chart-multiple"),
+                    )
+                    .headline("Daily change by device")
+                    .note("Each pair compares visits with the day before")
+            }
+            Self::BarMultipleStacked => {
+                let days = device_changes(&data.daily_devices, 8);
+                Card::new("Change in Visitors", "April 2–9")
+                    .legend(deep, "Desktop")
+                    .legend(mid, "Mobile")
+                    .legend(accent, "Tablet")
+                    .legend(light, "Watch")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
+                            .fill(move |_, _, _, _| deep)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
+                            .fill(move |_, _, _, _| mid)
+                            .name("Mobile")
+                            .value(|d| d.tablet)
+                            .label(|d| format!("{:+.0}", d.tablet))
+                            .fill(move |_, _, _, _| accent)
+                            .name("Tablet")
+                            .value(|d| d.watch)
+                            .label(|d| format!("{:+.0}", d.watch))
+                            .fill(move |_, _, _, _| light)
+                            .name("Watch")
+                            .stacked(true)
+                            .corner_radii(px(4.))
+                            .id("bar-chart-stacked"),
+                    )
+                    .headline("Daily change across four devices")
+                    .note("Labels appear where the segment has room")
+            }
             Self::BarStacked => {
                 let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
                 let total: f64 = days
@@ -1180,6 +1253,34 @@ impl ChartCard {
                         "this month",
                     )
                     .note("One diagonal gradient across all bars")
+            }
+            Self::LineMultiple => {
+                let light = cx.theme().chart_1;
+                let days: Vec<_> = data.daily_devices.iter().take(30).cloned().collect();
+                Card::new("Visitors by Device", "April 2025")
+                    .legend(deep, "Desktop")
+                    .legend(accent, "Mobile")
+                    .legend(light, "Tablet")
+                    .trend(
+                        windowed_change(days.iter().map(|d| d.desktop + d.mobile + d.tablet), 7),
+                        "this week",
+                    )
+                    .chart(
+                        LineChart::new(days)
+                            .x(|d| d.date.clone())
+                            .y(|d| d.desktop)
+                            .stroke(deep)
+                            .name("Desktop")
+                            .y(|d| d.mobile)
+                            .stroke(accent)
+                            .name("Mobile")
+                            .y(|d| d.tablet)
+                            .stroke(light)
+                            .name("Tablet")
+                            .tick_margin(4)
+                            .id("line-chart-multiple"),
+                    )
+                    .note("One line per series, sharing the axes and the tooltip")
             }
             Self::Line => Card::new("Monthly Recurring Revenue", "2025")
                 .chart(
@@ -1782,6 +1883,8 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ChartSection::after_rule([
             Bar,
             BarMixed,
+            BarMultiple,
+            BarMultipleStacked,
             BarStacked,
             BarRounded,
             BarBottomAligned,
@@ -1796,7 +1899,8 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
             BarGradientPerBar,
             BarGradientDiagonal,
         ]),
-        ChartSection::after_rule([Line, LineLinear, LineStepAfter, LineDots]),
+        ChartSection::after_rule([LineMultiple]),
+        ChartSection::new([Line, LineLinear, LineStepAfter, LineDots]),
         ChartSection::after_rule([Area, AreaLinear, AreaGradient, AreaInProgress]),
         ChartSection::after_rule([Scatter, ScatterMultiple]),
         ChartSection::after_rule([

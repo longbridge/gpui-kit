@@ -355,6 +355,7 @@ let state = cx.new(|cx| ListState::new(delegate, window, cx).multiple(true));
 | ⌘-Shift-click | Adds the range to the selection |
 | ⌘A / Ctrl+A | Selects every item, including items added later |
 | `Home` / `End` | Selects only the first or last item, across sections |
+| `PageUp` / `PageDown` | Selects only the item a page away, across sections |
 | `Escape` | Clears the selection |
 
 A disabled item is never selected. Clicks on it do nothing, the arrow keys,

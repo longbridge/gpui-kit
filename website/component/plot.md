@@ -202,7 +202,7 @@ PlotAxis::new()
 
 ### Custom Bar Chart Implementation
 
-Here's how to implement a custom stacked bar chart using low-level plot primitives:
+`BarChart` draws stacked bars itself, with `stacked(true)`. Here's how to build the same from the low-level plot primitives:
 
 ```rust
 struct StackedBarChart {

@@ -52,6 +52,7 @@ collapsed: false
 - [DatePicker](date-picker) - Date selection with calendar
 - [TimeField](time-field) - Segmented time-of-day input
 - [OtpInput](otp-input) - One-time password input
+- [ShortcutInput](shortcut-input) - Record a keyboard shortcut
 - [Speech](speech) - Dictation through the system recognizer or your own
 - [ColorPicker](color-picker) - Color selection interface
 - [Form](form) - Form container and layout

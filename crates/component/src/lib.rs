@@ -96,6 +96,7 @@ pub mod separator;
 pub mod setting;
 pub mod sheet;
 pub mod shimmer;
+pub mod shortcut_input;
 pub mod sidebar;
 pub mod skeleton;
 pub mod slider;
