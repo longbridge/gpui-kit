@@ -58,6 +58,7 @@ where
     y_domain: Option<(Y, Y)>,
     point_count: Option<usize>,
     axes: PointAxes,
+    frame_y: Option<(f32, ScaleLinear<Y>, ValueExtent)>,
     id: ElementId,
     accessibility_label: Option<SharedString>,
     interactive: bool,
@@ -87,6 +88,7 @@ where
             y_domain: None,
             point_count: None,
             axes: PointAxes::default(),
+            frame_y: None,
             id: caller_id(),
             accessibility_label: None,
             interactive: true,
@@ -381,27 +383,38 @@ where
         self
     }
 
-    /// Build the x (point) and y (linear) scales for the given bounds.
-    ///
-    /// Shared by `paint` and `tooltip_state` so the two stay in sync. Returns `None` when the
-    /// x/y accessors have not been set.
-    fn scales(
-        &self,
-        bounds: Bounds<Pixels>,
-    ) -> Option<(ScalePoint<X>, ScaleLinear<Y>, ValueExtent)> {
-        let x_fn = self.x.as_ref()?;
+    fn value_scale(&self, height: f32) -> Option<(ScaleLinear<Y>, ValueExtent)> {
+        self.x.as_ref()?;
         let y_fns: Vec<_> = self.series.iter().filter_map(|s| s.y.as_ref()).collect();
         if y_fns.is_empty() {
             return None;
         }
+        Some(point_value_scale(
+            self.data
+                .iter()
+                .flat_map(|v| y_fns.iter().map(|y_fn| y_fn(v))),
+            self.y_domain,
+            height,
+            self.axes.y_padding,
+        ))
+    }
 
+    fn scales(
+        &self,
+        bounds: Bounds<Pixels>,
+    ) -> Option<(ScalePoint<()>, ScaleLinear<Y>, ValueExtent)> {
         let width = bounds.size.width.as_f32();
         let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
         let height = bounds.size.height.as_f32() - axis_gap;
-
+        let (y, extent) = match &self.frame_y {
+            Some((h, y, extent)) if *h == height => (y.clone(), *extent),
+            _ => self.value_scale(height)?,
+        };
         let len = self.data.len();
+        // Only the label and tooltip need X. A zero-sized domain preserves
+        // the sample count and spacing without collecting the labels.
         let x = ScalePoint::new(
-            self.data.iter().map(|v| x_fn(v)),
+            std::iter::repeat_n((), len),
             point_range(
                 self.axes.plot_left(),
                 width - self.axes.plot_left(),
@@ -409,15 +422,6 @@ where
                 axis_point_count(self.point_count, len),
             ),
         );
-        let (y, extent) = point_value_scale(
-            self.data
-                .iter()
-                .flat_map(|v| y_fns.iter().map(|y_fn| y_fn(v))),
-            self.y_domain,
-            height,
-            self.axes.y_padding,
-        );
-
         Some((x, y, extent))
     }
 
@@ -455,11 +459,15 @@ where
         window: &mut Window,
         _cx: &mut App,
     ) -> Vec<AnyElement> {
-        // The y labels' gutter is measured before the x scale is laid out past it.
-        if let Some((_, _, extent)) = self.scales(bounds) {
-            let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
-            let height = bounds.size.height.as_f32() - axis_gap;
-            self.axes.measure_y_labels(extent, height, window);
+        // Recompute on every prepaint, even if the bounds did not change.
+        // The x scale still needs the gutter measured below.
+        let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
+        let height = bounds.size.height.as_f32() - axis_gap;
+        self.frame_y = self
+            .value_scale(height)
+            .map(|(y, extent)| (height, y, extent));
+        if let Some((_, _, extent)) = &self.frame_y {
+            self.axes.measure_y_labels(*extent, height, window);
         }
         vec![]
     }
@@ -701,6 +709,67 @@ mod tests {
 
     fn bounds() -> Bounds<gpui::Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(px(100.), px(50.)))
+    }
+
+    #[gpui::test]
+    fn prepaint_refreshes_the_y_scale_even_at_the_same_height(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let reads = Rc::new(Cell::new(0));
+        let mut chart = LineChart::new([1., 2., f64::NAN])
+            .x(|_| "same")
+            .y({
+                let reads = reads.clone();
+                move |v| {
+                    reads.set(reads.get() + 1);
+                    *v
+                }
+            })
+            .x_axis(false)
+            .y_padding(0., 0.);
+
+        cx.add_empty_window().update(|window, cx| {
+            chart.prepaint(bounds(), window, cx);
+            assert_eq!(chart.scales(bounds()).unwrap().1.tick(&2.), Some(0.));
+            assert_eq!(reads.get(), 3);
+
+            chart.data[1] = 4.;
+            chart.prepaint(bounds(), window, cx);
+            assert_eq!(chart.scales(bounds()).unwrap().1.tick(&2.), Some(25.));
+            assert_eq!(reads.get(), 6);
+
+            let mut taller = bounds();
+            taller.size.height = px(100.);
+            assert_eq!(chart.scales(taller).unwrap().1.tick(&2.), Some(50.));
+        });
+    }
+
+    #[test]
+    fn positions_keep_duplicate_labels_separate_without_reading_them() {
+        let reads = Rc::new(Cell::new(0));
+        let chart = LineChart::new([1., 2., 3.])
+            .x({
+                let reads = reads.clone();
+                move |_| {
+                    reads.set(reads.get() + 1);
+                    "same"
+                }
+            })
+            .y(|v| *v)
+            .point_count(5)
+            .y_domain(0., 4.)
+            .x_axis(false)
+            .y_padding(0., 0.);
+        let (x, y, _) = chart.scales(bounds()).unwrap();
+        assert_eq!(x.tick_at(2), Some(50.));
+        assert_eq!(x.nearest_index(25.), 1);
+        assert_eq!(x.tick_at(3), None);
+        assert_eq!(y.tick(&2.), Some(25.));
+        assert_eq!(reads.get(), 0);
+
+        let single = LineChart::new([1.]).x(|_| "one").y(|v| *v);
+        let (x, _, _) = single.scales(bounds()).unwrap();
+        assert_eq!(x.tick_at(0), Some(50.));
+        assert_eq!(x.nearest_index(99.), 0);
     }
 
     #[test]

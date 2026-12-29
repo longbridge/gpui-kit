@@ -662,7 +662,7 @@ pub(crate) fn pinned_plot_mask(bounds: Bounds<Pixels>, height: f32) -> ContentMa
 pub(crate) fn build_point_x_labels<T, X>(
     data: &[T],
     x_fn: &dyn Fn(&T) -> X,
-    x_scale: &ScalePoint<X>,
+    x_scale: &ScalePoint<impl PartialEq>,
     point_count: usize,
     labeled: &[bool],
     color: Hsla,
