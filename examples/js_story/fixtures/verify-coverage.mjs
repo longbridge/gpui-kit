@@ -100,6 +100,11 @@ const NOT_MIRRORED = new Map([
       "scrolling route here already shows it, and the story adds no " +
       "constructor of its own.",
   ],
+  [
+    "shortcut_input",
+    "ShortcutInput records a keystroke for a Rust keymap and is not " +
+      "registered with gpui-shell, so a script has no constructor to show.",
+  ],
 ]);
 const inventoryNameFor = (rustStory) => {
   const name = rustStory.replace(/Story$/, "");
