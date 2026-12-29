@@ -8294,9 +8294,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5552f951bcbb65b91b5ce8f417bd7b59cdd054d9c1d7fda33016eadcb90de8ae"
+checksum = "44097287ef47b5a78db5d809d3ad9da2437d9662fd71fde4eca8244adb4f47c3"
 dependencies = [
  "quickjs-jit-core",
  "quickjs-jit-macro",
@@ -8304,9 +8304,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-core"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f6659e545b5e5b0b8d5d14599d5dadc6d7f95bba9e9ae86ace8eedde771a783"
+checksum = "0db1fc69bea43321d0a00c482bc91862563d3fdfa1245a8997702c4df833d969"
 dependencies = [
  "async-lock",
  "half",
@@ -8317,9 +8317,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-macro"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07229f54b3272ecd782c96f6a125ce5b280e9e808b937f1eb588b347076f6b5c"
+checksum = "55f27c3bad07c5844effcec9a9e793641744d9b43de930e2616e318a96ea27ce"
 dependencies = [
  "convert_case 0.12.0",
  "indexmap",
@@ -8332,9 +8332,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-runtime"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c1bd31aa3444f10297581b064bdd475374e69d5ec1f4acfcb2691c6b12552b1"
+checksum = "3ded4667fa13ab5f20e2e9a0501a76c5bd28f5b617fd728eb3bf90c64e0956c1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -8356,9 +8356,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-stdlib"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57eff8e2f3fae473d957dff1bd7655cf492fb21bcc195abcf680493d135b4ea7"
+checksum = "29f5389382ea4e3dc4b37656571e3e3602a04cc3e6bdc61c009a6bfbc836d467"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -8414,9 +8414,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-sys"
-version = "0.15.0"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eb4d437ca0d3bc01479e085358e0498ecf42b07c33bc55c0d9007a04dafce23"
+checksum = "6f3ada2553468aaf9088d445bdb463fccbe2f84fb826089cac92c9972f4f4a43"
 dependencies = [
  "cc",
 ]

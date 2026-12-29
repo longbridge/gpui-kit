@@ -82,6 +82,43 @@ export default class Probe extends View {
 }
 "#;
 
+const STANDARD_ASYNC_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { Buffer } from "buffer";
+import { randomFill } from "crypto";
+import { deflateSync, gunzip, gzip, inflate } from "zlib";
+
+const call = (run) =>
+  new Promise((resolve, reject) => run((error, value) => (error ? reject(error) : resolve(value))));
+
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const packed = await call((done) => gzip("shell", done));
+        const unpacked = await call((done) => gunzip(packed, done));
+        const inflated = await call((done) => inflate(deflateSync("kit"), done));
+        const filled = await call((done) => randomFill(Buffer.alloc(16), done));
+        const failed = await call((done) => gunzip(Buffer.from("not gzip"), done)).then(
+          () => "accepted",
+          () => "refused",
+        );
+        this.state = [unpacked, inflated, filled.length, failed].join("|");
+      } catch (error) {
+        this.state = `threw: ${error}`;
+      }
+      cx.notify();
+    });
+  }
+
+  render() {
+    return v_flex().child(this.state);
+  }
+}
+"#;
+
 const HOST_MODULE_PROBE: &str = r#"
 import { View } from "gpui-kit";
 import { v_flex } from "gpui-base";
@@ -129,6 +166,27 @@ fn cancelling_a_javascript_timer_prevents_its_callback(cx: &mut TestAppContext) 
     assert!(
         rendered.contains("true|false"),
         "the cancelled timer either stayed live or fired: {rendered}"
+    );
+}
+
+/// These run as futures inside the engine, which has no async runtime here.
+#[gpui::test]
+fn standard_modules_call_back_without_an_async_runtime(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(
+        cx,
+        Capabilities::new(),
+        "standard-async.js",
+        STANDARD_ASYNC_PROBE,
+    );
+    let _keep_runtime_alive = runtime;
+
+    draw(&mut context, &view);
+    context.run_until_parked();
+    draw(&mut context, &view);
+    let rendered = snapshot_text(&mut context, &view);
+    assert!(
+        rendered.contains("shell|kit|16|refused"),
+        "a callback was lost or failed: {rendered}"
     );
 }
 
