@@ -415,17 +415,36 @@ fn clamp(
     bounds
 }
 
-/// The id every [`Positioner`] adds to the path of what it places.
+/// The id every [`Positioner`] adds to the path of what it places, with GPUI
+/// Fast.
 const POSITIONER_ID: &str = "gpui_base::positioner::Positioner";
+
+thread_local! {
+    /// Whether a [`Positioner`] lays out or prepaints its children right now.
+    static PLACING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lays out or prepaints the children of a [`Positioner`].
+fn placing<R>(f: impl FnOnce() -> R) -> R {
+    let outer = PLACING.replace(true);
+    let result = f();
+    PLACING.set(outer);
+    result
+}
 
 /// Whether the view rendering right now is placed by a [`Positioner`], which
 /// keeps it off the window's edges, rather than being part of the page.
 ///
-/// True at any depth: a whole page shown inside a popup is in it too. Read
-/// from the element's path, which a view keeps when it is drawn again without
-/// what is around it.
+/// True at any depth: a whole page shown inside a popup is in it too.
+///
+/// GPUI Fast can draw a view again without what is around it, so there this is
+/// read from the element's path. The default engine always draws what is around
+/// a view with it, and is spared the longer path of every element in a popup.
 #[doc(hidden)]
 pub fn in_popup(window: &mut Window) -> bool {
+    if !cfg!(feature = "gpui-fast") {
+        return PLACING.get();
+    }
     let positioner = ElementId::from(POSITIONER_ID);
     window.with_global_id("in-popup".into(), |path, _| path.contains(&positioner))
 }
@@ -441,7 +460,8 @@ impl Element for Positioner {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some(POSITIONER_ID.into())
+        // See `in_popup`.
+        cfg!(feature = "gpui-fast").then(|| POSITIONER_ID.into())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -458,10 +478,12 @@ impl Element for Positioner {
         // A popup is never its select root's trigger, even though `deferred`
         // lays it out inside the root.
         let child_layout_ids = crate::select::outside_triggers(|| {
-            self.children
-                .iter_mut()
-                .map(|child| child.request_layout(window, cx))
-                .collect::<Vec<_>>()
+            placing(|| {
+                self.children
+                    .iter_mut()
+                    .map(|child| child.request_layout(window, cx))
+                    .collect::<Vec<_>>()
+            })
         });
         let layout_id = window.request_layout(
             Style {
@@ -539,10 +561,13 @@ impl Element for Positioner {
         let offset = position.bounds.origin - bounds.origin;
         let offset = point(offset.x.round(), offset.y.round());
 
-        window.with_element_offset(offset, |window| {
-            for child in &mut self.children {
-                child.prepaint(window, cx);
-            }
+        // A cached view and the rows of a list render as they are prepainted.
+        placing(|| {
+            window.with_element_offset(offset, |window| {
+                for child in &mut self.children {
+                    child.prepaint(window, cx);
+                }
+            })
         });
     }
 

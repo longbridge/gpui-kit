@@ -9,10 +9,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::test::{ClickOptions, TestAppContextExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
+    Anchor, AnyView, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
     Focusable as _, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Menu,
     MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    ScrollDelta, TestAppContext, TouchPhase, Window, WindowHandle, actions,
+    ScrollDelta, StyleRefinement, TestAppContext, TouchPhase, Window, WindowHandle, actions,
     base::{Positioner, Root},
     div, point,
     prelude::*,
@@ -958,6 +958,44 @@ fn a_menu_is_limited_by_the_window_only_while_in_a_popup(cx: &mut TestAppContext
             menu.update(cx, |_, cx| cx.notify());
             assert_eq!(height_now(cx), px(height), "in a popup: {in_popup}");
         }
+    }
+}
+
+/// A menu drawn as a cached view in a popup.
+struct CachedMenu {
+    menu: Entity<PopupMenu>,
+}
+impl Render for CachedMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let style = StyleRefinement::default().w(px(160.)).h(px(700.));
+        div().size_full().child(
+            Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                .margin(px(8.))
+                .child(AnyView::from(self.menu.clone()).cached(style)),
+        )
+    }
+}
+
+/// A cached view renders as it is prepainted, later than what is around it.
+#[gpui_kit::test]
+fn a_cached_menu_in_a_popup_is_limited_by_the_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, host) = common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+        let menu = PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
+        cx.new(|_| CachedMenu { menu })
+    });
+    let menu = host.read_with(cx, |host, _| host.menu.clone());
+    for frame in 0..4 {
+        menu.update(cx, |_, cx| cx.notify());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let height = window.find("popup-menu").bounds().size.height;
+            // GPUI Fast knows the menu's room from its first draw.
+            if frame > 0 {
+                assert_eq!(height, px(304.), "frame {frame}");
+            }
+        })
+        .unwrap();
     }
 }
 
