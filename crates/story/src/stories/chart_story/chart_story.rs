@@ -76,6 +76,19 @@ pub struct DailyDevice {
     pub watch: f64,
 }
 
+fn device_changes(days: &[DailyDevice], count: usize) -> Vec<DailyDevice> {
+    days.windows(2)
+        .take(count)
+        .map(|pair| DailyDevice {
+            date: pair[1].date.clone(),
+            desktop: pair[1].desktop - pair[0].desktop,
+            mobile: pair[1].mobile - pair[0].mobile,
+            tablet: pair[1].tablet - pair[0].tablet,
+            watch: pair[1].watch - pair[0].watch,
+        })
+        .collect()
+}
+
 #[derive(Clone, Deserialize)]
 struct TrafficSource {
     source: SharedString,
@@ -936,38 +949,31 @@ impl ChartCard {
                 card
             }
             Self::BarMultiple => {
-                let days: Vec<_> = data.daily_devices.iter().take(6).cloned().collect();
-                let (desktop, mobile) = days
-                    .iter()
-                    .fold((0., 0.), |(a, b), d| (a + d.desktop, b + d.mobile));
-                Card::new("Daily Visits", "First week of April")
+                let days = device_changes(&data.daily_devices, 6);
+                Card::new("Change in Visits", "April 2–7")
                     .legend(accent, "Desktop")
                     .legend(deep, "Mobile")
                     .chart(
                         BarChart::new(days)
                             .band(|d| d.date.clone())
                             .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
                             .fill(move |_, _, _, _| accent)
                             .name("Desktop")
                             .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
                             .fill(move |_, _, _, _| deep)
                             .name("Mobile")
+                            .alignment(BarAlignment::Left)
                             .corner_radii(px(4.))
                             .id("bar-chart-multiple"),
                     )
-                    .headline(format!(
-                        "{:.0}% of visits are from a desktop",
-                        desktop / (desktop + mobile) * 100.
-                    ))
-                    .note("Two series, side by side")
+                    .headline("Daily change by device")
+                    .note("Each pair compares visits with the day before")
             }
             Self::BarMultipleStacked => {
-                let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
-                let total: f64 = days
-                    .iter()
-                    .map(|d| d.desktop + d.mobile + d.tablet + d.watch)
-                    .sum();
-                Card::new("Visitors by Device", "First week of April")
+                let days = device_changes(&data.daily_devices, 8);
+                Card::new("Change in Visitors", "April 2–9")
                     .legend(deep, "Desktop")
                     .legend(mid, "Mobile")
                     .legend(accent, "Tablet")
@@ -976,23 +982,27 @@ impl ChartCard {
                         BarChart::new(days)
                             .band(|d| d.date.clone())
                             .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
                             .fill(move |_, _, _, _| deep)
                             .name("Desktop")
                             .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
                             .fill(move |_, _, _, _| mid)
                             .name("Mobile")
                             .value(|d| d.tablet)
+                            .label(|d| format!("{:+.0}", d.tablet))
                             .fill(move |_, _, _, _| accent)
                             .name("Tablet")
                             .value(|d| d.watch)
+                            .label(|d| format!("{:+.0}", d.watch))
                             .fill(move |_, _, _, _| light)
                             .name("Watch")
                             .stacked(true)
                             .corner_radii(px(4.))
                             .id("bar-chart-stacked"),
                     )
-                    .headline(format!("{} visitors in eight days", compact(total)))
-                    .note("One series per device, stacked")
+                    .headline("Daily change across four devices")
+                    .note("Labels appear where the segment has room")
             }
             Self::BarStacked => {
                 let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();

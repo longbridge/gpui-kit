@@ -128,9 +128,8 @@ pub(crate) fn reveal_mask(
     })
 }
 
-/// The color of the series at `ix` in a line or bar chart that sets none: the
-/// theme chart colors in turn, from the `chart_2` a chart with one series uses,
-/// in an order that keeps the first few apart when they are shades of one color.
+/// Default series colors start at `chart_2`, the color of a single series.
+/// Alternate light and dark steps when the theme uses shades of one color.
 pub(crate) fn series_color(ix: usize, cx: &App) -> Hsla {
     let theme = cx.theme();
     let colors = [

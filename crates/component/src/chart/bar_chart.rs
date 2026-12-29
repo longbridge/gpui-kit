@@ -421,7 +421,7 @@ where
     /// Write a text past the end of each bar of the most recently added series.
     ///
     /// With [`stacked`](Self::stacked) it goes in the middle of the bar, and is
-    /// left out where the bar is too short for it.
+    /// left out where the bar is too narrow or too short for it.
     pub fn label<S>(mut self, label: impl Fn(&T) -> S + 'static) -> Self
     where
         S: Into<SharedString> + 'static,
@@ -963,7 +963,7 @@ where
             Some(width) if !self.stacked => width + TEXT_GAP * 2.,
             _ => TEXT_GAP * 4.,
         };
-        let band_gap = if self.has_bars_on_both_sides() && self.has_outer_labels() {
+        let band_gap = if self.has_outer_labels() && self.data_extent().0 < 0. {
             band_gap + label_width.unwrap_or(0.) + TEXT_GAP
         } else {
             band_gap
@@ -1367,13 +1367,10 @@ where
                     };
                     let color = self.inner_label_color(bar, bounds, cx);
                     let text = label(bar, point(px(center), px(middle - TEXT_SIZE / 2.)), color)?;
-                    let length = if is_horizontal {
-                        measure_text_width(&text.text, px(TEXT_SIZE), window)
-                    } else {
-                        TEXT_SIZE
-                    };
-                    let has_room = length + TEXT_GAP * 2. <= (bar.end - bar.base).abs();
-                    has_room.then(|| text.align(TextAlign::Center))
+                    let length = (grow(bar.end) - grow(bar.base)).abs();
+                    let width = measure_text_width(&text.text, px(TEXT_SIZE), window);
+                    stack_label_fits(is_horizontal, length, bar.width, width)
+                        .then(|| text.align(TextAlign::Center))
                 })
                 .collect();
             PlotLabel::new(texts).paint(&bounds, window, cx);
@@ -1527,9 +1524,6 @@ where
                 Some((self.bar_color(bar, bounds, cx), name, value))
             })
             .collect();
-        if rows.is_empty() {
-            return None;
-        }
 
         // Follow the cursor; `hover` already glides the band.
         let tooltip = Tooltip::new(cursor, bounds.size)
@@ -1541,13 +1535,23 @@ where
             tooltip,
             d,
             || Some(band_fn(d).into()),
-            || Some(rows),
+            || (!rows.is_empty()).then_some(rows),
             window,
             cx,
         )?;
 
         Some(tooltip.into_any_element())
     }
+}
+
+// Leave a gap at both ends of the segment along the value axis.
+fn stack_label_fits(horizontal: bool, length: f32, thickness: f32, text_width: f32) -> bool {
+    let (along, across) = if horizontal {
+        (text_width, TEXT_SIZE)
+    } else {
+        (TEXT_SIZE, text_width)
+    };
+    along + TEXT_GAP * 2. <= length && across <= thickness
 }
 
 fn is_finite<V: PlotValue>(value: V) -> bool {
@@ -2149,6 +2153,65 @@ mod tests {
             let colors = [0, 1, 2].map(|ix| chart.bar_color(&bars[ix], bounds(), cx));
             let theme = cx.theme();
             assert_eq!(colors, [theme.chart_2, theme.chart_4, gpui::red()]);
+        });
+    }
+
+    #[test]
+    fn stack_labels_must_fit_in_both_dimensions() {
+        // A five-digit label in the test font, in a narrow band.
+        assert!(!stack_label_fits(false, 60., 7.5, 30.));
+        assert!(!stack_label_fits(true, 60., 7.5, 30.));
+        assert!(!stack_label_fits(false, 8., 40., 30.));
+        assert!(!stack_label_fits(true, 25., 40., 30.));
+        assert!(stack_label_fits(false, 60., 30., 30.));
+        assert!(stack_label_fits(true, 60., TEXT_SIZE, 30.));
+    }
+
+    #[gpui::test]
+    fn negative_horizontal_labels_stay_inside_the_chart(cx: &mut gpui::TestAppContext) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(200.), px(120.)));
+        cx.add_empty_window().update(|window, cx| {
+            let width = measure_text_width(&"-100%".into(), px(TEXT_SIZE), window);
+            for alignment in [BarAlignment::Left, BarAlignment::Right] {
+                for axis in [true, false] {
+                    for grouped in [false, true] {
+                        let data = if grouped { [-100., -50.] } else { [-100., 50.] };
+                        let mut chart = BarChart::new(data)
+                            .band(|v| v.to_string())
+                            .value(|v| *v)
+                            .label(|v| format!("{v}%"))
+                            .alignment(alignment)
+                            .label_axis(axis);
+                        if grouped {
+                            chart = chart.value(|v| *v / 2.);
+                        }
+                        chart.prepaint(bounds, window, cx);
+                        let (scale, _, _) = chart.value_scale(bounds).unwrap();
+                        let end = scale.tick(&-100.).unwrap();
+                        let room = match alignment {
+                            BarAlignment::Left => end,
+                            _ => bounds.size.width.as_f32() - end,
+                        };
+                        assert!(room >= width + TEXT_GAP, "{room} for a {width}px label");
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_band_can_still_show_custom_content(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let chart = BarChart::new([0])
+            .band(|_| "A")
+            .value(|_| f64::NAN)
+            .value(|_| f64::NAN);
+        cx.add_empty_window().update(|window, cx| {
+            let at = point(px(50.), px(40.));
+            let state = chart.tooltip_state(at, bounds(), cx).unwrap();
+            assert!(chart.tooltip(&state, at, bounds(), window, cx).is_none());
+            let chart = chart.tooltip_content(|_, _, _| div().child("No data"));
+            assert!(chart.tooltip(&state, at, bounds(), window, cx).is_some());
         });
     }
 
