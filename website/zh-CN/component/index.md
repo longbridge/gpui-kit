@@ -17,7 +17,6 @@ collapsed: false
 - [Bubble](bubble) - 支持对齐与 reaction 的聊天消息表面
 - [Button](button) - 支持多种样式的按钮
 - [Checkbox](checkbox) - 二元选择控件
-- [KeybindingRecorder](keybinding-recorder) - 记录快捷键
 - [Icon](icon) - 图标展示组件
 - [Image](image) - 带回退能力的图片展示
 - [Marker](marker) - 会话状态与分隔标记
@@ -37,6 +36,7 @@ collapsed: false
 - [DatePicker](date-picker) - 日期选择器
 - [TimeField](time-field) - 分段时间输入
 - [OtpInput](otp-input) - 一次性验证码输入
+- [ShortcutInput](shortcut-input) - 录制快捷键的输入框
 - [Speech](speech) - 通过系统或自定义识别器进行语音输入
 - [ColorPicker](color-picker) - 颜色选择器
 - [Questionnaire](questionnaire) - 可组合的多步骤问卷与答案

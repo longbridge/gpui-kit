@@ -22,7 +22,6 @@ collapsed: false
 - [Icon](icon) - Icon display component
 - [Image](image) - Image display with fallbacks
 - [Kbd](kbd) - Keyboard shortcut display
-- [KeybindingRecorder](keybinding-recorder) - Record a key combination
 - [Label](label) - Text labels for form elements
 - [Marker](marker) - Conversation status and separator marker
 - [Message](message) - Composable chat message structure
@@ -53,6 +52,7 @@ collapsed: false
 - [DatePicker](date-picker) - Date selection with calendar
 - [TimeField](time-field) - Segmented time-of-day input
 - [OtpInput](otp-input) - One-time password input
+- [ShortcutInput](shortcut-input) - Record a keyboard shortcut
 - [Speech](speech) - Dictation through the system recognizer or your own
 - [ColorPicker](color-picker) - Color selection interface
 - [Form](form) - Form container and layout
