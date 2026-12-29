@@ -182,6 +182,7 @@ pub(crate) fn init(cx: &mut App) {
     rating_story::init(cx);
     number_input_story::init(cx);
     textarea_story::init(cx);
+    editor_story::init(cx);
     select_story::init(cx);
     popover_story::init(cx);
     menu_story::init(cx);

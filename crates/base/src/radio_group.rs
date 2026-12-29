@@ -8,7 +8,7 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{LayoutDirection, StyledExt as _};
+use crate::{StyledExt as _, roving_focus::Step};
 
 pub(crate) type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 
@@ -189,11 +189,6 @@ fn sync_tab_stop(registry: &RadioRegistryRef, window: &Window) -> bool {
     }
 }
 
-enum Step {
-    Next,
-    Previous,
-}
-
 fn handle_key_down(
     registry: &RadioRegistryRef,
     event: &KeyDownEvent,
@@ -202,46 +197,27 @@ fn handle_key_down(
 ) {
     // A parent that already handled the key (Questionnaire moves its own
     // radio cards in the capture phase) owns it.
-    if event.keystroke.modifiers.modified() || window.default_prevented() {
+    if window.default_prevented() {
         return;
     }
-    let rtl = LayoutDirection::global(cx).is_rtl();
-    let step = match event.keystroke.key.as_str() {
-        "down" => Step::Next,
-        "up" => Step::Previous,
-        "right" if rtl => Step::Previous,
-        "right" => Step::Next,
-        "left" if rtl => Step::Next,
-        "left" => Step::Previous,
+    // All four arrows work in either axis, and Home and End do nothing.
+    let axis = match event.keystroke.key.as_str() {
+        "up" | "down" => Axis::Vertical,
+        "left" | "right" => Axis::Horizontal,
         _ => return,
+    };
+    let Some(step) = Step::from_keystroke(axis, &event.keystroke, cx) else {
+        return;
     };
 
     let (target, on_change) = {
         let entries = &registry.borrow().entries;
-        let Some(current) = entries
+        let Some(target) = entries
             .iter()
             .position(|entry| entry.focus_handle.is_focused(window))
+            .and_then(|current| step.target(current, entries.len(), |ix| !entries[ix].disabled))
         else {
             return;
-        };
-        let enabled: Vec<usize> = (0..entries.len())
-            .filter(|&ix| !entries[ix].disabled)
-            .collect();
-        let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
-            return;
-        };
-        let target = match step {
-            Step::Next => enabled
-                .iter()
-                .copied()
-                .find(|&ix| ix > current)
-                .unwrap_or(first),
-            Step::Previous => enabled
-                .iter()
-                .rev()
-                .copied()
-                .find(|&ix| ix < current)
-                .unwrap_or(last),
         };
         let entry = &entries[target];
         let on_change = (!entry.checked).then(|| entry.on_change.clone()).flatten();

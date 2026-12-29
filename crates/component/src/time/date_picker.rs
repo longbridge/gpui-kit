@@ -12,6 +12,7 @@ use rust_i18n::t;
 
 use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::styled::DISABLED_OPACITY;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -151,13 +152,19 @@ impl DateRangePreset {
     }
 }
 
+enum DateFormat {
+    Default,
+    Pattern(SharedString),
+    Custom(Box<dyn Fn(DateTime) -> SharedString>),
+}
+
 /// Use to store the state of the date picker.
 pub struct DatePickerState {
     focus_handle: FocusHandle,
     date: Date,
     open: bool,
     calendar: Entity<CalendarState>,
-    date_format: Option<SharedString>,
+    date_format: DateFormat,
     number_of_months: usize,
     disabled_matcher: Option<Rc<Matcher>>,
     /// `None` edits dates only.
@@ -237,7 +244,7 @@ impl DatePickerState {
             date,
             calendar,
             open: false,
-            date_format: None,
+            date_format: DateFormat::Default,
             number_of_months: 1,
             disabled_matcher: None,
             time_precision: None,
@@ -259,7 +266,20 @@ impl DatePickerState {
     /// Default: `%Y/%m/%d`, followed by the time in the configured precision
     /// and hour cycle when the picker edits times, e.g. `%H:%M` or `%I:%M %p`.
     pub fn date_format(mut self, format: impl Into<SharedString>) -> Self {
-        self.date_format = Some(format.into());
+        self.date_format = DateFormat::Pattern(format.into());
+        self
+    }
+
+    /// Set the field text and accessibility value from a complete date or range, including its times.
+    ///
+    /// Empty or incomplete selections show the placeholder. By default the picker
+    /// uses the pattern described in [`Self::date_format`]. If both builders are
+    /// called, the last one wins.
+    pub fn date_formatter<S>(mut self, format: impl Fn(DateTime) -> S + 'static) -> Self
+    where
+        S: Into<SharedString> + 'static,
+    {
+        self.date_format = DateFormat::Custom(Box::new(move |value| format(value).into()));
         self
     }
 
@@ -559,13 +579,21 @@ impl DatePickerState {
         self.focus_handle.focus(window, cx);
     }
 
-    fn display_format(&self) -> SharedString {
-        if let Some(format) = &self.date_format {
-            return format.clone();
+    fn display_value(&self) -> Option<SharedString> {
+        if !self.date.is_complete() {
+            return None;
         }
-        match self.edited_time_precision() {
-            Some(precision) => format!("%Y/%m/%d {}", precision.format(self.hour_cycle)).into(),
-            None => "%Y/%m/%d".into(),
+
+        let value = self.date_time();
+        match &self.date_format {
+            DateFormat::Default => match self.edited_time_precision() {
+                Some(precision) => {
+                    value.format(&format!("%Y/%m/%d {}", precision.format(self.hour_cycle)))
+                }
+                None => value.format("%Y/%m/%d"),
+            },
+            DateFormat::Pattern(pattern) => value.format(pattern),
+            DateFormat::Custom(format) => Some(format(value)),
         }
     }
 }
@@ -735,17 +763,13 @@ impl RenderOnce for DatePicker {
             .unwrap_or(state.number_of_months)
             .max(1);
         let month_count = number_of_months as f32;
-        let show_clean = self.cleanable && state.date.is_some();
-        let placeholder = self
-            .placeholder
-            .clone()
-            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
+        let show_clean = self.cleanable && !self.disabled && state.date.is_some();
         let display_title = state
-            .date_time()
-            .format(&state.display_format())
-            .unwrap_or(placeholder);
+            .display_value()
+            .or(self.placeholder)
+            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
 
-        let (bg, fg) = input_style(self.disabled, cx);
+        let (bg, fg) = input_style(cx);
 
         let picker_state = self.state.clone();
 
@@ -787,7 +811,6 @@ impl RenderOnce for DatePicker {
                     .when(self.appearance, |this| {
                         this.bg(bg)
                             .text_color(fg)
-                            .when(self.disabled, |this| this.opacity(0.5))
                             .border_1()
                             .border_color(cx.theme().input)
                             .rounded(cx.theme().radius)
@@ -801,6 +824,7 @@ impl RenderOnce for DatePicker {
                     )
                     .input_text_size(self.size)
                     .input_size(self.size)
+                    .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                     .when(!self.disabled, |this| {
                         this.on_click(
                             window.listener_for(&self.state, DatePickerState::toggle_calendar),
@@ -831,19 +855,18 @@ impl RenderOnce for DatePicker {
                                     })
                                     .child(display_title),
                             )
-                            .when(!self.disabled, |this| {
-                                this.when(show_clean, |this| {
+                            .map(|this| {
+                                if show_clean {
                                     this.child(clear_button(cx).on_click(
                                         window.listener_for(&self.state, DatePickerState::clean),
                                     ))
-                                })
-                                .when(!show_clean, |this| {
+                                } else {
                                     this.child(
                                         Icon::new(IconName::Calendar)
                                             .xsmall()
                                             .text_color(cx.theme().muted_foreground),
                                     )
-                                })
+                                }
                             }),
                     ),
             )

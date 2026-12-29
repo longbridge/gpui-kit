@@ -6,11 +6,67 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use jiff::{ToSpan as _, civil};
+use rust_i18n::t;
 
 use crate::{ChangeStorySize, section, story_toolbar};
+
+fn format_date_range(value: calendar::Date, locale: &str) -> SharedString {
+    let month = |date: civil::Date| match locale {
+        "fr" => {
+            // Reuse the Story's own calendar labels, lowercase within a date.
+            let key = date
+                .strftime("gpui_component.Calendar.month.%B")
+                .to_string();
+            t!(key, locale = locale).to_lowercase()
+        }
+        "zh-CN" | "zh-HK" => date.month().to_string(),
+        _ => date.strftime("%b").to_string(),
+    };
+    let day_number = |date: civil::Date| {
+        if locale == "fr" && date.day() == 1 {
+            "1er".to_owned()
+        } else {
+            date.day().to_string()
+        }
+    };
+    let date = |day: civil::Date| {
+        t!(
+            "date_picker.date",
+            locale = locale,
+            month = month(day),
+            day = day_number(day),
+            year = day.year()
+        )
+    };
+
+    match value {
+        calendar::Date::Single(Some(day)) => date(day),
+        calendar::Date::Range(Some(start), Some(end)) if start == end => date(start),
+        calendar::Date::Range(Some(start), Some(end))
+            if start.year() == end.year() && start.month() == end.month() =>
+        {
+            t!(
+                "date_picker.same_month",
+                locale = locale,
+                month = month(start),
+                start = day_number(start),
+                end = day_number(end),
+                year = start.year()
+            )
+        }
+        calendar::Date::Range(Some(start), Some(end)) => t!(
+            "date_picker.range",
+            locale = locale,
+            start = date(start),
+            end = date(end)
+        ),
+        _ => return SharedString::default(),
+    }
+    .into()
+}
 
 pub struct DatePickerStory {
     date_picker: Entity<DatePickerState>,
@@ -80,7 +136,8 @@ impl DatePickerStory {
             picker
         });
         let date_range_picker = cx.new(|cx| {
-            let mut picker = DatePickerState::new(window, cx);
+            let mut picker = DatePickerState::range(window, cx)
+                .date_formatter(|value| format_date_range(value.date(), &rust_i18n::locale()));
             picker.set_date((now, now + 4.days()), window, cx);
             picker
         });
@@ -271,12 +328,13 @@ impl Render for DatePickerStory {
             )
             .child(
                 section("Date range")
-                    .description("Two months with range presets.")
+                    .description("Two months with range presets and a compact range format.")
                     .w_128()
                     .child(
                         DatePicker::new(&self.date_range_picker)
                             .with_size(self.size)
-                            .w(px(280.))
+                            .accessibility_label("Date range")
+                            .w(px(400.))
                             .number_of_months(2)
                             .cleanable(true)
                             .presets(range_presets.clone()),
@@ -322,5 +380,45 @@ impl Render for DatePickerStory {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_date_ranges_in_the_selected_language() {
+        let start = civil::date(2026, 2, 3);
+        let range = |end| calendar::Date::Range(Some(start), Some(end));
+        let same_day = range(start);
+        assert_eq!(format_date_range(same_day, "en"), "Feb 3, 2026");
+        assert_eq!(format_date_range(same_day, "fr"), "3 février 2026");
+        let first = civil::date(2026, 2, 1);
+        assert_eq!(
+            format_date_range((first, first).into(), "fr"),
+            "1er février 2026"
+        );
+        assert_eq!(
+            format_date_range((first, start).into(), "fr"),
+            "Du 1er au 3 février 2026"
+        );
+
+        let same_month = range(civil::date(2026, 2, 7));
+        assert_eq!(format_date_range(same_month, "en"), "Feb 3 to 7, 2026");
+        assert_eq!(
+            format_date_range(same_month, "fr"),
+            "Du 3 au 7 février 2026"
+        );
+        assert_eq!(format_date_range(same_month, "zh-CN"), "2026年2月3日至7日");
+
+        assert_eq!(
+            format_date_range(range(civil::date(2026, 3, 3)), "fr"),
+            "Du 3 février 2026 au 3 mars 2026"
+        );
+        assert_eq!(
+            format_date_range(range(civil::date(2027, 2, 3)), "en"),
+            "Feb 3, 2026 to Feb 3, 2027"
+        );
     }
 }

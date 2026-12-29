@@ -164,7 +164,7 @@ fn main() {
 | --- | --- |
 | Button、Link | Button 或 Link role、名称及激活操作。应用命令用 Button；外部目标用 Link。 |
 | Checkbox、Switch、Toggle、Radio | 相应 role 及勾选或切换状态。Checkbox 还能报告混合状态。 |
-| Input | 根据内容类型选择的输入 role、名称、非敏感值；未禁用时提供 `SetValue` 操作。遮罩和密码值不会暴露。 |
+| Input | 根据内容类型选择的输入 role、名称、非敏感值；未禁用时提供 `SetValue` 操作。文本可访问时，可通过 `SetTextSelection` 设置光标或选区。遮罩和密码值不会暴露。 |
 | Select | ComboBox role、名称、已提交的值、展开状态及无障碍激活路径。 |
 | Tab、tab list | Tab 与 TabList role；Tab 报告选中状态，也可报告它在集合中的位置。 |
 | Slider、Progress | 名称、数值和范围；Slider 处理无障碍 Increment、Decrement 操作。不确定进度的 Progress 不报告数值。 |

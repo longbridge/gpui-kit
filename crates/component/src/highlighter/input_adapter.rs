@@ -12,7 +12,7 @@ use std::{
 use gpui::{HighlightStyle, SharedString, Task};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
-    InputHighlighterFactory, RopeExt as _,
+    InputHighlighterFactory, RopeExt as _, SyntaxContext,
 };
 use ropey::{LineType, Rope};
 use tree_sitter::{InputEdit, ParseOptions, Point};
@@ -21,6 +21,7 @@ use super::{
     LanguageRegistry, SyntaxHighlighter,
     highlighter::{INJECTION_PARSE_TIMEOUT, collect_changed_ranges, parse_input_bytes},
 };
+use crate::input::syntax_context::TreeSitterSyntaxContext;
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
     Rc::new(|language| {
@@ -37,7 +38,8 @@ const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 /// Budget of a buffer's first synchronous parse, paid once during the
 /// first layout rather than per keystroke, so it can be larger: a file
 /// parsed within it is highlighted in the first drawn frame, with no
-/// flash of unhighlighted text.
+/// flash of unhighlighted text. A retry after a miss is paid per keystroke,
+/// so it gets [`SYNC_PARSE_TIMEOUT`].
 const FIRST_PARSE_TIMEOUT: Duration = Duration::from_millis(16);
 const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -45,11 +47,13 @@ const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 struct TreeSitterInputHighlighter {
     inner: Rc<RefCell<SyntaxHighlighter>>,
     parse_task: Rc<RefCell<Option<Task<()>>>>,
-    /// Whether a parse of this buffer has ever completed, synchronously or
-    /// from the background.  The tree's presence cannot tell this: a first
-    /// parse that misses the budget is restored as the empty placeholder
-    /// tree, so keying "first parse" off `tree()` would miss it.
+    /// Whether a parse has completed since initialization or a large batch.
+    /// The tree itself can be an empty placeholder or have stale nodes
+    /// inside a range edited as a whole.
     parsed: Rc<Cell<bool>>,
+    /// Whether the buffer has had its first update, which alone gets
+    /// [`FIRST_PARSE_TIMEOUT`].
+    attempted: bool,
 }
 
 impl TreeSitterInputHighlighter {
@@ -58,19 +62,17 @@ impl TreeSitterInputHighlighter {
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
             parsed: Rc::new(Cell::new(false)),
+            attempted: false,
         }
     }
 
-    /// The synchronous parse budget: the larger first-parse budget while no
-    /// parse of the buffer has ever landed (including a retry before the
-    /// background parse of a first parse that missed the budget lands, since
-    /// that parse is cold too), the small edit budget once one has.
+    /// The synchronous parse budget: the larger first-parse budget for the
+    /// first update, the small edit budget for every later one.
     fn parse_timeout(&self) -> Option<Duration> {
-        let first_parse = !self.parsed.get();
-        Some(if first_parse {
-            FIRST_PARSE_TIMEOUT
-        } else {
+        Some(if self.attempted {
             SYNC_PARSE_TIMEOUT
+        } else {
+            FIRST_PARSE_TIMEOUT
         })
     }
 
@@ -84,6 +86,7 @@ impl TreeSitterInputHighlighter {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
+        self.attempted = true;
         if completed {
             self.parse_task.borrow_mut().take();
             self.parsed.set(true);
@@ -93,10 +96,9 @@ impl TreeSitterInputHighlighter {
         let highlighter = self.inner.clone();
         let parse_task = self.parse_task.clone();
         let parsed = self.parsed.clone();
-        // The debounce exists to coalesce edits; a buffer's first parse has
-        // nothing to coalesce, and paying it there delays the first colours
-        // by the full debounce for no benefit.
-        let first_parse = !parsed.get();
+        // A first parse and a large batch are ready to parse straight away.
+        // Keep the debounce for successive keystrokes.
+        let parse_now = !parsed.get();
         let text = text.clone();
         let text_for_apply = text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -109,7 +111,7 @@ impl TreeSitterInputHighlighter {
                 }
             }
             let _cancel_guard = CancelOnDrop(cancel.clone());
-            if !first_parse {
+            if !parse_now {
                 cx.background_executor().timer(PARSE_DEBOUNCE).await;
             }
 
@@ -242,6 +244,20 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         let Some((_, text)) = edits.last() else {
             return;
         };
+        // Each tree edit can visit the rest of the tree. For a large batch
+        // describe the changed span once, keeping the prefix and suffix
+        // untouched by every edit. The editor still has the individual edits.
+        if edits.len() > 32 {
+            let edit = covering_edit(self.inner.borrow().text(), text, edits);
+            self.inner
+                .borrow_mut()
+                .edit_tree(Some(to_tree_sitter_edit(edit)), text);
+            // A whole replacement is ready to parse now. The edited tree
+            // no longer describes the folds inside the combined range.
+            self.parsed.set(false);
+            self.finish_update(false, text, folding, window, cx);
+            return;
+        }
         let edits: Vec<InputEdit> = edits
             .iter()
             .map(|(edit, _)| to_tree_sitter_edit(*edit))
@@ -277,6 +293,9 @@ impl InputHighlighter for TreeSitterInputHighlighter {
     }
 
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+        if !self.parsed.get() {
+            return Vec::new();
+        }
         // `adjust_folds_for_edit` drops every candidate whose lines touch the
         // edit, so the re-extraction covers those lines, not just its bytes.
         let start_row = text.offset_to_point(range.start).row;
@@ -286,6 +305,38 @@ impl InputHighlighter for TreeSitterInputHighlighter {
             .tree()
             .map(|tree| extract_fold_ranges_in_rows(tree, text, start_row..=end_row))
             .unwrap_or_default()
+    }
+
+    /// While a parse is under way, the answer is from the last tree moved along
+    /// with the edits.
+    fn syntax_contexts(&self, range: &Range<usize>) -> Option<Vec<(Range<usize>, SyntaxContext)>> {
+        // The tree before the first parse is an empty placeholder.
+        if !self.parsed.get() {
+            return None;
+        }
+        let inner = self.inner.borrow();
+        Some(TreeSitterSyntaxContext::contexts_in(inner.tree()?, range))
+    }
+}
+
+/// Each edit is relative to a different snapshot. A byte at either end
+/// survives the entire batch only if it was outside every replacement.
+fn covering_edit(old: &Rope, new: &Rope, edits: &[(BaseInputEdit, Rope)]) -> BaseInputEdit {
+    let mut start = old.len().min(new.len());
+    let mut suffix = start;
+    for (edit, after) in edits {
+        start = start.min(edit.start_byte);
+        suffix = suffix.min(after.len() - edit.new_end_byte);
+    }
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    BaseInputEdit {
+        start_byte: start,
+        old_end_byte: old_end,
+        new_end_byte: new_end,
+        start_position: old.offset_to_point(start),
+        old_end_position: old.offset_to_point(old_end),
+        new_end_position: new.offset_to_point(new_end),
     }
 }
 
@@ -335,8 +386,28 @@ fn extract_fold_ranges_in_rows(
     let root = tree.root_node();
     let mut ranges = Vec::new();
     let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        collect(child, text, &rows, &mut ranges);
+    // A file can have thousands of top-level nodes, so seek the first one that can reach `rows`
+    // rather than visit them all on every edit. The seek skips a node that ends at its point, and
+    // one ending at the start of the row above `rows` still counts, hence two rows up.
+    let row = rows.start().saturating_sub(2);
+    let mut rows_back = 0;
+    let mut has_child = loop {
+        let point = Point::new(row.saturating_sub(rows_back), 0);
+        if cursor.goto_first_child_for_point(point).is_some() {
+            break true;
+        }
+        // The seek also finds nothing if the point is in blank lines that end a hidden node, as
+        // between two Go functions. A seek from further up starts at an earlier child.
+        if rows_back >= row {
+            break cursor.goto_first_child();
+        }
+        rows_back = rows_back * 2 + 1;
+    };
+    while has_child && cursor.node().start_position().row <= *rows.end() {
+        if cursor.node().is_named() {
+            collect(cursor.node(), text, &rows, &mut ranges);
+        }
+        has_child = cursor.goto_next_sibling();
     }
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
@@ -390,6 +461,30 @@ fn has_code_after(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_syntax_contexts_are_from_the_last_tree_moved_along_with_the_edits() {
+        let highlighter = TreeSitterInputHighlighter::new("json");
+        let text = Rope::from(r#"["[", 1]"#);
+        highlighter.inner.borrow_mut().update(None, &text, None);
+        // As while the first parse is under way, when the tree is a placeholder.
+        assert_eq!(highlighter.syntax_contexts(&(0..10)), None);
+        highlighter.parsed.set(true);
+        let contexts = || highlighter.syntax_contexts(&(0..10)).unwrap();
+        assert_eq!(contexts(), [(1..4, SyntaxContext::String)]);
+
+        let edit = InputEdit {
+            start_byte: 0,
+            old_end_byte: 0,
+            new_end_byte: 2,
+            start_position: Point::new(0, 0),
+            old_end_position: Point::new(0, 0),
+            new_end_position: Point::new(0, 2),
+        };
+        let text = Rope::from(r#"  ["[", 1]"#);
+        highlighter.inner.borrow_mut().edit_tree(Some(edit), &text);
+        assert_eq!(contexts(), [(3..6, SyntaxContext::String)]);
+    }
 
     /// The fold ranges of `source` parsed as `language`, as `(start_line, end_line)`.
     fn fold_spans(language: &str, source: &str) -> Vec<(usize, usize)> {
@@ -473,6 +568,130 @@ mod tests {
             ),
             [(0, 4), (2, 4), (4, 7)]
         );
+    }
+
+    /// The fold ranges touching `row` of `source`, as `(start_line, end_line)`.
+    fn fold_spans_at(language: &str, source: &str, row: usize) -> Vec<(usize, usize)> {
+        let text = Rope::from(source);
+        let mut highlighter = SyntaxHighlighter::new(language);
+        highlighter.update(None, &text, None);
+        extract_fold_ranges_in_rows(highlighter.tree().unwrap(), &text, row..=row)
+            .iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect()
+    }
+
+    #[cfg(feature = "tree-sitter-rust")]
+    #[test]
+    fn rows_select_the_top_level_nodes_that_touch_them() {
+        let source = "fn f() {\n    1;\n}\n".repeat(100);
+        assert_eq!(fold_spans_at("rust", &source, 151), vec![(150, 152)]);
+        // The row after a node counts as one of the node's.
+        assert_eq!(
+            fold_spans_at("rust", &source, 150),
+            vec![(147, 149), (150, 152)]
+        );
+    }
+
+    #[cfg(feature = "tree-sitter-markdown")]
+    #[test]
+    fn row_after_a_node_that_ends_at_column_zero_selects_it() {
+        // The first section ends at row 3, column 0.
+        let source = "# A\n\ntext\n# B\n\ntext\n";
+        assert_eq!(fold_spans_at("markdown", source, 4), vec![(0, 3), (3, 6)]);
+    }
+
+    #[cfg(feature = "tree-sitter-go")]
+    #[test]
+    fn row_after_blank_lines_selects_the_node_that_covers_it() {
+        let source = "package p\n\n\n\nfunc f() {\n\tx()\n}\n";
+        assert_eq!(fold_spans_at("go", source, 4), vec![(4, 6)]);
+    }
+
+    #[gpui::test]
+    fn large_batch_reparses_once_and_recovers_the_folds(cx: &mut gpui::TestAppContext) {
+        use crate::highlighter::HighlightTheme;
+        use gpui::AppContext as _;
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| cx.new(|cx| EditorState::new(window, cx)));
+        let source = format!("[\n{}0\n]", "  \"命中\",\n".repeat(40));
+        let old = Rope::from_str(&source);
+        let mut text = old.clone();
+        let mut edits = Vec::new();
+        for (start, matched) in source.rmatch_indices("\"命中\"") {
+            let end = start + matched.len();
+            let before = text.clone();
+            let insert = "[1,\n2]";
+            text.replace(start..end, insert);
+            let new_end = start + insert.len();
+            edits.push((
+                BaseInputEdit {
+                    start_byte: start,
+                    old_end_byte: end,
+                    new_end_byte: new_end,
+                    start_position: before.offset_to_point(start),
+                    old_end_position: before.offset_to_point(end),
+                    new_end_position: text.offset_to_point(new_end),
+                },
+                text.clone(),
+            ));
+        }
+        let span = covering_edit(&old, &text, &edits);
+        assert_eq!(span.start_byte, source.find('"').unwrap());
+        assert_eq!(span.old_end_byte, source.rfind('"').unwrap() + 1);
+        assert_eq!(span.new_end_byte, text.len() - ",\n0\n]".len());
+
+        let mut adapter = TreeSitterInputHighlighter::new("json");
+        cx.update(|window, cx| {
+            state.update(cx, |_, cx| {
+                adapter.update(None, &old, true, window, cx);
+                adapter.update_batch(&edits, true, window, cx);
+                assert!(!adapter.parsed.get());
+                assert!(
+                    adapter
+                        .fold_ranges_for_edit(0..text.len(), &text)
+                        .is_empty()
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            adapter.parsed.get(),
+            "the batch should not wait for a debounce"
+        );
+        let mut fresh = SyntaxHighlighter::new("json");
+        assert!(fresh.update(None, &text, None));
+        let theme = HighlightTheme::default_dark();
+        assert_eq!(
+            adapter.styles(&(0..text.len()), theme.as_ref()),
+            fresh.styles(&(0..text.len()), theme.as_ref())
+        );
+        let folds = extract_fold_ranges(fresh.tree().unwrap(), &text);
+        assert!(!folds.is_empty());
+        assert_eq!(adapter.fold_ranges(&text), folds);
+    }
+
+    #[cfg(feature = "tree-sitter-rust")]
+    #[gpui::test]
+    fn only_the_first_update_gets_the_first_parse_budget(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| cx.new(|cx| EditorState::new(window, cx)));
+        let mut adapter = TreeSitterInputHighlighter::new("rust");
+        assert_eq!(adapter.parse_timeout(), Some(FIRST_PARSE_TIMEOUT));
+
+        // Over the size cap, so the first parse always goes to the background,
+        // which does not run here.
+        let text = Rope::from("// comment\n".repeat(SYNC_PARSE_MAX_BYTES / 10));
+        cx.update(|window, cx| {
+            state.update(cx, |_, cx| adapter.update(None, &text, false, window, cx))
+        });
+        assert!(!adapter.parsed.get());
+        assert_eq!(adapter.parse_timeout(), Some(SYNC_PARSE_TIMEOUT));
     }
 
     // The first-parse timings, through the real editor: a harness rendering

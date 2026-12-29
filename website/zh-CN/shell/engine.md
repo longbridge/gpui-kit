@@ -89,8 +89,8 @@ cargo test -p gpui-shell --release --lib benchmark -- --ignored --nocapture
 
 VM 与 GPUI 的 `App` 共用一个线程——主线程——在同一个进程里。`ShellRuntime` 是一个内部用 `RefCell` 的 `Rc`，既不是 `Send` 也不是 `Sync`。这里没有 worker，也没有第二个 VM。
 
-<img class="architecture-light" src="/shell-threads-memory-light.svg" alt="Host 进程。主线程上，GPUI 的 App 与 QuickJS VM 通过 FFI 边界互相调用普通函数。后台 worker 处理计时器与阻塞 I/O，再回到前台执行器 settle，期间不接触 VM。内存分为四块：上限 256 MiB 的 JavaScript 堆、由 Snapshot 拥有的描述 arena、按 Snapshot generation 索引的回调 arena，以及只存活一次绘制的 GPUI 帧 arena。">
-<img class="architecture-dark" src="/shell-threads-memory-dark.svg" alt="Host 进程。主线程上，GPUI 的 App 与 QuickJS VM 通过 FFI 边界互相调用普通函数。后台 worker 处理计时器与阻塞 I/O，再回到前台执行器 settle，期间不接触 VM。内存分为四块：上限 256 MiB 的 JavaScript 堆、由 Snapshot 拥有的描述 arena、按 Snapshot generation 索引的回调 arena，以及只存活一次绘制的 GPUI 帧 arena。">
+<img class="architecture-light" src="/shell-threads-memory-light.svg" alt="Host 进程。主线程上，GPUI 的 App 与 QuickJS VM 通过 FFI 边界互相调用普通函数。后台 worker 处理计时器与阻塞 I/O，再回到前台执行器 settle，期间不接触 VM。内存分为四块：JavaScript 堆、由 Snapshot 拥有的描述 arena、按 Snapshot generation 索引的回调 arena，以及只存活一次绘制的 GPUI 帧 arena。">
+<img class="architecture-dark" src="/shell-threads-memory-dark.svg" alt="Host 进程。主线程上，GPUI 的 App 与 QuickJS VM 通过 FFI 边界互相调用普通函数。后台 worker 处理计时器与阻塞 I/O，再回到前台执行器 settle，期间不接触 VM。内存分为四块：JavaScript 堆、由 Snapshot 拥有的描述 arena、按 Snapshot generation 索引的回调 arena，以及只存活一次绘制的 GPUI 帧 arena。">
 
 后台工作从不接触 VM。计时器（`cx.sleep`、`cx.timer`）在那里倒计时，文件、进程、fetch、TCP 与 WebSocket 也把阻塞工作交给那里。结果回到前台执行器 settle，所以 JavaScript 续体仍在主线程、在一个 `Task` scope 里执行。元素产出之后，GPUI 也会用自己的线程完成自身工作。
 
@@ -98,13 +98,13 @@ VM 与 GPUI 的 `App` 共用一个线程——主线程——在同一个进程�
 
 - **一次 builder 调用就是一次函数调用。** 它只跨过 FFI 边界，此外别无其他——没有序列化，没有 IPC 往返，除了参数本身的转换之外也没有拷贝。基准测试按记录下来的操作数报告这笔成本，四档面板测下来落在 **240–340 ns**。
 - **脚本工作仍与 UI 共用线程。** 文件、进程、fetch、TCP 与 WebSocket 会把阻塞工作交给后台 worker，再回到 foreground executor settle；但 JavaScript 计算与 HostModule 调用仍和 GPUI 在同一线程上，必须保持有界。
-- **失控的脚本无法从另一个线程抢占。** 切断它的是解释器自己的中断——`render` 里 50 ms、事件处理器里 500 ms——而且 `catch` 吞不掉它。
+- **失控的脚本无法从另一个线程抢占。** 切断它的是解释器自己的中断——`render` 里 2 秒、事件处理器里 5 秒——而且 `catch` 吞不掉它。
 
 内存分成四块，各有各的归属，也各有各的释放时机：
 
 | 是什么 | 待在哪里 | 什么时候释放 |
 | --- | --- | --- |
-| 对象、闭包、模块作用域 | QuickJS 堆，上限 256 MiB | 它自己的 GC 跑过，或者运行时销毁 |
+| 对象、闭包、模块作用域 | QuickJS 堆 | 它自己的 GC 跑过，或者运行时销毁 |
 | 元素描述 arena | Rust 侧；移交给它产出的那份 Snapshot | 那份 Snapshot 销毁时 |
 | 已注册的回调 | Rust 侧的 arena，按 Snapshot 的 generation 索引 | 那份 Snapshot 销毁并退役它那一代时 |
 | GPUI 元素 | GPUI 自己的帧 arena | 构建它们的那次绘制结束时 |
@@ -148,7 +148,7 @@ Host 在取这个依赖之前必须知道两个数：二进制大多少，内存
 
 ### 每个运行时
 
-上面这些数字对应一个运行时。挂多个的 Host——比如每个插件一个的插件 Host——每次都要付一遍引擎的构造成本：一个 QuickJS runtime 和 context、模块注册表、全局对象、 Host 安装器，以及一段 43 KB 的 prelude，每次构造都会解析一遍。[Capabilities](./capabilities.md#沙箱) 里那个 256 MiB 的堆上限是天花板，不是预留；脚本不分配就不会占用。
+上面这些数字对应一个运行时。挂多个的 Host——比如每个插件一个的插件 Host——每次都要付一遍引擎的构造成本：一个 QuickJS runtime 和 context、模块注册表、全局对象、 Host 安装器，以及一段 43 KB 的 prelude，每次构造都会解析一遍。[Capabilities](./capabilities.md#沙箱) 里说的堆上限由 Host 选择设置，它是天花板，不是预留；脚本不分配就不会占用。
 
 ## 分界线两侧各有什么
 

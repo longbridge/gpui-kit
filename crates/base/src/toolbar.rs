@@ -6,7 +6,10 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{LayoutDirection, StyledExt as _, TestSupportExt as _};
+use crate::{
+    LayoutDirection, StyledExt as _, TestSupportExt as _,
+    toggle_group::{ToggleElement, ToolbarPart},
+};
 
 /// An unstyled container that groups a set of controls and owns roving
 /// keyboard focus among them.
@@ -26,7 +29,8 @@ use crate::{LayoutDirection, StyledExt as _, TestSupportExt as _};
 ///   wrapping around at either end (the same default as Base UI's `loopFocus`).
 ///   A vertical toolbar ([`Toolbar::axis`]) uses Up and Down instead and
 ///   reports a vertical orientation.
-/// - When `disabled`, the arrow keys do nothing. Hosted controls must be
+/// - Home and End move focus to the first and last focusable descendant.
+/// - When `disabled`, these keys do nothing. Hosted controls must be
 ///   disabled by their owner; the flag only suppresses the toolbar's own
 ///   navigation.
 ///
@@ -34,15 +38,14 @@ use crate::{LayoutDirection, StyledExt as _, TestSupportExt as _};
 /// and leaves the toolbar through its items, matching the ARIA toolbar
 /// pattern.
 ///
-/// An input hosted inside the toolbar keeps its own arrow-key behavior: text
-/// inputs consume the arrow keys for caret movement before the toolbar sees
-/// them. Place inputs at the trailing end of a horizontal toolbar, as the
+/// An input hosted inside the toolbar keeps its own arrow, Home and End
+/// behavior: text inputs consume these keys for caret movement before the
+/// toolbar sees them. Place inputs at the trailing end of a horizontal toolbar, as the
 /// Base UI Toolbar recommends.
 #[derive(IntoElement)]
 pub struct Toolbar {
     id: ElementId,
     base: crate::ObservedElement<Stateful<Div>>,
-    style: StyleRefinement,
     disabled: bool,
     axis: Axis,
     children: SmallVec<[AnyElement; 4]>,
@@ -53,7 +56,6 @@ impl Toolbar {
         let id = id.into();
         Self {
             base: div().id(id.clone()).test_support(),
-            style: StyleRefinement::default(),
             disabled: false,
             axis: Axis::Horizontal,
             children: SmallVec::new(),
@@ -99,21 +101,48 @@ fn move_focus(container: &FocusHandle, forward: bool, window: &mut Window, cx: &
         return;
     };
 
-    let mut visited = vec![start.clone()];
+    if !walk_focus(container, forward, vec![start.clone()], window, cx) {
+        window.focus(&start, cx);
+    }
+}
+
+/// Move focus to the first (or last) focusable element inside `container`.
+///
+/// Without a focused element the tab order starts at the end of the window it
+/// is walked from, so the first stop inside the container is the one asked for.
+fn focus_edge(container: &FocusHandle, first: bool, window: &mut Window, cx: &mut App) {
+    let Some(start) = window.focused(cx) else {
+        return;
+    };
+
+    window.blur(cx);
+    if !walk_focus(container, first, Vec::new(), window, cx) {
+        window.focus(&start, cx);
+    }
+}
+
+/// Step through the tab order until focus is inside `container`. Returns false
+/// at the first stop that is already in `visited`, or when there is no stop.
+fn walk_focus(
+    container: &FocusHandle,
+    forward: bool,
+    mut visited: Vec<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     loop {
         step_focus(window, cx, forward);
         let Some(focused) = window.focused(cx) else {
-            break;
+            return false;
         };
         if visited.contains(&focused) {
-            break;
+            return false;
         }
         if container.contains_focused(window, cx) {
-            return;
+            return true;
         }
         visited.push(focused);
     }
-    window.focus(&start, cx);
 }
 
 fn handle_key_down(
@@ -126,6 +155,20 @@ fn handle_key_down(
 ) {
     if disabled {
         return;
+    }
+
+    // A hosted control keeps the combinations with a modifier, such as Shift-Home.
+    if !event.keystroke.modifiers.modified() {
+        let first = match event.keystroke.key.as_str() {
+            "home" => Some(true),
+            "end" => Some(false),
+            _ => None,
+        };
+        if let Some(first) = first {
+            focus_edge(container, first, window, cx);
+            cx.stop_propagation();
+            return;
+        }
     }
 
     let forward = match (axis, event.keystroke.key.as_str()) {
@@ -145,7 +188,7 @@ fn handle_key_down(
 
 impl Styled for Toolbar {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.base.style()
     }
 }
 
@@ -167,7 +210,6 @@ impl RenderOnce for Toolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             base,
-            style,
             disabled,
             axis,
             children,
@@ -181,14 +223,12 @@ impl RenderOnce for Toolbar {
             .use_keyed_state(self.id, cx, |_, cx| cx.focus_handle().tab_stop(false))
             .read(cx)
             .clone();
-        let key_handler = {
-            let focus_handle = focus_handle.clone();
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                handle_key_down(disabled, axis, &focus_handle, event, window, cx);
-            }
+        let base = base.track_focus(&focus_handle);
+        let key_handler = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            handle_key_down(disabled, axis, &focus_handle, event, window, cx);
         };
 
-        base.track_focus(&focus_handle)
+        let toolbar = base
             .role(Role::Toolbar)
             .aria_orientation(match axis {
                 Axis::Horizontal => accesskit::Orientation::Horizontal,
@@ -200,8 +240,9 @@ impl RenderOnce for Toolbar {
             // toolbar itself and take focus away from the rest of the window.
             // Focusable items handle the press first and keep their focus.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .children(children)
-            .refine_style(&style)
+            .children(children);
+
+        ToggleElement::new(ToolbarPart, toolbar)
     }
 }
 
@@ -584,6 +625,111 @@ mod tests {
         }
 
         #[gpui::test]
+        fn home_and_end_focus_the_first_and_last_enabled_item(cx: &mut TestAppContext) {
+            struct Page {
+                axis: Axis,
+                items: [FocusHandle; 5],
+                outside: [FocusHandle; 2],
+            }
+
+            impl Render for Page {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    let [before, after] = &self.outside;
+                    div()
+                        .child(div().id("before").size(px(20.)).track_focus(before))
+                        .child(Toolbar::new("toolbar").axis(self.axis).children(
+                            self.items.iter().enumerate().map(|(at, handle)| {
+                                div().id(("item", at)).size(px(20.)).track_focus(handle)
+                            }),
+                        ))
+                        .child(div().id("after").size(px(20.)).track_focus(after))
+                }
+            }
+
+            // The items at both ends are disabled, so they are not tab stops.
+            let (state, cx) = cx.add_window_view(|window, cx| {
+                let page = Page {
+                    axis: Axis::Horizontal,
+                    items: [false, true, true, true, false]
+                        .map(|enabled| cx.focus_handle().tab_stop(enabled)),
+                    outside: [(); 2].map(|_| cx.focus_handle().tab_stop(true)),
+                };
+                page.items[2].focus(window, cx);
+                page
+            });
+            let [_, first, middle, last, _] = state.read_with(cx, |page, _| page.items.clone());
+
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                state.update(cx, |page, cx| {
+                    page.axis = axis;
+                    cx.notify();
+                });
+                cx.update(|window, cx| {
+                    middle.focus(window, cx);
+                    window.draw(cx).clear(cx);
+                });
+
+                cx.simulate_keystrokes("end");
+                assert_focused(cx, &last, "the last enabled item (End)");
+                cx.simulate_keystrokes("end");
+                assert_focused(cx, &last, "the last enabled item (End again)");
+                cx.simulate_keystrokes("home");
+                assert_focused(cx, &first, "the first enabled item (Home)");
+                cx.simulate_keystrokes("home");
+                assert_focused(cx, &first, "the first enabled item (Home again)");
+                cx.simulate_keystrokes("shift-end");
+                assert_focused(cx, &first, "the first enabled item (Shift-End)");
+            }
+        }
+
+        #[gpui::test]
+        fn a_hosted_input_keeps_home_and_end(cx: &mut TestAppContext) {
+            use crate::input::{Input, InputState};
+            use gpui::{AppContext as _, Entity, Focusable as _};
+
+            struct InputHarness {
+                items: [FocusHandle; 2],
+                input: Entity<InputState>,
+            }
+
+            impl Render for InputHarness {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    let [first, last] = &self.items;
+                    Toolbar::new("input-toolbar")
+                        .child(div().id("first").size(px(20.)).track_focus(first))
+                        .child(Input::new(&self.input))
+                        .child(div().id("last").size(px(20.)).track_focus(last))
+                }
+            }
+
+            cx.update(|cx| {
+                crate::init(cx);
+                cx.set_global(crate::theme::Theme::default());
+            });
+            let (state, cx) = cx.add_window_view(|window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                input.update(cx, |input, cx| {
+                    input.set_value("abc", window, cx);
+                    input.focus(window, cx);
+                });
+                InputHarness {
+                    items: [(); 2].map(|_| cx.focus_handle().tab_stop(true)),
+                    input,
+                }
+            });
+            let input = state.read_with(cx, |harness, _| harness.input.clone());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            for (key, caret) in [("end", 3), ("home", 0), ("end", 3)] {
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| {
+                    assert!(input.focus_handle(cx).is_focused(window), "{key}");
+                    assert_eq!(input.read(cx).cursor(), caret, "{key}");
+                });
+            }
+        }
+
+        #[gpui::test]
         fn arrow_keys_keep_focus_when_no_other_item_is_a_tab_stop(cx: &mut TestAppContext) {
             struct Unreachable {
                 item: FocusHandle,
@@ -621,7 +767,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            cx.simulate_keystrokes("right left");
+            cx.simulate_keystrokes("right left home end");
             assert_focused(cx, &item, "the item (no other stop in the toolbar)");
         }
 
@@ -718,7 +864,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn disabled_toolbar_ignores_arrow_keys(cx: &mut gpui::TestAppContext) {
+        fn disabled_toolbar_ignores_navigation_keys(cx: &mut gpui::TestAppContext) {
             struct DisabledHarness {
                 items: [FocusHandle; 2],
             }
@@ -746,7 +892,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            cx.simulate_keystrokes("right");
+            cx.simulate_keystrokes("right end");
             assert_focused(cx, &items[0], "first (disabled toolbar)");
         }
 

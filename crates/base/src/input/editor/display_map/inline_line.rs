@@ -2,7 +2,7 @@
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
 use std::{ops::Range, rc::Rc};
 
-use super::bidi_caret::BidiCaretMap;
+use super::bidi_caret::{BidiCaretMap, has_rtl, x_for_index_in_order};
 use super::cell_index::CellIndex;
 
 pub(crate) struct InlineFragment {
@@ -143,6 +143,27 @@ impl InputLine {
         }
     }
 
+    /// The parts of [`Self::shaped_ranges`] that reach the x range `visible`.
+    ///
+    /// A row that can have bidi text is not cut: its order on screen is not that of its bytes.
+    pub(crate) fn shaped_ranges_within(&self, visible: Range<Pixels>) -> Vec<Range<usize>> {
+        let mut ranges = self.shaped_ranges();
+        let is_in_order = match &self.content {
+            Content::Text(_) => self.bidi.is_none(),
+            // Rows with inlays keep no bidi map, and right-to-left text is never windowed.
+            Content::Inline(_) => self.is_windowed() || !has_rtl(&self.text),
+        };
+        if is_in_order && !ranges.is_empty() {
+            let start = self.closest_index_for_x(visible.start);
+            let end = self.closest_index_for_x(visible.end);
+            for range in &mut ranges {
+                *range = range.start.max(start)..range.end.min(end);
+            }
+            ranges.retain(|range| range.start < range.end);
+        }
+        ranges
+    }
+
     /// A row away from the viewport, keeping its length without being shaped.
     ///
     /// It has no glyphs and no width: it is never painted where it can be seen, and only its
@@ -161,7 +182,7 @@ impl InputLine {
             return bidi.x_for_index(ix);
         }
         match &self.content {
-            Content::Text(line) => line.x_for_index(ix),
+            Content::Text(line) => x_for_index_in_order(line, ix),
             Content::Inline(fragments) => {
                 for f in fragments {
                     if ix < f.range.end || (ix == f.range.start && f.caret_before) {
@@ -204,7 +225,7 @@ impl InputLine {
             }
         }
     }
-    /// The left and right edges of the characters in `range`, which lie in one fragment.
+    /// The left and right edges of the characters in `range`.
     /// Unlike [`Self::x_for_index`], an inlay at either end is outside them.
     pub(crate) fn x_range_for_chars(&self, range: Range<usize>) -> (Pixels, Pixels) {
         match &self.content {
@@ -213,12 +234,15 @@ impl InputLine {
                 let end = self.x_for_index(range.end);
                 (start.min(end), start.max(end))
             }
-            Content::Inline(fragments) => fragments
-                .iter()
-                .find(|f| f.range.start <= range.start && range.start < f.range.end)
-                .map_or((self.width, self.width), |f| {
-                    (f.x_for_index(range.start), f.x_for_index(range.end))
-                }),
+            Content::Inline(fragments) => {
+                let mut text = fragments.iter().filter(|f| !f.range.is_empty());
+                let start = text.clone().find(|f| range.start < f.range.end);
+                let end = text.find(|f| range.end <= f.range.end);
+                let x = |fragment: Option<&InlineFragment>, ix| {
+                    fragment.map_or(self.width, |f| f.x_for_index(ix))
+                };
+                (x(start, range.start), x(end, range.end))
+            }
         }
     }
     pub(crate) fn index_for_x(&self, x: Pixels) -> Option<usize> {

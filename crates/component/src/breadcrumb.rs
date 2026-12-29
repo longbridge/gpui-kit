@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use crate::{ActiveTheme, Icon, IconName, StyledExt, h_flex};
+use crate::{ActiveTheme, Icon, IconName, StyledExt, h_flex, styled::DISABLED_OPACITY};
 use gpui_base::{A11yDisabledExt as _, LayoutDirection, LogicalStyledExt as _};
 
 /// A breadcrumb navigation element.
@@ -103,9 +103,7 @@ impl RenderOnce for BreadcrumbItem {
             .child(self.label)
             .text_color(cx.theme().muted_foreground)
             .when(self.is_last, |this| this.text_color(cx.theme().foreground))
-            .when(self.disabled, |this| {
-                this.text_color(cx.theme().muted_foreground)
-            })
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.style)
             .when(!self.disabled, |this| {
                 this.when_some(self.on_click, |this, on_click| {

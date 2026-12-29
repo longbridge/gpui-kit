@@ -151,6 +151,50 @@ impl ItemHeights {
         count
     }
 
+    /// Measure the items from `before` above the top of `row` to `after` below
+    /// it, again if they were measured, and return how many were not.
+    ///
+    /// When one has another height than it was measured with, the items beyond
+    /// these may have too, so they are to be measured again.
+    pub(crate) fn remeasure(
+        &mut self,
+        row: usize,
+        before: Pixels,
+        after: Pixels,
+        measure: &mut impl FnMut(usize) -> Pixels,
+    ) -> usize {
+        let items_count = self.len();
+        let mut count = 0;
+        let mut changed = false;
+        let mut measure_again = |ix: usize| {
+            let height = self.heights[ix];
+            let measured = std::mem::take(&mut self.measured[ix]);
+            self.measure(ix, measure);
+            count += !measured as usize;
+            changed |= measured && self.heights[ix] != height;
+            self.heights[ix]
+        };
+
+        let mut start = row;
+        let mut covered = Pixels::ZERO;
+        while start > 0 && covered < before {
+            start -= 1;
+            covered += measure_again(start);
+        }
+        let mut end = row;
+        covered = Pixels::ZERO;
+        while end < items_count && covered <= after {
+            covered += measure_again(end);
+            end += 1;
+        }
+
+        if changed {
+            self.invalidate();
+            self.measured[start..end].fill(true);
+        }
+        count
+    }
+
     /// Measure up to `count` of the remaining items, from the first one.
     pub(crate) fn measure_next(
         &mut self,

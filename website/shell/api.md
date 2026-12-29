@@ -339,6 +339,7 @@ From `InputState.new(options?)`, where `options` is `{ placeholder?: string, val
 | -------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `value(): string`                      | The current text                                                                          |
 | `set_value(next: string): void`        | Replaces it                                                                               |
+| `focus(): void`                        | Moves the keyboard into it                                                                |
 | `on(event, handler): boolean`          | `event` is `"change"`, `"submit"`, `"focus"` or `"blur"`; the handler takes `(event, cx)` |
 | `set_step(step: number \| null): void` | The `NumberInput` step, or `null` for none                                                |
 | `set_min(min: number \| null): void`   | The numeric floor, or `null`                                                              |
@@ -354,6 +355,7 @@ From `TextareaState.new(options?)`, where `options` is `{ placeholder?: string, 
 | --------------------------------------------------------- | -------------------------------------------------------------------- |
 | `value(): string`                                         | The current text                                                     |
 | `set_value(next: string): void`                           | Replaces it                                                          |
+| `focus(): void`                                           | Moves the keyboard into it                                           |
 | `on(event, handler): boolean`                             | `"change"`, `"submit"`, `"focus"` or `"blur"`, handler `(event, cx)` |
 | `set_rows(rows: number): void`                            | The visible row count                                                |
 | `set_auto_grow(min_rows: number, max_rows: number): void` | Grows with its content between the two                               |
@@ -619,7 +621,7 @@ A slot is not a child: the element is consumed by the component and rendered whe
 | `on_pinch(handler)`                | `(PinchEvent, cx)` on each step of a trackpad or touch pinch                                   |
 | `on_action(action, handler)`       | `(ActionEvent, cx)` when that named action is dispatched to this element or into it            |
 | `on_change(handler)`               | `(checked, cx)` on a toggle; the script owns the new value                                     |
-| `on_step(handler)`                 | `("increment" \| "decrement", cx)`, and it **replaces** built-in stepping                      |
+| `on_step(handler)`                 | `("increment" \| "decrement", cx)`, and it **replaces** built-in stepping; Page Up and Page Down call it ten times |
 | `on_item_click(handler)`           | `(key, cx)` when a virtual list row is clicked, keyed rather than indexed                      |
 | `on_visible_range_change(handler)` | `(range, count, cx)` after a frame that changed which items a `list` shows, or how many it has |
 | `on_open_change(handler)`          | `(open, cx)` when something other than the script changed a `Popover`'s open state             |
@@ -678,7 +680,7 @@ Wired is not the same as reachable. A key travels the focus path, so a component
 | `row_count(count)`             | A `Table`'s total rows, including unrendered ones                                         |
 | `column_count(count)`          | A `Table`'s total columns                                                                 |
 | `aria_level(level)`            | An `AccordionHeader`'s announced heading level, default 3; it announces, it sizes nothing |
-| `axis(value)`                  | A `RadioGroup`'s or `ToggleGroup`'s orientation; semantic only, it lays out nothing       |
+| `axis(value)`                  | A `RadioGroup`'s or `ToggleGroup`'s orientation, and which arrow keys move focus in a `ToggleGroup`; it lays out nothing |
 | `tooltip(text)`                | A pointer-only hover label, and no substitute for `accessibility_label`                   |
 
 ### Focus and keyboard

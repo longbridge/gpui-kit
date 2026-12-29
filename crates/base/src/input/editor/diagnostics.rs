@@ -164,7 +164,8 @@ impl sum_tree::Summary for DiagnosticSummary {
 
     fn add_summary(&mut self, other: &Self, _: Self::Context<'_>) {
         self.start = other.start;
-        self.end = other.end;
+        // An entry may end before an earlier one that it lies inside.
+        self.end = self.end.max(other.end);
         self.count += other.count;
     }
 }
@@ -246,9 +247,13 @@ impl DiagnosticSet {
         let mut cursor = self.diagnostics.cursor::<DiagnosticSummary>(&());
         cursor.seek(&range.start, Bias::Left);
         std::iter::from_fn(move || {
-            if let Some(entry) = cursor.item() {
-                if entry.range.start < range.end {
-                    cursor.next();
+            while let Some(entry) = cursor.item() {
+                if entry.range.start >= range.end {
+                    break;
+                }
+                cursor.next();
+                // Entries inside an earlier one may end before the range.
+                if entry.range.end >= range.start {
                     return Some(entry);
                 }
             }
@@ -349,5 +354,46 @@ mod tests {
         }
         diagnostics.clear();
         assert_eq!(diagnostics.len(), 0);
+    }
+
+    /// A long diagnostic is found below the short ones inside it, also when
+    /// they fill a leaf of the tree.
+    #[test]
+    fn test_diagnostic_around_others() {
+        use ropey::Rope;
+
+        use super::{Diagnostic, DiagnosticSet};
+
+        let text = Rope::from("abcdefgh\n".repeat(200));
+        let mut diagnostics = DiagnosticSet::new(&text);
+        diagnostics.push(Diagnostic::new(
+            Position::new(0, 0)..Position::new(150, 0),
+            "outer",
+        ));
+        for line in 0..40 {
+            diagnostics.push(Diagnostic::new(
+                Position::new(line, 2)..Position::new(line, 5),
+                format!("{line}"),
+            ));
+        }
+        diagnostics.push(Diagnostic::new(
+            Position::new(100, 2)..Position::new(100, 5),
+            "100",
+        ));
+
+        let messages = |range| {
+            diagnostics
+                .range(range)
+                .map(|entry| entry.message.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            diagnostics.for_offset(90 * 9 + 3).unwrap().message.as_str(),
+            "outer"
+        );
+        assert_eq!(messages(90 * 9..95 * 9), ["outer"]);
+        assert_eq!(messages(99 * 9..101 * 9), ["outer", "100"]);
+        assert_eq!(messages(0..9), ["outer", "0"]);
+        assert!(diagnostics.for_offset(160 * 9).is_none());
     }
 }

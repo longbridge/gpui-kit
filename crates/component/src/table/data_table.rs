@@ -1,9 +1,10 @@
 use crate::{
     ActiveTheme, Sizable, Size, ThemeStyled as _,
     actions::{
-        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
-        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionLeft, ExtendSelectionPageDown,
+        ExtendSelectionPageUp, ExtendSelectionRight, ExtendSelectionToFirst, ExtendSelectionToLast,
+        ExtendSelectionUp, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
+        SelectPageUp, SelectPrevColumn, SelectUp,
     },
     input::SelectAll,
     scroll::ScrollbarMode,
@@ -30,6 +31,8 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
+        KeyBinding::new("shift-left", ExtendSelectionLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-right", ExtendSelectionRight, Some(CONTEXT)),
         KeyBinding::new("shift-home", ExtendSelectionToFirst, Some(CONTEXT)),
         KeyBinding::new("shift-end", ExtendSelectionToLast, Some(CONTEXT)),
         KeyBinding::new("shift-pageup", ExtendSelectionPageUp, Some(CONTEXT)),
@@ -294,6 +297,8 @@ where
             .when(multiple, |this| {
                 this.on_action(window.listener_for(&self.state, TableState::action_extend_up))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_left))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_right))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_to_first))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_to_last))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_page_up))
@@ -301,6 +306,7 @@ where
                         window.listener_for(&self.state, TableState::action_extend_page_down),
                     )
                     .on_action(window.listener_for(&self.state, TableState::action_select_all))
+                    .on_action(window.listener_for(&self.state, TableState::action_copy))
             })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {

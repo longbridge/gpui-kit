@@ -98,9 +98,13 @@ DatePickerState::new(window, cx)
 ```
 
 `default_time` is the time a date gets before the user edits it, `00:00`
-unless configured. The display format follows the precision and hour cycle
-(for example `%Y/%m/%d %H:%M` or `%Y/%m/%d %I:%M %p`) unless `date_format` is
-set.
+unless configured. By default, the picker displays `%Y/%m/%d` for each date.
+Only a single-date picker with `time_precision` set appends a time:
+
+| `time_precision` | `HourCycle::H23` (default) | `HourCycle::H12` |
+| --- | --- | --- |
+| `TimePrecision::Minute` | `%H:%M` | `%I:%M %p` |
+| `TimePrecision::Second` | `%H:%M:%S` | `%I:%M:%S %p` |
 
 Read and write the whole value with `date_time` and `set_date_time`; `date`
 and `set_date` still address the date part and keep the current time.
@@ -135,6 +139,10 @@ next segment, `a`/`p` set AM or PM, and Backspace resets the segment.
 
 ### With Custom Date Format
 
+Use `date_format` for a fixed Jiff `strftime` pattern. It replaces the entire
+default format, so include time fields if you want to display them. For a
+range, the picker applies the pattern to each date and joins them with ` - `.
+
 ```rust
 let date_picker = cx.new(|cx| {
     DatePickerState::new(window, cx)
@@ -148,6 +156,34 @@ DatePicker::new(&date_picker)
 // "%B %d, %Y" -> December 25, 2023
 // "%d %b %Y" -> 25 Dec 2023
 ```
+
+Use `date_formatter` to format the whole selection with your app's localization
+library or to customize how a range reads. The callback receives a `DateTime`,
+including the time of day for each date. This example compares just the dates
+so a range on the same day displays that date once:
+
+```rust
+let range_picker = cx.new(|cx| {
+    DatePickerState::range(window, cx).date_formatter(|value| match value.date() {
+        Date::Range(Some(start), Some(end)) if start == end => start.to_string(),
+        dates => dates.to_string(),
+    })
+});
+
+DatePicker::new(&range_picker)
+```
+
+The picker calls the formatter only for a selected date or a range with both
+endpoints. An empty or incomplete stored value shows the placeholder. When
+replacing a range in the calendar, the field keeps the previous range until
+you select the second date.
+
+The field and its accessible value share the returned text. If you call both
+`date_format` and `date_formatter`, the last call wins.
+
+Keep the callback cheap: it runs on every render with a complete selection.
+Read the current locale inside the callback so a locale change takes effect
+on the next render.
 
 ### With Placeholder
 

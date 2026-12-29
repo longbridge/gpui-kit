@@ -13,6 +13,7 @@ const MAX_MENU_WIDTH: Pixels = px(320.);
 const MAX_MENU_HEIGHT: Pixels = px(480.);
 
 use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
+use crate::window_border::window_frame_bounds;
 use crate::{
     ActiveTheme, IndexPath, Selectable, actions, h_flex,
     input::{
@@ -343,7 +344,8 @@ impl Render for CodeActionMenu {
             self.state.clone(),
             move |anchor, window, cx| {
                 let right = beyond_window_area(window)
-                    .map_or(window.bounds().size.width, |area| area.right());
+                    .unwrap_or_else(|| window_frame_bounds(window))
+                    .right();
                 let max_width = MAX_MENU_WIDTH.min(right - anchor.x);
 
                 // A flex root measures to its contents; a block root would

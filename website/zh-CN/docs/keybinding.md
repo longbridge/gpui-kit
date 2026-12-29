@@ -157,21 +157,7 @@ div().children(hint)
 
 查询 window 当前 context 时，还可以使用 `window.highest_precedence_binding_for_action(&action)` 和 `window.bindings_for_action(&action)`；后者返回全部可见 binding。已知单个 context 时，可用 `window.highest_precedence_binding_for_action_in_context`。GPUI Kit 也提供 `Kbd::binding_for_action(&action, Some("Editor"), window)` 查询简单 context；传 `None` 则查询 window 当前 context。这里的 `Some(...)` 使用 **Key Context 声明语法**，例如 `Editor mode=normal`，而不是 `Editor && mode == normal` 这样的 predicate 语法。无效的 context 字符串会悄悄回退到 window 查询，因此动态输入应先验证。存在嵌套 context 或菜单改变了 Focus 时，使用具体 focus handle 更可靠。GPUI Kit 的 `Kbd::global_binding_for_action(&action, window)` 可针对空 Key Context 做最后的 fallback 查询，它不会重建嵌套 Focus 路径。
 
-`Kbd::binding_for_action_in` 目前**只显示 chord 的第一个按键**。需要显示完整序列时，应格式化返回的 `KeyBinding` 中每个 keystroke：
-
-```rust
-use gpui_kit::AsKeystroke;
-use gpui_kit::component::kbd::Kbd;
-
-let shortcut = binding.map(|binding| {
-    binding.keystrokes().iter()
-        .map(|stroke| Kbd::format(stroke.as_keystroke()))
-        .collect::<Vec<_>>()
-        .join(" ")
-});
-```
-
-`Kbd::format` 会选用对应平台的修饰键符号与按键名称：`secondary-s` 在 macOS 上显示为 `⌘S`，在 Linux 和 Windows 上显示为 `Ctrl+S`。`AsKeystroke` 让每个 binding stroke 可作为 `Keystroke` 使用。保留 `shortcut` 的可选性：没有绑定的 Action 不应显示虚构的快捷键。
+`Kbd::binding_for_action_in` 会显示 chord 的**每一个** keystroke，并以空格分隔：绑定 `secondary-k v` 在 macOS 上显示为 `⌘K V`，在 Linux 和 Windows 上显示为 `Ctrl+K V`。`Kbd::format` 会选用对应平台的修饰键符号与按键名称：`secondary-s` 在 macOS 上显示为 `⌘S`，在 Linux 和 Windows 上显示为 `Ctrl+S`。保留提示的可选性：没有绑定的 Action 不应显示虚构的快捷键。
 
 ## 让菜单和快捷键显示保持同步
 

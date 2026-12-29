@@ -428,6 +428,7 @@ impl InputStory {
             .gap_3()
             .child(
                 Label::new(item.label)
+                    .id(("content-type-label", item.input.entity_id()))
                     .w_48()
                     .flex_shrink_0()
                     .text_sm()
@@ -734,5 +735,32 @@ impl Render for InputStory {
                     .w_128()
                     .child(self.completion.clone()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        TestAppContext, VisualTestContext, WindowOptions,
+        test::{TestQueryExt as _, TestWindowExt as _},
+    };
+
+    #[gpui_kit::test]
+    async fn content_type_labels_are_accessible(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, story) = cx
+            .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, InputStory::view))
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let labels = window.find_all_by_role(Role::Label);
+            for item in &story.read(cx).content_type_inputs {
+                assert!(labels.iter().any(|label| label.value() == Some(item.label)));
+            }
+        });
     }
 }

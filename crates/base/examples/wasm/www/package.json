@@ -1,1 +1,1 @@
-{"name":"gpui-base-examples-wasm","private":true,"type":"module","scripts":{"dev":"bun --bun vite","build":"bun --bun vite build","preview":"bun --bun vite preview"},"devDependencies":{"vite":"^8"}}
+{"name":"gpui-base-examples-wasm","private":true,"type":"module","scripts":{"dev":"bun --bun vite","build":"bun --bun vite build","preview":"bun --bun vite preview"},"devDependencies":{"vite":"^8.4.5"}}

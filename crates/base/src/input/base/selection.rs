@@ -102,6 +102,35 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
     }
+
+    /// The rows each selection covers, in order. Selections that share a row
+    /// make one block, so no line is edited twice.
+    pub(super) fn selected_row_blocks(&self) -> Vec<Range<usize>> {
+        let mut blocks: Vec<Range<usize>> = self
+            .selections
+            .iter()
+            .map(|selection| {
+                let start = self.text.offset_to_point(selection.start).row;
+                let end = self.text.offset_to_point(selection.end);
+                // A selection that ends at the start of a line does not cover it.
+                if end.column == 0 && end.row > start {
+                    start..end.row
+                } else {
+                    start..end.row + 1
+                }
+            })
+            .collect();
+        blocks.sort_by_key(|rows| rows.start);
+
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(blocks.len());
+        for rows in blocks {
+            match merged.last_mut() {
+                Some(last) if rows.start < last.end => last.end = last.end.max(rows.end),
+                _ => merged.push(rows),
+            }
+        }
+        merged
+    }
 }
 
 struct TextSelector;

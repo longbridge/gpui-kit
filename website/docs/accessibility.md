@@ -164,7 +164,7 @@ The following controls expose useful semantics from their actual state:
 | --- | --- |
 | Button, Link | Button or Link role, accessible name, activation. Use Button for an application command and Link for an external destination. |
 | Checkbox, Switch, Toggle, Radio | Their respective role and checked or toggled state. Checkbox also reports mixed state. |
-| Input | Text input role chosen from its content type, name, non-sensitive value, and an accessible `SetValue` action when not disabled. Masked and password values are withheld. |
+| Input | Text input role chosen from its content type, name, non-sensitive value, and an accessible `SetValue` action when not disabled. Where the text is exposed, `SetTextSelection` places the caret or selects. Masked and password values are withheld. |
 | Select | ComboBox role, name, committed value, expanded state, and an accessible activation path. |
 | Tab, tab list | Tab and TabList roles; tabs report selection and, when supplied, position in the set. |
 | Slider, Progress | Name, numeric value and range; Slider handles accessible Increment and Decrement. Indeterminate Progress omits its value. |

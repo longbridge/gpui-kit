@@ -434,7 +434,7 @@ GPUI Kit 的输入框使用自定义 `Element`，因为它需要对文字进行 
 | [Input](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/input/base/element.rs) | 光标、选区、折行和指针到文字位置的映射必须使用同一份文字度量结果。 | 文字布局、hitbox、输入处理和绘制顺序。 |
 | [TextView](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/text/text_view.rs) | 富文本和可选择范围的测量、裁剪都依赖最终 bounds。 | 文字布局状态、hitbox、选区表面与准备好的绘制数据。 |
 | [CarouselScrollMask](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/carousel/scroll_mask.rs) | 手势区域必须独立占据视口，不能跟着被滚动的内容移动。 | 占满视口的布局、hitbox、鼠标与滚轮派发；它本身不画任何东西。 |
-| [Plot 折线](https://github.com/longbridge/gpui-kit/blob/main/crates/component/src/plot/shape/line.rs) | 数据点需要直接构建并三角化 Path，但无须自定义布局和输入。 | 在上层图表中绘制 Path；折线本身不必实现完整 `Element`。 |
+| [Plot 折线](https://github.com/longbridge/gpui-kit/blob/main/crates/base/src/plot/shape/line.rs) | 数据点需要直接构建并三角化 Path，但无须自定义布局和输入。 | 在上层图表中绘制 Path；折线本身不必实现完整 `Element`。 |
 
 这些案例说明 `Element` 的价值在于控制某个阶段边界，并不等于“有自定义绘图就要实现 Element”。Carousel 表明 Element 可以什么也不画；Plot 则表明自定义绘图可以由 canvas 或上层 Element 完成，无须让每条曲线都是 Element。
 

@@ -668,13 +668,14 @@ fn granted_env<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
 // Resource limits
 // ---------------------------------------------------------------------------
 
-// There is deliberately no heap ceiling. A GPUI application written in Rust
+// There is deliberately no heap ceiling by default. A GPUI application written in Rust
 // never budgets its memory: the operating system does, and an application that
 // needs a large data set simply has it. A ceiling here turned exactly that
 // case — a file tree of a few hundred thousand entries — into a broken
 // application that only a restart could recover, long before the machine was
 // short of anything. A host that embeds untrusted plugins and wants a bound can
-// set one on its own runtime; the report below explains it when it is hit.
+// set one with `ShellRuntime::set_heap_limit`; the report below explains it when
+// it is hit.
 
 /// A heap that has reached this share of its ceiling is the likely reason a
 /// value that is not an error was thrown.
@@ -683,9 +684,10 @@ const NEARLY_FULL: f64 = 0.9;
 /// Says that the heap ran out, when that is what a thrown value means.
 ///
 /// QuickJS reports exhaustion as `InternalError: out of memory` — and when it
-/// cannot even allocate that error, it throws `null` instead. An author who
-/// sees `null` has nothing to go on, so a `null` thrown while the heap is
-/// nearly at its ceiling is reported as what it almost certainly is.
+/// cannot even allocate that, it throws the error without its message, or
+/// `null` instead. An author who sees either has nothing to go on, so one thrown
+/// while the heap is nearly at its ceiling (`message` is `None`) is reported as
+/// what it almost certainly is.
 pub(super) fn explain_out_of_memory(ctx: &Ctx<'_>, message: Option<&str>) -> Option<String> {
     let advice = "Keep less data in script — derive values instead of storing them on every \
                   item — or move a large data set into a host module.";
@@ -955,7 +957,10 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard};
+    use std::{
+        num::NonZeroUsize,
+        sync::{Mutex, MutexGuard},
+    };
 
     use rquickjs::{Context as JsContext, Runtime as JsRuntime, Value};
 
@@ -1218,9 +1223,58 @@ mod tests {
         assert_eq!(limit, None);
     }
 
+    /// Script that keeps `count` strings of a kibibyte or more.
+    fn keep_kibibytes(runtime: &super::super::ShellRuntime, count: usize) -> anyhow::Result<usize> {
+        runtime.with_js(|ctx| {
+            ctx.eval(format!(
+                "globalThis.kept = []; \
+                 for (let i = 0; i < {count}; i++) kept.push(i + '-'.repeat(1024)); \
+                 kept.length"
+            ))
+        })
+    }
+
+    #[test]
+    fn a_heap_limit_stops_the_script_and_not_the_runtime() {
+        let runtime = super::super::ShellRuntime::new_isolated().expect("runtime");
+        runtime.set_heap_limit(NonZeroUsize::new(32 << 20));
+
+        let error = keep_kibibytes(&runtime, 64 << 10).expect_err("64 MiB in a 32 MiB heap");
+        let message = error.to_string();
+        assert!(
+            message.contains("The script ran out of memory") && message.contains("32 MiB"),
+            "{message}"
+        );
+
+        // What the failed script kept is still in the heap until it is let go.
+        runtime
+            .with_js(|ctx| ctx.globals().remove("kept"))
+            .expect("release");
+        assert_eq!(keep_kibibytes(&runtime, 1 << 10).expect("1 MiB"), 1 << 10);
+    }
+
+    #[test]
+    fn a_heap_limit_can_be_lifted_from_a_host_function() {
+        let runtime = super::super::ShellRuntime::new_isolated().expect("runtime");
+        runtime.set_heap_limit(NonZeroUsize::new(32 << 20));
+        assert!(keep_kibibytes(&runtime, 64 << 10).is_err());
+
+        // Script is running, so the runtime's lock is held.
+        runtime
+            .with_js(|_| {
+                runtime.set_heap_limit(None);
+                Ok(())
+            })
+            .expect("lift the limit");
+        assert_eq!(
+            keep_kibibytes(&runtime, 64 << 10).expect("64 MiB"),
+            64 << 10
+        );
+    }
+
     /// A heap that runs out is reported as running out, including when QuickJS
     /// could not even allocate the error and threw `null` in its place. The
-    /// shell sets no ceiling; this is the one an embedding host would set.
+    /// shell sets no ceiling; an embedding host can.
     #[test]
     fn running_out_of_memory_is_explained_with_the_limit() {
         let runtime = JsRuntime::new().unwrap();
@@ -1229,7 +1283,7 @@ mod tests {
         context.with(|ctx| {
             let failed = ctx
                 .eval::<Value, _>(
-                    "globalThis.kept = []; \
+                    "globalThis.bare = new Error(); globalThis.kept = []; \
                      while (true) kept.push({ path: 'x'.repeat(64) + kept.length });",
                 )
                 .is_err();
@@ -1248,12 +1302,24 @@ mod tests {
                 "{message}"
             );
 
+            // The error whose message could not be.
+            let bare = ctx.globals().get("bare").unwrap();
+            let message = super::super::describe_value(&ctx, &bare);
+            assert!(
+                message.starts_with("The script ran out of memory"),
+                "{message}"
+            );
+
             ctx.globals().remove("kept").unwrap();
         });
 
-        // And with the heap released, a thrown `null` is only a `null`.
+        // And with the heap released, a thrown `null` is only a `null`, and an
+        // error without a message only that.
         runtime.run_gc();
         context.with(|ctx| {
+            let bare = ctx.globals().get("bare").unwrap();
+            let message = super::super::describe_value(&ctx, &bare);
+            assert!(message.starts_with("Error"), "{message}");
             let message = super::super::describe_value(&ctx, &Value::new_null(ctx.clone()));
             assert!(message.starts_with("A script threw null"), "{message}");
         });

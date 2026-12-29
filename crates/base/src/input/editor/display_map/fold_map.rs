@@ -170,14 +170,24 @@ impl FoldMap {
         candidates.dedup_by_key(|r| r.start_line);
         self.candidates = candidates;
 
-        // Remove any folded ranges that are no longer in candidates
-        let folded = self.folded.len();
-        self.folded.retain(|fold| {
-            self.candidates
-                .iter()
-                .any(|c| c.start_line == fold.start_line)
+        // Each folded range follows its candidate, or opens without one.
+        let mut changed = false;
+        self.folded.retain_mut(|fold| {
+            let candidate = self
+                .candidates
+                .binary_search_by_key(&fold.start_line, |c| c.start_line)
+                .map(|index| self.candidates[index]);
+            changed |= candidate != Ok(*fold);
+            match candidate {
+                Ok(candidate) => {
+                    *fold = candidate;
+                    true
+                }
+                Err(_) => false,
+            }
         });
-        if self.folded.len() != folded {
+        if changed {
+            self.needs_rebuild = true;
             self.version = self.version.wrapping_add(1);
         }
     }
@@ -256,6 +266,24 @@ impl FoldMap {
                 self.version = self.version.wrapping_add(1);
             }
         }
+    }
+
+    /// Fold `ranges` whether or not they are candidates, which they are from here
+    /// until the next ones come in.
+    pub(super) fn insert_folds(&mut self, ranges: &[FoldRange]) {
+        if ranges.is_empty() {
+            return;
+        }
+        for list in [&mut self.candidates, &mut self.folded] {
+            let mut merged = ranges.to_vec();
+            merged.append(list);
+            // The sort is stable, so an inserted range leads its start line.
+            merged.sort_by_key(|range| range.start_line);
+            merged.dedup_by_key(|range| range.start_line);
+            *list = merged;
+        }
+        self.needs_rebuild = true;
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Set a fold at the given start_line (must be in candidates)

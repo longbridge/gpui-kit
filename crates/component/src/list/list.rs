@@ -182,7 +182,8 @@ impl Default for ListOptions {
 
 /// The state for List.
 ///
-/// List required all items has the same height.
+/// List required all items has the same height, unless
+/// [`ListDelegate::variable_item_height`] returns true.
 pub struct ListState<D: ListDelegate> {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) query_input: Entity<InputState>,
@@ -207,8 +208,13 @@ pub struct ListState<D: ListDelegate> {
     held_items_height: Rc<Cell<Option<Pixels>>>,
     /// The items height as last drawn, while it is recorded.
     drawn_items_height: Rc<Cell<Option<Pixels>>>,
-    /// The item heights measured with `ListOptions::variable_item_width`.
+    /// The item heights measured at [`Self::variable_item_width`].
     item_heights: Option<(ItemsMeasureKey, ItemHeights)>,
+    /// The width of the items and the height of the view as last drawn, with
+    /// [`ListDelegate::variable_item_height`].
+    drawn_items_size: Option<gpui::Size<Pixels>>,
+    /// The first item in view as last drawn, recorded with the size above.
+    first_drawn_item: Option<IndexPath>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
@@ -257,6 +263,8 @@ where
             held_items_height: Rc::default(),
             drawn_items_height: Rc::default(),
             item_heights: None,
+            drawn_items_size: None,
+            first_drawn_item: None,
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -274,6 +282,33 @@ where
     pub(crate) fn invalidate_item_heights(&mut self) {
         if let Some((_, heights)) = &mut self.item_heights {
             heights.invalidate();
+        }
+    }
+
+    /// The width to measure every item at, or `None` to measure one for all of
+    /// them. A delegate's items are measured at the window's width until the
+    /// list was drawn, as its own is not known before.
+    fn variable_item_width(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        self.options.variable_item_width.or_else(|| {
+            self.delegate.variable_item_height(cx).then(|| {
+                self.drawn_items_size
+                    .unwrap_or_else(|| window.viewport_size())
+                    .width
+            })
+        })
+    }
+
+    /// Record the size the items were just drawn at, and measure them at it on
+    /// the next frame when it changed.
+    fn set_drawn_items_size(
+        &mut self,
+        size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if size.width > px(0.) && self.drawn_items_size != Some(size) {
+            self.drawn_items_size = Some(size);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
     }
 
@@ -1052,7 +1087,7 @@ where
         // Empty sections are skipped, so section 0 may render no header or
         // footer. Measure the section the sample row comes from instead.
         let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
-        let variable = self.options.variable_item_width.is_some();
+        let variable = self.variable_item_width(window, cx).is_some();
         if let Some(index) = item_to_measure.filter(|_| !variable) {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
@@ -1107,10 +1142,17 @@ where
         /// What a frame may spend on items that are not needed to draw it.
         const ITEMS_PER_FRAME: usize = 24;
 
-        let Some(width) = self.options.variable_item_width else {
+        let Some(width) = self.variable_item_width(window, cx) else {
             self.item_heights = None;
             return None;
         };
+        // Nothing tells the list when a delegate's items show something else,
+        // so those in view are measured each time.
+        let view_height = self.options.variable_item_width.is_none().then(|| {
+            self.drawn_items_size
+                .unwrap_or_else(|| window.viewport_size())
+                .height
+        });
         let key = ItemsMeasureKey {
             width,
             size: self.options.size,
@@ -1138,7 +1180,7 @@ where
                 ItemHeights::new(items_count, px(0.))
             }
         };
-        if heights.is_complete() {
+        if heights.is_complete() && (view_height.is_none() || items_count == 0) {
             let result = heights.heights();
             self.item_heights = Some((key, heights));
             return Some(result);
@@ -1150,13 +1192,13 @@ where
             let count = *key.sections.get(ix.section)?;
             (ix.row < count).then(|| key.sections[..ix.section].iter().sum::<usize>() + ix.row)
         };
-        // The item at the top of the view and where it starts.
-        let top_item = |heights: &[Pixels], offset: Pixels| {
+        // The first item in view, from `first` on, and where it starts.
+        let top_item = |heights: &[Pixels], offset: Pixels, first: usize| {
             let (mut row, mut top) = (0, px(0.));
             for count in key.sections.iter().filter(|count| **count > 0) {
                 top += header;
                 for _ in 0..*count {
-                    if top + heights[row] > offset || row + 1 == heights.len() {
+                    if (row >= first && top + heights[row] > offset) || row + 1 == heights.len() {
                         return (row, top);
                     }
                     top += heights[row];
@@ -1175,6 +1217,16 @@ where
         };
         let target = self.deferred_scroll_to_index.and_then(|(ix, _)| row_of(ix));
         let mut offset = self.scroll_handle.base_handle().offset();
+        // At its top, a list stays there.
+        let first_drawn = self
+            .first_drawn_item
+            .filter(|_| offset.y < px(0.))
+            .and_then(row_of)
+            .unwrap_or(0);
+        // Items scroll under the padding, still in view.
+        let padding_top = self.options.paddings.top.map_or(px(0.), |top| {
+            top.to_pixels(view_height.unwrap_or_default().into(), window.rem_size())
+        });
 
         let available_space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
         let sections = key.sections.clone();
@@ -1194,16 +1246,29 @@ where
             heights = ItemHeights::new(items_count, measure(target.unwrap_or(0)));
         }
         let before = heights.heights();
-        let (anchor, anchor_top) = top_item(&before, -offset.y);
+        // The item that keeps its place while others change height: the first
+        // in view, or the one that was before the list scrolled up, as those
+        // that scroll in above it may have changed since they were measured.
+        let (mut anchor, mut anchor_top) = top_item(&before, -offset.y, first_drawn);
+        if view_height.is_some_and(|height| anchor_top + offset.y >= height) {
+            // That one scrolled out of view.
+            (anchor, anchor_top) = top_item(&before, -offset.y, 0);
+        }
+        // The view may start far inside a tall item.
+        let hidden = (-offset.y - anchor_top).clamp(px(0.), before[anchor]);
         // A list that scrolls to an item shows it at an edge of the view or
         // within it, so the items around it are the ones to be drawn.
-        let mut count = match target {
-            Some(target) => heights.measure_around(target, extent, &mut measure),
-            None => {
-                // The view may start far inside a tall item.
-                let hidden = (-offset.y - anchor_top).clamp(px(0.), before[anchor]);
-                heights.measure_around(anchor, extent + hidden, &mut measure)
+        let mut count = match (view_height, target) {
+            (Some(height), Some(target)) => heights.remeasure(target, height, height, &mut measure),
+            (Some(height), None) => {
+                let top = anchor_top + offset.y;
+                heights.remeasure(anchor, top + padding_top, height - top, &mut measure)
             }
+            (None, _) => 0,
+        };
+        count += match target {
+            Some(target) => heights.measure_around(target, extent, &mut measure),
+            None => heights.measure_around(anchor, extent + hidden, &mut measure),
         };
         if fresh {
             // A search returns to the top.
@@ -1335,6 +1400,10 @@ where
             .hold_items_height
             .then(|| held_items_height.get())
             .flatten();
+        let record_items_size =
+            self.options.variable_item_width.is_none() && self.delegate.variable_item_height(cx);
+        let paddings = self.options.paddings.clone();
+        let state = cx.entity();
         let item_to_measure_index = rows_cache
             .position_of(&self.item_to_measure_index)
             .or_else(|| rows_cache.first_entry_position())
@@ -1354,6 +1423,21 @@ where
                     }
                 })
             })
+            .when(record_items_size, |this| {
+                this.on_prepaint(move |bounds, window, cx| {
+                    let rem_size = window.rem_size();
+                    let padding = |edge: Option<DefiniteLength>| {
+                        edge.map_or(px(0.), |edge| {
+                            edge.to_pixels(bounds.size.width.into(), rem_size)
+                        })
+                    };
+                    let width =
+                        bounds.size.width - padding(paddings.left) - padding(paddings.right);
+                    state.update(cx, |state, cx| {
+                        state.set_drawn_items_size(size(width, bounds.size.height), window, cx)
+                    });
+                })
+            })
             .overflow_hidden()
             .when(items_count == 0, |this| {
                 this.child(self.delegate.render_empty(window, cx))
@@ -1366,6 +1450,14 @@ where
                             "virtual-list",
                             rows_cache.entries_sizes.clone(),
                             move |list, visible_range: Range<usize>, window, cx| {
+                                if record_items_size {
+                                    list.first_drawn_item = visible_range
+                                        .clone()
+                                        .filter_map(|ix| rows_cache.get(ix))
+                                        .find(RowEntry::is_entry)
+                                        .map(|entry| entry.index());
+                                }
+
                                 list.load_more_if_need(
                                     entities_count,
                                     visible_range.end,
@@ -1443,8 +1535,13 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_items_if_needed(window, cx);
 
-        // Scroll to the selected item if it is set.
-        if let Some((ix, strategy)) = self.deferred_scroll_to_index.take() {
+        // Scroll to the selected item if it is set, and again once the list was
+        // drawn when the items were not measured at its width yet.
+        let scroll_to_index = self.deferred_scroll_to_index;
+        if self.drawn_items_size.is_some() || !self.delegate.variable_item_height(cx) {
+            self.deferred_scroll_to_index = None;
+        }
+        if let Some((ix, strategy)) = scroll_to_index {
             if let Some(item_ix) = self.rows_cache.position_of(&ix) {
                 self.scroll_handle.scroll_to_item(item_ix, strategy);
             }
@@ -2073,6 +2170,474 @@ mod measurement_tests {
                 div()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod variable_item_height_tests {
+    use std::{cell::RefCell, collections::BTreeMap};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::list::ListItem;
+
+    /// Items of the given heights, or with content that wraps, between a 24px
+    /// header and a 16px footer.
+    struct Rows {
+        heights: Vec<Vec<f32>>,
+        variable: bool,
+        wraps: bool,
+        rendered: usize,
+        /// The top and bottom of each item as drawn.
+        drawn: Rc<RefCell<BTreeMap<(usize, usize), (f32, f32)>>>,
+    }
+
+    impl Rows {
+        fn new(heights: Vec<Vec<f32>>, variable: bool) -> Self {
+            Self {
+                heights,
+                variable,
+                wraps: false,
+                rendered: 0,
+                drawn: Rc::default(),
+            }
+        }
+    }
+
+    impl ListDelegate for Rows {
+        type Item = ListItem;
+
+        fn sections_count(&self, _: &App) -> usize {
+            self.heights.len()
+        }
+
+        fn items_count(&self, section: usize, _: &App) -> usize {
+            self.heights[section].len()
+        }
+
+        fn variable_item_height(&self, _: &App) -> bool {
+            self.variable
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            self.rendered += 1;
+            let height = self.heights[ix.section][ix.row];
+            let drawn = self.drawn.clone();
+            Some(
+                ListItem::new(ix).p_0().child(
+                    div()
+                        .map(|this| match self.wraps {
+                            true => this
+                                .flex()
+                                .flex_wrap()
+                                .children((0..6).map(|_| div().w(px(100.)).h(px(height)))),
+                            false => this.h(px(height)),
+                        })
+                        .on_prepaint(move |bounds, _, _| {
+                            drawn.borrow_mut().insert(
+                                (ix.section, ix.row),
+                                (bounds.top().as_f32(), bounds.bottom().as_f32()),
+                            );
+                        }),
+                ),
+            )
+        }
+
+        fn render_section_header(
+            &mut self,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            Some(div().h(px(24.)))
+        }
+
+        fn render_section_footer(
+            &mut self,
+            _: usize,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<impl IntoElement> {
+            Some(div().h(px(16.)))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+    }
+
+    struct Harness {
+        list: Entity<ListState<Rows>>,
+        width: f32,
+        height: f32,
+        padding_y: f32,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .h(px(self.height))
+                .child(List::new(&self.list).px(px(10.)).py(px(self.padding_y)))
+        }
+    }
+
+    /// Open a window on a list that `prepare` changes before it is first drawn.
+    fn open(
+        rows: Rows,
+        height: f32,
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&mut ListState<Rows>, &mut Window, &mut Context<ListState<Rows>>),
+    ) -> (
+        Entity<Harness>,
+        Entity<ListState<Rows>>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            list: cx.new(|cx| {
+                let mut list = ListState::new(rows, window, cx);
+                prepare(&mut list, window, cx);
+                list
+            }),
+            width: 400.,
+            height,
+            padding_y: 0.,
+        });
+        let list = view.read_with(cx, |view, _| view.list.clone());
+        (view, list, cx)
+    }
+
+    /// Make a change, and return where the one frame drawn next has each item.
+    fn draw(
+        list: &Entity<ListState<Rows>>,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut ListState<Rows>, &mut Window, &mut Context<ListState<Rows>>),
+    ) -> BTreeMap<(usize, usize), (f32, f32)> {
+        cx.update(|window, cx| {
+            let drawn = list.update(cx, |list, cx| {
+                change(list, window, cx);
+                list.delegate.drawn.clone()
+            });
+            drawn.borrow_mut().clear();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            drawn.take()
+        })
+    }
+
+    /// Draw the next `frames`, in which a long list goes on measuring.
+    fn settle(
+        frames: usize,
+        list: &Entity<ListState<Rows>>,
+        cx: &mut VisualTestContext,
+    ) -> BTreeMap<(usize, usize), (f32, f32)> {
+        let mut drawn = BTreeMap::new();
+        for _ in 0..frames {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            drawn = draw(list, cx, |_, _, _| {});
+        }
+        drawn
+    }
+
+    /// Each item of the one section starts where the one before it ends.
+    fn assert_stacked(drawn: &BTreeMap<(usize, usize), (f32, f32)>) {
+        let places = drawn.iter().collect::<Vec<_>>();
+        for pair in places.windows(2) {
+            assert!((pair[0].1.1 - pair[1].1.0).abs() < 1., "{pair:?}");
+        }
+    }
+
+    /// The items are stacked, and `row` is whole within the view.
+    fn assert_in_view(drawn: &BTreeMap<(usize, usize), (f32, f32)>, row: usize, height: f32) {
+        assert_stacked(drawn);
+        let Some((top, bottom)) = drawn.get(&(0, row)).copied() else {
+            panic!("row {row} is not drawn, only {:?}", drawn.keys());
+        };
+        assert!(
+            top >= -1. && bottom <= height + 1.,
+            "row {row} is at {top}..{bottom}"
+        );
+    }
+
+    /// Scroll up by 17px a frame. The items in view move by just that, and
+    /// `row` comes into view on the way.
+    fn assert_scrolls_up_to(
+        row: usize,
+        list: &Entity<ListState<Rows>>,
+        cx: &mut VisualTestContext,
+    ) {
+        let mut drawn = draw(list, cx, |_, _, _| {});
+        let mut jumps = vec![];
+        for frame in 0..200 {
+            let next = draw(list, cx, |list, _, _| {
+                let handle = list.scroll_handle.base_handle();
+                handle.set_offset(handle.offset() + gpui::point(px(0.), px(17.)));
+            });
+            assert_stacked(&next);
+            let moved = next
+                .iter()
+                .find_map(|(ix, place)| Some(place.0 - drawn.get(ix)?.0))
+                .expect("an item stays in view");
+            if (moved - 17.).abs() >= 1. {
+                jumps.push((frame, moved));
+            }
+            drawn = next;
+        }
+        assert!(jumps.is_empty(), "not by 17px in these frames: {jumps:?}");
+        assert!(drawn.keys().next() < Some(&(0, row)), "{row} not reached");
+    }
+
+    fn mixed(count: usize) -> Vec<f32> {
+        (0..count).map(|ix| 20. * (ix % 3 + 1) as f32).collect()
+    }
+
+    #[gpui::test]
+    fn each_item_takes_its_own_height_across_sections(cx: &mut TestAppContext) {
+        let heights = vec![vec![36., 80., 48.], vec![], vec![120., 36.]];
+        let (_, list, cx) = open(Rows::new(heights, true), 600., cx, |_, _, _| {});
+        let drawn = settle(2, &list, cx);
+        assert_eq!(
+            drawn.into_iter().collect::<Vec<_>>(),
+            [
+                ((0, 0), (24., 60.)),
+                ((0, 1), (60., 140.)),
+                ((0, 2), (140., 188.)),
+                // The footer of a section, then the header of the next one.
+                ((2, 0), (228., 348.)),
+                ((2, 1), (348., 384.)),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn one_item_is_measured_by_default(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let rows = Rows::new(vec![mixed(500)], false);
+                let list = cx.new(|cx| ListState::new(rows, window, cx));
+                list.update(cx, |list, cx| {
+                    // Even with a size, as after turning the option off.
+                    list.drawn_items_size = Some(size(px(300.), px(300.)));
+                    list.prepare_items_if_needed(window, cx);
+                    assert_eq!(list.delegate.rendered, 1);
+                    assert_eq!(list.item_heights_for_test(), [20.; 500]);
+                });
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_and_the_keyboard_find_items_of_any_height(cx: &mut TestAppContext) {
+        let (_, list, cx) = open(Rows::new(vec![mixed(300)], true), 200., cx, |_, _, _| {});
+        settle(16, &list, cx);
+        list.read_with(cx, |list, _| {
+            assert_eq!(list.item_heights_for_test(), mixed(300))
+        });
+
+        for row in [1, 150, 299, 40] {
+            let drawn = draw(&list, cx, |list, window, cx| {
+                list.delegate.rendered = 0;
+                list.scroll_to_item(IndexPath::new(row), ScrollStrategy::Top, window, cx)
+            });
+            assert_in_view(&drawn, row, 200.);
+            let rendered = list.read_with(cx, |list, _| list.delegate.rendered);
+            assert!(
+                rendered < 60,
+                "scrolling to {row} rendered {rendered} items"
+            );
+        }
+
+        let drawn = draw(&list, cx, |list, window, cx| {
+            list.on_action_select_last(&SelectLast, window, cx)
+        });
+        assert_in_view(&drawn, 299, 200.);
+        for row in (285..299).rev() {
+            let drawn = draw(&list, cx, |list, window, cx| {
+                list.on_action_select_prev(&SelectUp, window, cx)
+            });
+            assert_in_view(&drawn, row, 200.);
+        }
+    }
+
+    /// The first frame does not know where the items wrap yet, so the item it
+    /// scrolls to is found again once they are measured at the list's width.
+    #[gpui::test]
+    fn a_list_opens_scrolled_to_an_item(cx: &mut TestAppContext) {
+        let mut rows = Rows::new(vec![mixed(300)], true);
+        rows.wraps = true;
+        let (_, list, cx) = open(rows, 200., cx, |list, window, cx| {
+            list.scroll_to_item(IndexPath::new(200), ScrollStrategy::Top, window, cx)
+        });
+        for _ in 0..16 {
+            assert_in_view(&settle(1, &list, cx), 200, 200.);
+        }
+    }
+
+    #[gpui::test]
+    fn items_wrap_at_the_width_of_the_list(cx: &mut TestAppContext) {
+        let mut rows = Rows::new(vec![vec![20.; 4]], true);
+        rows.wraps = true;
+        let (view, list, cx) = open(rows, 400., cx, |_, _, _| {});
+        // Six boxes of 100px, inside 10px of padding on both sides.
+        for (width, height) in [(320., 40.), (310., 60.), (210., 120.), (400., 40.)] {
+            view.update(cx, |view, cx| {
+                view.width = width;
+                cx.notify();
+            });
+            settle(2, &list, cx);
+            list.read_with(cx, |list, _| {
+                assert_eq!(list.item_heights_for_test(), [height; 4], "at {width}px")
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn an_item_that_changes_is_measured_when_drawn(cx: &mut TestAppContext) {
+        let (_, list, cx) = open(
+            Rows::new(vec![vec![40.; 100]], true),
+            200.,
+            cx,
+            |_, _, _| {},
+        );
+        settle(8, &list, cx);
+
+        // One in view, and one in a part of the list measured before.
+        let drawn = draw(&list, cx, |list, _, _| {
+            list.delegate_mut().heights[0][1] = 90.;
+            list.delegate_mut().heights[0][70] = 90.;
+        });
+        assert_eq!(drawn[&(0, 1)], (64., 154.));
+        assert_in_view(&drawn, 1, 200.);
+
+        let drawn = draw(&list, cx, |list, window, cx| {
+            list.scroll_to_item(IndexPath::new(70), ScrollStrategy::Top, window, cx)
+        });
+        let (top, bottom) = drawn[&(0, 70)];
+        assert_eq!(bottom - top, 90.);
+        assert_in_view(&drawn, 70, 200.);
+    }
+
+    /// Open a list of 300 measured items, scrolled to one in the middle.
+    fn open_scrolled(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Harness>,
+        Entity<ListState<Rows>>,
+        &mut VisualTestContext,
+    ) {
+        let rows = Rows::new(vec![mixed(300)], true);
+        let (view, list, cx) = open(rows, 400., cx, |list, window, cx| {
+            list.scroll_to_item(IndexPath::new(150), ScrollStrategy::Top, window, cx)
+        });
+        settle(16, &list, cx);
+        (view, list, cx)
+    }
+
+    #[gpui::test]
+    fn scrolling_up_is_even_after_all_items_change(cx: &mut TestAppContext) {
+        let (_, list, cx) = open_scrolled(cx);
+        assert_stacked(&draw(&list, cx, |list, _, _| {
+            list.delegate_mut().heights[0].reverse()
+        }));
+        assert_scrolls_up_to(100, &list, cx);
+    }
+
+    #[gpui::test]
+    fn scrolling_up_is_even_after_an_item_out_of_view_changes(cx: &mut TestAppContext) {
+        let (view, list, cx) = open_scrolled(cx);
+        for (heights, padding_y) in [
+            (vec![97.], 0.),
+            // Lower than one step, so more items enter with it.
+            (vec![5.], 0.),
+            (vec![5., 97., 5.], 0.),
+            // It is in view under the padding first.
+            (vec![97.], 30.),
+            (vec![5.], 30.),
+        ] {
+            view.update(cx, |view, _| view.padding_y = padding_y);
+            draw(&list, cx, |list, window, cx| {
+                list.scroll_to_item(IndexPath::new(200), ScrollStrategy::Top, window, cx)
+            });
+            draw(&list, cx, |list, window, cx| {
+                list.scroll_to_item(IndexPath::new(150), ScrollStrategy::Top, window, cx)
+            });
+            draw(&list, cx, |list, _, _| {
+                list.delegate_mut().heights[0][120..120 + heights.len()].copy_from_slice(&heights)
+            });
+            assert_scrolls_up_to(120, &list, cx);
+            settle(16, &list, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn items_out_of_view_are_measured_again_after_a_change(cx: &mut TestAppContext) {
+        let (_, list, cx) = open_scrolled(cx);
+        let changed = mixed(300).iter().map(|height| height + 30.).collect();
+        draw(&list, cx, |list, _, _| {
+            list.delegate_mut().heights = vec![changed]
+        });
+        settle(16, &list, cx);
+        list.read_with(cx, |list, _| {
+            assert_eq!(list.item_heights_for_test(), list.delegate.heights[0])
+        });
+    }
+
+    /// An item in view that changes keeps its top, also when the list was
+    /// just scrolled up to it.
+    #[gpui::test]
+    fn an_item_in_view_grows_downwards(cx: &mut TestAppContext) {
+        let (_, list, cx) = open_scrolled(cx);
+        let before = draw(&list, cx, |list, _, _| {
+            let handle = list.scroll_handle.base_handle();
+            handle.set_offset(handle.offset() + gpui::point(px(0.), px(17.)));
+        });
+        for nth in [0, 2] {
+            let (&(_, row), &(top, bottom)) = before.iter().nth(nth).unwrap();
+            let drawn = draw(&list, cx, |list, _, _| {
+                list.delegate_mut().heights[0][row] += 50.
+            });
+            assert_eq!(drawn[&(0, row)], (top, bottom + 50.));
+            assert_stacked(&drawn);
+            let drawn = draw(&list, cx, |list, _, _| {
+                list.delegate_mut().heights[0][row] -= 50.
+            });
+            assert_eq!(drawn, before);
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_frame_has_the_height_of_each_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        let rows = Rows::new(vec![vec![30., 90., 30., 90., 30.]], true);
+        let drawn = rows.drawn.clone();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(400.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(rows, window, cx));
+                div().w(px(300.)).h(px(400.)).child(List::new(&list))
+            },
+        );
+        let drawn = drawn.take();
+        assert_eq!(drawn.len(), 5);
+        assert_stacked(&drawn);
     }
 }
 

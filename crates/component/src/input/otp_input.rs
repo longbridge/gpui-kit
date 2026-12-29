@@ -6,7 +6,7 @@ use gpui::{
 use super::input::input_style;
 use super::state::sync_focused_input_registry;
 use crate::{ActiveTheme, Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
-use crate::{StyleSized as _, ThemeStyled as _};
+use crate::{StyleSized as _, ThemeStyled as _, styled::DISABLED_OPACITY};
 use gpui_base::OtpInput as BaseOtpInput;
 pub use gpui_base::{OtpEvent, OtpState};
 
@@ -104,7 +104,7 @@ impl RenderOnce for OtpInput {
             groups.push(vec![]);
         }
 
-        let (bg, fg) = input_style(self.disabled, cx);
+        let (bg, fg) = input_style(cx);
 
         for ix in 0..state.len() {
             let c = state.value().chars().nth(ix);
@@ -122,7 +122,7 @@ impl RenderOnce for OtpInput {
                     .border_color(cx.theme().input)
                     .bg(bg)
                     .text_color(fg)
-                    .when(self.disabled, |this| this.opacity(0.5))
+                    .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                     .when(focus_visible, |this| this.border_color(cx.theme().ring))
                     .items_center()
                     .justify_center()
@@ -148,10 +148,7 @@ impl RenderOnce for OtpInput {
                             if state.is_masked() {
                                 this.child(
                                     Icon::new(IconName::Asterisk)
-                                        .text_color(cx.theme().secondary_foreground)
-                                        .when(self.disabled, |this| {
-                                            this.text_color(cx.theme().muted_foreground)
-                                        }),
+                                        .text_color(cx.theme().secondary_foreground),
                                 )
                             } else {
                                 this.child(c.to_string())

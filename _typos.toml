@@ -32,6 +32,8 @@ extend-ignore-re = [
     'fr: "Question %\{current\} sur %\{total\}"',
     'fr: "Conflits"',
     'fr: "Ancêtre commun"',
+    # The French word for "window", with its accented letter escaped.
+    'fen\\u\{ea\}tre',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]

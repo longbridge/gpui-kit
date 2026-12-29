@@ -3,8 +3,10 @@
 //! Wrapping a line measures many of its prefixes. Shaping each one dominates the cost of loading
 //! a large document, while in a monospace font a shaped width depends only on how many
 //! characters there are. The width of every count is read once from the glyph positions of one
-//! shaped run. A lookup must reproduce the shaped widths up to `f32` rounding, or a break could
-//! move, so a font is only used here after its shaped widths have been checked against the table.
+//! shaped run, or is a multiple of one character's advance when the shaper's rounding moves those
+//! positions (cosmic-text on Linux). A lookup must reproduce the shaped widths up to `f32` rounding, or a break
+//! could move, so a font is only used here after its shaped widths have been checked against the
+//! table.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -47,11 +49,15 @@ impl MonospaceWidths {
         if widths.len() != TABLE_CHARS + 1 || widths[0] != px(0.) || !increasing {
             return None;
         }
-        let this = Self { widths };
 
-        // Every character starts where the table says, so no character has its own advance.
+        // Every character starts where the run says, so no character has its own advance.
         let printable: String = (b' '..=b'~').map(char::from).collect();
-        if glyph_starts(&printable) != this.widths[..=printable.len()] {
+        let starts = glyph_starts(&printable);
+        let same_starts = starts.len() == printable.len() + 1
+            && (0..)
+                .zip(starts.iter().zip(&widths))
+                .all(|(chars, (start, width))| within(*width, *start, accumulated_steps(chars)));
+        if !same_starts {
             return None;
         }
 
@@ -72,15 +78,29 @@ impl MonospaceWidths {
                 .collect::<String>()
         });
         let ligatures = LIGATURE_SAMPLES.iter().map(|sample| sample.to_string());
-        counted
+        let advance = f64::from(f32::from(measure("0")));
+        let samples: Vec<(usize, Pixels)> = counted
             .chain(singles)
             .chain(pairs)
             .chain(ligatures)
-            .all(|sample| {
-                this.width(sample.len())
-                    .is_some_and(|width| same_width(width, measure(&sample)))
-            })
-            .then_some(this)
+            .map(|sample| (sample.len(), measure(&sample)))
+            .collect();
+        let matches = |widths: &[Pixels], steps: fn(usize) -> f32| {
+            samples
+                .iter()
+                .all(|(chars, shaped)| within(widths[*chars], *shaped, steps(*chars)))
+        };
+
+        if matches(&widths, |_| F32_STEPS) {
+            return Some(Self { widths });
+        }
+        // A shaper that adds the advances of a run in `f32` drifts from the true width as the run
+        // grows, and by another amount for other text of the same length. Multiples of the
+        // advance do not drift, so they stay the closest to all of them.
+        let multiples: Vec<Pixels> = (0..=TABLE_CHARS)
+            .map(|chars| px((chars as f64 * advance) as f32))
+            .collect();
+        matches(&multiples, accumulated_steps).then_some(Self { widths: multiples })
     }
 
     /// [`Self::detect`] for `font` at `font_size`, run once per application.
@@ -110,7 +130,8 @@ impl MonospaceWidths {
     }
 }
 
-/// Whether a table width and a shaped width are the same up to `f32` rounding.
+/// Rounding allowed between a width read from the long run and the same width shaped on its own,
+/// in `f32` steps.
 ///
 /// The table reads glyph positions inside one long run, while a line shaped on its own reports
 /// its width summed separately. For an advance that is not a short binary fraction (JetBrains
@@ -120,10 +141,23 @@ impl MonospaceWidths {
 /// The allowance is a share of the width (about 0.0015px at 800px), far below anything a break
 /// could depend on; a font whose widths really differ (kerning, ligatures, a snapped grid)
 /// still differs by much more.
-fn same_width(table: Pixels, shaped: Pixels) -> bool {
-    const F32_STEPS: f32 = 16.0;
+const F32_STEPS: f32 = 16.0;
+
+/// Rounding allowed for a width that a shaper summed in `f32` over `chars` advances.
+///
+/// Each addition rounds by up to half a step. cosmic-text on Linux sums the letters of a word and
+/// then the words, so two lines of the same length can differ: 0.07px at 1000 characters of
+/// JetBrains Mono and 2px at 4096 of Liberation Mono, both at 14px. Up to 32 characters this is
+/// the strict allowance. The kerning and ligature samples are at most 190 characters long, where
+/// it is about 0.02px, still much less than one kerned pair.
+fn accumulated_steps(chars: usize) -> f32 {
+    F32_STEPS.max(chars as f32 / 2.)
+}
+
+/// Whether two widths are the same up to `steps` steps of `f32` rounding.
+fn within(table: Pixels, shaped: Pixels, steps: f32) -> bool {
     let (table, shaped) = (f32::from(table), f32::from(shaped));
-    (table - shaped).abs() <= table.abs().max(1.0) * F32_STEPS * f32::EPSILON
+    (table - shaped).abs() <= table.abs().max(1.0) * steps * f32::EPSILON
 }
 
 /// Results of [`MonospaceWidths::detect`] by font and font size bits.
