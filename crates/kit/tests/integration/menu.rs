@@ -961,6 +961,78 @@ fn a_menu_is_limited_by_the_window_only_while_in_a_popup(cx: &mut TestAppContext
     }
 }
 
+/// A view with a menu in it, drawn on its own when only the menu changes.
+struct MenuPanel {
+    menu: Entity<PopupMenu>,
+}
+impl Render for MenuPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.menu.clone())
+    }
+}
+
+/// A page that shows a panel in a popover, or nothing for a dialog to go over.
+struct PanelHost {
+    panel: Entity<MenuPanel>,
+    popover: bool,
+}
+impl Render for PanelHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.panel.clone();
+        div().size_full().when(self.popover, |this| {
+            this.child(
+                Popover::new("popover")
+                    .default_open(true)
+                    .trigger(Button::new("trigger").label("Open"))
+                    .content(move |_, _, _| panel.clone()),
+            )
+        })
+    }
+}
+
+/// What is in the popups of the library is spared the id that a `Positioner`
+/// outside a `deferred` adds, and a menu there is still limited when only it is
+/// drawn again.
+#[gpui_kit::test]
+fn a_menu_in_a_deferred_popup_is_limited_without_an_id(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for popover in [true, false] {
+        let (window, host) =
+            common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+                let menu =
+                    PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
+                let panel = cx.new(|_| MenuPanel { menu });
+                cx.new(|_| PanelHost { panel, popover })
+            });
+        let window = AnyWindowHandle::from(window);
+        let panel = host.read_with(cx, |host, _| host.panel.clone());
+        let menu = panel.read_with(cx, |panel, _| panel.menu.clone());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            if !popover {
+                window.open_dialog(cx, move |dialog, _, _| dialog.child(panel.clone()));
+            }
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..3 {
+            menu.update(cx, |_, cx| cx.notify());
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let menu = window.find("popup-menu");
+                assert_eq!(menu.bounds().size.height, px(304.), "popover: {popover}");
+                assert!(
+                    !format!("{:?}", menu.path()).contains("Positioner"),
+                    "{:?}",
+                    menu.path()
+                );
+            })
+            .unwrap();
+        }
+    }
+}
+
 /// A menu drawn as a cached view in a popup.
 struct CachedMenu {
     menu: Entity<PopupMenu>,

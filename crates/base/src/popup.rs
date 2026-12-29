@@ -332,6 +332,7 @@ impl RenderOnce for Popup {
         root.child(
             deferred(
                 positioner
+                    .in_deferred()
                     .margin(WINDOW_MARGIN)
                     // The host blocks the mouse, so no caller has to remember:
                     // what a popup covers belongs to the popup.

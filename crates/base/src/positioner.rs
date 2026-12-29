@@ -79,6 +79,7 @@ pub struct Positioner {
     margin: Pixels,
     boundary: Option<Bounds<Pixels>>,
     occlude: bool,
+    in_deferred: bool,
     children: Vec<AnyElement>,
 }
 
@@ -102,6 +103,7 @@ impl Positioner {
             margin: px(4.),
             boundary: None,
             occlude: false,
+            in_deferred: false,
             children: Vec::new(),
         }
     }
@@ -119,6 +121,7 @@ impl Positioner {
             margin: px(4.),
             boundary: None,
             occlude: false,
+            in_deferred: false,
             children: Vec::new(),
         }
     }
@@ -186,6 +189,14 @@ impl Positioner {
     /// the surface's, not the panel underneath.
     pub fn occlude(mut self) -> Self {
         self.occlude = true;
+        self
+    }
+
+    /// Tells that the popup is in a `deferred` with no view between the two, so
+    /// it is always drawn with what is in it and needs no id. See [`in_popup`].
+    #[doc(hidden)]
+    pub fn in_deferred(mut self) -> Self {
+        self.in_deferred = true;
         self
     }
 
@@ -415,8 +426,8 @@ fn clamp(
     bounds
 }
 
-/// The id every [`Positioner`] adds to the path of what it places, with GPUI
-/// Fast.
+/// The id a [`Positioner`] adds to the path of what it places, with GPUI Fast
+/// and outside a `deferred`.
 const POSITIONER_ID: &str = "gpui_base::positioner::Positioner";
 
 thread_local! {
@@ -437,12 +448,13 @@ fn placing<R>(f: impl FnOnce() -> R) -> R {
 ///
 /// True at any depth: a whole page shown inside a popup is in it too.
 ///
-/// GPUI Fast can draw a view again without what is around it, so there this is
-/// read from the element's path. The default engine always draws what is around
-/// a view with it, and is spared the longer path of every element in a popup.
+/// GPUI Fast can draw a view again without what is around it, unless a
+/// `deferred` is. There this is also read from the element's path, which costs
+/// every element in the popup a longer one, so only a [`Positioner`] that may
+/// need it adds its id.
 #[doc(hidden)]
 pub fn in_popup(window: &mut Window) -> bool {
-    if !cfg!(feature = "gpui-fast") {
+    if PLACING.get() || !cfg!(feature = "gpui-fast") {
         return PLACING.get();
     }
     let positioner = ElementId::from(POSITIONER_ID);
@@ -461,7 +473,7 @@ impl Element for Positioner {
 
     fn id(&self) -> Option<ElementId> {
         // See `in_popup`.
-        cfg!(feature = "gpui-fast").then(|| POSITIONER_ID.into())
+        (cfg!(feature = "gpui-fast") && !self.in_deferred).then(|| POSITIONER_ID.into())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {

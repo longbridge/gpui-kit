@@ -35,8 +35,10 @@ const DROPDOWN_ENTER_OFFSET: Pixels = px(-8.);
 /// The gap between a dropdown and its trigger.
 pub(crate) const DROPDOWN_OFFSET: Pixels = px(6.);
 
+/// The caller puts it in a `deferred`.
 fn dropdown_positioner(bounds: Bounds<Pixels>) -> gpui_base::Positioner {
     gpui_base::Positioner::side(bounds)
+        .in_deferred()
         .placement(gpui_base::Placement::Bottom)
         .align(gpui_base::Align::Start)
         .offset(DROPDOWN_OFFSET)
