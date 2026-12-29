@@ -2023,6 +2023,10 @@ impl Render for PopupMenu {
 
         self.limited_by_window =
             self.shown_in_popup || self.parent_menu.is_some() || gpui_base::in_popup(window);
+        if !self.limited_by_window {
+            // Measured again in the next popup, which may have other room.
+            self.room_height = None;
+        }
         let height_limit = self.height_limit(window, cx);
 
         let has_left_icon = self

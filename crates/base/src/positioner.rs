@@ -421,8 +421,9 @@ const POSITIONER_ID: &str = "gpui_base::positioner::Positioner";
 /// Whether the view rendering right now is placed by a [`Positioner`], which
 /// keeps it off the window's edges, rather than being part of the page.
 ///
-/// Read from the element's path, which a view keeps when it is drawn again
-/// without what is around it.
+/// True at any depth: a whole page shown inside a popup is in it too. Read
+/// from the element's path, which a view keeps when it is drawn again without
+/// what is around it.
 #[doc(hidden)]
 pub fn in_popup(window: &mut Window) -> bool {
     let positioner = ElementId::from(POSITIONER_ID);
