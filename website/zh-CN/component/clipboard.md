@@ -35,6 +35,17 @@ Clipboard::new("copy-url")
     .value("https://example.com")
 ```
 
+### 描边样式
+
+按钮默认是 ghost 样式。`outline` 会让它采用与 `Button::outline` 相同的描边样式，以便与旁边的按钮保持一致。
+
+```rust
+Clipboard::new("copy-url")
+    .label("复制 URL")
+    .outline()
+    .value("https://example.com")
+```
+
 ### 动态值
 
 `value_fn` 允许你在用户点击复制按钮时再动态生成内容：
