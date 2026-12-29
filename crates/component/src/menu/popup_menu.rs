@@ -406,9 +406,13 @@ pub struct PopupMenu {
     _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
-    /// Whether this library opened the menu in a popup of its own, rather than
-    /// the application placing it.
+    /// Whether this library shows the menu in a popup that no `Positioner`
+    /// places, as [`gpui_base::in_popup`] cannot tell that.
     shown_in_popup: bool,
+    /// Whether the menu has to stay inside the window, as last rendered. A menu
+    /// that is part of the page may be what the window is sized to, and would
+    /// shrink with it on every draw.
+    limited_by_window: bool,
     /// The height the menu had room for when last drawn, where its layer may
     /// extend beyond the window: only known once it is placed.
     room_height: Option<Pixels>,
@@ -467,6 +471,7 @@ impl PopupMenu {
             _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
             shown_in_popup: false,
+            limited_by_window: false,
             room_height: None,
             external_link_icon: true,
             size: Size::default(),
@@ -580,10 +585,11 @@ impl PopupMenu {
     /// a [`Self::scrollable`] menu is half the window's height, at most
     /// 28.125rem (450px at the default 16px rem).
     ///
-    /// A dropdown menu, a context menu, a menu of the app menu bar and a submenu
-    /// are also never taller than the window. A menu the application places
-    /// itself has no such limit; set this on a scrollable one whose window is
-    /// sized to fit it.
+    /// A menu in a popup (a dropdown, a context menu, a submenu, the content of
+    /// a popover or of a [`Positioner`]) is also never taller than the window.
+    /// One that is part of the page, or that the application shows with GPUI's
+    /// `anchored`, has no such limit; set this on a scrollable one whose window
+    /// is sized to fit it.
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
@@ -1156,24 +1162,16 @@ impl PopupMenu {
         }
     }
 
-    /// Mark the menu as opened in a popup of this library, which keeps it
-    /// inside the window.
+    /// Mark the menu as shown in a popup, for one that no `Positioner` places.
     pub(crate) fn set_shown_in_popup(&mut self) {
         self.shown_in_popup = true;
-    }
-
-    /// Whether the menu has to stay inside the window. One the application
-    /// places itself may be what the window is sized to, and would shrink with
-    /// it on every draw.
-    fn is_limited_by_window(&self) -> bool {
-        self.shown_in_popup || self.parent_menu.is_some()
     }
 
     /// The tallest the menu may be, or `None` if nothing limits it or that is
     /// not known yet: a menu shown beyond the window learns its room as it is
     /// drawn.
     fn height_limit(&self, window: &Window, cx: &App) -> Option<Pixels> {
-        let room = if !self.is_limited_by_window() {
+        let room = if !self.limited_by_window {
             None
         } else if extends_beyond_window(cx) {
             self.room_height
@@ -2023,6 +2021,8 @@ impl Render for PopupMenu {
             .count();
         let mut position = 0;
 
+        self.limited_by_window =
+            self.shown_in_popup || self.parent_menu.is_some() || gpui_base::in_popup(window);
         let height_limit = self.height_limit(window, cx);
 
         let has_left_icon = self
@@ -2107,7 +2107,7 @@ impl Render for PopupMenu {
                     if let Some(parent) = menu.parent_menu.as_ref().and_then(|p| p.upgrade()) {
                         menu.side = side_of(bounds, parent.read(cx).bounds);
                     }
-                    menu.is_limited_by_window()
+                    menu.limited_by_window
                         && extends_beyond_window(cx)
                         && menu.update_room_height(popup_room_height(window))
                 });
@@ -2524,9 +2524,8 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(
                     deferred(
-                        anchored()
-                            .position(point(px(20.), px(20.)))
-                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                        Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                            .margin(WINDOW_MARGIN)
                             .child(self.menu.clone()),
                     )
                     .extend_beyond_window(cx),
@@ -2538,9 +2537,7 @@ mod tests {
         let mut open = |room: Option<Pixels>| {
             let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
                 menu: cx.new(|cx| {
-                    let mut menu = PopupMenu::new(cx);
-                    menu.set_shown_in_popup();
-                    (0..10).fold(menu, |menu, ix| {
+                    (0..10).fold(PopupMenu::new(cx), |menu, ix| {
                         menu.menu_with_check(format!("Item {ix}"), ix == 9, Box::new(CheckItem))
                     })
                 }),

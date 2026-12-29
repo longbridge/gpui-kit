@@ -4,14 +4,19 @@ use gpui_kit::component::{
     button::Button,
     input::{Copy, Input, InputState, SelectAll, Textarea, TextareaState},
     menu::{AppMenuBar, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    popover::Popover,
     text::{TextView, TextViewState},
 };
 use gpui_kit::test::{ClickOptions, TestAppContextExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Menu, MenuItem, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, TestAppContext,
-    TouchPhase, Window, WindowHandle, actions, base::Root, div, point, prelude::*, px, size,
+    Anchor, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable as _, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Menu,
+    MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    ScrollDelta, TestAppContext, TouchPhase, Window, WindowHandle, actions,
+    base::{Positioner, Root},
+    div, point,
+    prelude::*,
+    px, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -809,6 +814,108 @@ async fn assert_submenu_scrolls(window: AnyWindowHandle, cx: &mut TestAppContext
         assert_scrolls_to_its_last_item(window, "submenu", px(4.), cx);
     })
     .unwrap();
+}
+
+/// A menu of 20 items as the content of an open popover.
+struct MenuInPopover {
+    menu: Entity<PopupMenu>,
+}
+impl Render for MenuInPopover {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.menu.clone();
+        div().size_full().p_2().child(
+            Popover::new("popover")
+                .appearance(false)
+                .default_open(true)
+                .trigger(Button::new("trigger").label("Open"))
+                .content(move |_, _, _| menu.clone()),
+        )
+    }
+}
+
+/// A menu an application shows in a popover stays inside the window as a
+/// dropdown does.
+#[gpui_kit::test]
+fn a_menu_in_a_popover_stays_inside_the_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for max_height in [None, Some(px(600.))] {
+        let (window, host) =
+            common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+                let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                    let menu = ShortWindowMenus::items(menu, None);
+                    match max_height {
+                        Some(height) => menu.max_h(height),
+                        None => menu,
+                    }
+                });
+                cx.new(|_| MenuInPopover { menu })
+            });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            host.read(cx).menu.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            assert_scrolls_to_its_last_item(window, "popup-menu", px(8.), cx);
+        })
+        .unwrap();
+    }
+}
+
+/// A menu that moves between the page and a popup.
+struct MovingMenu {
+    menu: Entity<PopupMenu>,
+    in_popup: bool,
+}
+impl Render for MovingMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().map(|this| {
+            if self.in_popup {
+                this.child(
+                    Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                        .margin(px(8.))
+                        .child(self.menu.clone()),
+                )
+            } else {
+                this.child(self.menu.clone())
+            }
+        })
+    }
+}
+
+/// The window limits a menu for as long as it is in a popup, also when the
+/// menu is drawn again without what is around it.
+#[gpui_kit::test]
+fn a_menu_is_limited_by_the_window_only_while_in_a_popup(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, host) = common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+        let menu = PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
+        cx.new(|_| MovingMenu {
+            menu,
+            in_popup: false,
+        })
+    });
+    let window = AnyWindowHandle::from(window);
+    let menu = host.read_with(cx, |host, _| host.menu.clone());
+
+    for (in_popup, height) in [(false, 566.), (true, 304.), (false, 566.), (true, 304.)] {
+        host.update(cx, |host, cx| {
+            host.in_popup = in_popup;
+            cx.notify();
+        });
+        let height_now = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.find("popup-menu").bounds().size.height
+            })
+            .unwrap()
+        };
+        // GPUI Fast knows the menu's room from its first draw.
+        height_now(cx);
+        for _ in 0..3 {
+            menu.update(cx, |_, cx| cx.notify());
+            assert_eq!(height_now(cx), px(height), "in a popup: {in_popup}");
+        }
+    }
 }
 
 /// A menu that is part of the page.

@@ -5,9 +5,9 @@
 //! tooltips, and menus.
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, GlobalElementId,
-    Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement, Pixels, Point,
-    Position, Size, Style, Window, point, px,
+    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, ElementId,
+    GlobalElementId, Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement,
+    Pixels, Point, Position, Size, Style, Window, point, px,
 };
 
 use crate::{LayoutDirection, Placement, beyond_window::beyond_window_area};
@@ -415,6 +415,20 @@ fn clamp(
     bounds
 }
 
+/// The id every [`Positioner`] adds to the path of what it places.
+const POSITIONER_ID: &str = "gpui_base::positioner::Positioner";
+
+/// Whether the view rendering right now is placed by a [`Positioner`], which
+/// keeps it off the window's edges, rather than being part of the page.
+///
+/// Read from the element's path, which a view keeps when it is drawn again
+/// without what is around it.
+#[doc(hidden)]
+pub fn in_popup(window: &mut Window) -> bool {
+    let positioner = ElementId::from(POSITIONER_ID);
+    window.with_global_id("in-popup".into(), |path, _| path.contains(&positioner))
+}
+
 impl ParentElement for Positioner {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -425,8 +439,8 @@ impl Element for Positioner {
     type RequestLayoutState = PositionerState;
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
+    fn id(&self) -> Option<ElementId> {
+        Some(POSITIONER_ID.into())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
