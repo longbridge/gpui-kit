@@ -66,7 +66,7 @@ pub(crate) fn default_env_variables() -> &'static [&'static str] {
 /// This is deliberately separate from [`Capabilities::network_hosts`]: a
 /// plugin may read one REST resource without gaining TCP or WebSocket access to
 /// the same host, or permission to POST to another path on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HttpRequestGrant {
     scheme: String,
     host: String,
@@ -397,6 +397,14 @@ impl Capabilities {
                 .http_requests
                 .iter()
                 .any(|grant| grant.allows(scheme, host, port, method, path))
+    }
+
+    /// Hashes what [`Self::may_get`] answers from, so a cache of loaded
+    /// resources never hands one grant what only another may load.
+    pub(crate) fn hash_network<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash as _;
+        self.network_hosts.hash(state);
+        self.http_requests.hash(state);
     }
 
     /// Whether a `GET` of an absolute `http` or `https` URL is permitted.

@@ -1553,9 +1553,9 @@ fn materialize_component(
         ),
         Component::AvatarImage(_) => components::avatar::orphan("AvatarImage"),
         Component::AvatarFallback => components::avatar::orphan("AvatarFallback"),
-        Component::Image(path) => {
+        Component::Image(spec) => {
             warn_unhonoured_a11y(&behavior, "image", &[]);
-            let mut image = gpui::img(SharedString::from(path));
+            let mut image = gpui::img(text_view::image_source(&spec));
             image.style().refine(&refinement);
             image.into_any_element()
         }

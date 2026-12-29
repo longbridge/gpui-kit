@@ -393,3 +393,69 @@ fn document_svg_images_cannot_read_local_files(cx: &mut TestAppContext) {
     let decoded = cx.update(|cx| decode_image(svg.as_bytes().to_vec(), cx.svg_renderer()));
     assert!(decoded.is_ok());
 }
+
+/// `image(...)` and `AvatarImage` hand a URL to the host's transport only where
+/// the script's grant would let it `fetch` the same address, on every hop.
+#[gpui::test]
+fn image_elements_require_policy(cx: &mut TestAppContext) {
+    for element in [
+        r#"image("https://images.example/image.png")"#,
+        r#"Avatar.new().image(AvatarImage.new("https://images.example/image.png"))"#,
+    ] {
+        let source = format!(
+            r#"
+import {{ View }} from "gpui-kit";
+import {{ image, div }} from "gpui-kit";
+import {{ Avatar, AvatarImage }} from "gpui-base";
+export default class Picture extends View {{
+  render() {{ return div().child({element}); }}
+}}
+"#
+        );
+        for (paths, expected) in [
+            (&[][..], &[][..]),
+            (&["/image.png"][..], &["/image.png"][..]),
+            (
+                &["/image.png", "/final.png"][..],
+                &["/image.png", "/final.png"][..],
+            ),
+        ] {
+            let mut app = cx.new_app();
+            let (client, requests) = recording_client(|url| {
+                if url.ends_with("/image.png") {
+                    redirect(302, "/final.png")
+                } else {
+                    png_response()
+                }
+            });
+            app.update(|cx| cx.set_http_client(client));
+            let mut context = mount_documents(&mut app, &source, vec![get_grant(paths)]);
+            draw_documents(&mut context);
+            draw_documents(&mut context);
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|path| format!("https://images.example{path}"))
+                .collect();
+            assert_eq!(
+                *requests.lock().unwrap(),
+                expected,
+                "{element} with {paths:?}"
+            );
+            app.quit();
+        }
+    }
+}
+
+#[test]
+fn application_images_keep_loading_from_assets() {
+    for path in ["avatars/ada.png", "/icons/logo.svg", "a b.png"] {
+        let source = image_source(&ImageSpec {
+            path: path.to_owned(),
+            policy: Rc::new(Policy::new()),
+        });
+        assert!(
+            matches!(source, ImageSource::Resource(gpui::Resource::Embedded(_))),
+            "{path} is an asset",
+        );
+    }
+}

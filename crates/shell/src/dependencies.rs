@@ -230,6 +230,9 @@ impl GitDependencyStore {
     /// Only entries this store owns are ever replaced or removed: a symlink
     /// into its own cache, or a directory carrying the marker file it writes.
     /// Anything else in `node_modules` belongs to whoever installed it.
+    /// That includes a `node_modules`, or a scope directory in it, that is
+    /// itself a symlink: what it leads to need not be inside the application,
+    /// so nothing is created or removed through it.
     /// Returns the links that were created or repointed.
     pub(crate) fn link_for_editor(
         &self,
@@ -238,6 +241,10 @@ impl GitDependencyStore {
     ) -> Result<Vec<PathBuf>> {
         let modules = app_root.join(EDITOR_MODULE_DIRECTORY);
         if dependencies.is_empty() && !modules.is_dir() {
+            return Ok(Vec::new());
+        }
+        if is_link(&modules) {
+            tracing::debug!("leaving {} alone: it is a symlink", modules.display());
             return Ok(Vec::new());
         }
         std::fs::create_dir_all(&modules)
@@ -249,6 +256,14 @@ impl GitDependencyStore {
             let link = modules.join(name);
             declared.push(link.clone());
             if let Some(parent) = link.parent() {
+                if let Some(linked) = parent
+                    .ancestors()
+                    .take_while(|directory| *directory != modules)
+                    .find(|directory| is_link(directory))
+                {
+                    tracing::debug!("leaving {} alone: it is a symlink", linked.display());
+                    continue;
+                }
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
@@ -358,6 +373,11 @@ const EDITOR_MODULE_DIRECTORY: &str = "node_modules";
 /// own re-export package from an installed one that happens to sit under the
 /// same name.
 const EDITOR_LINK_MARKER: &str = ".gpui-shell-link";
+
+/// Whether `path` itself is a symlink, or a junction on Windows.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
 
 fn is_editor_link_stub(link: &Path) -> bool {
     link.join(EDITOR_LINK_MARKER).is_file()
@@ -1240,5 +1260,37 @@ mod tests {
             std::fs::read_link(fixture.link("@omarchy/ui")).expect("a nested link"),
             dependency.root
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linking_does_not_follow_a_linked_directory_out_of_the_application() {
+        for linked in ["", "@omarchy", "deep/@omarchy"] {
+            let fixture = LinkFixture::new();
+            let dependency = fixture.checkout("ui", "aaaa");
+            let stale = fixture.checkout("stale", "bbbb");
+            let outside = fixture.root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            // What an earlier link looks like, which pruning would remove.
+            super::symlink_directory(&stale.root, &outside.join("stale")).unwrap();
+            let link = fixture.link(linked);
+            let link = link.components().collect::<PathBuf>();
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            super::symlink_directory(&outside, &link).unwrap();
+
+            let name = if linked.is_empty() {
+                "ui".to_owned()
+            } else {
+                format!("{linked}/ui")
+            };
+            let written = fixture.link_all(&[(name.as_str(), &dependency)]);
+
+            assert!(written.is_empty(), "wrote {written:?} through `{linked}`");
+            let left: Vec<_> = std::fs::read_dir(&outside)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(left, ["stale"], "changed the target of `{linked}`");
+        }
     }
 }

@@ -7707,7 +7707,9 @@ impl ShellRuntime {
                 }),
             )?;
             text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
-            text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
+            text_constructor(&globals, "__image", runtime.clone(), |path| {
+                Component::Image(image_spec(path))
+            })?;
             text_constructor(
                 &globals,
                 "__accordion",
@@ -7741,7 +7743,7 @@ impl ShellRuntime {
                 &globals,
                 "__avatar_image",
                 runtime.clone(),
-                Component::AvatarImage,
+                |path| Component::AvatarImage(image_spec(path)),
             )?;
             constructor(&globals, "__avatar_fallback", runtime.clone(), || {
                 Component::AvatarFallback
@@ -9327,6 +9329,14 @@ fn constructor(
             Ok(upgrade(&runtime, &ctx)?.push_node(build()))
         }),
     )
+}
+
+/// An image described by the running script, under the running script's policy.
+fn image_spec(path: String) -> crate::spec::ImageSpec {
+    crate::spec::ImageSpec {
+        path,
+        policy: crate::scope::policy(),
+    }
 }
 
 fn text_constructor(
