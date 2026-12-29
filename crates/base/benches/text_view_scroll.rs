@@ -89,6 +89,7 @@ struct Chat {
     /// Shows the answer in a bubble that shrinks to its text, the way a chat
     /// shows a reply, so taffy measures each paragraph at four widths a frame.
     bubble: bool,
+    scroll_padding: bool,
 }
 
 impl Render for Chat {
@@ -103,54 +104,67 @@ impl Render for Chat {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(div().w_full().px(px(20.)).map(|this| {
-                        if self.bubble {
-                            this.flex().child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .max_w(relative(0.8))
-                                    .child(answer),
-                            )
-                        } else {
-                            this.child(answer)
-                        }
-                    })),
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(20.))
+                            .when(self.scroll_padding, |this| {
+                                this.pt(px(80.)).min_h(px(TALL + 80.))
+                            })
+                            .map(|this| {
+                                if self.bubble {
+                                    this.flex().child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_start()
+                                            .max_w(relative(0.8))
+                                            .child(answer),
+                                    )
+                                } else {
+                                    this.child(answer)
+                                }
+                            }),
+                    ),
             )
     }
 }
 
 #[gpui::bench]
 fn text_view_scroll(cx: &mut BenchAppContext) {
-    scroll_answer(markdown(), false, cx);
+    scroll_answer(markdown(), false, false, cx);
 }
 
 #[gpui::bench]
 fn text_view_scroll_inline_code(cx: &mut BenchAppContext) {
-    scroll_answer(markdown_with_inline_code(), false, cx);
+    scroll_answer(markdown_with_inline_code(), false, false, cx);
 }
 
 #[gpui::bench]
 fn text_view_scroll_inline_code_bubble(cx: &mut BenchAppContext) {
-    scroll_answer(markdown_with_inline_code(), true, cx);
+    scroll_answer(markdown_with_inline_code(), false, true, cx);
 }
 
-fn scroll_answer(markdown: String, bubble: bool, cx: &mut BenchAppContext) {
+fn scroll_answer(markdown: String, tall: bool, bubble: bool, cx: &mut BenchAppContext) {
     cx.update(gpui_base::init);
     let mut window = cx.add_empty_window();
-    window.simulate_resize(gpui::size(px(640.), px(320.)));
+    window.simulate_resize(gpui::size(px(640.), px(if tall { TALL } else { 320. })));
     let chat = window.update(|window, cx| {
         window.replace_root(cx, |_, cx| Chat {
             answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
             scroll: ScrollHandle::new(),
             bubble,
+            scroll_padding: tall,
         })
     });
     // The Markdown parse is a background task; scroll only once it is in.
     cx.run_until_idle();
 
-    assert!(chat.read_with(cx, |chat, _| chat.scroll.max_offset().y > px(40.)));
+    let max = chat.read_with(cx, |chat, _| chat.scroll.max_offset().y);
+    assert!(max > px(40.));
+    if tall {
+        assert_eq!(max, px(80.));
+    }
 
     // A steady swipe: 40px a frame, wrapping back to the top at the end, so
     // every frame moves the visible paragraphs and reuses the shaped text of
@@ -255,21 +269,22 @@ fn text_view_append_long_paragraph(cx: &mut BenchAppContext) {
 
 #[gpui::bench]
 fn text_view_scroll_short_bubble(cx: &mut BenchAppContext) {
-    scroll_answer(reply(true, 1), true, cx);
+    scroll_answer(reply(true, 1), false, true, cx);
 }
 
 // A pointer drag through an answer in an enclosing scroll view.
-fn select_answer(markdown: String, cx: &mut BenchAppContext) {
+fn select_answer(markdown: String, tall: bool, cx: &mut BenchAppContext) {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
 
     cx.update(gpui_base::init);
     let mut window = cx.add_empty_window();
-    window.simulate_resize(gpui::size(px(640.), px(320.)));
+    window.simulate_resize(gpui::size(px(640.), px(if tall { TALL } else { 320. })));
     let chat = window.update(|window, cx| {
         window.replace_root(cx, |_, cx| Chat {
             answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
             scroll: ScrollHandle::new(),
             bubble: true,
+            scroll_padding: false,
         })
     });
     cx.run_until_idle();
@@ -316,23 +331,24 @@ fn select_answer(markdown: String, cx: &mut BenchAppContext) {
 
 #[gpui::bench]
 fn text_view_select_short_bubble(cx: &mut BenchAppContext) {
-    select_answer(reply(true, 1), cx);
+    select_answer(reply(true, 1), false, cx);
 }
 
 #[gpui::bench]
 fn text_view_select_long_bubble(cx: &mut BenchAppContext) {
-    select_answer(markdown_with_inline_code(), cx);
+    select_answer(markdown_with_inline_code(), false, cx);
 }
 
-fn append_answer(markdown: String, cx: &mut BenchAppContext) {
+fn append_answer(markdown: String, tall: bool, cx: &mut BenchAppContext) {
     cx.update(gpui_base::init);
     let mut window = cx.add_empty_window();
-    window.simulate_resize(gpui::size(px(640.), px(320.)));
+    window.simulate_resize(gpui::size(px(640.), px(if tall { TALL } else { 320. })));
     let chat = window.update(|window, cx| {
         window.replace_root(cx, |_, cx| Chat {
             answer: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
             scroll: ScrollHandle::new(),
             bubble: true,
+            scroll_padding: false,
         })
     });
     cx.run_until_idle();
@@ -356,12 +372,54 @@ fn append_answer(markdown: String, cx: &mut BenchAppContext) {
 
 #[gpui::bench]
 fn text_view_append_short_bubble(cx: &mut BenchAppContext) {
-    append_answer(reply(true, 1), cx);
+    append_answer(reply(true, 1), false, cx);
 }
 
 #[gpui::bench]
 fn text_view_append_long_bubble(cx: &mut BenchAppContext) {
-    append_answer(markdown_with_inline_code(), cx);
+    append_answer(markdown_with_inline_code(), false, cx);
+}
+
+// With the entire reply visible, clipping has no work to save. A little
+// space above and below lets the viewport move without hiding any rows.
+const TALL: f32 = 2048.;
+
+fn visible_reply(blocks: usize) -> String {
+    let mut out = String::new();
+    for row in 0..blocks {
+        let _ = writeln!(out, "Line {row} with `inline code` and **bold**.\n");
+    }
+    out
+}
+
+#[gpui::bench]
+fn text_view_scroll_visible_32_bubble(cx: &mut BenchAppContext) {
+    scroll_answer(visible_reply(32), true, true, cx);
+}
+
+#[gpui::bench]
+fn text_view_select_visible_32_bubble(cx: &mut BenchAppContext) {
+    select_answer(visible_reply(32), true, cx);
+}
+
+#[gpui::bench]
+fn text_view_append_visible_32_bubble(cx: &mut BenchAppContext) {
+    append_answer(visible_reply(32), true, cx);
+}
+
+#[gpui::bench]
+fn text_view_scroll_visible_40_bubble(cx: &mut BenchAppContext) {
+    scroll_answer(visible_reply(40), true, true, cx);
+}
+
+#[gpui::bench]
+fn text_view_select_visible_40_bubble(cx: &mut BenchAppContext) {
+    select_answer(visible_reply(40), true, cx);
+}
+
+#[gpui::bench]
+fn text_view_append_visible_40_bubble(cx: &mut BenchAppContext) {
+    append_answer(visible_reply(40), true, cx);
 }
 
 gpui::bench_group!(
@@ -374,6 +432,12 @@ gpui::bench_group!(
     text_view_select_long_bubble,
     text_view_append_short_bubble,
     text_view_append_long_bubble,
+    text_view_scroll_visible_32_bubble,
+    text_view_select_visible_32_bubble,
+    text_view_append_visible_32_bubble,
+    text_view_scroll_visible_40_bubble,
+    text_view_select_visible_40_bubble,
+    text_view_append_visible_40_bubble,
     text_view_resize_long_paragraph,
     text_view_redraw_long_paragraph,
     text_view_append_long_paragraph

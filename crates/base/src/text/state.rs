@@ -2,7 +2,6 @@ use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{
-    cell::RefCell,
     collections::HashMap,
     ops::{Range, RangeInclusive},
     pin::Pin,
@@ -130,9 +129,6 @@ pub struct TextViewState {
     pub(super) hover_cursor: Option<CursorStyle>,
     pub(super) selection_format: SelectionFormat,
     pub(super) scrollable: bool,
-    // Bottom of each top-level block in content coordinates for selection
-    // endpoints in a long, externally scrolled document.
-    block_ends: Option<Rc<RefCell<Vec<Pixels>>>>,
     pub(super) max_lines: Option<usize>,
     /// Line spans reported by `Inline` during prepaint (collected only while
     /// [`Self::max_lines`] is set); cleared by `TextView` at each frame start.
@@ -243,7 +239,6 @@ impl TextViewState {
             hover_cursor: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
-            block_ends: None,
             max_lines: None,
             line_spans: Arc::default(),
             clamped: false,
@@ -516,15 +511,7 @@ impl TextViewState {
 
     /// Return the selected text, in the view's [`SelectionFormat`].
     pub fn selected_text(&self) -> String {
-        self.selected_text_in(self.clipped_selection())
-    }
-
-    // A drag can shrink past blocks that still hold the previous paint's
-    // selection. Limit both public readers to the same logical span as Copy.
-    fn clipped_selection(&self) -> Option<RangeInclusive<usize>> {
-        self.block_ends.as_ref()?;
-        self.selection_adapter
-            .selected_blocks(self.parsed_content.document.blocks.len().checked_sub(1)?)
+        self.selected_text_in(None)
     }
 
     /// Return the original Markdown source byte range corresponding to the
@@ -544,9 +531,7 @@ impl TextViewState {
         if self.select_all {
             return Some(0..self.source().len());
         }
-        self.parsed_content
-            .document
-            .selected_source_range_in(self.clipped_selection())
+        self.parsed_content.document.selected_source_range()
     }
 
     /// The format to copy in, which is [`SelectionFormat::Plain`] whenever the
@@ -1042,11 +1027,7 @@ impl TextViewState {
     /// the range is not needed.
     pub(super) fn block_ix_at(&self, content_y: Pixels) -> Option<usize> {
         if !self.scrollable {
-            let ends = self.block_ends.as_ref()?.borrow();
-            return Some(
-                ends.partition_point(|&end| end <= content_y)
-                    .min(ends.len().checked_sub(1)?),
-            );
+            return None;
         }
 
         let origin = self.bounds.origin.y + self.scroll_offset().y;
@@ -1081,6 +1062,25 @@ impl TextViewState {
     #[doc(hidden)]
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
+    }
+
+    /// Only skip offscreen text that cannot contribute to the selection.
+    /// A drag may start or end in whitespace. Keep the whole flow at either
+    /// end and let the same text runs as on screen decide what is selected.
+    pub(super) fn can_skip_offscreen_text(&self, bounds: Bounds<Pixels>, cx: &App) -> bool {
+        if self.scrollable
+            || self.parsed_content.document.blocks.len() < 32
+            || self.max_lines.is_some()
+            || self.pending_reveal.is_some()
+            || self.has_view_selection()
+            || self.preserve_inline_selection
+        {
+            return false;
+        }
+        if let Some((a, b)) = self.selection_points(cx) {
+            return bounds.bottom() < a.y.min(b.y) || bounds.top() > a.y.max(b.y);
+        }
+        !self.selection_adapter.has_selection_snapshot(cx)
     }
 
     /// Whether this view has a view-local selection (select-all, multi-click, or override),
@@ -1484,16 +1484,6 @@ impl Render for TextViewState {
                 });
             }));
         }
-        // Short replies seldom extend past the viewport. Clamping, accessible
-        // text and a pending reveal need the whole document in this frame.
-        let clip_blocks = !self.scrollable
-            && self.parsed_content.document.blocks.len() >= 32
-            && self.max_lines.is_none()
-            && !window.is_a11y_active()
-            && self.pending_reveal.is_none();
-        if !clip_blocks {
-            self.block_ends = None;
-        }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
         // Built every frame, so everything in it is shared, not copied.
         let mut node_cx = DocumentRenderConfig {
@@ -1518,13 +1508,6 @@ impl Render for TextViewState {
             // the capped box would hide the overflow the clamp has to measure.
             .when(self.max_lines.is_none(), |this| this.h_full())
             .map(|this| match &self.parsed_error {
-                None if clip_blocks => this.child(self.parsed_content.document.clipped_blocks(
-                    self.block_ends.get_or_insert_with(Default::default).clone(),
-                    self.clipped_selection(),
-                    &node_cx,
-                    window,
-                    cx,
-                )),
                 None => this.child(self.parsed_content.document.render_root(
                     if self.scrollable {
                         Some(self.list_state.clone())
@@ -4219,11 +4202,99 @@ mod tests {
             assert!(top.offset_in_item > px(100.), "{top:?}");
         }
 
+        fn drag_reply(
+            state: &Entity<TextViewState>,
+            start: gpui::Point<Pixels>,
+            end: gpui::Point<Pixels>,
+            cx: &mut VisualTestContext,
+        ) -> (String, Option<Range<usize>>) {
+            use gpui::{Modifiers, MouseButton};
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            let copied = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+            state.read_with(cx, |state, _| {
+                assert_eq!(state.selected_text(), copied);
+                (copied, state.selected_source_range())
+            })
+        }
+
         #[gpui::test]
-        fn a_clipped_reply_copies_across_unpainted_blocks(cx: &mut TestAppContext) {
+        fn a_clipped_reply_drag_from_blank_space_skips_the_first_paragraph(
+            cx: &mut TestAppContext,
+        ) {
+            let source = (0..32)
+                .map(|i| format!("row{i} end"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let (state, cx) = window(&source, Container::Div(ScrollHandle::new()), cx);
+            let (rows, end) = state.read_with(cx, |state, _| {
+                let adapter = &state.selection_adapter;
+                (adapter.text_bounds(), adapter.text_position("row2 end", 4))
+            });
+            let after = gpui::point(px(160.), rows[0].center().y);
+            let between = gpui::point(px(5.), (rows[0].bottom() + rows[1].top()) / 2.);
+            for start in [after, between] {
+                let (copied, range) = drag_reply(&state, start, end, cx);
+                assert_eq!(copied.trim(), "row1 end\nrow2");
+                assert_eq!(&source[range.unwrap()], "row1 end\n\nrow2");
+            }
+        }
+
+        #[gpui::test]
+        fn a_clipped_reply_drag_from_a_table_cell_stays_in_it(cx: &mut TestAppContext) {
+            let source = "| Title |\n| --- |\n| Cell |\n\n".to_owned() + &"later\n\n".repeat(40);
+            let (state, cx) = window(&source, Container::Div(ScrollHandle::new()), cx);
+            let start = state.read_with(cx, |state, _| {
+                state.selection_adapter.text_position("Cell", 0)
+            });
+            let (copied, range) = drag_reply(&state, start, gpui::point(px(120.), px(98.)), cx);
+            assert_eq!(copied.trim(), "Cell");
+            assert_eq!(&source[range.unwrap()], "Cell");
+        }
+
+        #[gpui::test]
+        fn a_clipped_reply_keeps_every_link_in_tab_order(cx: &mut TestAppContext) {
+            let source = (0..40)
+                .map(|i| format!("`row` [link{i}](https://example.org/{i})"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let scroll = ScrollHandle::new();
+            let (state, cx) = window(&source, Container::Div(scroll.clone()), cx);
+            let mut links = Vec::new();
+            for i in 0..40 {
+                let link = cx.update(|window, cx| {
+                    window.focus_next(cx);
+                    window.focused(cx).unwrap()
+                });
+                draw(cx);
+                if i == 0 {
+                    scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+                    cx.update(|window, _| window.refresh());
+                    draw(cx);
+                }
+                cx.update(|window, cx| {
+                    assert!(link.is_focused(window));
+                    assert!(state.read(cx).focus_handle.contains_focused(window, cx));
+                });
+                assert!(!links.contains(&link), "Tab wrapped after {i} links");
+                links.push(link);
+            }
+            for link in links.iter().rev().skip(1) {
+                cx.update(|window, cx| window.focus_prev(cx));
+                draw(cx);
+                cx.update(|window, _| assert!(link.is_focused(window)));
+            }
+        }
+
+        #[gpui::test]
+        fn a_clipped_reply_copies_across_offscreen_flows(cx: &mut TestAppContext) {
             use gpui::{Modifiers, MouseButton, point};
             let source = (0..80)
-                .map(|i| format!("row{i} end"))
+                .map(|i| format!("row{i} end`x`"))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let handle = ScrollHandle::new();
@@ -4232,11 +4303,7 @@ mod tests {
                 state.read_with(cx, |state, _| state.selection_adapter.text_bounds())
             };
             let rows = painted(cx);
-            assert!(
-                !rows.is_empty() && rows.len() < 10,
-                "painted {} rows",
-                rows.len()
-            );
+            assert!(state.read_with(cx, |s, _| s.selection_adapter.text_run_count() < 20));
             let first = rows.first().unwrap();
             let start = state.read_with(cx, |state, _| {
                 state.selection_adapter.text_position("row0 end", 2)
@@ -4260,7 +4327,7 @@ mod tests {
                 "{copy:?}"
             );
             let range = state.read_with(cx, |state, _| state.selected_source_range().unwrap());
-            assert_eq!(&source[range], &source[2..source.len() - 4]);
+            assert_eq!(&source[range], &source[2..source.len() - 7]);
 
             // Drag back, leaving the old endpoint below the viewport.
             handle.set_offset(point(px(0.), -handle.max_offset().y / 2.));
@@ -4295,17 +4362,20 @@ mod tests {
         fn a_clipped_reply_keeps_the_full_path_for_short_text_and_accessibility(
             cx: &mut TestAppContext,
         ) {
-            let (state, cx) = window(&paragraphs(3), Container::Div(ScrollHandle::new()), cx);
-            let clipped =
-                |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.block_ends.is_some());
-            assert!(!clipped(cx));
-            state.update(cx, |s, cx| s.set_text(&paragraphs(80), cx));
+            let row = "word `code`\n\n";
+            let (state, cx) = window(&row.repeat(31), Container::Div(ScrollHandle::new()), cx);
+            let runs = |cx: &mut VisualTestContext| {
+                state.read_with(cx, |s, _| s.selection_adapter.text_run_count())
+            };
+            let short = runs(cx);
+            assert!(short >= 31);
+            state.update(cx, |s, cx| s.set_text(&row.repeat(32), cx));
             cx.run_until_parked();
             draw(cx);
-            assert!(clipped(cx));
+            assert!(runs(cx) < short);
             cx.simulate_accessibility_activation();
             draw(cx);
-            assert!(!clipped(cx));
+            assert!(runs(cx) > short);
         }
 
         #[gpui::test]
@@ -4412,7 +4482,10 @@ mod tests {
                 cx.notify();
             });
             draw(cx);
-            assert!(root.read_with(cx, |root, cx| root.state.read(cx).block_ends.is_none()));
+            assert!(root.read_with(cx, |root, cx| {
+                let state = root.state.read(cx);
+                !state.can_skip_offscreen_text(state.bounds(), cx)
+            }));
         }
 
         #[gpui::test]

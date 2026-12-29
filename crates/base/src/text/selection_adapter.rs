@@ -527,16 +527,13 @@ impl TextViewSelectionAdapter {
         })
     }
 
-    // A drag can leave its first block entirely outside the viewport.
-    // Its partial selection still has to follow the other end of the drag.
-    pub(super) fn selected_blocks(&self, last: usize) -> Option<RangeInclusive<usize>> {
-        self.virtual_blocks
-            .borrow()
-            .block_range(self.selection.entity_id(), last)
-    }
-
     pub(super) fn has_selection_snapshot(&self, cx: &App) -> bool {
         self.selection.snapshot(cx).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_run_count(&self) -> usize {
+        self.frame.borrow().text_runs.len()
     }
 
     #[cfg(test)]

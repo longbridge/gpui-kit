@@ -618,7 +618,21 @@ impl Element for InlineFlow {
             frame_state
                 .borrow()
                 .layout_for_bounds(current, bounds.size, text_style.white_space);
-        let mut elements = Vec::with_capacity(layout.fragments.len());
+        // A wrapped fragment is a separate layout root. Offscreen we can
+        // skip plain text roots, but links must still register their tab
+        // stops. Images and custom elements keep their normal lifecycle.
+        let clip = window.content_mask().bounds.dilate(typography.line_height);
+        let skip_text = (bounds.bottom() < clip.top() || bounds.top() > clip.bottom())
+            && self.editor_key.is_none()
+            && !window.is_a11y_active()
+            && crate::GlobalState::global(cx)
+                .text_view_state()
+                .is_some_and(|view| view.read(cx).can_skip_offscreen_text(bounds, cx));
+        let mut elements = if skip_text {
+            Vec::new()
+        } else {
+            Vec::with_capacity(layout.fragments.len())
+        };
         // Lines are laid out from the left. Like GPUI's text, the flow lines
         // them up within the width it is given, from its left edge when a
         // line overflows.
@@ -810,8 +824,14 @@ impl Element for InlineFlow {
                         continue;
                     };
                     let (origin, fragment_size, font_size) = (*origin, *fragment_size, *font_size);
-                    let state = frame_state.borrow_mut().fragment_state(text_fragment_count);
+                    // Keep indices stable so a focused link retains its handle
+                    // when earlier fragments leave the viewport.
+                    let index = text_fragment_count;
                     text_fragment_count += 1;
+                    if skip_text && links.is_empty() && reveal.is_none() {
+                        continue;
+                    }
+                    let state = frame_state.borrow_mut().fragment_state(index);
                     if let Ok(mut state) = state.lock() {
                         state.set_text(text.clone());
                     }

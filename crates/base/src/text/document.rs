@@ -1,14 +1,10 @@
 use gpui::{
-    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ListState, ParentElement as _, Pixels, SharedString, Styled as _,
-    Window, div,
+    App, Div, IntoElement, ListState, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 
 use std::{
-    cell::RefCell,
     collections::HashMap,
     ops::{Range, RangeInclusive},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -231,21 +227,9 @@ impl ParsedDocument {
         block.selected_text(SelectionFormat::Source)
     }
 
-    #[cfg(test)]
     pub(super) fn selected_source_range(&self) -> Option<Range<usize>> {
-        self.selected_source_range_in(None)
-    }
-
-    pub(super) fn selected_source_range_in(
-        &self,
-        range: Option<RangeInclusive<usize>>,
-    ) -> Option<Range<usize>> {
-        let blocks = match range {
-            Some(range) => self.blocks.get(range)?,
-            None => &self.blocks[..],
-        };
         let mut selected = SourceRangeSelection::Unselected;
-        for block in blocks {
+        for block in self.blocks.iter() {
             selected.merge(block.selected_source_range());
         }
         selected.into_range()
@@ -275,45 +259,6 @@ impl ParsedDocument {
             .join("\n\n")
     }
 
-    fn render_blocks<'a>(
-        &'a self,
-        node_cx: &'a NodeContext,
-        window: &'a mut Window,
-        cx: &'a mut App,
-    ) -> impl Iterator<Item = AnyElement> + 'a {
-        let blocks_len = self.blocks.len();
-        self.blocks.iter().enumerate().map(move |(ix, node)| {
-            let (is_first, prev) = flow_position(&self.blocks, ix);
-            node.render_block(
-                NodeRenderOptions {
-                    ix,
-                    is_last: ix + 1 == blocks_len,
-                    is_first,
-                    prev,
-                    ..Default::default()
-                },
-                node_cx,
-                window,
-                cx,
-            )
-        })
-    }
-
-    pub(super) fn clipped_blocks(
-        &self,
-        ends: Rc<RefCell<Vec<Pixels>>>,
-        selection: Option<RangeInclusive<usize>>,
-        node_cx: &NodeContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> BlockColumn {
-        BlockColumn {
-            blocks: self.render_blocks(node_cx, window, cx).collect(),
-            ends,
-            selection,
-        }
-    }
-
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
@@ -322,7 +267,23 @@ impl ParsedDocument {
         cx: &mut App,
     ) -> impl IntoElement {
         let Some(list_state) = list_state else {
-            return div().children(self.render_blocks(node_cx, window, cx));
+            let blocks_len = self.blocks.len();
+            return div().children(self.blocks.iter().enumerate().map(move |(ix, node)| {
+                let is_last = ix + 1 == blocks_len;
+                let (is_first, prev) = flow_position(&self.blocks, ix);
+                node.render_block(
+                    NodeRenderOptions {
+                        ix,
+                        is_last,
+                        is_first,
+                        prev,
+                        ..Default::default()
+                    },
+                    node_cx,
+                    window,
+                    cx,
+                )
+            }));
         };
 
         let options = NodeRenderOptions {
@@ -360,97 +321,6 @@ impl ParsedDocument {
             })
             .size_full(),
         )
-    }
-}
-
-// A long reply in a scrolling parent still has its natural height. Let GPUI
-// measure the column at the actual widths the parent tries. Only the visible
-// blocks and the ends of a selection need to lay out their inline fragments.
-pub(super) struct BlockColumn {
-    blocks: Vec<AnyElement>,
-    ends: Rc<RefCell<Vec<Pixels>>>,
-    selection: Option<RangeInclusive<usize>>,
-}
-
-impl Element for BlockColumn {
-    type RequestLayoutState = Vec<LayoutId>;
-    type PrepaintState = smallvec::SmallVec<[usize; 16]>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let ids: Vec<_> = self
-            .blocks
-            .iter_mut()
-            .map(|block| block.request_layout(window, cx))
-            .collect();
-        (
-            window.request_layout(Default::default(), ids.iter().copied(), cx),
-            ids,
-        )
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        ids: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let clip = window.content_mask().bounds.dilate(window.line_height());
-        let mut visible = Self::PrepaintState::new();
-        // Store one bottom per block in document coordinates, so a mouse
-        // endpoint keeps its block number while the parent scrolls. Read
-        // fresh layout bounds even for a block we will skip this frame.
-        let mut ends = self.ends.borrow_mut();
-        ends.clear();
-        ends.reserve(ids.len());
-        for (ix, id) in ids.iter().enumerate() {
-            let block = window.layout_bounds(*id);
-            ends.push(block.bottom() - bounds.top());
-            if (block.bottom() > clip.top() && block.top() < clip.bottom())
-                || self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|span| ix == *span.start() || ix == *span.end())
-            {
-                visible.push(ix);
-            }
-        }
-        drop(ends);
-        for &ix in &visible {
-            self.blocks[ix].prepaint(window, cx);
-        }
-        visible
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        visible: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        for &ix in visible.iter() {
-            self.blocks[ix].paint(window, cx);
-        }
     }
 }
 
