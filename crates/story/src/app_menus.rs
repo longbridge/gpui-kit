@@ -17,6 +17,7 @@ pub fn init(title: impl Into<SharedString>, cx: &mut App) -> Entity<AppMenuBar> 
         move |s: &SelectLocale, cx: &mut App| {
             rust_i18n::set_locale(&s.0.as_str());
             update_app_menu(title.clone(), app_menu_bar.clone(), cx);
+            cx.refresh_windows();
         }
     });
 

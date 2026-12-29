@@ -237,6 +237,20 @@ ToggleGroup::new("days")
     .child(Toggle::new(1).label("Tue"))
 ```
 
+## 键盘操作
+
+`ToggleGroup` 只占一个 Tab 焦点位置：按 `Tab` 进入时落在第一个选中的 Toggle 上（没有选中项时落在第一个可用的 Toggle 上），再按一次 `Tab` 离开。
+
+| 按键 | 作用 |
+| --- | --- |
+| `Left` / `Right` | 焦点移到上一个 / 下一个可用的 Toggle，到两端后循环。从右到左布局中，下一个 Toggle 在左侧。 |
+| `Home` / `End` | 焦点移到第一个 / 最后一个可用的 Toggle。 |
+| `Enter` / `Space` | 切换当前焦点所在的 Toggle，效果与点击相同。 |
+
+移动焦点不会改变任何 Toggle 的选中状态。禁用的 Toggle 会被跳过。
+
+放在 [Toolbar](./toolbar.md) 中时，方向键由工具栏处理：焦点依次经过组内的每个 Toggle，再移到下一个控件；每个 Toggle 也和工具栏的其他控件一样，各占一个 Tab 焦点位置。
+
 ## 最佳实践
 
 1. 需要按钮式反馈时优先使用 Toggle，而不是 Switch。

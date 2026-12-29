@@ -38,6 +38,10 @@ use gpui_kit::component::text::TextView;
 TextView::markdown("preview", markdown_source)
 ```
 
+Markdown nests at most 32 levels, which is 30 quotes or 15 lists inside each
+other. A top-level block nested deeper is shown as plain text, because laying it
+out could overflow the stack and end the process.
+
 ### HTML
 
 ```rust

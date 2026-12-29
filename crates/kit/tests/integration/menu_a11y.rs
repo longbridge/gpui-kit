@@ -56,6 +56,15 @@ fn accessible_menu_items(window: &Window) -> Vec<(String, Option<u64>, Option<u6
     items
 }
 
+fn active_item(window: &Window) -> Option<String> {
+    let json = window.debug_a11y_tree_json().expect("accessibility tree");
+    let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let active = tree["active_descendant_focus"].as_str()?;
+    tree["nodes"][active]["aria"]["label"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// A screen reader names the menu and says where each item is, "2 of 4".
 /// Separators only draw a line and group labels only title a group, so they
 /// are neither announced as items nor counted, and a submenu is named after
@@ -102,6 +111,13 @@ fn a_menu_is_named_and_numbers_its_items_without_separators(cx: &mut TestAppCont
                 item("Reset", 3),
             ]
         );
+
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert_eq!(active_item(window).as_deref(), Some("Name"));
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(active_item(window).as_deref(), Some("Date"));
 
         window.within("popup-menu").click(4usize, cx);
         window.render_frame(cx);

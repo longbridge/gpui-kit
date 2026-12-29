@@ -94,6 +94,8 @@ impl RenderContext {
     }
 
     /// Resolves document image URIs. The host owns resource access policy.
+    /// Return the URL unchanged, `uri.clone().into()`, to keep Base's default URI and
+    /// data URL handling for that image.
     pub fn with_image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,

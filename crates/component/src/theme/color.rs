@@ -187,7 +187,7 @@ impl Colorize for Hsla {
     }
 
     fn lighten(&self, factor: f32) -> Self {
-        let l = self.l * (1.0 + factor.clamp(0.0, 1.0));
+        let l = (self.l * (1.0 + factor.clamp(0.0, 1.0))).min(1.0);
 
         Hsla { l, ..*self }
     }
@@ -307,7 +307,7 @@ impl Colorize for Hsla {
     }
 
     fn parse_hex(hex: &str) -> Result<Self> {
-        let hex = hex.trim_start_matches('#');
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
         let len = hex.len();
         // Check the digits before slicing: a non-ASCII character would make
         // the byte slices below panic, and `from_str_radix` accepts a sign.
@@ -895,7 +895,11 @@ fn parse_linear_gradient_angle(angle: &str) -> Result<f32> {
     let angle = angle.trim().to_ascii_lowercase();
 
     if let Some(degrees) = angle.strip_suffix("deg") {
-        return Ok(degrees.trim().parse::<f32>()?.rem_euclid(360.));
+        let degrees = degrees.trim().parse::<f32>()?;
+        if !degrees.is_finite() {
+            return Err(anyhow!("Expected a finite gradient angle"));
+        }
+        return Ok(degrees.rem_euclid(360.));
     }
 
     if let Some(direction) = angle.strip_prefix("to ") {
@@ -950,6 +954,9 @@ fn parse_linear_color_stop(stop: &str, default_percentage: f32) -> Result<Linear
         .transpose()?
         .unwrap_or(default_percentage);
 
+    if !percentage.is_finite() {
+        return Err(anyhow!("Expected a finite color stop position"));
+    }
     if stop.ends_with('%') {
         parts.pop();
     }
@@ -1034,12 +1041,30 @@ mod tests {
     }
 
     #[test]
+    fn hex_colors_have_at_most_one_prefix() {
+        assert!(Hsla::parse_hex("##0099ff").is_err());
+        assert!(Hsla::parse_hex("###0099ff80").is_err());
+        assert_eq!(
+            Hsla::parse_hex("0099ff").unwrap(),
+            Hsla::parse_hex("#0099ff").unwrap()
+        );
+    }
+
+    #[test]
     fn test_parse_hex_rejects_non_hex_digits() {
         assert!(Hsla::parse_hex("#+f+f+f").is_err());
         assert!(Hsla::parse_hex("#ff00+f").is_err());
         // Six bytes, but the second character is two bytes wide.
         assert!(Hsla::parse_hex("#a\u{e9}aaa").is_err());
         assert!(Hsla::parse_hex("#a\u{e9}aaaaa").is_err());
+    }
+
+    #[test]
+    fn lightening_a_pale_color_stops_at_white() {
+        let light = hsl(210., 50., 80.).opacity(0.4).lighten(0.5);
+        assert_eq!(light.l, 1.0);
+        assert_eq!(light.a, 0.4);
+        assert_eq!(light.darken(0.5).l, 0.5);
     }
 
     #[test]
@@ -1229,6 +1254,19 @@ mod tests {
             Some(crate::red_500().opacity(0.))
         );
         assert_eq!(try_parse_color("red/100").ok(), Some(crate::red_500()));
+    }
+
+    #[test]
+    fn gradients_require_finite_angles_and_stops() {
+        for input in [
+            "linear-gradient(NaNdeg, black, white)",
+            "linear-gradient(1e99deg, black, white)",
+            "linear-gradient(black NaN%, white)",
+            "linear-gradient(black, white inf%)",
+        ] {
+            assert!(try_parse_background(input).is_err(), "{input}");
+        }
+        assert!(try_parse_background("linear-gradient(-45deg, black 10%, white)").is_ok());
     }
 
     #[test]

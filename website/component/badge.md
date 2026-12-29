@@ -17,7 +17,7 @@ use gpui_kit::component::badge::Badge;
 
 ### Badge with Count
 
-Use `count` to display a numeric badge, if the count is greater than zero (`> 0`) the badge will be shown, otherwise it will be hidden.
+Use `count` to set the number on a badge. A count of zero hides a numeric badge. A dot or icon stays visible even if you call `count(0)` before or after `dot()` or `icon(...)`.
 
 There is a default maximum count of `99`, any count above this will be displayed as `99+`. You can customize this maximum using the [max](https://docs.rs/gpui-component/latest/gpui_component/badge/struct.Badge.html#method.max) method.
 
@@ -239,7 +239,7 @@ Badge::new().count(99)   // Shows "99"
 Badge::new().count(100)  // Shows "99+" (default max)
 Badge::new().count(1000).max(999) // Shows "999+"
 
-// Zero count hides the badge
+// Zero hides a numeric badge
 Badge::new().count(0)    // Badge not visible
 ```
 

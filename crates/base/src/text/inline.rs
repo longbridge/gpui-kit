@@ -424,6 +424,9 @@ pub(super) struct Inline {
     text_style: Option<TextStyle>,
     paint_origin: Option<Point<Pixels>>,
     selection_bounds: Option<Bounds<Pixels>>,
+    /// Where the text cursor shows, when the text is one fragment of an
+    /// inline flow: its share of the line, inline code's padding included.
+    cursor_bounds: Option<Bounds<Pixels>>,
     /// What a triple click selects, when the text is one row of a wrapped
     /// inline flow: the whole paragraph, as its first and last rows.
     paragraph_rows: Option<ParagraphRows>,
@@ -923,6 +926,7 @@ impl Inline {
             text_style: None,
             paint_origin: None,
             selection_bounds: None,
+            cursor_bounds: None,
             paragraph_rows: None,
             selection_source: None,
             range_backgrounds: Vec::new(),
@@ -958,6 +962,11 @@ impl Inline {
 
     pub(super) fn selection_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
         self.selection_bounds = Some(bounds);
+        self
+    }
+
+    pub(super) fn cursor_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.cursor_bounds = Some(bounds);
         self
     }
 
@@ -1557,15 +1566,25 @@ impl Element for Inline {
                 view.is_selectable() || view.text_cursor_requested()
             });
         let text_hitboxes = if text_cursor {
-            let layout = self.styled_text.layout();
-            Self::text_line_bounds(
-                &PaintedSelectionLayout::new(layout),
-                layout.line_height(),
-                window.content_mask().bounds,
-            )
-            .into_iter()
-            .map(|row| window.insert_hitbox(row, HitboxBehavior::Normal))
-            .collect()
+            let mask_bounds = window.content_mask().bounds;
+            let rows = match self.cursor_bounds {
+                // Scrolled out of view, it needs no hitbox.
+                Some(bounds) => Some(bounds.intersect(&mask_bounds))
+                    .filter(|row| row.size.width > px(0.) && row.size.height > px(0.))
+                    .into_iter()
+                    .collect(),
+                None => {
+                    let layout = self.styled_text.layout();
+                    Self::text_line_bounds(
+                        &PaintedSelectionLayout::new(layout),
+                        layout.line_height(),
+                        mask_bounds,
+                    )
+                }
+            };
+            rows.into_iter()
+                .map(|row| window.insert_hitbox(row, HitboxBehavior::Normal))
+                .collect()
         } else {
             Vec::new()
         };
@@ -3106,6 +3125,23 @@ pub(super) mod test_fonts {
         }
     }
 
+    thread_local! {
+        static CAP_HEIGHT_UNITS: Cell<f32> = const { Cell::new(700.) };
+    }
+
+    /// Runs `f` while the fonts state a capital height of `units` (in em
+    /// units), 0 as for a font that has none.
+    pub(crate) fn with_cap_height<R>(units: f32, f: impl FnOnce() -> R) -> R {
+        struct Reset(f32);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CAP_HEIGHT_UNITS.with(|cap_height| cap_height.set(self.0));
+            }
+        }
+        let _reset = Reset(CAP_HEIGHT_UNITS.with(|cap_height| cap_height.replace(units)));
+        f()
+    }
+
     /// Runs `f` while recording text submitted to [`PlatformTextSystem::layout_line`].
     pub(crate) fn record_shaped_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
         SHAPED_LINE_RECORDER.with(|recorder| *recorder.borrow_mut() = Some(Vec::new()));
@@ -3147,7 +3183,7 @@ pub(super) mod test_fonts {
                 line_gap: 0.,
                 underline_position: -100.,
                 underline_thickness: 50.,
-                cap_height: 700.,
+                cap_height: CAP_HEIGHT_UNITS.with(Cell::get),
                 x_height: 500.,
                 bounding_box: Bounds {
                     origin: point(0., -200.),
@@ -4203,6 +4239,75 @@ mod text_cursor_tests {
             rows[0].right() < view.right() - px(200.),
             "{rows:?} in {view:?}"
         );
+    }
+
+    /// A line with inline code is taller than its text and pads the code's
+    /// box, but the text cursor shows over all of it: moving the pointer
+    /// along the line, or down to the next one, never leaves the text.
+    #[gpui::test]
+    fn the_text_cursor_has_no_gaps_around_inline_code(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let words = "some words then `code` and `more code` after it, ".repeat(6);
+            Root(cx.new(|cx| TextViewState::markdown(&words, cx)))
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        ROWS.with_borrow_mut(Vec::clear);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut lines: Vec<Vec<Bounds<Pixels>>> = Vec::new();
+        for row in ROWS.with_borrow(Clone::clone) {
+            match lines.last_mut() {
+                Some(line) if row.left() >= line[line.len() - 1].left() => line.push(row),
+                _ => lines.push(vec![row]),
+            }
+        }
+        assert!(lines.len() > 1, "{lines:?}");
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.01);
+        for line in &lines {
+            for pair in line.windows(2) {
+                assert!(near(pair[0].right(), pair[1].left()), "across: {pair:?}");
+            }
+        }
+        for pair in lines.windows(2) {
+            for above in &pair[0] {
+                assert!(near(above.bottom(), pair[1][0].top()), "down: {pair:?}");
+            }
+        }
+    }
+
+    /// The lines of a paragraph that are scrolled out of view take no part in
+    /// finding the cursor, with inline code as without it.
+    #[gpui::test]
+    fn the_text_cursor_skips_clipped_lines_with_inline_code(cx: &mut TestAppContext) {
+        struct Clipped(Entity<TextViewState>);
+        impl Render for Clipped {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(600.))
+                    .h(px(30.))
+                    .overflow_hidden()
+                    .child(TextView::new(&self.0).selectable(true))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let words = "some words then `code` and `more code` after it, ".repeat(20);
+            Clipped(cx.new(|cx| TextViewState::markdown(&words, cx)))
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        ROWS.with_borrow_mut(Vec::clear);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rows = ROWS.with_borrow(Clone::clone);
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert!(
+                row.size.width > px(0.) && row.size.height > px(0.),
+                "{row:?}"
+            );
+            assert!(row.top() < px(30.), "{row:?}");
+        }
     }
 
     /// During a drag that selects, the text cursor stays over the blank

@@ -87,6 +87,7 @@ impl Lsp {
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) {
         let Some(provider) = self.document_color_provider.as_ref() else {
+            self._document_color_task = Task::ready(());
             return;
         };
 

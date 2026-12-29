@@ -199,13 +199,7 @@ impl RenderOnce for BoundSelect {
             (host.state.clone(), host.callback.clone())
         };
         *callback.borrow_mut() = self.on_select;
-        state.update(cx, |state, cx| {
-            let selected = state.selected_value().cloned();
-            state.set_items(next, window, cx);
-            if let Some(selected) = selected {
-                state.set_selected_value(&selected, window, cx);
-            }
-        });
+        state.update(cx, |state, cx| state.set_items(next, window, cx));
         let mut select = Select::new(&state).disabled(self.disabled);
         for op in self.ops {
             select = match op {

@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex,
-    styled::{focus_ring_inside, is_focus_visible},
+    styled::{DISABLED_OPACITY, focus_ring_inside, is_focus_visible},
 };
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::{
@@ -352,6 +352,7 @@ impl RenderOnce for AccordionItem {
                 _ => this.py_2().px_3(),
             })
             .when(self.open, |this| this.text_color(cx.theme().foreground))
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.title_style)
             .child(
                 h_flex()
@@ -368,17 +369,17 @@ impl RenderOnce for AccordionItem {
                     })
                     .child(self.title),
             )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .xsmall()
+                    .flex_none()
+                    .text_color(cx.theme().muted_foreground)
+                    .rotate(percentage(if self.open { 0.5 } else { 0. })),
+            )
             .when(!self.disabled, |this| {
                 this.when_some(self.hover_style, |this, hover_style| {
                     this.hover(move |this| this.refine_style(&hover_style))
                 })
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .xsmall()
-                        .flex_none()
-                        .text_color(cx.theme().muted_foreground)
-                        .rotate(percentage(if self.open { 0.5 } else { 0. })),
-                )
                 .when_some(self.on_toggle_click, |this, on_toggle_click| {
                     this.on_change(move |open, _, window, cx| {
                         on_toggle_click(&open, window, cx);

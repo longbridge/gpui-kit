@@ -118,7 +118,7 @@ intervening horizontal move to repair a missing preferred column.
 | Protection, validation and masking | `constraints`, `lifecycle`; rejected edits, selection/history, callbacks, re-enabling and password privacy |
 | Focus and lifecycle | `input_focus`, `lifecycle`; traversal, addons, Focus/Blur events, parent renders, unmount and release |
 | Multiline layout | `textarea`; caret reveal, scrolling, resize, fixed rows and bounded auto-grow |
-| Code editing | `editor`; pairs, language-specific indentation, block selection, folding, multiple cursors, literal search and replacement |
+| Code editing | `editor`; pairs, bracket matching, language-specific indentation, block selection, folding, multiple cursors, literal search and replacement |
 | Language providers | `completions`; providers, acceptance/cancellation, stale results, failure, focus/protection transitions inline suggestions and definition navigation |
 | IME protocol | `composition` and Base tests; UTF-16 ranges, preedit replacement, commit/cancel, selection direction and undo boundaries on all three controls |
 | Inline tokens and grouped inputs | Base `input::state::tests::test_inline_token_*` and Component `input::group::tests`; atomic edits, clipboard, IME geometry, addons and paste hooks |

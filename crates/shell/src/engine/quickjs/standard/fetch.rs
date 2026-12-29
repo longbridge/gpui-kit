@@ -634,7 +634,9 @@ impl<'js> IntoJs<'js> for FetchResponse {
         response.set("ok", (200..300).contains(&self.status))?;
         response.set("url", self.url)?;
         let body = std::rc::Rc::new(self.body);
-        let text = String::from_utf8_lossy(&body).into_owned();
+        // The byte order mark is no part of the text, as in `TextDecoder`.
+        let text = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
+        let text = String::from_utf8_lossy(text).into_owned();
         let text_method = text.clone();
         let buffer_body = body.clone();
         response.set(

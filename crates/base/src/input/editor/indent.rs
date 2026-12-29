@@ -257,11 +257,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         // Tab takes the item selected in an open completion menu, as Enter
-        // does, then a pending inline completion; otherwise it indents.
+        // does, then a pending inline completion, then goes to the next tab
+        // stop of a snippet; otherwise it indents.
         if M::accept_completion_menu(self, window, cx) {
             return;
         }
         if M::accept_inline_completion(self, window, cx) {
+            return;
+        }
+        if M::move_to_snippet_stop(self, true, cx) {
             return;
         }
         if !self.indent_with_tab {
@@ -288,6 +292,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if M::move_to_snippet_stop(self, false, cx) {
+            return;
+        }
         self.outdent(false, window, cx);
     }
 

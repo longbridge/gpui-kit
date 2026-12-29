@@ -26,12 +26,12 @@ use gpui_kit::base::{Decrement, Increment, NumberInput, NumberInputText};
 
 ## 结构与 API
 
-示例组合上述公开类型。GPUI 的标准样式和事件 trait 负责表现，Base 类型负责交互结构。权威实现位于 [`components/number-input.rs`](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/showcase/components/number-input.rs)，原生与浏览器预览编译的是同一文件。
+示例组合上述公开类型。GPUI 的标准样式和事件 trait 负责表现，Base 类型负责交互结构。权威实现位于 [`components/number_input.rs`](https://github.com/longbridge/gpui-kit/blob/main/crates/base/examples/showcase/components/number_input.rs)，原生与浏览器预览编译的是同一文件。
 
 ## 状态与事件
 
 父级或持久 entity 保存数值；按钮和文本输入共同更新同一状态。
-调用 `.stepper(false)` 可不创建递增和递减按钮，同时保留 spinbutton 的 Up/Down 键步进。
+调用 `.stepper(false)` 可不创建递增和递减按钮，同时保留 spinbutton 的键盘步进：Up/Down 移动一步，Page Up/Page Down 移动十步。
 
 受控状态应保存在父渲染类型或 GPUI entity 中；在回调中更新并调用 `cx.notify()`，不要在每次渲染时重建持久 entity。
 

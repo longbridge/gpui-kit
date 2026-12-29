@@ -941,7 +941,7 @@ impl ColorPickerButton {
     /// The framed trigger of a [`ColorSelect`]: the swatch, the hex value and
     /// a caret, laid out like a [`Select`](crate::select::Select) trigger.
     fn render_field(self, window: &mut Window, cx: &mut App) -> AnyElement {
-        let (bg, fg) = input_style(false, cx);
+        let (bg, fg) = input_style(cx);
         let outline_visible = self.selected || self.focused;
 
         h_flex()

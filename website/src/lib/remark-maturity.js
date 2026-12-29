@@ -3,6 +3,8 @@
 // a label on the page states that where the reader decides whether to use it.
 // Each label links to the definitions on the documentation home.
 
+// `showcase-only` is retired. Released versions of the WebAssembly page still
+// carry it, and their sites are rebuilt with this code.
 export const MATURITY_LEVELS = ['stable', 'preview', 'experimental', 'showcase-only', 'platform-dependent'];
 
 const labels = {

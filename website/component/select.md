@@ -453,7 +453,13 @@ Select::new(&state)
 | `Enter`   | Open menu or select current item        |
 | `Up/Down` | Navigate options (opens menu if closed) |
 | `Escape`  | Close menu                              |
-| `Space`   | Open menu                               |
+| `Space`   | Open menu or select current item        |
+| Letters   | Highlight the next option by its label  |
+
+In an open menu, type a letter to highlight the next option that starts with
+it, and the same letter again for the one after. Letters typed less than a
+second apart form a prefix. Case does not matter, and disabled options are
+skipped. In a [searchable](#searchable) select, letters go to the search input.
 
 ## Theming
 

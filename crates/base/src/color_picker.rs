@@ -106,23 +106,32 @@ pub struct HslaSliders {
     alpha: Entity<SliderState>,
 }
 
+/// Where the sliders stand while there is no color: opaque black, so that the
+/// first one to move gives a color that can be seen.
+const NO_COLOR: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.,
+    a: 1.,
+};
+
 impl HslaSliders {
     fn new(cx: &mut App) -> Self {
-        let component = |cx: &mut App| {
+        let component = |value: f32, cx: &mut App| {
             cx.new(|_| {
                 SliderState::new()
                     .min(0.)
                     .max(1.)
                     .step(0.01)
-                    .default_value(0.)
+                    .default_value(value)
             })
         };
 
         Self {
-            hue: component(cx),
-            saturation: component(cx),
-            lightness: component(cx),
-            alpha: component(cx),
+            hue: component(NO_COLOR.h, cx),
+            saturation: component(NO_COLOR.s, cx),
+            lightness: component(NO_COLOR.l, cx),
+            alpha: component(NO_COLOR.a, cx),
         }
     }
 
@@ -400,9 +409,7 @@ impl ColorPickerState {
         self.write_hex_input(value, window, cx);
         // Drive the sliders from the full-precision color rather than letting
         // the hex round-trip do it.
-        if let Some(value) = value {
-            self.sliders.write(value, window, cx);
-        }
+        self.sliders.write(value.unwrap_or(NO_COLOR), window, cx);
         if emit {
             cx.emit(ColorPickerEvent::Change(value));
         }
@@ -998,6 +1005,31 @@ mod tests {
             assert_eq!(state.preview(), Some(color));
             assert_eq!(state.value(), Some(color));
         });
+    }
+
+    /// Without a color the sliders stand at opaque black, not at a transparent
+    /// one or at the color that was cleared.
+    #[gpui::test]
+    fn a_slider_of_an_empty_picker_starts_from_opaque_black(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        let set_lightness = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let lightness = state.read(cx).sliders().lightness().clone();
+                lightness.update(cx, |slider, cx| slider.step_thumb(false, 0.5, window, cx));
+            });
+            state.read_with(cx, |state, _| state.value())
+        };
+
+        assert_eq!(set_lightness(cx), Some(hsla(0., 0., 0.5, 1.)));
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value(hsla(0.6, 0.7, 0.8, 0.2), window, cx);
+                state.clear_value(window, cx);
+                assert_eq!(state.value(), None);
+            });
+        });
+        assert_eq!(set_lightness(cx), Some(hsla(0., 0., 0.5, 1.)));
     }
 
     #[gpui::test]

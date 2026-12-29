@@ -1,22 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# script/publish-crates [--verify | --no-verify]
+#   --verify     only build every package from the files it would upload
+#   --no-verify  upload without building the packages again
+mode=${1:-}
+case "$mode" in
+  "" | --verify | --no-verify) ;;
+  *)
+    echo "usage: script/publish-crates [--verify | --no-verify]" >&2
+    exit 2
+    ;;
+esac
+
 publish_log=$(mktemp)
 trap 'rm -f "$publish_log"' EXIT
 
-# Publish dependencies first so a partially completed release can be resumed.
-for package in \
-  gpui-kit-assets \
-  gpui-component-macros \
-  gpui-base \
-  gpui-fps \
-  gpui-component \
-  gpui-kit \
-  gpui-webview \
+# Dependencies first, so a partially completed release can be resumed.
+packages=(
+  gpui-kit-assets
+  gpui-component-macros
+  gpui-base
+  gpui-fps
+  gpui-component
+  gpui-kit
+  gpui-webview
   gpui-shell
-do
+)
+
+if [[ "$mode" == --verify ]]; then
+  args=()
+  for package in "${packages[@]}"; do args+=(-p "$package"); done
+  exec cargo package "${args[@]}"
+fi
+
+for package in "${packages[@]}"; do
   # CI forces colored Cargo output; keep diagnostics plain for matching below.
-  if cargo publish -p "$package" --color never 2>&1 | tee "$publish_log"; then
+  if cargo publish -p "$package" ${mode:+"$mode"} --color never 2>&1 | tee "$publish_log"; then
     continue
   else
     publish_status=$?

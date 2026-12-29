@@ -2,7 +2,7 @@ use crate::input::InputModeKind;
 use std::rc::Rc;
 use std::{cell::RefCell, ops::Range};
 
-use gpui::{Context, Window};
+use gpui::{Context, SharedString, Window};
 use ropey::Rope;
 
 use super::DisplayMap;
@@ -53,6 +53,9 @@ pub(crate) enum LayoutMode {
         diagnostics: DiagnosticSet,
         /// Automatic delimiter ranges, adjusted with document edits.
         auto_closed_pairs: super::auto_close::AutoClosedPairs,
+        /// The brackets marked at the carets, dropped when the language changes.
+        bracket_matches: Box<super::bracket_match::BracketMatches>,
+        match_brackets: bool,
         auto_close: bool,
         smart_indent: bool,
     },
@@ -90,17 +93,20 @@ impl LayoutMode {
             active_line_only_when_focused: false,
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
+            bracket_matches: Default::default(),
+            match_brackets: true,
             auto_close: true,
             smart_indent: true,
         }
     }
 
-    /// Create an auto grow input mode with given min and max rows.
+    /// Create an auto grow input mode with given min and max rows. A maximum
+    /// below the minimum is raised to it.
     pub(super) fn auto_grow(min_rows: usize, max_rows: usize) -> Self {
         LayoutMode::AutoGrow {
             rows: min_rows,
             min_rows,
-            max_rows,
+            max_rows: max_rows.max(min_rows),
         }
     }
 
@@ -112,6 +118,14 @@ impl LayoutMode {
         }
 
         matches!(self, LayoutMode::CodeEditor { folding: true, .. })
+    }
+
+    /// The canonical identifier of the language, such as `rust` for `rs`.
+    pub(crate) fn canonical_language(&self) -> Option<SharedString> {
+        match self {
+            Self::CodeEditor { language, .. } => Some(language.canonical_name()),
+            _ => None,
+        }
     }
 
     pub(super) fn language_config(&self) -> Option<Rc<LanguageConfig>> {
@@ -209,6 +223,15 @@ impl LayoutMode {
             return;
         };
         auto_closed_pairs.adjust(edit, new_len);
+    }
+
+    pub(super) fn adjust_bracket_matches(&mut self, edit: &Range<usize>, new_len: usize) {
+        if let Self::CodeEditor {
+            bracket_matches, ..
+        } = self
+        {
+            bracket_matches.adjust(edit, new_len);
+        }
     }
 
     #[inline]
@@ -372,11 +395,13 @@ impl LayoutMode {
         if let LayoutMode::CodeEditor {
             highlighter_factory,
             highlighter,
+            bracket_matches,
             ..
         } = self
         {
             *highlighter_factory = Some(factory);
             *highlighter.borrow_mut() = None;
+            **bracket_matches = Default::default();
         }
     }
 
@@ -476,6 +501,8 @@ mod tests {
             highlighter_factory: None,
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
+            bracket_matches: Default::default(),
+            match_brackets: false,
             auto_close: false,
             smart_indent: false,
         };

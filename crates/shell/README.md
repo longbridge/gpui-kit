@@ -135,7 +135,7 @@ curl -fsSL https://gpui-kit.com/shell/install.sh | sh
 The same runtime is available from crates.io:
 
 ```bash
-cargo install gpui-shell --version 1.1.0 --locked
+cargo install gpui-shell --version 1.2.0 --locked
 ```
 
 To follow `main` ahead of a release, build it from Git instead (into
@@ -358,8 +358,15 @@ Only `http` and `https` documents load, whether the script or the page
 navigates, and each needs the network grant a `fetch` of it would: a `GET` in
 `capabilities.network.hosts` or `capabilities.network.http`. A navigation that
 is not granted is cancelled, and a message from a page that is not granted is
-dropped. The feature builds the runtime
-on GPUI Fast; on Linux the page needs an X11 or XWayland window (start with
+dropped.
+
+The grant decides which pages open, not what an open page does: the images,
+scripts and requests it loads itself are not checked and can reach other hosts.
+On Linux a message carries the address of the top page even when a frame inside
+it sent the message. Show only pages you trust, and check a message before
+acting on it.
+
+The feature builds the runtime on GPUI Fast; on Linux the page needs an X11 or XWayland window (start with
 `WAYLAND_DISPLAY=` in a Wayland session), and on Windows it draws above GPUI
 content it overlaps. [`examples/js_webview`](../../examples/js_webview/main.js)
 is a small browser built on it.

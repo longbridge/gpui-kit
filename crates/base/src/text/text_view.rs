@@ -584,7 +584,8 @@ impl TextView {
     ///
     /// Used for both rendering and intrinsic-size measurement. The returned source
     /// is authoritative: pending or failed loads never fall back to the document URL.
-    /// Without this override, images use Base's default URI and data URL handling.
+    /// Return the URL unchanged, `uri.clone().into()`, to keep Base's default URI and
+    /// data URL handling for that image.
     pub fn image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static,
@@ -2307,6 +2308,68 @@ mod tests {
         );
     }
 
+    /// An app that only governs remote images returns every other URL as it
+    /// came, and a `data:` image is then decoded as without a resolver (#4316).
+    #[gpui::test]
+    fn image_source_that_returns_a_data_url_unchanged_keeps_it_decoded(cx: &mut TestAppContext) {
+        use crate::test_support::sized_image_source;
+        use gpui::{Image, ImageFormat, ImageSource};
+        use std::sync::Mutex;
+
+        // A 1x1 blue PNG, unlike the test above, as the asset cache is keyed by
+        // the image bytes.
+        const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
+        let data_url = format!("data:image/png;base64,{PNG_BASE64}");
+        let bytes = data_url::DataUrl::process(&data_url)
+            .unwrap()
+            .decode_to_vec()
+            .unwrap()
+            .0;
+        // One image inside a text line, one alone in its paragraph.
+        let markdown = format!(
+            "Inline ![dot]({data_url}) and ![remote](https://example.com/a.png)\n\n![dot]({data_url})"
+        );
+
+        cx.update(crate::init);
+        let asked = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        let declined = sized_image_source(8, 8);
+        let image_source = Arc::new({
+            let asked = asked.clone();
+            move |uri: &gpui::SharedUri| -> ImageSource {
+                asked.lock().unwrap().insert(uri.to_string());
+                if uri.starts_with("data:") {
+                    uri.clone().into()
+                } else {
+                    declined(uri)
+                }
+            }
+        });
+        let (_, cx) =
+            cx.add_window_view(|_, cx| ImageSourceTestRoot::new(&markdown, image_source, cx));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [data_url.clone(), "https://example.com/a.png".to_string()].into(),
+            "the resolver still sees every image",
+        );
+        let decoded = ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        cx.update(|_, cx| {
+            assert!(decoded.is_asset_cached(cx), "the data URL is decoded");
+            assert!(
+                !ImageSource::from(gpui::SharedUri::from(data_url)).is_asset_cached(cx),
+                "the data URL must not reach the HTTP loader",
+            );
+            assert!(
+                !ImageSource::from(gpui::SharedUri::from("https://example.com/a.png"))
+                    .is_asset_cached(cx),
+                "a declined remote image must not be requested",
+            );
+        });
+    }
+
     #[gpui::test]
     fn unstyled_text_view_uses_base_tokens_for_link_and_input_selection(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -2550,6 +2613,128 @@ mod tests {
         cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
         let copied = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
         assert_eq!(copied.trim(), "Cell A");
+    }
+
+    /// An HTML cell is placed by its own `align`, whatever the cells above it
+    /// in the column have.
+    #[gpui::test]
+    fn html_table_cells_follow_their_own_align(cx: &mut TestAppContext) {
+        struct HtmlTableRoot {
+            text_view: Entity<TextViewState>,
+        }
+
+        impl Render for HtmlTableRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // The underline is painted under the glyphs, so it shows
+                // where the text is drawn.
+                div()
+                    .w(px(520.))
+                    .underline()
+                    .child(TextView::new(&self.text_view))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| HtmlTableRoot {
+            text_view: cx.new(|cx| {
+                TextViewState::html(
+                    r#"<table>
+                        <tr><th>A wide header cell</th></tr>
+                        <tr><td align="center">ok</td></tr>
+                        <tr><td align="middle">ok</td></tr>
+                        <tr><td align="RIGHT">ok</td></tr>
+                        <tr><td align="left">ok</td></tr>
+                        <tr><td>ok</td></tr>
+                    </table>"#,
+                    cx,
+                )
+            }),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut underlines = cx.update(|window, _| {
+            let scale_factor = window.scale_factor();
+            window
+                .painted_underlines()
+                .into_iter()
+                .map(|underline| underline.bounds.map(|value| px(value.0 / scale_factor)))
+                .collect::<Vec<_>>()
+        });
+        underlines.sort_by(|a, b| a.top().partial_cmp(&b.top()).expect("finite bounds"));
+        let [head, center, middle, right, left, unset] = underlines[..] else {
+            panic!("expected one underline per cell, got {underlines:?}");
+        };
+        assert!((left.left() - head.left()).abs() < px(1.));
+        assert!((unset.left() - head.left()).abs() < px(1.));
+        assert!(center.left() > left.left() + px(1.));
+        assert!((middle.left() - center.left()).abs() < px(1.));
+        let (half, whole) = (center.left() - left.left(), right.left() - left.left());
+        assert!((whole - half * 2.).abs() < px(1.), "{half:?} {whole:?}");
+        assert!(right.right() > head.right());
+    }
+
+    /// A cell laid out as an inline flow has every line placed by the
+    /// alignment, and its text is selected where it is painted.
+    #[gpui::test]
+    fn aligned_inline_flow_cells_place_and_select_each_line(cx: &mut TestAppContext) {
+        struct FlowTableRoot {
+            text_view: Entity<TextViewState>,
+        }
+
+        impl Render for FlowTableRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(520.))
+                    .underline()
+                    .child(crate::TextSelectionLayer)
+                    .child(TextView::new(&self.text_view))
+            }
+        }
+
+        cx.update(crate::init);
+        for (align, share) in [("center", 0.5), ("right", 1.)] {
+            let html = format!(
+                r#"<table><tr><td align="{align}"><code>ab</code><br>a longer line</td></tr></table>"#
+            );
+            let (root, cx) = cx.add_window_view(|_, cx| FlowTableRoot {
+                text_view: cx.new(|cx| TextViewState::html(&html, cx)),
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let mut underlines = cx.update(|window, _| {
+                let scale_factor = window.scale_factor();
+                window
+                    .painted_underlines()
+                    .into_iter()
+                    .map(|underline| underline.bounds.map(|value| px(value.0 / scale_factor)))
+                    .collect::<Vec<_>>()
+            });
+            underlines.sort_by(|a, b| a.top().partial_cmp(&b.top()).expect("finite bounds"));
+            let [short, long] = underlines[..] else {
+                panic!("expected one underline per line, got {underlines:?}");
+            };
+            let slack = long.size.width - short.size.width;
+            assert!(slack > px(20.), "{underlines:?}");
+            // The code's padding is part of its line, not of its underline.
+            let offset = short.left() - long.left();
+            assert!((offset - slack * share).abs() < px(8.), "{underlines:?}");
+
+            let y = short.top() - px(4.);
+            let start = point(short.left() + px(0.1), y);
+            let end = point(short.right() - px(0.1), y);
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selected = root.read_with(cx, |root, cx| root.text_view.read(cx).selected_text());
+            assert_eq!(selected.trim(), "ab");
+        }
     }
 
     /// Text in a right-aligned or centered column is selected where it is

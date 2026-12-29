@@ -253,6 +253,19 @@ impl TextViewSelectionAdapter {
             cx,
         );
 
+        let view_for_owner = view.clone();
+        let view_for_text = view.clone();
+        selection.set_content(
+            move |_| Some(view_for_owner.upgrade()?.into_any()),
+            move |cx| {
+                view_for_text
+                    .upgrade()
+                    .map(|view| view.read(cx).source())
+                    .unwrap_or_default()
+            },
+            cx,
+        );
+
         let view_for_content_key = view.clone();
         selection.resolve_content_key_with(
             move |point, cx| {

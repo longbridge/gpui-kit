@@ -163,6 +163,7 @@ render(cx) {
 | `InputState.new({ placeholder, value })` | Creates the state; both options are optional |
 | `state.value()` | The current text |
 | `state.set_value(text)` | Replaces it |
+| `state.focus()` | Moves the keyboard into the field; call it from `init` or an event handler |
 | `state.on(event, handler)` | Subscribes; see below |
 | `state.release()` | Drops the handle |
 | `Input.new(state)` | The element that renders it |

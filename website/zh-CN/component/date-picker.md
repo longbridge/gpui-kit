@@ -90,7 +90,12 @@ DatePickerState::new(window, cx)
     .hour_cycle(HourCycle::H12) // 09:30 PM
 ```
 
-`default_time` 是用户修改前日期所带的时间，默认为 `00:00`。未设置 `date_format` 时，显示格式跟随精度和小时制，例如 `%Y/%m/%d %H:%M` 或 `%Y/%m/%d %I:%M %p`。
+`default_time` 是用户修改前日期所带的时间，默认为 `00:00`。默认情况下，每个日期都按 `%Y/%m/%d` 显示。只有在单日期模式下设置了 `time_precision`，日期后才会显示时间：
+
+| `time_precision` | `HourCycle::H23`（默认） | `HourCycle::H12` |
+| --- | --- | --- |
+| `TimePrecision::Minute` | `%H:%M` | `%I:%M %p` |
+| `TimePrecision::Second` | `%H:%M:%S` | `%I:%M:%S %p` |
 
 用 `date_time` 和 `set_date_time` 读写完整的值；`date` 和 `set_date` 仍然只处理日期部分，并保留当前时间。
 
@@ -120,6 +125,8 @@ h_flex()
 
 ### 自定义日期格式
 
+使用 `date_format` 指定固定的 Jiff `strftime` 格式。它会替换整个默认格式，如需显示时间，请在格式中写明时间字段。选择日期范围时，DatePicker 会分别格式化起止日期，再用 ` - ` 连接。
+
 ```rust
 let date_picker = cx.new(|cx| {
     DatePickerState::new(window, cx)
@@ -133,6 +140,25 @@ DatePicker::new(&date_picker)
 // "%B %d, %Y" -> December 25, 2023
 // "%d %b %Y" -> 25 Dec 2023
 ```
+
+要用应用的本地化库格式化整个选中值，或自定义日期范围的显示方式，可以使用 `date_formatter`。回调收到的 `DateTime` 包含每个日期对应的时间。下面的示例只比较日期部分，起止日期相同时只显示一次：
+
+```rust
+let range_picker = cx.new(|cx| {
+    DatePickerState::range(window, cx).date_formatter(|value| match value.date() {
+        Date::Range(Some(start), Some(end)) if start == end => start.to_string(),
+        dates => dates.to_string(),
+    })
+});
+
+DatePicker::new(&range_picker)
+```
+
+只有选中单个日期或选齐起止日期后，DatePicker 才会调用回调。如果已保存的值为空或范围不完整，字段会显示占位文本。在日历中重新选择范围时，字段会保留原来的范围，直到选中第二个日期。
+
+字段显示的文本和可访问值都来自回调的返回值。如果同时调用 `date_format` 和 `date_formatter`，以最后一次调用为准。
+
+选中值完整时，每次渲染都会执行回调，请避免在回调中进行耗时操作。在回调内读取应用当前的语言和地区设置，这样切换设置后，下次渲染就会按新设置显示。
 
 ### 占位文本
 

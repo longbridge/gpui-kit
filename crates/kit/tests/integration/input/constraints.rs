@@ -176,34 +176,33 @@ fn protected_after_focus(cx: &mut TestAppContext, disabled: bool) {
         cx.notify();
     })
     .unwrap();
-    // Leaving the editable state cleared the history, so the paste can no
-    // longer be undone; the rejected edits left nothing to undo either.
+    // The text did not change while it was protected, so the paste can still
+    // be undone; the rejected edits left nothing of their own to undo.
     ui(handle, cx, |window, cx| {
         window.click("constrained", cx);
-        shortcut(window, "z", cx);
-        assert_eq!(window.find("constrained").value(), Some("edit"));
         shortcut(window, "a", cx);
         window.input("R", cx);
         assert_eq!(window.find("constrained").value(), Some("R"));
     });
     assert_owner(handle, &view, cx, "R", 2);
-    // History records again once editable: the new edit is the only entry.
     ui(handle, cx, |window, cx| {
         shortcut(window, "z", cx);
         assert_eq!(window.find("constrained").value(), Some("edit"));
         shortcut(window, "z", cx);
-        assert_eq!(window.find("constrained").value(), Some("edit"));
+        assert_eq!(window.find("constrained").value(), Some(""));
+        shortcut(window, "z", cx);
+        assert_eq!(window.find("constrained").value(), Some(""));
     });
-    assert_owner(handle, &view, cx, "edit", 3);
+    assert_owner(handle, &view, cx, "", 4);
 }
 
 #[gpui_kit::test]
-fn readonly_after_focus_rejects_edits_and_clears_history(cx: &mut TestAppContext) {
+fn readonly_after_focus_rejects_edits_and_keeps_history(cx: &mut TestAppContext) {
     protected_after_focus(cx, false);
 }
 
 #[gpui_kit::test]
-fn disabled_after_focus_rejects_edits_and_clears_history(cx: &mut TestAppContext) {
+fn disabled_after_focus_rejects_edits_and_keeps_history(cx: &mut TestAppContext) {
     protected_after_focus(cx, true);
 }
 

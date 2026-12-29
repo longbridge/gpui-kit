@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use lsp_types::{
     CodeAction, CodeActionDisabled, CompletionContext, CompletionItem, CompletionResponse,
-    CompletionTextEdit, CompletionTriggerKind, Position, Range, TextEdit,
+    CompletionTextEdit, CompletionTriggerKind, InsertTextFormat, Position, Range, TextEdit,
 };
 
 use crate::common;
@@ -38,6 +38,8 @@ struct CompletionRequest {
 #[derive(Default)]
 struct Suggestions {
     requests: RefCell<Vec<CompletionRequest>>,
+    /// Offer this snippet instead of the plain suggestions.
+    snippet: Option<&'static str>,
     deferred: bool,
     pending: RefCell<Vec<Rc<RefCell<PendingResponse>>>>,
 }
@@ -98,14 +100,19 @@ impl CompletionProvider for Suggestions {
         // This fixture uses single-line ASCII identifiers; LSP character
         // positions and byte offsets therefore coincide.
         let prefix = &text[..offset];
-        let items = ["print", "println", "private"]
+        let labels = match self.snippet {
+            Some(_) => vec!["snippet"],
+            None => vec!["print", "println", "private"],
+        };
+        let items = labels
             .into_iter()
             .filter(|label| label.starts_with(prefix))
             .map(|label| CompletionItem {
                 label: label.into(),
+                insert_text_format: self.snippet.map(|_| InsertTextFormat::SNIPPET),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                     range: Range::new(Position::new(0, 0), Position::new(0, offset as u32)),
-                    new_text: label.into(),
+                    new_text: self.snippet.unwrap_or(label).into(),
                 })),
                 ..Default::default()
             })
@@ -2197,4 +2204,36 @@ fn secondary_click_follows_definition_when_modifier_is_pressed_after_the_pointer
     cx.update(|cx| {
         assert_eq!(fixture.state.read(cx).selected_value(), "target");
     });
+}
+
+#[gpui_kit::test]
+fn tab_walks_through_the_stops_of_an_accepted_snippet(cx: &mut TestAppContext) {
+    let fixture = Fixture::with_provider(
+        cx,
+        Suggestions {
+            snippet: Some("clamp(${1:min}, ${2:max})$0"),
+            ..Default::default()
+        },
+    );
+    fixture.input("s", cx);
+    fixture.press("tab", cx);
+    fixture.assert_editor("clamp(min, max)", cx);
+
+    // The text of a stop is selected, so typing replaces it.
+    fixture.input("0", cx);
+    fixture.press("tab", cx);
+    fixture.input("9", cx);
+    fixture.assert_editor("clamp(0, 9)", cx);
+
+    fixture.press("shift-tab", cx);
+    fixture.input("1", cx);
+    fixture.assert_editor("clamp(1, 9)", cx);
+
+    // The last stop ends the snippet, and Tab indents again.
+    fixture.press("tab", cx);
+    fixture.press("tab", cx);
+    fixture.input(";", cx);
+    fixture.assert_editor("clamp(1, 9);", cx);
+    fixture.press("tab", cx);
+    fixture.assert_editor("clamp(1, 9);  ", cx);
 }

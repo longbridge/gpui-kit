@@ -12,7 +12,8 @@ use gpui::{
 };
 
 use crate::beyond_window::beyond_window_area;
-use crate::input::{EditorState, PrepaintCaretGeometry};
+use crate::input::{EditorState, InputHitArea, PrepaintCaretGeometry};
+use crate::window_border::window_frame_bounds;
 
 const CARET_GAP: Pixels = px(4.);
 
@@ -30,6 +31,16 @@ pub(crate) fn caret_popup_anchor(geometry: PrepaintCaretGeometry) -> Point<Pixel
 
 fn caret_top(geometry: PrepaintCaretGeometry) -> Pixels {
     geometry.cursor_bounds().origin.y + geometry.scroll_offset().y
+}
+
+/// Whether the text at `position` is in the editor and not behind its gutter.
+pub(crate) fn is_text_visible(
+    editor: &EditorState,
+    geometry: PrepaintCaretGeometry,
+    position: Point<Pixels>,
+) -> bool {
+    let hit = editor.hit_test(position).map(|hit| hit.area);
+    geometry.input_bounds().contains(&position) && !matches!(hit, Some(InputHitArea::Gutter { .. }))
 }
 
 /// Moves a popup that does not fit below the caret in `room` above it, when
@@ -92,6 +103,8 @@ pub(crate) struct CaretAnchoredPopup {
     content: Option<AnyElement>,
     /// Whether the popup goes above the caret's line rather than below it.
     above: bool,
+    /// The text the popup starts at instead of the caret.
+    text_offset: Option<usize>,
 }
 
 impl CaretAnchoredPopup {
@@ -104,6 +117,7 @@ impl CaretAnchoredPopup {
             build: Box::new(build),
             content: None,
             above: false,
+            text_offset: None,
         }
     }
 
@@ -111,6 +125,13 @@ impl CaretAnchoredPopup {
     /// leaves the room below to a completion menu opened beside it.
     pub(crate) fn above(mut self) -> Self {
         self.above = true;
+        self
+    }
+
+    /// Starts the popup under the text at the byte `offset`, as the start of
+    /// the symbol the caret is in, when it is visible on the caret's row.
+    pub(crate) fn align_to(mut self, offset: usize) -> Self {
+        self.text_offset = Some(offset);
         self
     }
 }
@@ -154,11 +175,23 @@ impl Element for CaretAnchoredPopup {
         let Some(geometry) = editor.read(cx).prepaint_caret_geometry() else {
             return;
         };
-        let anchor = caret_popup_anchor(geometry);
+        let mut anchor = caret_popup_anchor(geometry);
+        // A long symbol may start on a wrapped row above the caret's.
+        let caret_middle = caret_top(geometry) + geometry.line_height() / 2.;
+        if let Some(bounds) = (self.text_offset)
+            .and_then(|offset| editor.read(cx).range_to_bounds(&(offset..offset)))
+            .filter(|bounds| bounds.top() <= caret_middle && caret_middle < bounds.bottom())
+            // Scrolled away, it may be under what is beside the editor.
+            .filter(|bounds| {
+                let start = Point::new(bounds.left() + CARET_GAP, caret_middle);
+                is_text_visible(editor.read(cx), geometry, start)
+            })
+        {
+            anchor.x = bounds.left() - CARET_GAP;
+        }
         let mut content = (self.build)(anchor, window, cx);
         // Shown beyond the window, the popup fits the area around it instead.
-        let room = beyond_window_area(window)
-            .unwrap_or_else(|| Bounds::new(Point::default(), window.viewport_size()));
+        let room = beyond_window_area(window).unwrap_or_else(|| window_frame_bounds(window));
         let size = content.layout_as_root(
             Size {
                 width: AvailableSpace::Definite(room.size.width),

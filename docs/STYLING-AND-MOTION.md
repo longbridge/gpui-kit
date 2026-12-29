@@ -135,6 +135,35 @@ controls must not react visually:
 })
 ```
 
+A disabled `gpui-component` control looks as if the whole enabled control had
+been composited once at 50%, like shadcn/ui's `disabled:opacity-50`. GPUI's
+element opacity is not that: it multiplies the alpha of each primitive, so
+overlapping parts show through one another. Fade a control part by part, starting
+from the colors it has while enabled:
+
+| Part | Disabled look |
+| --- | --- |
+| Text, icon, line or fill that overlaps nothing | element opacity, or its color, at 50% |
+| Fill, track or field background | its color at 50% |
+| Mark or text on a fill | opaque: its color at 50% over `background` (`disabled_on_fill`) |
+| Thumb on a track | its fill at 50% over an opaque `background` disc |
+| Border in the color of its fill | not drawn |
+| Any other border | its color at 50% |
+
+Text on a fill that barely differs from the page, such as a field or a card, can
+fade with the element.
+
+`DISABLED_OPACITY` and `disabled_on_fill` live in
+`crates/component/src/styled.rs`. Fade every part once: the base already fades the
+text of a disabled `Input`, and a nested control already fades itself.
+Compositing over `background` assumes that the control sits on it, so on another
+surface a mark, text or thumb keeps a trace of the page color. The result is
+opaque even when the theme's `background` is not.
+
+A caller's content that cannot see the disabled state, such as a `Label` in an
+`InputGroupAddon`, is wrapped in `Faded`. It fades the element without a layout
+node of its own, so nothing moves when the control is disabled.
+
 ## Root and Part Styling
 
 Semantic root styles do not automatically traverse into children. Compound
