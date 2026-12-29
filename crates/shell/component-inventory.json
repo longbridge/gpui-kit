@@ -2739,6 +2739,18 @@
       "registration": { "status": "registered", "descriptor": "ShimmerText", "exports": ["ShimmerText"] }
     },
     {
+      "source": "ui",
+      "name": "shortcut_input",
+      "classification": "infrastructure",
+      "explanation": "ShortcutInput records a GPUI Keystroke for the Rust host's keymap; it is not registered as a component yet."
+    },
+    {
+      "source": "story",
+      "name": "shortcut_input",
+      "classification": "infrastructure",
+      "explanation": "The Shortcut Input story drives the Rust ShortcutInput, which is not registered as a component yet."
+    },
+    {
       "source": "story",
       "name": "attachment",
       "classification": "component",
