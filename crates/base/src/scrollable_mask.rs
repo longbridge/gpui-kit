@@ -530,6 +530,7 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
 
                         offset.x = new_offset;
                         scroll_handle.set_offset(offset);
+                        crate::scroll_bounce::note_taken_scroll(&scroll_handle, window, cx);
                         cx.notify(view_id);
                         cx.stop_propagation();
                         return;
@@ -585,6 +586,7 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
 
                         offset.y = new_offset;
                         scroll_handle.set_offset(offset);
+                        crate::scroll_bounce::note_taken_scroll(&scroll_handle, window, cx);
                         cx.notify(view_id);
                         cx.stop_propagation();
                         return;
@@ -616,6 +618,7 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     // scroll.
                     if offset != scroll_handle.offset() {
                         scroll_handle.set_offset(offset);
+                        crate::scroll_bounce::note_taken_scroll(&scroll_handle, window, cx);
                         cx.notify(view_id);
                         cx.stop_propagation();
                     }

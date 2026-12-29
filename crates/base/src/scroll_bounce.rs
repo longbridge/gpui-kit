@@ -408,6 +408,36 @@ struct ScrollOwner {
     claim: Option<ScrollClaim>,
     pending_start: Option<WindowId>,
     held: Option<HeldScroll>,
+    taken: TakenScrolls,
+}
+
+/// The scrolls that areas made in the capture phase, which end the dispatch
+/// before a scrollbar painted above the area sees the event.
+#[derive(Clone, Copy, Default)]
+struct TakenScrolls {
+    count: u64,
+    /// The viewport of the area that made the last one.
+    last: Option<(WindowId, Bounds<Pixels>)>,
+}
+
+/// Tell the scrollbar of `handle` that the user scrolled it in the capture
+/// phase, which it reads in its next prepaint ([`taken_scrolls`]).
+pub(crate) fn note_taken_scroll(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
+    let viewport = handle.viewport_bounds();
+    let taken = &mut cx.default_global::<ScrollOwner>().taken;
+    taken.count = taken.count.wrapping_add(1);
+    taken.last = Some((window.window_handle().window_id(), viewport));
+}
+
+/// How many scrolls areas have made in the capture phase, and the viewport of
+/// the area that made the last one if that was in `window`.
+pub(crate) fn taken_scrolls(window: &Window, cx: &App) -> (u64, Option<Bounds<Pixels>>) {
+    let Some(owner) = cx.try_global::<ScrollOwner>() else {
+        return (0, None);
+    };
+    let id = window.window_handle().window_id();
+    let last = owner.taken.last.filter(|(window, _)| *window == id);
+    (owner.taken.count, last.map(|(_, viewport)| viewport))
 }
 
 #[derive(Clone, Copy)]
@@ -932,8 +962,11 @@ impl Element for ScrollBounce {
                 if changed {
                     cx.notify(view);
                 }
-                if scrolled && let Some(handler) = &on_scroll {
-                    handler(window, cx);
+                if scrolled {
+                    note_taken_scroll(handle.as_ref(), window, cx);
+                    if let Some(handler) = &on_scroll {
+                        handler(window, cx);
+                    }
                 }
             });
         }
@@ -1048,8 +1081,11 @@ impl Element for ScrollBounce {
                 if changed || scrolled {
                     cx.notify(view);
                 }
-                if scrolled && let Some(handler) = &on_scroll {
-                    handler(window, cx);
+                if scrolled {
+                    note_taken_scroll(handle.as_ref(), window, cx);
+                    if let Some(handler) = &on_scroll {
+                        handler(window, cx);
+                    }
                 }
             });
         }
