@@ -325,12 +325,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
+        let before = self.text.clone();
         self.replace_text_in_range_silent(Some(range_utf16), &replacement, window, cx);
-        // The inserted text can itself match the query. Resume at the caret
-        // the edit left behind: a single-line input drops newlines and tabs.
-        let inserted_end = self.cursor();
+        // Single-line inputs strip newlines and tabs. Follow the caret unless
+        // the field refused the edit and left it at its old position.
+        let resume = if self.text == before {
+            range.end
+        } else {
+            self.cursor()
+        };
         self.sync_search_matcher();
-        self.search_session.matcher.move_to_match_from(inserted_end);
+        self.search_session.matcher.move_to_match_from(resume);
         true
     }
 
