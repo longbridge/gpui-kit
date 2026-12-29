@@ -1921,6 +1921,7 @@ impl PopupMenu {
                                         Placement::Right
                                     };
                                     Positioner::side(target)
+                                        .in_deferred()
                                         .placement(placement)
                                         .align(Align::Start)
                                         .margin(SUBMENU_WINDOW_MARGIN)

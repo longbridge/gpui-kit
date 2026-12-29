@@ -46,8 +46,10 @@ async fn date_picker_opens_selects_preset_clears_and_cancels(cx: &mut TestAppCon
         assert_eq!(window.find(id.clone()).expanded(), Some(false));
         window.click(id.clone(), cx);
         assert_eq!(window.find(id.clone()).expanded(), Some(true));
-        let preset = window.find(("preset", 0usize)).bounds();
-        assert!(preset.top() >= window.find(id.clone()).bounds().bottom());
+        let preset = window.find(("preset", 0usize));
+        // It is in a `deferred`, so its `Positioner` adds no id.
+        assert!(!format!("{:?}", preset.path()).contains("Positioner"));
+        assert!(preset.bounds().top() >= window.find(id.clone()).bounds().bottom());
         window.click(("preset", 0usize), cx);
     })
     .unwrap();

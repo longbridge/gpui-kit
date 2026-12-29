@@ -1033,18 +1033,32 @@ fn a_menu_in_a_deferred_popup_is_limited_without_an_id(cx: &mut TestAppContext) 
     }
 }
 
-/// A menu drawn as a cached view in a popup.
+/// A menu drawn as a cached view, in a popover or in a `Positioner` of the
+/// application's own.
 struct CachedMenu {
     menu: Entity<PopupMenu>,
+    popover: bool,
 }
 impl Render for CachedMenu {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let style = StyleRefinement::default().w(px(160.)).h(px(700.));
-        div().size_full().child(
-            Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
-                .margin(px(8.))
-                .child(AnyView::from(self.menu.clone()).cached(style)),
-        )
+        let menu = AnyView::from(self.menu.clone());
+        div().size_full().map(|this| {
+            if self.popover {
+                this.child(
+                    Popover::new("popover")
+                        .default_open(true)
+                        .trigger(Button::new("trigger").label("Open"))
+                        .content(move |_, _, _| menu.clone().cached(style.clone())),
+                )
+            } else {
+                this.child(
+                    Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                        .margin(px(8.))
+                        .child(menu.cached(style)),
+                )
+            }
+        })
     }
 }
 
@@ -1052,22 +1066,31 @@ impl Render for CachedMenu {
 #[gpui_kit::test]
 fn a_cached_menu_in_a_popup_is_limited_by_the_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (window, host) = common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
-        let menu = PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
-        cx.new(|_| CachedMenu { menu })
-    });
-    let menu = host.read_with(cx, |host, _| host.menu.clone());
-    for frame in 0..4 {
-        menu.update(cx, |_, cx| cx.notify());
+    for popover in [false, true] {
+        let (window, host) =
+            common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+                let menu =
+                    PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
+                cx.new(|_| CachedMenu { menu, popover })
+            });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        // A popover opens on its second frame, and GPUI Fast knows the menu's
+        // room from its first draw.
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let height = window.find("popup-menu").bounds().size.height;
-            // GPUI Fast knows the menu's room from its first draw.
-            if frame > 0 {
-                assert_eq!(height, px(304.), "frame {frame}");
+            for _ in 0..3 {
+                window.render_frame(cx);
             }
         })
         .unwrap();
+        for frame in 0..3 {
+            menu.update(cx, |_, cx| cx.notify());
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let height = window.find("popup-menu").bounds().size.height;
+                assert_eq!(height, px(304.), "popover: {popover}, frame {frame}");
+            })
+            .unwrap();
+        }
     }
 }
 

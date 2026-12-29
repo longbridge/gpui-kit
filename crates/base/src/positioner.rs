@@ -599,6 +599,15 @@ impl Element for Positioner {
     }
 }
 
+/// Whether the element drawing right now has the id of a [`Positioner`] in its
+/// path.
+#[cfg(test)]
+pub(crate) fn has_positioner_id(window: &mut Window) -> bool {
+    window.with_global_id("has-id".into(), |path, _| {
+        path.contains(&POSITIONER_ID.into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,6 +644,7 @@ mod tests {
 
     /// What is around a popup is not in it: beside one popup in another, after
     /// a popup with nothing in it, whose prepaint returns early, and after both.
+    /// Each popup is in a `deferred` and says so, or neither.
     #[gpui::test]
     fn only_what_a_positioner_places_is_in_a_popup(cx: &mut gpui::TestAppContext) {
         use gpui::{
@@ -656,6 +666,7 @@ mod tests {
         struct Host {
             probes: Vec<Entity<Probe>>,
             cached: bool,
+            in_deferred: bool,
         }
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -669,23 +680,30 @@ mod tests {
                         probe.into_any_element()
                     }
                 };
-                let popup = || Positioner::corner(Anchor::TopLeft, Point::default());
+                let popup = |children: Vec<AnyElement>| {
+                    let popup =
+                        Positioner::corner(Anchor::TopLeft, Point::default()).children(children);
+                    if self.in_deferred {
+                        gpui::deferred(popup.in_deferred()).into_any_element()
+                    } else {
+                        popup.into_any_element()
+                    }
+                };
                 div()
                     .child(probe(0))
-                    .child(
-                        popup()
-                            .child(probe(1))
-                            .child(popup().child(probe(2)))
-                            .child(popup())
-                            .child(probe(3)),
-                    )
+                    .child(popup(vec![
+                        probe(1),
+                        popup(vec![probe(2)]),
+                        popup(Vec::new()),
+                        probe(3),
+                    ]))
                     .child(probe(4))
-                    .child(popup())
+                    .child(popup(Vec::new()))
                     .child(probe(5))
             }
         }
 
-        for cached in [false, true] {
+        for (cached, in_deferred) in [(false, false), (false, true), (true, false), (true, true)] {
             let seen: Vec<_> = (0..6).map(|_| Rc::new(Cell::new(None))).collect();
             let (_, cx) = cx.add_window_view(|_, cx| Host {
                 probes: seen
@@ -696,12 +714,13 @@ mod tests {
                     })
                     .collect(),
                 cached,
+                in_deferred,
             });
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(
                 seen.iter().map(|seen| seen.get()).collect::<Vec<_>>(),
                 [false, true, true, true, false, false].map(Some),
-                "cached: {cached}"
+                "cached: {cached}, in_deferred: {in_deferred}"
             );
         }
     }

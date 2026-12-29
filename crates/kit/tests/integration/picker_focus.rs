@@ -201,6 +201,26 @@ fn a_picker_that_loses_focus_draws_its_list_closed(cx: &mut TestAppContext) {
     }
 }
 
+/// The list is in a `deferred`, so the `Positioner` that places it adds no id to
+/// the path of its items.
+#[gpui_kit::test]
+fn an_open_list_has_no_positioner_id(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    for (combobox, searchable) in Picker::ALL {
+        let (handle, _) = open(cx, combobox, searchable, Layout::BETWEEN);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let item = window.find_by_label("Banana");
+            let path = format!("{:?}", item.path());
+            assert!(!path.contains("Positioner"), "{path}");
+        })
+        .unwrap();
+    }
+}
+
 /// The labels of the form's buttons that hold the focus.
 fn focused_buttons(
     handle: WindowHandle<Root>,
