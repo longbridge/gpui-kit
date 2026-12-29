@@ -31,7 +31,7 @@ const CONTEXT: &str = "PopupMenu";
 const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 
 /// Menus with more items than this count as `scrollable`: they stop at half
-/// the window's height. Shorter ones grow as tall as the window allows.
+/// the window's height. Shorter ones have no limit of their own.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
 
 /// Distance kept between a menu and the window edge, as its popup keeps it.
@@ -406,6 +406,9 @@ pub struct PopupMenu {
     _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
+    /// Whether this library opened the menu in a popup of its own, rather than
+    /// the application placing it.
+    shown_in_popup: bool,
     /// The height the menu had room for when last drawn, where its layer may
     /// extend beyond the window: only known once it is placed.
     room_height: Option<Pixels>,
@@ -463,6 +466,7 @@ impl PopupMenu {
             typed_prefix: String::new(),
             _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
+            shown_in_popup: false,
             room_height: None,
             external_link_icon: true,
             size: Size::default(),
@@ -572,10 +576,14 @@ impl PopupMenu {
         self
     }
 
-    /// Set max height of the popup menu. The default is the height of the
-    /// window, and for a [`Self::scrollable`] menu half of it, at most
-    /// 28.125rem (450px at the default 16px rem). A menu taller than this or
-    /// than the window scrolls.
+    /// Set max height of the popup menu, from where it scrolls. The default for
+    /// a [`Self::scrollable`] menu is half the window's height, at most
+    /// 28.125rem (450px at the default 16px rem).
+    ///
+    /// A dropdown menu, a context menu, a menu of the app menu bar and a submenu
+    /// are also never taller than the window. A menu the application places
+    /// itself has no such limit; set this on a scrollable one whose window is
+    /// sized to fit it.
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
@@ -1148,10 +1156,26 @@ impl PopupMenu {
         }
     }
 
-    /// The tallest the menu may be, or `None` until that is known: a menu shown
-    /// beyond the window learns its room as it is drawn.
+    /// Mark the menu as opened in a popup of this library, which keeps it
+    /// inside the window.
+    pub(crate) fn set_shown_in_popup(&mut self) {
+        self.shown_in_popup = true;
+    }
+
+    /// Whether the menu has to stay inside the window. One the application
+    /// places itself may be what the window is sized to, and would shrink with
+    /// it on every draw.
+    fn is_limited_by_window(&self) -> bool {
+        self.shown_in_popup || self.parent_menu.is_some()
+    }
+
+    /// The tallest the menu may be, or `None` if nothing limits it or that is
+    /// not known yet: a menu shown beyond the window learns its room as it is
+    /// drawn.
     fn height_limit(&self, window: &Window, cx: &App) -> Option<Pixels> {
-        let room = if extends_beyond_window(cx) {
+        let room = if !self.is_limited_by_window() {
+            None
+        } else if extends_beyond_window(cx) {
             self.room_height
         } else {
             Some(window_frame_bounds(window).size.height)
@@ -2078,13 +2102,14 @@ impl Render for PopupMenu {
             // scrollable content there and, with the container's padding added
             // on top, leave a menu that fits scrollable by that padding.
             .on_prepaint(move |bounds, window, cx| {
-                let room = extends_beyond_window(cx).then(|| popup_room_height(window));
                 let resizes = view.update(cx, |menu, cx| {
                     menu.bounds = bounds;
                     if let Some(parent) = menu.parent_menu.as_ref().and_then(|p| p.upgrade()) {
                         menu.side = side_of(bounds, parent.read(cx).bounds);
                     }
-                    room.is_some_and(|room| menu.update_room_height(room))
+                    menu.is_limited_by_window()
+                        && extends_beyond_window(cx)
+                        && menu.update_room_height(popup_room_height(window))
                 });
                 if resizes {
                     let view = view.downgrade();
@@ -2513,7 +2538,9 @@ mod tests {
         let mut open = |room: Option<Pixels>| {
             let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
                 menu: cx.new(|cx| {
-                    (0..10).fold(PopupMenu::new(cx), |menu, ix| {
+                    let mut menu = PopupMenu::new(cx);
+                    menu.set_shown_in_popup();
+                    (0..10).fold(menu, |menu, ix| {
                         menu.menu_with_check(format!("Item {ix}"), ix == 9, Box::new(CheckItem))
                     })
                 }),

@@ -642,6 +642,209 @@ fn a_menu_taller_than_the_window_opens_on_its_checked_item(cx: &mut TestAppConte
     .unwrap();
 }
 
+/// Shows `menu` as all there is in a window, and sizes the window to it after
+/// each of a few draws, as an application with a popup window of its own does.
+/// Returns the menu's height at each draw.
+fn fit_window_to_menu(
+    window: AnyWindowHandle,
+    draws: usize,
+    cx: &mut TestAppContext,
+) -> Vec<Pixels> {
+    (0..draws)
+        .map(|_| {
+            let menu = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.find("popup-menu").bounds().size
+                })
+                .unwrap();
+            cx.simulate_window_resize(window, menu);
+            menu.height
+        })
+        .collect()
+}
+
+fn numbered_items(menu: PopupMenu, count: usize) -> PopupMenu {
+    (0..count).fold(menu, |menu, ix| {
+        menu.menu(format!("Item {ix}"), Box::new(Save))
+    })
+}
+
+/// The window an application shows a menu in follows the menu, so it does not
+/// limit it: the menu keeps its height, grows with its items, and is not held
+/// to a window that opened shorter.
+#[gpui_kit::test]
+fn a_menu_in_a_window_sized_to_it_keeps_its_height(cx: &mut TestAppContext) {
+    type Configure = fn(PopupMenu) -> PopupMenu;
+
+    cx.update(gpui_kit::init);
+    let menus: [(&str, Configure, bool); 3] = [
+        (
+            "scrollable with max_h",
+            |menu| menu.scrollable(true).max_h(px(300.)),
+            true,
+        ),
+        ("max_h", |menu| menu.max_h(px(300.)), true),
+        ("neither", |menu| menu, false),
+    ];
+    for (name, configure, capped) in menus {
+        let open = |height: f32, cx: &mut TestAppContext| {
+            let (window, menu) =
+                common::open_window(cx, Some(size(px(400.), px(height))), |window, cx| {
+                    PopupMenu::build(window, cx, |menu, _, _| numbered_items(configure(menu), 4))
+                });
+            (AnyWindowHandle::from(window), menu)
+        };
+
+        let (window, menu) = open(600., cx);
+        let heights = fit_window_to_menu(window, 5, cx);
+        assert!(heights[0] > px(100.), "{name}: {heights:?}");
+        assert_eq!(heights, [heights[0]; 5], "{name}");
+
+        let (short, _) = open(40., cx);
+        assert_eq!(fit_window_to_menu(short, 3, cx), [heights[0]; 3], "{name}");
+
+        let rebuild = |count: usize, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                menu.update(cx, |menu, cx| {
+                    menu.rebuild(window, cx, |menu, _, _| numbered_items(menu, count))
+                })
+            })
+            .unwrap();
+            fit_window_to_menu(window, 3, cx)
+        };
+        let grown = rebuild(8, cx);
+        assert!(grown[0] > heights[0] + px(80.), "{name}: {grown:?}");
+        assert_eq!(grown, [grown[0]; 3], "{name}");
+
+        // Only its own `max_h` stops it.
+        let full = rebuild(16, cx);
+        assert_eq!(full, [full[0]; 3], "{name}");
+        if capped {
+            assert_eq!(full[0], px(300.), "{name}");
+        } else {
+            assert!(full[0] > px(400.), "{name}: {full:?}");
+        }
+    }
+}
+
+/// Menus opened over a window, with a `max_h` taller than it.
+struct TallCapMenus;
+impl TallCapMenus {
+    fn items(menu: PopupMenu) -> PopupMenu {
+        ShortWindowMenus::items(menu.max_h(px(600.)), None)
+    }
+}
+impl Render for TallCapMenus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p_2()
+            .child(
+                Button::new("dropdown")
+                    .label("Dropdown")
+                    .dropdown_menu(|menu, _, _| Self::items(menu)),
+            )
+            .child(
+                Button::new("parent")
+                    .label("Parent")
+                    .dropdown_menu(|menu, window, cx| {
+                        menu.submenu("More", window, cx, |menu, _, _| Self::items(menu))
+                    }),
+            )
+            .child(
+                div()
+                    .id("context")
+                    .test_support()
+                    .size_20()
+                    .context_menu(|menu, _, _| Self::items(menu)),
+            )
+    }
+}
+
+/// A `max_h` taller than the window does not let a menu opened over it run
+/// past its edges.
+#[gpui_kit::test]
+async fn a_menu_with_a_max_h_taller_than_the_window_scrolls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let open = |cx: &mut TestAppContext| {
+        let (window, _) = common::open_window(cx, Some(size(px(750.), px(320.))), |_, cx| {
+            cx.new(|_| TallCapMenus)
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        AnyWindowHandle::from(window)
+    };
+
+    for trigger in ["dropdown", "context"] {
+        let window = open(cx);
+        cx.update_window(window, |_, window, cx| match trigger {
+            "context" => window.right_click(trigger, cx),
+            _ => window.click(trigger, cx),
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_scrolls_to_its_last_item(window, "popup-menu", px(8.), cx);
+        })
+        .unwrap();
+    }
+
+    let window = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.click("parent", cx);
+        window.within("popup-menu").hover(0usize, cx);
+    })
+    .unwrap();
+    assert_submenu_scrolls(window, cx).await;
+}
+
+async fn assert_submenu_scrolls(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.wait_for(window, Duration::from_secs(1), |window, _| {
+        window.try_find("submenu").is_some()
+    })
+    .await;
+    cx.update_window(window, |_, window, cx| {
+        window.press("right", cx);
+        assert_scrolls_to_its_last_item(window, "submenu", px(4.), cx);
+    })
+    .unwrap();
+}
+
+/// A menu that is part of the page.
+struct MenuInPage {
+    menu: Entity<PopupMenu>,
+}
+impl Render for MenuInPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p_4()
+            .child(div().w_40().child(self.menu.clone()))
+    }
+}
+
+/// A submenu is placed over the window whatever shows its parent, so it stays
+/// inside.
+#[gpui_kit::test]
+async fn a_submenu_of_a_menu_in_the_page_stays_inside_the_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, page) = common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+            menu.submenu("More", window, cx, |menu, _, _| TallCapMenus::items(menu))
+        });
+        cx.new(|_| MenuInPage { menu })
+    });
+    let window = AnyWindowHandle::from(window);
+    cx.update_window(window, |_, window, cx| {
+        page.read(cx).menu.focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        window.within("popup-menu").hover(0usize, cx);
+    })
+    .unwrap();
+    assert_submenu_scrolls(window, cx).await;
+}
+
 /// 48 commands behind a context menu that shows about five at a time, with
 /// `checked` as a toggle that is on.
 struct CheckedCommands {
@@ -864,6 +1067,38 @@ fn a_long_menu_bar_menu_opens_on_its_first_item(cx: &mut TestAppContext) {
         assert!(menu.find(0usize).visible(), "{:?}", menu.find(0usize));
         assert!(!menu.find(46usize).visible());
         assert_eq!(menu_item_top(window, 0), top);
+    })
+    .unwrap();
+}
+
+/// A menu bar menu too short to be marked scrollable stays inside a window it
+/// does not fit.
+#[gpui_kit::test]
+fn a_menu_bar_menu_taller_than_the_window_scrolls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let items: Vec<_> = (0..=ShortWindowMenus::LAST)
+            .map(|ix| MenuItem::action(format!("Item {ix}"), Save))
+            .collect();
+        let menu = Menu::new("View").items(items);
+        GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+    });
+
+    let (window, _) = common::open_window(cx, Some(size(px(640.), px(320.))), |_, cx| {
+        cx.new(|cx| CheckedMenuBar {
+            menu_bar: AppMenuBar::new(cx),
+        })
+    });
+    let window = AnyWindowHandle::from(window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        // Its popup sits 4px lower than the 8px margin puts it.
+        assert_scrolls_to_its_last_item(window, "popup-menu", px(4.), cx);
     })
     .unwrap();
 }

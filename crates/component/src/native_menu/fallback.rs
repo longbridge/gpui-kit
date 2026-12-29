@@ -45,6 +45,7 @@ impl FallbackMenuOverlay {
         cx: &mut Context<Self>,
     ) {
         let menu = build_popup(items, action_context, window, cx);
+        menu.update(cx, |menu, _| menu.set_shown_in_popup());
 
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.active = None;
@@ -155,4 +156,43 @@ pub(super) fn show(
     overlay.update(cx, |overlay, cx| {
         overlay.show(items, position, action_context, window, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, size};
+
+    gpui::actions!(fallback_menu_test, [Run]);
+
+    /// A menu too tall for the window stays 8px clear of its edges.
+    #[gpui::test]
+    fn a_menu_taller_than_the_window_stays_inside(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (overlay, cx) = cx.add_window_view(|_, _| FallbackMenuOverlay::new());
+        cx.simulate_resize(size(px(400.), px(200.)));
+        cx.update(|window, cx| {
+            let items = (0..20)
+                .map(|ix| NativeMenuItem::Item {
+                    label: format!("Item {ix}").into(),
+                    icon: None,
+                    disabled: false,
+                    checked: false,
+                    action: Some(Box::new(Run)),
+                })
+                .collect();
+            overlay.update(cx, |overlay, cx| {
+                overlay.show(items, Point::new(px(20.), px(20.)), None, window, cx)
+            });
+            // GPUI Fast knows the menu's room from its first draw.
+            for _ in 0..2 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            let menu = gpui_base::test_support::find(window, &[], &"popup-menu".into())
+                .expect("the menu is open")
+                .bounds();
+            assert_eq!((menu.top(), menu.bottom()), (px(8.), px(192.)));
+        });
+    }
 }

@@ -132,6 +132,7 @@ where
                             builder(menu, window, cx)
                         });
                         menu.update(cx, |menu, cx| {
+                            menu.set_shown_in_popup();
                             menu.set_trigger_focus(Some(trigger_focus.clone()), cx)
                         });
                         menu_state.update(cx, |state, _| {

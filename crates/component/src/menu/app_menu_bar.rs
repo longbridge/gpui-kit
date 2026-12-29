@@ -440,6 +440,7 @@ impl AppMenu {
                     // Like a context menu, a menu bar menu holds commands, and
                     // its checks are toggles: keep the first command in view.
                     menu.set_opens_on_checked_item(false);
+                    menu.set_shown_in_popup();
                     menu.set_action_context(action_context.clone(), cx);
                 });
                 self._subscription =
