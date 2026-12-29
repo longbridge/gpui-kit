@@ -402,8 +402,7 @@ where
     fn scales(
         &self,
         bounds: Bounds<Pixels>,
-    ) -> Option<(ScalePoint<X>, ScaleLinear<Y>, ValueExtent)> {
-        let x_fn = self.x.as_ref()?;
+    ) -> Option<(ScalePoint<()>, ScaleLinear<Y>, ValueExtent)> {
         let width = bounds.size.width.as_f32();
         let axis_gap = if self.x_axis { AXIS_GAP } else { 0. };
         let height = bounds.size.height.as_f32() - axis_gap;
@@ -412,8 +411,10 @@ where
             _ => self.value_scale(height)?,
         };
         let len = self.data.len();
+        // Only the label and tooltip need X. A zero-sized domain preserves
+        // the sample count and spacing without collecting the labels.
         let x = ScalePoint::new(
-            self.data.iter().map(|v| x_fn(v)),
+            std::iter::repeat_n((), len),
             point_range(
                 self.axes.plot_left(),
                 width - self.axes.plot_left(),
@@ -740,6 +741,35 @@ mod tests {
             taller.size.height = px(100.);
             assert_eq!(chart.scales(taller).unwrap().1.tick(&2.), Some(50.));
         });
+    }
+
+    #[test]
+    fn positions_keep_duplicate_labels_separate_without_reading_them() {
+        let reads = Rc::new(Cell::new(0));
+        let chart = LineChart::new([1., 2., 3.])
+            .x({
+                let reads = reads.clone();
+                move |_| {
+                    reads.set(reads.get() + 1);
+                    "same"
+                }
+            })
+            .y(|v| *v)
+            .point_count(5)
+            .y_domain(0., 4.)
+            .x_axis(false)
+            .y_padding(0., 0.);
+        let (x, y, _) = chart.scales(bounds()).unwrap();
+        assert_eq!(x.tick_at(2), Some(50.));
+        assert_eq!(x.nearest_index(25.), 1);
+        assert_eq!(x.tick_at(3), None);
+        assert_eq!(y.tick(&2.), Some(25.));
+        assert_eq!(reads.get(), 0);
+
+        let single = LineChart::new([1.]).x(|_| "one").y(|v| *v);
+        let (x, _, _) = single.scales(bounds()).unwrap();
+        assert_eq!(x.tick_at(0), Some(50.));
+        assert_eq!(x.nearest_index(99.), 0);
     }
 
     #[test]
