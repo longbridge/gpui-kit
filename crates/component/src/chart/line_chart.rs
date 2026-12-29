@@ -120,11 +120,9 @@ where
 
     /// Turn this chart's interactive layer on or off. On by default.
     ///
-    /// The layer is the hitbox under the cursor and what it drives: a crosshair
-    /// and a dot mark the hovered point, and a tooltip shows its value. Turn it
-    /// off for a chart that only decorates, or one an element above it wants the
-    /// cursor for: without a hitbox it neither answers the mouse nor takes the
-    /// hover from what sits over it.
+    /// A crosshair marks the hovered x. Each line with a value there gets a
+    /// dot and a tooltip row. Turn this off for a decorative chart or to let
+    /// another element handle the pointer without the chart taking the hover.
     pub fn interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
         self
@@ -272,12 +270,12 @@ where
         self
     }
 
-    /// Pin the y axis to `min..=max` instead of fitting the line from zero.
+    /// Pin the y axis to `min..=max` instead of fitting all lines from zero.
     ///
     /// Pin it where zero is not a meaningful baseline, such as a price line
     /// that would otherwise be pressed flat against the top. The range keeps
     /// the `y_padding` headroom above `max`, 10px by default,
-    /// and the line is clipped to the plot, so a value outside the range stops
+    /// and all lines are clipped to the plot, so a value outside the range stops
     /// at its edge. Nothing is drawn when `min` equals `max`.
     pub fn y_domain(mut self, min: Y, max: Y) -> Self {
         self.y_domain = Some((min, max));
@@ -626,8 +624,13 @@ where
     ) -> Option<AnyElement> {
         let x_fn = self.x.as_ref()?;
         let d = self.data.get(state.index)?;
-        // The same series, in the same order, as the dots of `state`.
-        let values: Vec<_> = self.values_at(d).collect();
+        let mut values: Vec<_> = self.values_at(d).collect();
+        // A finite value can overflow when projected onto a pinned axis.
+        // Only then do we need the scale again to pair rows with dots.
+        if values.len() != state.dots.len() {
+            let (_, y, _) = self.scales(bounds)?;
+            values.retain(|(_, value)| finite_tick(&y, *value).is_some());
+        }
         let dot_stroke = cx.theme().background;
         let color = |ix: usize| self.series_stroke(ix, cx);
 
@@ -744,6 +747,32 @@ mod tests {
             .y(|d| d.2);
         let values: Vec<_> = chart.values_at(&data[0]).collect();
         assert_eq!(values, [(0, 1.), (2, 3.)]);
+    }
+
+    #[gpui::test]
+    fn tooltip_rows_match_the_dots_when_a_position_overflows(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let rows = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let chart = LineChart::new([0, 1])
+            .x(|d| d.to_string())
+            .y(|_| f64::MAX)
+            .y(|_| 0.5)
+            .y_domain(0., 1.)
+            .tooltip_value({
+                let rows = rows.clone();
+                move |_, value| {
+                    rows.borrow_mut().push(value);
+                    value.to_string().into()
+                }
+            });
+
+        cx.add_empty_window().update(|window, cx| {
+            let at = point(px(50.), px(10.));
+            let state = chart.tooltip_state(at, bounds(), cx).unwrap();
+            assert_eq!(state.dots.len(), 1);
+            assert!(chart.tooltip(&state, at, bounds(), window, cx).is_some());
+            assert_eq!(*rows.borrow(), [0.5]);
+        });
     }
 
     /// Hovering paints a tooltip every frame, which reads its own datum only.

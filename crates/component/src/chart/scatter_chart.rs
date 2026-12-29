@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, TickFormat, TooltipContent,
-    ValueExtent, bar_chart::nice_extent, caller_id, format_tick, point_value_scale,
+    ValueExtent, bar_chart::nice_extent, caller_id, format_tick, point_value_scale, series_color,
 };
 
 /// How many ticks each axis carries, evenly spaced with both ends included.
@@ -317,17 +317,7 @@ where
 
     /// The color of the series at the given index, set or default.
     fn series_fill(&self, ix: usize, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        // From the `chart_2` a chart's only series has. The chart colors are
-        // often one ramp, so the order keeps its neighboring steps apart.
-        let palette = [
-            theme.chart_2,
-            theme.chart_4,
-            theme.chart_1,
-            theme.chart_5,
-            theme.chart_3,
-        ];
-        self.series[ix].fill.unwrap_or(palette[ix % palette.len()])
+        self.series[ix].fill.unwrap_or_else(|| series_color(ix, cx))
     }
 }
 

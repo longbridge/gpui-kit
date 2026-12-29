@@ -85,7 +85,9 @@ LineChart::new(data)
     .name("Mobile")
 ```
 
-某个点的值不是有限数（例如 `f64::NAN`）时，这条线跳过该点，提示框也不显示这一行。
+某个点的值不是有限数（例如 `f64::NAN`）时，折线会跳过该点，直接连接两侧的有效点。提示框会省略该系列的这一行。
+
+`linear`、`natural`、`step_after` 和 `dot` 对所有折线生效。`AreaChart` 则可以为每个系列单独设置曲线。
 
 #### 刻度控制
 
@@ -839,7 +841,7 @@ LineChart::new(data)
 | `CandlestickChart` | 高亮条滑到悬停的 K 线。提示框列出开盘、最高、最低、收盘价，随后是有值的折线。 |
 | `SankeyChart` | 悬停节点的连接保持颜色，其余淡出；tooltip 显示节点的名称与流量，设了 `tooltip_name` / `tooltip_value` 则用它们。 |
 
-tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`AreaChart`、`ScatterChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。
+tooltip 框跟随光标，靠近边缘时翻向绘图区中心。`LineChart`、`BarChart`、`AreaChart`、`ScatterChart` 与 `RadarChart` 每个系列各取一个 `.name()`，在对应的 `.y()` / `.value()` 之后调用。
 
 tooltip 的一行由色块、名称、数值三部分组成。`PieChart::tooltip_name`、`RadialBarChart::tooltip_name` 与 `SankeyChart::tooltip_name` 用光标所在的数据项来填这个名称——扇区名、柱名、节点名——对于每个数据项只有一个数字的图表，这正是那一行想要的。不设时，饼图回落到 `name`（整个系列共用的那一个名字），径向柱状图和桑基图的行则完全没有名称：只剩一个色块和一个数字，中间空着。
 
@@ -856,7 +858,11 @@ PieChart::new(holdings)
 
 ### Tooltip 内容
 
-`LineChart`、`AreaChart`、`BarChart`、`RadarChart` 和 `CandlestickChart` 默认用悬停处的 X 值、分类名或维度名作为 tooltip 标题，每行的数值直接显示原始数字。`tooltip_title` 和 `tooltip_value` 根据光标下的数据替换这些文字，`tooltip_value_color` 为每行的数值着色，比如按正负显示绿色或红色。两个闭包都会收到数据和该行的数值；`AreaChart`、`RadarChart` 和 `CandlestickChart` 有多行，闭包在这两者之间还会收到该行的下标（多个系列时按添加顺序；K 线图依次为开、高、低、收）：
+`LineChart`、`AreaChart`、`BarChart`、`RadarChart` 和 `CandlestickChart` 默认用悬停处的 X 值、分类名或维度名作为 tooltip 标题，每行的数值直接显示原始数字。`tooltip_title` 和 `tooltip_value` 根据光标下的数据替换这些文字，`tooltip_value_color` 为每行的数值着色，比如按正负显示绿色或红色。
+
+`LineChart` 和 `BarChart` 对每一行都调用同一组 `tooltip_value` 和 `tooltip_value_color` 闭包。闭包只收到当前数据项和该行的数值，没有系列下标。各系列的单位不同时，可用 `tooltip_content` 分别设置格式。
+
+`AreaChart`、`RadarChart` 和 `CandlestickChart` 还会在这两个参数之间传入行下标。前两者按系列的添加顺序编号，K 线图则依次为开、高、低、收。
 
 ```rust
 BarChart::new(flows)

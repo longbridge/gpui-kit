@@ -90,7 +90,9 @@ LineChart::new(data)
     .name("Mobile")
 ```
 
-A line skips the points where its value is not finite, such as `f64::NAN`, and so does its tooltip row.
+A line skips non-finite values such as `f64::NAN` and joins the points on either side. The tooltip omits that line at the skipped point.
+
+`linear`, `natural`, `step_after` and `dot` apply to every line. `AreaChart` lets each series choose its own curve.
 
 #### Tick Control
 
@@ -865,7 +867,7 @@ LineChart::new(data)
 | `CandlestickChart` | A band highlights the hovered candle. The tooltip lists open, high, low and close followed by available line values. |
 | `SankeyChart` | The links of the hovered node keep their color while the rest fade; the tooltip shows the node's name and throughput, via `tooltip_name` / `tooltip_value` if set. |
 
-The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `AreaChart`, `ScatterChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
+The tooltip box follows the cursor, flipping toward the center of the plot near each edge. `LineChart`, `BarChart`, `AreaChart`, `ScatterChart` and `RadarChart` take one `.name()` per series, called after the matching `.y()` / `.value()`.
 
 A tooltip row reads as a swatch, a name and a value. `PieChart::tooltip_name`, `RadialBarChart::tooltip_name` and `SankeyChart::tooltip_name` set that name from the datum under the cursor — the slice's name, the bar's name, the node's name — which for a chart showing one number per datum is what the row wants. Unset, a pie falls back to `name`, the single name the whole series carries, and the row of a radial bar chart or a sankey carries no name at all: a swatch and a number with a gap between them.
 
@@ -882,7 +884,11 @@ PieChart::new(holdings)
 
 ### Tooltip Content
 
-`LineChart`, `AreaChart`, `BarChart`, `RadarChart` and `CandlestickChart` title their tooltip with the hovered x, band or dimension value and write each row's value as the raw number. `tooltip_title` and `tooltip_value` replace that text from the datum under the cursor, and `tooltip_value_color` colors each row's value, such as green or red by its sign. Both closures receive the datum and the value the row reads; on `AreaChart`, `RadarChart` and `CandlestickChart`, which show several rows, they also receive the row's index between the two — the series in the order they were added, or open, high, low and close for a candlestick:
+`LineChart`, `AreaChart`, `BarChart`, `RadarChart` and `CandlestickChart` title their tooltip with the hovered x, band or dimension value and write each row's value as the raw number. `tooltip_title` and `tooltip_value` replace that text from the datum under the cursor, and `tooltip_value_color` colors each row's value, such as green or red by its sign.
+
+`LineChart` and `BarChart` use the same `tooltip_value` and `tooltip_value_color` callbacks for every row. They receive the datum and the row's value, without a series index. If the series use different units, use `tooltip_content` to format them separately.
+
+`AreaChart`, `RadarChart` and `CandlestickChart` also pass the row index between those arguments. It follows the order of the series, or open, high, low and close for a candlestick.
 
 ```rust
 BarChart::new(flows)
