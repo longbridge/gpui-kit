@@ -79,7 +79,6 @@ pub struct Positioner {
     margin: Pixels,
     boundary: Option<Bounds<Pixels>>,
     occlude: bool,
-    in_deferred: bool,
     children: Vec<AnyElement>,
 }
 
@@ -103,7 +102,6 @@ impl Positioner {
             margin: px(4.),
             boundary: None,
             occlude: false,
-            in_deferred: false,
             children: Vec::new(),
         }
     }
@@ -121,7 +119,6 @@ impl Positioner {
             margin: px(4.),
             boundary: None,
             occlude: false,
-            in_deferred: false,
             children: Vec::new(),
         }
     }
@@ -189,14 +186,6 @@ impl Positioner {
     /// the surface's, not the panel underneath.
     pub fn occlude(mut self) -> Self {
         self.occlude = true;
-        self
-    }
-
-    /// Tells that the popup is in a `deferred` with no view between the two, so
-    /// it is always drawn with what is in it and needs no id. See [`in_popup`].
-    #[doc(hidden)]
-    pub fn in_deferred(mut self) -> Self {
-        self.in_deferred = true;
         self
     }
 
@@ -426,10 +415,6 @@ fn clamp(
     bounds
 }
 
-/// The id a [`Positioner`] adds to the path of what it places, with GPUI Fast
-/// and outside a `deferred`.
-const POSITIONER_ID: &str = "gpui_base::positioner::Positioner";
-
 thread_local! {
     /// Whether a [`Positioner`] lays out or prepaints its children right now.
     static PLACING: Cell<bool> = const { Cell::new(false) };
@@ -449,16 +434,10 @@ fn placing<R>(f: impl FnOnce() -> R) -> R {
 /// True at any depth: a whole page shown inside a popup is in it too.
 ///
 /// GPUI Fast can draw a view again without what is around it, unless a
-/// `deferred` is. There this is also read from the element's path, which costs
-/// every element in the popup a longer one, so only a [`Positioner`] that may
-/// need it adds its id.
+/// `deferred` is. This is then false in a popup too.
 #[doc(hidden)]
-pub fn in_popup(window: &mut Window) -> bool {
-    if PLACING.get() || !cfg!(feature = "gpui-fast") {
-        return PLACING.get();
-    }
-    let positioner = ElementId::from(POSITIONER_ID);
-    window.with_global_id("in-popup".into(), |path, _| path.contains(&positioner))
+pub fn in_popup() -> bool {
+    PLACING.get()
 }
 
 impl ParentElement for Positioner {
@@ -472,8 +451,7 @@ impl Element for Positioner {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        // See `in_popup`.
-        (cfg!(feature = "gpui-fast") && !self.in_deferred).then(|| POSITIONER_ID.into())
+        None
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -599,15 +577,6 @@ impl Element for Positioner {
     }
 }
 
-/// Whether the element drawing right now has the id of a [`Positioner`] in its
-/// path.
-#[cfg(test)]
-pub(crate) fn has_positioner_id(window: &mut Window) -> bool {
-    window.with_global_id("has-id".into(), |path, _| {
-        path.contains(&POSITIONER_ID.into())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,7 +613,7 @@ mod tests {
 
     /// What is around a popup is not in it: beside one popup in another, after
     /// a popup with nothing in it, whose prepaint returns early, and after both.
-    /// Each popup is in a `deferred` and says so, or neither.
+    /// Each popup is in a `deferred`, or none is.
     #[gpui::test]
     fn only_what_a_positioner_places_is_in_a_popup(cx: &mut gpui::TestAppContext) {
         use gpui::{
@@ -656,8 +625,8 @@ mod tests {
             in_popup: Rc<Cell<Option<bool>>>,
         }
         impl Render for Probe {
-            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                self.in_popup.set(Some(in_popup(window)));
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.in_popup.set(Some(in_popup()));
                 div().size(px(10.))
             }
         }
@@ -684,7 +653,7 @@ mod tests {
                     let popup =
                         Positioner::corner(Anchor::TopLeft, Point::default()).children(children);
                     if self.in_deferred {
-                        gpui::deferred(popup.in_deferred()).into_any_element()
+                        gpui::deferred(popup).into_any_element()
                     } else {
                         popup.into_any_element()
                     }

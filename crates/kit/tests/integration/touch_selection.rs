@@ -244,9 +244,7 @@ fn long_press_in_input_offers_copy_which_closes_the_menu(cx: &mut TestAppContext
         let input = window.find("input").bounds();
         long_press(window, cx, point(input.left() + px(24.), input.center().y));
 
-        let copy = window.try_find("Copy").expect("the menu offers Copy");
-        // It is in a `deferred`, so its `Positioner` adds no id.
-        assert!(!format!("{:?}", copy.path()).contains("Positioner"));
+        assert!(window.try_find("Copy").is_some(), "the menu offers Copy");
         assert!(
             window.try_find("Cut").is_some(),
             "an editable input offers Cut"

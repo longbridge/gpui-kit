@@ -445,6 +445,25 @@ pub struct PopupMenu {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Whether a `Positioner` places the menu that is rendering right now.
+///
+/// GPUI Fast can draw a menu again without the `Positioner` around it, so there
+/// the answer is kept for as long as the menu is drawn at the same path. It is
+/// wrong for a menu that moves to the page at that path, and for one first drawn
+/// as a view in the popup is drawn again on its own.
+fn placed_in_popup(window: &mut Window) -> bool {
+    let placed = gpui_base::in_popup();
+    if !cfg!(feature = "gpui-fast") {
+        return placed;
+    }
+    window.with_global_id("placed-in-popup".into(), |id, window| {
+        window.with_element_state(id, |kept: Option<bool>, _| {
+            let placed = placed || kept.unwrap_or(false);
+            (placed, placed)
+        })
+    })
+}
+
 impl PopupMenu {
     pub(crate) fn new(cx: &mut App) -> Self {
         Self::with_focus_handle(cx.focus_handle())
@@ -1921,7 +1940,6 @@ impl PopupMenu {
                                         Placement::Right
                                     };
                                     Positioner::side(target)
-                                        .in_deferred()
                                         .placement(placement)
                                         .align(Align::Start)
                                         .margin(SUBMENU_WINDOW_MARGIN)
@@ -2044,7 +2062,7 @@ impl Render for PopupMenu {
 
         self.limited_by_window = self.shown_in_popup
             || self.parent_menu.is_some()
-            || gpui_base::in_popup(window)
+            || placed_in_popup(window)
             || in_sheet(window);
         if !self.limited_by_window {
             // Measured again in the next popup, which may have other room.
@@ -2605,6 +2623,10 @@ mod tests {
 
     /// A menu that was in the page between two popups takes the room of the
     /// second from its first frame, and keeps its highlighted item.
+    ///
+    /// The page needs another path for that. At the same path GPUI Fast cannot
+    /// tell the move from drawing the menu again on its own, so the menu stays
+    /// limited by the window.
     #[cfg(feature = "gpui-fast")]
     #[gpui::test]
     fn a_menu_back_from_the_page_takes_the_room_of_its_new_popup(cx: &mut gpui::TestAppContext) {
@@ -2613,6 +2635,7 @@ mod tests {
         struct MenuHost {
             menu: Entity<PopupMenu>,
             in_popup: bool,
+            other_path: bool,
         }
 
         impl Render for MenuHost {
@@ -2628,6 +2651,8 @@ mod tests {
                             )
                             .extend_beyond_window(cx),
                         )
+                    } else if self.other_path {
+                        this.child(div().id("page").child(menu))
                     } else {
                         this.child(menu)
                     }
@@ -2636,45 +2661,55 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
-            menu: cx.new(|cx| {
-                (0..10).fold(PopupMenu::new(cx), |menu, ix| {
-                    menu.menu(format!("Item {ix}"), Box::new(CheckItem))
-                })
-            }),
-            in_popup: true,
-        });
-        cx.simulate_resize(size(px(400.), px(100.)));
-        let menu = host.read_with(cx, |host, _| host.menu.clone());
-        menu.update(cx, |menu, _| menu.selected_index = Some(3));
-
-        // The height on each of three frames after the move.
-        let mut show = |in_popup: bool, room: Pixels| {
-            cx.update(|window, cx| {
-                window
-                    .simulate_popup_room(Some(Bounds::new(Point::default(), size(px(800.), room))));
-                host.update(cx, |host, cx| {
-                    host.in_popup = in_popup;
-                    cx.notify();
-                });
-                window.refresh();
+        for other_path in [true, false] {
+            let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
+                menu: cx.new(|cx| {
+                    (0..10).fold(PopupMenu::new(cx), |menu, ix| {
+                        menu.menu(format!("Item {ix}"), Box::new(CheckItem))
+                    })
+                }),
+                in_popup: true,
+                other_path,
             });
-            [(); 3].map(|_| {
-                cx.update(|window, cx| {
-                    window.draw(cx).clear(cx);
-                    let height = menu.read(cx).bounds.size.height;
-                    window.simulate_next_frame(cx);
-                    height
-                })
-            })
-        };
+            cx.simulate_resize(size(px(400.), px(100.)));
+            let menu = host.read_with(cx, |host, _| host.menu.clone());
+            menu.update(cx, |menu, _| menu.selected_index = Some(3));
 
-        let limited = px(200.) - WINDOW_MARGIN * 2.;
-        assert_eq!(show(true, px(200.))[1..], [limited; 2]);
-        let full = show(false, px(200.))[2];
-        assert!(full > limited, "{full:?}");
-        assert_eq!(show(true, px(800.)), [full; 3]);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(3));
+            // The height on each of three frames after the move.
+            let mut show = |in_popup: bool, room: Pixels| {
+                cx.update(|window, cx| {
+                    let room = Bounds::new(Point::default(), size(px(800.), room));
+                    window.simulate_popup_room(Some(room));
+                    host.update(cx, |host, cx| {
+                        host.in_popup = in_popup;
+                        cx.notify();
+                    });
+                    window.refresh();
+                });
+                [(); 3].map(|_| {
+                    cx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        let height = menu.read(cx).bounds.size.height;
+                        window.simulate_next_frame(cx);
+                        height
+                    })
+                })
+            };
+
+            let limited = px(200.) - WINDOW_MARGIN * 2.;
+            assert_eq!(show(true, px(200.))[1..], [limited; 2]);
+            let in_page = show(false, px(200.))[2];
+            let in_roomy_popup = show(true, px(800.));
+            let full = in_roomy_popup[2];
+            assert!(full > limited, "{full:?}");
+            if other_path {
+                assert_eq!(in_page, full);
+                assert_eq!(in_roomy_popup, [full; 3]);
+            } else {
+                assert_eq!(in_page, px(100.) - WINDOW_MARGIN * 2.);
+            }
+            assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(3));
+        }
     }
 
     /// With room for the submenu but not for its parent's width on the

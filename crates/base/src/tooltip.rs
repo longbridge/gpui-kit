@@ -353,7 +353,6 @@ impl Render for TooltipOverlay {
             div()
                 .child(
                     TooltipPositioner::new(content.trigger_bounds)
-                        .in_deferred()
                         .offset(content.offset)
                         .when_some(content.preferred_placement, |this, placement| {
                             this.placement(placement)
@@ -392,11 +391,6 @@ impl TooltipPositioner {
 
     pub fn placement(mut self, placement: Placement) -> Self {
         self.0 = self.0.placement(placement);
-        self
-    }
-
-    fn in_deferred(mut self) -> Self {
-        self.0 = self.0.in_deferred();
         self
     }
 
@@ -441,10 +435,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let measured = self.0.clone();
                 gpui::canvas(
-                    move |bounds, window, _| {
-                        assert!(!crate::positioner::has_positioner_id(window));
-                        measured.set(Some(bounds))
-                    },
+                    move |bounds, _, _| measured.set(Some(bounds)),
                     |_, _, _, _| {},
                 )
                 .w(px(40.))

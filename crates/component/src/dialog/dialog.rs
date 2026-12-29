@@ -883,7 +883,6 @@ impl RenderOnce for Dialog {
                                     anchor,
                                     point(window_paddings.left + x, window_paddings.top + y),
                                 )
-                                .in_deferred()
                                 .margin(margin)
                                 .child(
                                     v_flex()

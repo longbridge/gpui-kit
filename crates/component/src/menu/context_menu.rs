@@ -297,7 +297,6 @@ impl DeferredMenu {
 
         if popup_must_avoid_shadow(extends_beyond_window(cx), window) {
             return gpui_base::Positioner::corner(self.anchor, self.position)
-                .in_deferred()
                 .margin(EDGE_MARGIN)
                 .child(self.menu_view.clone())
                 .into_any_element();
@@ -1356,7 +1355,7 @@ mod tests {
     /// menu opened by the window's corner has to stay inside the visible frame.
     #[gpui::test]
     fn the_menu_stays_off_the_window_shadow(cx: &mut TestAppContext) {
-        use gpui_base::test_support::{find, find_all};
+        use gpui_base::test_support::find;
 
         const SHADOW: Pixels = px(20.);
 
@@ -1364,21 +1363,12 @@ mod tests {
 
         impl Render for FullWindowTrigger {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .size_full()
-                    .child(
-                        div()
-                            .id("trigger")
-                            .size_full()
-                            .context_menu(|menu, window, cx| {
-                                // Last, so that the pointer does not open it.
-                                menu.menu("Close", Box::new(RemoveTab))
-                                    .menu("Close", Box::new(RemoveTab))
-                                    .submenu("More", window, cx, |menu, _, _| {
-                                        menu.menu("Close", Box::new(RemoveTab))
-                                    })
-                            }),
-                    )
+                div().size_full().child(
+                    div()
+                        .id("trigger")
+                        .size_full()
+                        .context_menu(|menu, _, _| menu.menu("Close", Box::new(RemoveTab))),
+                )
             }
         }
 
@@ -1425,19 +1415,5 @@ mod tests {
             menu.right() <= viewport.width - SHADOW && menu.bottom() <= viewport.height - SHADOW,
             "the menu {menu:?} must stay off the shadow of a {viewport:?} window"
         );
-
-        // The menu and its submenu are in a `deferred`, so the `Positioner`
-        // that keeps them off the shadow adds no id.
-        cx.simulate_keystrokes("up right");
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let menus = find_all(window, &[], &"popup-menu".into());
-            assert_eq!(menus.len(), 2, "the submenu is open");
-            for menu in menus {
-                let path = format!("{:?}", menu.path());
-                assert!(!path.contains("Positioner"), "{path}");
-            }
-        });
     }
 }

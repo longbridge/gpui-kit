@@ -908,6 +908,8 @@ fn a_menu_in_a_sheet_scrolls_to_its_highlighted_item(cx: &mut TestAppContext) {
 struct MovingMenu {
     menu: Entity<PopupMenu>,
     in_popup: bool,
+    /// Whether the menu has another element path in the page than in the popup.
+    other_path: bool,
 }
 impl Render for MovingMenu {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -918,6 +920,8 @@ impl Render for MovingMenu {
                         .margin(px(8.))
                         .child(self.menu.clone()),
                 )
+            } else if self.other_path {
+                this.child(div().id("page").child(self.menu.clone()))
             } else {
                 this.child(self.menu.clone())
             }
@@ -927,36 +931,58 @@ impl Render for MovingMenu {
 
 /// The window limits a menu for as long as it is in a popup, also when the
 /// menu is drawn again without what is around it.
+///
+/// GPUI Fast cannot tell a menu that moved to the page at the same path from
+/// one drawn again on its own in the popup, so it stays limited there.
 #[gpui_kit::test]
 fn a_menu_is_limited_by_the_window_only_while_in_a_popup(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (window, host) = common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
-        let menu = PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
-        cx.new(|_| MovingMenu {
-            menu,
-            in_popup: false,
-        })
-    });
-    let window = AnyWindowHandle::from(window);
-    let menu = host.read_with(cx, |host, _| host.menu.clone());
+    for other_path in [true, false] {
+        let (window, host) =
+            common::open_window(cx, Some(size(px(750.), px(320.))), |window, cx| {
+                let menu =
+                    PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None));
+                cx.new(|_| MovingMenu {
+                    menu,
+                    in_popup: false,
+                    other_path,
+                })
+            });
+        let window = AnyWindowHandle::from(window);
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
 
-    for (in_popup, height) in [(false, 566.), (true, 304.), (false, 566.), (true, 304.)] {
-        host.update(cx, |host, cx| {
-            host.in_popup = in_popup;
-            cx.notify();
-        });
-        let height_now = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                window.find("popup-menu").bounds().size.height
-            })
-            .unwrap()
+        let back_in_page = if cfg!(feature = "gpui-fast") && !other_path {
+            304.
+        } else {
+            566.
         };
-        // GPUI Fast knows the menu's room from its first draw.
-        height_now(cx);
-        for _ in 0..3 {
-            menu.update(cx, |_, cx| cx.notify());
-            assert_eq!(height_now(cx), px(height), "in a popup: {in_popup}");
+        for (in_popup, height) in [
+            (false, 566.),
+            (true, 304.),
+            (false, back_in_page),
+            (true, 304.),
+        ] {
+            host.update(cx, |host, cx| {
+                host.in_popup = in_popup;
+                cx.notify();
+            });
+            let height_now = |cx: &mut TestAppContext| {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.find("popup-menu").bounds().size.height
+                })
+                .unwrap()
+            };
+            // GPUI Fast knows the menu's room from its first draw.
+            height_now(cx);
+            for _ in 0..3 {
+                menu.update(cx, |_, cx| cx.notify());
+                assert_eq!(
+                    height_now(cx),
+                    px(height),
+                    "in a popup: {in_popup}, other path: {other_path}"
+                );
+            }
         }
     }
 }
@@ -990,11 +1016,9 @@ impl Render for PanelHost {
     }
 }
 
-/// What is in the popups of the library is spared the id that a `Positioner`
-/// outside a `deferred` adds, and a menu there is still limited when only it is
-/// drawn again.
+/// A menu in a popover or a dialog is still limited when only it is drawn again.
 #[gpui_kit::test]
-fn a_menu_in_a_deferred_popup_is_limited_without_an_id(cx: &mut TestAppContext) {
+fn a_menu_drawn_again_in_a_library_popup_is_limited_by_the_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for popover in [true, false] {
         let (window, host) =
@@ -1022,11 +1046,6 @@ fn a_menu_in_a_deferred_popup_is_limited_without_an_id(cx: &mut TestAppContext) 
                 window.draw(cx).clear(cx);
                 let menu = window.find("popup-menu");
                 assert_eq!(menu.bounds().size.height, px(304.), "popover: {popover}");
-                assert!(
-                    !format!("{:?}", menu.path()).contains("Positioner"),
-                    "{:?}",
-                    menu.path()
-                );
             })
             .unwrap();
         }

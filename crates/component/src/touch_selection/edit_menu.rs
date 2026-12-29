@@ -128,7 +128,6 @@ impl RenderOnce for EditMenu {
         });
         deferred(
             Positioner::side(self.anchor)
-                .in_deferred()
                 .placement(Placement::Top)
                 .offset(px(8.))
                 .occlude()
