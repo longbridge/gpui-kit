@@ -204,8 +204,8 @@ impl WindowExt for Window {
     where
         F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
     {
-        self.open_dialog(cx, move |dialog, window, cx| {
-            let alert = AlertDialog::new(cx).with_default_button_focus(dialog.default_button_focus);
+        self.open_dialog(cx, move |_, window, cx| {
+            let alert = AlertDialog::new(cx);
             build(alert, window, cx).build_surface(window, cx)
         })
     }

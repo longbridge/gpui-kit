@@ -204,9 +204,13 @@ buttons focuses the one that is safe to run with Enter:
 - With any other `ok_variant`, such as `ButtonVariant::Danger`, Cancel takes
   focus, so a stray Enter does not run a destructive action.
 
-A control in the dialog body takes focus before either button. A custom
-`footer` focuses its first control. Escape always cancels unless
-`keyboard(false)` is set.
+A custom `footer` follows the same rule. Its `primary()` button takes focus,
+even after other controls such as a "Don't ask again" checkbox. Without a
+primary button, or while that button is disabled, the first control in the
+footer takes focus.
+
+A control in the dialog body takes focus before the footer. Escape always
+cancels unless `keyboard(false)` is set.
 
 ### AlertDialog with Icon
 

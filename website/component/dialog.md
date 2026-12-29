@@ -38,7 +38,9 @@ frame. The same contract applies to `open_alert_dialog`, `open_sheet`, and
 `open_sheet_at`. Keep builders cheap and idempotent. Create persistent entities
 before opening and capture their handles, so rebuilding preserves editing state.
 
-`open_dialog` initially focuses the dialog shell. To focus its content, use a
+`open_dialog` initially focuses the dialog shell. Once drawn, focus moves to the
+first control, or to the `primary()` button of the `footer` when nothing before
+the footer takes focus. To focus other content, use a
 one-time guard inside the builder, created separately for each opening.
 Unconditionally focusing on every rebuild steals focus from other controls or
 nested dialogs.

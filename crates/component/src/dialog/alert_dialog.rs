@@ -8,8 +8,8 @@ use crate::{
     StyledExt as _, WindowExt as _,
     button::ButtonVariant,
     dialog::{
-        DefaultButtonFocus, Dialog, DialogButtonProps, DialogDescription, DialogEntrance,
-        DialogFooter, DialogHeader, DialogTitle,
+        Dialog, DialogButtonProps, DialogDescription, DialogEntrance, DialogFooter, DialogHeader,
+        DialogTitle,
     },
     h_flex, v_flex,
 };
@@ -332,24 +332,12 @@ impl AlertDialog {
         self
     }
 
-    /// Takes the focus handles the window dialog layer keeps for this dialog.
-    pub(crate) fn with_default_button_focus(mut self, focus: Option<DefaultButtonFocus>) -> Self {
-        self.base.default_button_focus = focus;
-        self
-    }
-
     /// Build the styled dialog surface around the Base alert-dialog host.
-    pub(crate) fn build_surface(mut self, _: &mut Window, cx: &mut App) -> Dialog {
+    pub(crate) fn build_surface(self, _: &mut Window, cx: &mut App) -> Dialog {
         let button_props = self.base.button_props.clone();
         let has_title = self.icon.is_some() || self.title.is_some();
         let has_header = has_title || self.description.is_some();
         let has_footer = self.base.footer.is_some();
-        // The buttons keep their handles whatever the variant, so changing it
-        // while the alert is open does not drop focus.
-        let focus = self.base.default_button_focus.clone();
-        if has_footer || !button_props.is_ok_default() {
-            self.base.default_button_focus = None;
-        }
 
         self.base
             .when(has_header, |this| {
@@ -381,11 +369,9 @@ impl AlertDialog {
                 this.footer(
                     DialogFooter::new()
                         .when(button_props.is_cancel_shown(), |this| {
-                            this.child(
-                                button_props.render_cancel(focus.as_ref().map(|f| &f.cancel)),
-                            )
+                            this.child(button_props.render_cancel())
                         })
-                        .child(button_props.render_ok(focus.as_ref().map(|f| &f.ok))),
+                        .child(button_props.render_ok()),
                 )
             })
     }

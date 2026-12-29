@@ -1,5 +1,6 @@
 mod alert_dialog;
 mod content;
+mod default_action;
 mod description;
 mod dialog;
 mod dispatch_anchor;
@@ -10,6 +11,7 @@ mod title;
 
 pub use alert_dialog::*;
 pub use content::DialogContent;
+pub(crate) use default_action::DefaultAction;
 pub use description::DialogDescription;
 pub use dialog::*;
 pub(crate) use dispatch_anchor::DialogDispatchAnchor;

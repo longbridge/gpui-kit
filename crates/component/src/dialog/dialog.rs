@@ -17,7 +17,7 @@ use crate::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT, WindowExt as _,
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::{DialogContent, DialogDispatchAnchor, DialogTitle},
+    dialog::{DefaultAction, DialogContent, DialogDispatchAnchor, DialogTitle},
     scroll::ScrollableElement as _,
     styled::FOCUS_RING_WIDTH,
     v_flex,
@@ -148,13 +148,7 @@ impl DialogButtonProps {
             .unwrap_or_else(|| Rc::new(|_, _, _| {}))
     }
 
-    /// Whether OK is the default action, the one Enter runs on opening. Only
-    /// the primary variant claims that role; a destructive one never does.
-    pub(crate) fn is_ok_default(&self) -> bool {
-        self.ok_variant.unwrap_or(ButtonVariant::Primary) == ButtonVariant::Primary
-    }
-
-    pub(crate) fn render_ok(&self, focus: Option<&FocusHandle>) -> AnyElement {
+    pub(crate) fn render_ok(&self) -> AnyElement {
         let ok_text = self
             .ok_text
             .clone()
@@ -164,14 +158,13 @@ impl DialogButtonProps {
             anchor_key: "dialog-ok-anchor",
             button: Button::new("ok")
                 .label(ok_text)
-                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary))
-                .when_some(focus, |button, focus| button.track_focus(focus)),
+                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary)),
             action: Rc::new(Confirm { secondary: false }),
         }
         .into_any_element()
     }
 
-    pub(crate) fn render_cancel(&self, focus: Option<&FocusHandle>) -> AnyElement {
+    pub(crate) fn render_cancel(&self) -> AnyElement {
         let cancel_text = self
             .cancel_text
             .clone()
@@ -181,28 +174,10 @@ impl DialogButtonProps {
             anchor_key: "dialog-cancel-anchor",
             button: Button::new("cancel")
                 .label(cancel_text)
-                .with_variant(self.cancel_variant.unwrap_or_default())
-                .when_some(focus, |button, focus| button.track_focus(focus)),
+                .with_variant(self.cancel_variant.unwrap_or_default()),
             action: Rc::new(Cancel),
         }
         .into_any_element()
-    }
-}
-
-/// Focus handles of the default footer's buttons, kept by the open dialog so
-/// they outlive the rebuilt elements.
-#[derive(Clone)]
-pub(crate) struct DefaultButtonFocus {
-    pub(crate) cancel: FocusHandle,
-    pub(crate) ok: FocusHandle,
-}
-
-impl DefaultButtonFocus {
-    pub(crate) fn new(cx: &App) -> Self {
-        Self {
-            cancel: cx.focus_handle(),
-            ok: cx.focus_handle(),
-        }
     }
 }
 
@@ -384,9 +359,8 @@ pub struct Dialog {
 
     pub(super) button_props: DialogButtonProps,
 
-    /// Set by the window dialog layer. After an alert is built, it remains only
-    /// when the default footer should open with OK focused instead of Cancel.
-    pub(crate) default_button_focus: Option<DefaultButtonFocus>,
+    /// Shared with the window dialog layer, which focuses it on opening.
+    pub(crate) default_action: DefaultAction,
     /// Shared with the window dialog layer: set until the initial focus has
     /// settled.
     pub(crate) initial_focus_pending: Rc<Cell<bool>>,
@@ -460,7 +434,7 @@ impl Dialog {
             stack_depth: 0,
             selection_scope: TextSelectionScopeId::default(),
             button_props: DialogButtonProps::default(),
-            default_button_focus: None,
+            default_action: DefaultAction::new(cx),
             initial_focus_pending: Rc::default(),
             motion: None,
             id: 0,
@@ -978,12 +952,10 @@ impl RenderOnce for Dialog {
                                                 }),
                                         )
                                         .when_some(self.footer, |this, footer| {
-                                            this.child(
-                                                div()
-                                                    .pl(paddings.left)
-                                                    .pr(paddings.right)
-                                                    .child(footer),
-                                            )
+                                            this.child(self.default_action.footer(
+                                                div().pl(paddings.left).pr(paddings.right),
+                                                footer,
+                                            ))
                                         })
                                         .children(self.props.close_button.then(|| {
                                             let top = (paddings.top - px(10.)).max(px(8.));
@@ -1068,7 +1040,11 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::dialog::AlertDialog;
+    use crate::{
+        Disableable as _,
+        checkbox::Checkbox,
+        dialog::{AlertDialog, DialogAction, DialogClose, DialogFooter},
+    };
     use gpui::{
         AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
         StatefulInteractiveElement as _, TestAppContext, VisualTestContext, size,
@@ -2526,6 +2502,196 @@ pub(crate) mod tests {
             )
         });
         assert_eq!((clicked.get(), result), (1, (0, 0)));
+    }
+
+    /// A "Don't ask again" checkbox beside the buttons, as a confirmation the
+    /// user can turn off places it, with `action` as the confirm button.
+    fn footer_with_checkbox(toggled: Rc<Cell<usize>>, action: Button) -> DialogFooter {
+        DialogFooter::new()
+            .child(
+                Checkbox::new("dont-ask-again")
+                    .label("Don't ask again")
+                    .on_click(move |_, _, _| toggled.set(toggled.get() + 1)),
+            )
+            .child(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    .child(DialogAction::new().child(action)),
+            )
+    }
+
+    /// The primary button of a custom footer is the default action too, even
+    /// after a checkbox: Enter confirms instead of toggling it.
+    #[gpui::test]
+    fn enter_confirms_an_alert_with_a_checkbox_in_its_footer(cx: &mut TestAppContext) {
+        for (keys, expected) in [
+            (&["enter"][..], (0, (1, 0))),
+            (&["shift-tab", "enter"][..], (0, (0, 1))),
+            (&["shift-tab", "shift-tab", "enter"][..], (1, (0, 0))),
+        ] {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let toggled = Rc::new(Cell::new(0usize));
+            let toggle_cb = toggled.clone();
+            let result = press_in_confirm_alert(cx, keys, move |alert| {
+                alert.footer(footer_with_checkbox(
+                    toggle_cb.clone(),
+                    Button::new("submit").primary().label("OK"),
+                ))
+            });
+            assert_eq!((toggled.get(), result), expected, "{keys:?}");
+        }
+    }
+
+    /// The default action needs no `DialogAction` around it: a footer built
+    /// from plain buttons focuses its primary one as well.
+    #[gpui::test]
+    fn enter_runs_the_plain_primary_button_of_a_footer(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let clicked = Rc::new(Cell::new((0usize, 0usize)));
+        let (other, primary) = (clicked.clone(), clicked.clone());
+        press_in_confirm_alert(cx, &["enter"], move |alert| {
+            let (other, primary) = (other.clone(), primary.clone());
+            alert.footer(
+                div()
+                    .child(
+                        Button::new("other")
+                            .label("Other")
+                            .on_click(move |_, _, _| other.set((other.get().0 + 1, other.get().1))),
+                    )
+                    .child(
+                        Button::new("continue")
+                            .primary()
+                            .label("Continue")
+                            .on_click(move |_, _, _| {
+                                primary.set((primary.get().0, primary.get().1 + 1))
+                            }),
+                    ),
+            )
+        });
+        assert_eq!(clicked.get(), (0, 1));
+    }
+
+    /// A button placed inside `DialogClose` or `DialogAction` runs that
+    /// wrapper from the keyboard as it does from a click.
+    #[gpui::test]
+    fn keys_on_a_wrapped_footer_button_run_its_wrapper(cx: &mut TestAppContext) {
+        for with_handler in [false, true] {
+            for (keys, expected) in [
+                (&["enter"][..], (1, 0)),
+                (&["space"][..], (1, 0)),
+                (&["shift-tab", "enter"][..], (0, 1)),
+                (&["shift-tab", "space"][..], (0, 1)),
+            ] {
+                let cx = window(cx, size(px(1000.), px(800.)));
+                let clicked = Rc::new(Cell::new(0usize));
+                let click_cb = clicked.clone();
+                let result = press_in_confirm_alert(cx, keys, move |alert| {
+                    let button = |id: &'static str| {
+                        let click_cb = click_cb.clone();
+                        Button::new(id).label(id).when(with_handler, |button| {
+                            button.on_click(move |_, _, _| click_cb.set(click_cb.get() + 1))
+                        })
+                    };
+                    alert.footer(
+                        DialogFooter::new()
+                            .child(DialogClose::new().child(button("cancel")))
+                            .child(DialogAction::new().child(button("submit").primary())),
+                    )
+                });
+                assert_eq!(
+                    (clicked.get(), result),
+                    (usize::from(with_handler), expected),
+                    "{keys:?} with_handler={with_handler}"
+                );
+            }
+        }
+    }
+
+    /// Without a primary button that can be activated, a custom footer has no
+    /// default action and its first control takes focus.
+    #[gpui::test]
+    fn a_footer_without_an_available_primary_action_focuses_its_first_control(
+        cx: &mut TestAppContext,
+    ) {
+        let actions: [fn() -> Button; 3] = [
+            || Button::new("submit").danger().label("Delete"),
+            || Button::new("submit").primary().disabled(true).label("OK"),
+            || Button::new("submit").primary().tab_stop(false).label("OK"),
+        ];
+        for action in actions {
+            let cx = window(cx, size(px(1000.), px(800.)));
+            let toggled = Rc::new(Cell::new(0usize));
+            let toggle_cb = toggled.clone();
+            let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+                alert.footer(footer_with_checkbox(toggle_cb.clone(), action()))
+            });
+            assert_eq!((toggled.get(), result), (1, (0, 0)));
+        }
+    }
+
+    /// A control in the body still comes before the action of a custom footer.
+    #[gpui::test]
+    fn a_control_in_the_body_takes_focus_before_a_custom_footer(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let clicked = Rc::new(Cell::new(0usize));
+        let click_cb = clicked.clone();
+        let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+            let click_cb = click_cb.clone();
+            alert
+                .child(
+                    Button::new("details")
+                        .label("Details")
+                        .on_click(move |_, _, _| click_cb.set(click_cb.get() + 1)),
+                )
+                .footer(footer_with_checkbox(
+                    Rc::default(),
+                    Button::new("submit").primary().label("OK"),
+                ))
+        });
+        assert_eq!((clicked.get(), result), (1, (0, 0)));
+    }
+
+    /// The Enter that opened an alert, still held, must not confirm it through
+    /// the focused action of a custom footer.
+    #[gpui::test]
+    fn holding_the_enter_that_opened_an_alert_does_not_run_its_footer_action(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert
+                    .title("Continue?")
+                    .footer(footer_with_checkbox(
+                        Rc::default(),
+                        Button::new("submit").primary().label("OK"),
+                    ))
+                    .on_ok(move |_, _, _| {
+                        confirm_cb.set(confirm_cb.get() + 1);
+                        true
+                    })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        for _ in 0..2 {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+        }
+        cx.simulate_event(KeyUpEvent { keystroke });
+        frame(cx);
+        assert_eq!(confirmed.get(), 0, "the held Enter does not confirm");
+
+        press_key(cx, "enter");
+        assert_eq!(confirmed.get(), 1, "a fresh press confirms once");
     }
 
     /// The Enter that opened the alert, for example from a menu item, is
