@@ -120,6 +120,8 @@ module 运行之前从 Git 抓取它——`import { Title } from "omarchy-ui"`�
 
 `${homeDir}` 的值与环境变量 `HOME`（Windows 上是 `USERPROFILE`）相同，但 manifest 不读取环境变量，也不展开 `~`。写成 `$HOME/…`、`${HOME}/…` 或 `~/…` 的根目录会在读取 manifest 时报错，并给出应改用的 `${homeDir}` 写法，而不是悄悄变成应用目录下的一个子目录。主目录未知时，`${homeDir}` 下的根目录不会进入授权。脚本用 `os.homedir()` 读取同一个路径，不需要授权。
 
+写法上位于应用目录内的根目录，例如 `./data` 或 `${pluginDir}/data`，在解析符号链接之后必须仍在应用目录内。如果 `./data` 是指向别处的链接，每次用到它的 `fs` 调用都会抛错，并指明是 `capabilities.fs.read` 还是 `capabilities.fs.write`。要授权应用之外的目录，请写明它的位置，让看 manifest 的人能看到：绝对路径、`${homeDir}` 下的路径，或 `../shared` 这样的相对路径。这些根目录以及 `${dataDir}` 下的根目录本身可以是链接。
+
 未知字段、非法 reverse-DNS id、显式填写但不合法的 SemVer、不兼容的 `shell-version`、逃出目录的 entry，以及未知 `${...}` placeholder 都会在代码执行前令 manifest 失效。省略 `version` 时显示为 `unknown`。省略 `shell-version` 时接受当前 runtime；显式填写时，它表示应用所需的最早兼容 gpui-shell 版本。版本不低于该要求的 runtime 都会被接受。独立 CLI 会拒绝非法 manifest，不会在假设已经不一致时继续执行 entry。
 
 每条 scoped `network.http` 规则除了 host、method 与 path 外，还会绑定请求的 scheme 与有效端口。`scheme` 默认为 `https`；`port` 默认为该 scheme 的标准端口，仅非默认 endpoint 需要显式填写。
@@ -420,6 +422,8 @@ process.env.EDITOR; // 默认可读；其他变量要在 manifest 里列出
 全局 `fetch(url, options?)` 返回 promise，结果提供 `{ status, ok, url, text(), json(), arrayBuffer(), bytes() }`；响应体在被要求转成文本之前一直是字节，所以二进制下载经过 `arrayBuffer()` 不会走样。脚本没有自己设置 `User-Agent` 时，请求会带上 `User-Agent: gpui-shell/<version>`，因为有些 API 会拒绝没有它的请求。它的授权比原始网络更窄：每次请求与 redirect 都必须匹配声明的 HTTP host、method，以及精确 path 或 path prefix，并按发出时的原样比较，所以含反斜杠或编码后的 `/`、`\`、`.`、`%`（`%2f`、`%5c`、`%2e`、`%25`）的路径不匹配任何授权；HTTPS 永不降级到 HTTP，authorization 与调用方 header 也不会跨 origin。
 
 `net.connect(host, port)` 与 `websocket` 模块具名导出的 `WebSocket.connect(url, { headers? })` 使用 `capabilities.network.hosts`。`WebSocket` 不会安装成浏览器全局，也不是构造器。Raw TCP 的 `read()` 返回 `Uint8Array`，到达 EOF 时返回 `null`，因此传输分块不会经过有损文本解码。WebSocket 支持文本与 `Uint8Array` 消息，并通过单一 actor 串行化写入；它不会跟随 redirect。Connect、handshake 与 write 操作都有 30 秒 timeout。每个 socket 同一时间只允许一个 outstanding `read()`；第二个会立即 reject，而不是与第一个争抢下一条消息。凭证 header 与握手控制 header 会被拒绝。Raw TCP 与 WebSocket 权限有意比 HTTP request grant 更宽。
+
+**授权的是主机名，不是地址。** 授权一个主机名，就是信任控制它 DNS 的人：这个名字可以解析到本机或局域网地址，运行时照样会连接。内网地址不会被拦截，因为授权自己网络里的服务是正当用法。只授权你信任其所有者的主机名。redirect 到其他主机时会重新检查授权。
 
 DNS 解析是有界的进程级共享服务：所有应用共用两个 resolver worker 和一个最多 64 个请求的队列。排队沿用每次连接已有的 deadline，所以饱和时会以 timeout 失败，不会无界增长内存或线程。这是资源收敛，不是每应用的服务质量保证；同一进程中运行互不信任应用的 Host，不会获得应用之间的 DNS 公平性。
 
