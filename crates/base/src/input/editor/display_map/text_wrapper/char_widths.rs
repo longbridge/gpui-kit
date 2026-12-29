@@ -466,7 +466,7 @@ impl CharWidths {
     }
 
     /// How many lines and pieces matched the shaper, and how many did not.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn checked_texts(&self) -> (usize, usize) {
         let results = self.checks.results.values();
         let passed = results.filter(|difference| difference.is_some()).count();
